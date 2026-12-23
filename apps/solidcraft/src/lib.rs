@@ -1051,6 +1051,16 @@ fn parent_folder(file: &std::path::Path) -> Option<std::path::PathBuf> {
     file.parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf)
 }
 
+/// A save's suggested name as the folder the dialog opens in and the file's name: a name with an
+/// existing folder in front opens there, a plain name where the last one did.
+fn suggested(name: &str) -> (Option<std::path::PathBuf>, String) {
+    let path = std::path::Path::new(name);
+    match (parent_folder(path).filter(|f| f.is_absolute() && f.is_dir()), path.file_name()) {
+        (Some(folder), Some(file)) => (Some(folder), file.to_string_lossy().into_owned()),
+        _ => (None, name.to_owned()),
+    }
+}
+
 impl DialogFolder {
     /// A file was chosen in a dialog: the next one opens in its folder.
     fn chosen(&self, file: &std::path::Path) {
@@ -1391,7 +1401,10 @@ fn services(cc: &eframe::CreationContext<'_>, native_window: Option<&winit::wind
             let design = exts == io::formats::DESIGN_SAVE_EXTS;
             let drawing = exts == [io::DRAWING_EXT];
             let kind = if design || drawing { DialogKind::Design } else { DialogKind::Export };
+            let (start, name) = suggested(name);
+            let name = name.as_str();
             let dialog = save_folder.start(kind, parent.clone()).set_file_name(name);
+            let dialog = if let Some(start) = start { dialog.set_directory(start) } else { dialog };
             let dialog = if design {
                 io::formats::design_save_filters(name).into_iter().fold(dialog, |dialog, (label, ext)| dialog.add_filter(label, &[ext]))
             } else if drawing {
@@ -3862,6 +3875,18 @@ mod dialog_folder_tests {
 
     /// A folder picker remembers the folder itself. Remembering its parent would open the next
     /// dialog one level above the folder the user chose.
+    #[test]
+    fn a_suggested_name_with_a_folder_opens_the_save_there() {
+        let here = std::env::temp_dir();
+        let named = here.join("print_Tagged.pdf");
+        assert_eq!(super::suggested(&named.to_string_lossy()), (named.parent().map(PathBuf::from), "print_Tagged.pdf".to_owned()));
+        for name in ["part.sc", "lids/part.sc", ""] {
+            assert_eq!(super::suggested(name), (None, name.to_owned()));
+        }
+        let gone = here.join("no-such-folder-here").join("a.pdf").to_string_lossy().into_owned();
+        assert_eq!(super::suggested(&gone), (None, gone.clone()));
+    }
+
     #[test]
     fn a_folder_picker_remembers_the_picked_folder_itself() {
         let folder = DialogFolder::default();

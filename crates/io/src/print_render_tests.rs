@@ -118,7 +118,9 @@ fn drawings_given_up_cannot_pile_up() {
         assert!(err.is_err_and(|e| e.to_string().contains("took longer")));
     }
     let started = std::time::Instant::now();
-    let err = render_within(&slow, 1, 2000, Duration::from_secs(60)).expect_err("refused");
+    assert!(all_busy());
+    assert_eq!(render_within(&slow, 1, 2000, Duration::from_secs(60)).expect("not this page's failure"), None, "no place free");
+    let err = render_page(&slow, 1, 2000).expect_err("refused");
     assert!(err.to_string().contains("still running"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(1), "refused at once");
     wait_for_none_running();
