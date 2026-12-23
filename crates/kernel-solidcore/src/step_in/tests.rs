@@ -1514,6 +1514,14 @@ fn assert_same_measure(a: &crate::BodyMeasure, b: &crate::BodyMeasure) {
     assert_eq!((a.faces, a.edges, a.vertices, a.shells, &a.merged), (b.faces, b.edges, b.vertices, b.shells, &b.merged));
 }
 
+/// The warning names the faces, by the number a pick gives: a count alone sent a person looking.
+#[test]
+fn faces_left_out_of_the_view_are_named() {
+    assert_eq!(super::face_names(&[3]), "face 3");
+    assert_eq!(super::face_names(&[3, 34, 46, 48]), "face 3, face 34, face 46, face 48");
+    assert_eq!(super::face_names(&[3, 34, 46, 48, 75, 173]), "face 3, face 34, face 46, face 48 and 2 more");
+}
+
 #[test]
 fn parallel_import_retains_units_order_sources_and_partial_failure_across_batches() {
     let mut text = String::from(HEAD);

@@ -798,6 +798,11 @@ pub(crate) fn polyline_mid(pts: &[Vec3]) -> (Vec3, f64) {
     (pts.first().copied().unwrap_or_default(), len)
 }
 
+/// The faces `has` says no triangle for.
+fn without(has: &[bool]) -> Vec<usize> {
+    has.iter().enumerate().filter_map(|(f, has)| (!has).then_some(f)).collect()
+}
+
 /// Deflection of the coarse mesh `unmeshed_faces` counts on: coarse enough for a large body,
 /// fine enough that a small one still meshes.
 fn coarse_tolerance(span: f64) -> f64 {
@@ -1312,7 +1317,7 @@ impl Body {
 
     /// Faces of a held body with no triangles at `t`, when its kernel gives its triangles and
     /// its face count; every face when it gives the count and fails to mesh.
-    fn held_unmeshed(&self, t: &MeshTolerance) -> Option<usize> {
+    fn held_unmeshed(&self, t: &MeshTolerance) -> Option<Vec<usize>> {
         let (faces, _) = self.held_answer(|h| h.counts())?;
         match self.held_mesh(t)? {
             Ok(m) => {
@@ -1322,11 +1327,11 @@ impl Body {
                         *h = true;
                     }
                 }
-                Some(has.iter().filter(|h| !**h).count())
+                Some(without(&has))
             }
             Err(e) => {
                 log::warn!("a held body did not mesh: {e}");
-                Some(faces)
+                Some((0..faces).collect())
             }
         }
     }
@@ -4044,36 +4049,41 @@ impl Body {
         Ok(crossed)
     }
 
-    /// Faces with no triangles in the display plan ([`display_tolerance`]), counted again on a
-    /// coarse plan as [`Body::unmeshed_faces`] counts them when the display plan leaves any out.
-    /// A body keeping its plans ([`Body::keeping_plans`]) keeps the display plan for the
-    /// viewport: an import's check of its parts, then its display, plan it once.
+    /// How many faces have no triangles in the display plan ([`Body::faces_not_shown`]).
     pub fn unmeshed_display_faces(&self) -> usize {
-        if self.is_mesh() {
-            return 0;
-        }
-        if let Some(n) = self.held_unmeshed(&display_tolerance(self.size())) {
-            return n;
-        }
-        if let Ok(made) = self.made_plan(&display_tolerance(self.size()))
-            && solidcraft_kernel_api::DisplayPlan::faces_with_triangles(&made.plan, self.face_count()).iter().all(|h| *h)
-        {
-            return 0;
-        }
-        self.unmeshed_faces()
+        self.faces_not_shown().len()
+    }
+
+    /// The faces with no triangles in the display plan ([`display_tolerance`]): holes in the
+    /// view. Not counted again on a coarser plan: a face whose edges stand off it can mesh there
+    /// and still be a hole on screen (19 faces of a loosely written STEP, 2026-12-23, said
+    /// nothing). A body keeping its plans ([`Body::keeping_plans`]) keeps the display plan for
+    /// the viewport: an import's check of its parts, then its display, plan it once.
+    pub fn faces_not_shown(&self) -> Vec<usize> {
+        self.faces_without_triangles(&display_tolerance(self.size()))
     }
 
     /// Faces with no triangles in a coarse mesh (the mesher failed or gave up), counted on the
     /// mesh's plan: the mesh itself is not made.
     pub fn unmeshed_faces(&self) -> usize {
+        self.unmeshed_face_list().len()
+    }
+
+    /// The faces [`Body::unmeshed_faces`] counts.
+    pub(crate) fn unmeshed_face_list(&self) -> Vec<usize> {
+        self.faces_without_triangles(&MeshTolerance::chord(coarse_tolerance(self.size())))
+    }
+
+    /// The faces a plan at `t` has no triangles for; every face when there is no plan.
+    fn faces_without_triangles(&self, t: &MeshTolerance) -> Vec<usize> {
         if self.is_mesh() {
-            return 0;
+            return Vec::new();
         }
-        if let Some(n) = self.held_unmeshed(&MeshTolerance::chord(coarse_tolerance(self.size()))) {
-            return n;
+        if let Some(faces) = self.held_unmeshed(t) {
+            return faces;
         }
-        let Ok(made) = self.made_plan(&MeshTolerance::chord(coarse_tolerance(self.size()))) else { return self.face_count() };
-        solidcraft_kernel_api::DisplayPlan::faces_with_triangles(&made.plan, self.face_count()).iter().filter(|h| !**h).count()
+        let Ok(made) = self.made_plan(t) else { return (0..self.face_count()).collect() };
+        without(&solidcraft_kernel_api::DisplayPlan::faces_with_triangles(&made.plan, self.face_count()))
     }
 
     /// A mesh with its edges flagged for display (seams, tangent joins, protected creases).

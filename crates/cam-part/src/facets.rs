@@ -225,10 +225,11 @@ impl Facets {
                 t.get(k).and_then(|&i| index.get(i as usize).copied()).ok_or_else(|| "a facet names a corner it does not have".to_string())
             };
             let w = [corner(0)?, corner(1)?, corner(2)?];
-            if w[0] == w[1] || w[1] == w[2] || w[2] == w[0] {
-                return Err("a facet has no area".into());
+            // A sliver's facet whose corners weld into one another is a segment run both ways: left
+            // out, the facets either side of it meet along it (the closed check below sees to that).
+            if w[0] != w[1] && w[1] != w[2] && w[2] != w[0] {
+                tris.push(w);
             }
-            tris.push(w);
         }
         let at = |i: u32| nodes_at.get(i as usize).copied().unwrap_or_default();
         // Every edge between exactly two triangles, once each way.
@@ -745,6 +746,23 @@ mod facet_tests {
         tris.pop();
         assert!(Facets::closed(&pts, &tris, 0.0).is_err(), "a gap");
         assert!(Facets::closed(&pts, &[], 0.0).is_err(), "nothing");
+    }
+
+    /// A sliver's facet with two corners a hair apart (a sharp corner of an imported face) used to
+    /// refuse the whole part's facets, and the part check then took hours on the exact faces.
+    #[test]
+    fn a_facet_whose_corners_weld_together_is_left_out_and_the_rest_stays_closed() {
+        let (mut pts, mut tris) = cube(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0));
+        // The first facet's edge a-b gets a third corner a hair from a: a needle fills the crack.
+        let [a, b, c] = tris[0];
+        let near = u32::try_from(pts.len()).unwrap();
+        pts.push(pts[a as usize] + Vec3::new(1e-9, 1e-9, 0.0));
+        tris[0] = [near, b, c];
+        tris.push([a, b, near]);
+        tris.push([a, near, c]);
+        let f = Facets::closed(&pts, &tris, 0.0).unwrap();
+        assert_eq!(f.triangles.len(), 12, "the cube's own facets");
+        assert!((f.signed(Vec3::new(0.5, 0.5, 2.0)) - 1.0).abs() < 1e-6 && f.signed(Vec3::new(0.5, 0.5, 0.5)) < 0.0);
     }
 
     #[test]
