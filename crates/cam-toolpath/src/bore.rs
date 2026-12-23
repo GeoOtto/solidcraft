@@ -602,16 +602,17 @@ struct CompLeads {
 
 /// The compensation leads of the ring at orbit radius `rc`, or `None` where there is no room: a
 /// hole too small for the shortest straight, or a core left standing in the middle. An arc is
-/// used only when it is bigger than the tool by [`ARC_MARGIN`], as on every compensated wall.
+/// bigger than the tool by [`ARC_MARGIN`], as on every compensated wall: a smaller one asked for is
+/// made that big, and half the ring's radius is only what it is held to where the tool allows it.
 fn comp_leads(way: Way, rc: f64, comp: &Comp) -> Option<CompLeads> {
     let least = comp.tool_radius + ARC_MARGIN;
     match way {
         Way::BesideCore { .. } => None,
         Way::Centre => {
-            let arc = if comp.radius > 0.0 { comp.radius.min(rc / 2.0) } else { rc / 2.0 };
+            let arc = if comp.radius > 0.0 { comp.radius.min(rc / 2.0) } else { rc / 2.0 }.max(least);
             // The straight starts inside the orbit, in what the ring before (or this one) opens.
             let inside = |rho: f64| (rc - rho - comp.straight).hypot(rho) <= rc;
-            if arc >= least && inside(arc) {
+            if inside(arc) {
                 return Some(CompLeads { straight: comp.straight, arc: Some(arc) });
             }
             // Square to the wall, from the centre: the longest straight there is.

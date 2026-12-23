@@ -876,7 +876,7 @@ fn a_small_hole_is_entered_square_and_one_barely_bigger_than_the_tool_is_named()
     let cut = |d: f64, lead: f64| {
         bore(&[hole(d, None)], &spec(true), &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, lead))), Stop::NEVER).unwrap()
     };
-    // 16 mm: the centre runs at 3, so an arc could be 1.5 at most. Straight from the centre, 3.
+    // 16 mm: the centre runs at 3, inside the smallest arc for this tool, 5.1. Straight from it, 3.
     let (moves, findings) = cut(16.0, 0.0);
     let found = spans(&moves);
     assert_eq!(found.len(), 1);
@@ -888,9 +888,22 @@ fn a_small_hole_is_entered_square_and_one_barely_bigger_than_the_tool_is_named()
     assert!(!moves.iter().any(|m| m.kind.is_marker() && matches!(m.kind, MoveKind::Compensation { .. })));
     assert_eq!(note(&findings), vec![(comp_notes::NO_ROOM.to_string(), [AT.x, AT.y, 0.0])]);
     assert_eq!(rings(&moves), rings(&run(&[hole(15.0, None)], &spec(true), &passes(), &mill(10.0)).0));
-    // A lead radius asked for under the tool's: square, never an arc the control can't offset.
-    let (moves, _) = cut(40.0, 3.0);
-    assert!((flat_len(spans(&moves)[0].1) - 15.0).abs() < 1e-9);
+    // The smallest arc for this tool, 5.1, and the 2.54 straight start inside the ring from a centre
+    // radius of (7.64^2 + 5.1^2) / (2 x 7.64) = 5.522: a 21.1 mm hole has the arc, a 21 mm one not.
+    // A lead radius asked for under the tool's is made that big: never one the control can't offset.
+    let lead_arc = |moves: &[Move]| {
+        let (_, on, _, within) = &spans(moves)[0];
+        let MoveKind::Arc { center, .. } = within[0].kind else { panic!("{:?}", within[0]) };
+        (flat_len(*on), ((on[1][0] - center[0]).det_powi(2) + (on[1][1] - center[1]).det_powi(2)).sqrt(), dist(on[0]))
+    };
+    for (d, lead) in [(21.1, 0.0), (21.1, 1.0), (30.0, 0.0), (40.0, 3.0)] {
+        let (moves, findings) = cut(d, lead);
+        let (straight, arc, start) = lead_arc(&moves);
+        assert!((straight - 2.54).abs() < 1e-9 && (arc - 5.1).abs() < 1e-9 && start <= d / 2.0 - 5.0, "{d}: {straight} {arc} {start}");
+        assert!(note(&findings).is_empty(), "{findings:?}");
+    }
+    let (moves, findings) = cut(21.0, 0.0);
+    assert!((flat_len(spans(&moves)[0].1) - 5.5).abs() < 1e-9 && note(&findings).len() == 1);
     // Beside a core left standing there is no way to the middle.
     let s = BoreSpec { radial_passes: Some(1), ..spec(true) };
     let (moves, findings) =
