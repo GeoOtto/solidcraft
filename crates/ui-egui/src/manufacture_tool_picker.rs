@@ -111,6 +111,8 @@ pub struct LibraryPicker {
     pub error: Option<String>,
     /// The library changed: read again after drawing.
     pub reload: bool,
+    /// Refresh was pressed: read every file, also one that looks unchanged.
+    pub(crate) every: bool,
     /// The library ticked tools are copied or moved into (an index in `libraries`, among the
     /// shared ones).
     pub copy_to: usize,
@@ -285,6 +287,13 @@ impl LibraryPicker {
             self.take(&read);
         }
         if self.waiting.is_some() {
+            // The copy kept on this PC, while the shared drive is looked at.
+            if self.tools.is_empty() && self.folder.as_deref() == Some(app.preferences.cam_tool_library.trim()) {
+                let from = shelf::ReadFrom { jobs: self.jobs.clone(), ..shelf::place(app, ctx) };
+                if let Some(read) = shelf::last(ctx, &from) {
+                    self.take(&read);
+                }
+            }
             return;
         }
         if self.reload {
@@ -307,7 +316,7 @@ impl LibraryPicker {
             }
             None => {}
         }
-        self.waiting = Some(shelf::start(ctx, from));
+        self.waiting = Some(shelf::start(ctx, from, std::mem::take(&mut self.every)));
     }
 
     /// Show what was read. Ticks and typed T numbers stay on the tools still there.
@@ -549,7 +558,10 @@ fn settings(app: &mut crate::SolveApp, ui: &mut egui::Ui, p: &mut LibraryPicker)
         items.push(entry("forget", tr!("ui.cam_tools_pick_forget_jobs"), "close", tr!("ui.cam_tools_pick_forget_jobs_help")));
     }
     match ui_kit::Menu::button_items(&more, &items).map(|i| i.id).as_deref() {
-        Some("refresh") => p.reload = true,
+        Some("refresh") => {
+            p.reload = true;
+            p.every = true;
+        }
         // The same folder setting as the setup's Material row.
         Some("folder") => app.pick_folder(&folder, |app, path| {
             if let Some(path) = path {

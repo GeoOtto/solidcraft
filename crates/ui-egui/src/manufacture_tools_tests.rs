@@ -509,7 +509,7 @@ fn the_tools_button_opens_on_the_library_with_the_jobs_tools_above() {
     let file =
         json!({"format": "solidcraft-tool-library/1", "name": "500", "source": null, "tools": [tool("five", 5), tool("other", 5), tool("zero", 0)]});
     std::fs::write(dir.join("500.json"), file.to_string()).unwrap();
-    std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+    std::fs::write(dir.join("manifest.json"), r#"{"format": "solidcraft-tool-library/1", "libraries": []}"#).unwrap();
     std::fs::write(dir.join("shop-feeds.json"), "{}").unwrap();
 
     let mut h = crate::scenario::Harness::new();

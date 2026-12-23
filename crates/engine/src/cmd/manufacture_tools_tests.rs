@@ -50,6 +50,8 @@ fn a_folder_lists_its_libraries_and_reads_one_with_its_age() {
     for other in ["manifest", "materials", "Shop-Defaults", "shop-feeds"] {
         std::fs::write(dir.join(format!("{other}.json")), "{}").unwrap();
     }
+    // The export's record names the format of the libraries it lists.
+    std::fs::write(dir.join("manifest.json"), r#"{"format": "solidcraft-tool-library/1", "libraries": [{"file": "500.json", "tools": 2}]}"#).unwrap();
     // Nor is one under any other name that says it is something else.
     std::fs::write(dir.join("old feeds.json"), r#"{"format": "solidcraft-shop-feeds", "version": 1, "rows": []}"#).unwrap();
     // A damaged library is still listed, so its fault is seen.

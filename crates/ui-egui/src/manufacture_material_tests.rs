@@ -67,7 +67,7 @@ fn a_new_setup_starts_from_the_design_material_of_its_part() {
 #[test]
 fn a_short_or_missing_file_says_so() {
     let (list, note) = read_answer(&json!({"found": false, "materials": [], "problems": []}));
-    assert!(list.is_empty() && note.is_some());
+    assert!(list.is_empty() && note.is_none(), "no materials file is normal, not a fault");
     let (_, note) = read_answer(&json!({"found": true, "materials": [], "problems": ["x: bad"]}));
     assert!(note.is_some(), "a file with a bad material says some were left out");
 }

@@ -4189,6 +4189,79 @@ fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
     }
 }
 
+/// Passing quickly over the columns a straight-down move takes nothing from (`Glide`) changes no
+/// column: random moves of every tool shape that widens, short and long, level, sloped, steep
+/// and straight down, into stock with columns of several pieces, leave what cutting every column
+/// in full leaves, to the last bit, volumes included, on one core and on four. The height a
+/// column is passed over by is never above the lowest of the sweep there.
+#[test]
+fn a_quick_pass_over_columns_takes_what_cutting_every_column_in_full_takes() {
+    use crate::motion::Span;
+    let span = |from: Vec3, to: Vec3, axis: Vec3| Span { move_index: 0, from, to, axis_from: axis, axis_to: axis, rapid: false, feed: 1000.0 };
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 12.0, 30.0, 6.35),
+        tool(ToolKind::BallEndMill, 25.4, 12.7, 14.0, 40.0, 25.4),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 9.0, 40.0, 12.7),
+        tool(ToolKind::BullNoseEndMill, 50.8, 1.524, 9.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 9.0, 40.0, 12.7),
+        tool(ToolKind::ChamferMill, 6.35, 0.0, 3.2, 20.0, 6.35),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let mut rng = Lcg(1223);
+    for t in &tools {
+        let cutter = Cutter::from_tool(t).unwrap();
+        assert!(cutter.flutes_widen(), "{:?}", t.kind);
+        let mut start = block();
+        // Slots right through from the side: columns of two and three pieces.
+        let side = Cutter::from_tool(&tool(ToolKind::FlatEndMill, 4.0, 0.0, 60.0, 80.0, 4.0)).unwrap();
+        for (x, z) in [(30.0, 6.0), (34.0, 14.0), (70.0, 10.0)] {
+            start.cut_span(&side, &span(Vec3::new(x, -5.0, z), Vec3::new(x + 12.0, -5.0, z), Vec3::Y));
+        }
+        assert!((0..200).any(|i| start.column(i, 20).len() > 1));
+        let mut at = Vec3::new(50.0, 20.0, 12.0);
+        let mut spans = Vec::new();
+        for k in 0..400 {
+            let to = match k % 8 {
+                0 => Vec3::new(rng.range(-9.0, 109.0), rng.range(-9.0, 49.0), at.z),
+                1 => Vec3::new(rng.range(-9.0, 109.0), rng.range(-9.0, 49.0), rng.range(-2.0, 19.0)),
+                2 => Vec3::new(at.x, at.y, rng.range(2.0, 19.0)),
+                3 => Vec3::new(at.x + rng.range(-1e-3, 1e-3), at.y, rng.range(2.0, 19.0)),
+                4 => Vec3::new(at.x + 5.0, at.y, at.z),
+                _ => at + Vec3::new(rng.range(-0.8, 0.8), rng.range(-0.8, 0.8), rng.range(-0.3, 0.3)),
+            };
+            spans.push(span(at, to, Vec3::Z));
+            at = if k % 40 == 39 { Vec3::new(rng.range(0.0, 100.0), rng.range(0.0, 40.0), rng.range(8.0, 19.5)) } else { to };
+        }
+        let (mut quick, mut plain) = (start.clone(), start.clone());
+        for s in &spans {
+            let (a, b) = (quick.cut_span(&cutter, s), plain.cut_span_plain(&cutter, s));
+            assert_eq!(a.to_bits(), b.to_bits(), "{:?}: {s:?}", t.kind);
+        }
+        assert!(quick == plain, "{:?}", t.kind);
+        for cores in [1, 4] {
+            let mut together = start.clone();
+            solidcraft_cam_par::with_threads(cores, || together.cut_spans(&cutter, &spans, &|| false));
+            assert!(together == plain, "{:?} on {cores} cores", t.kind);
+        }
+        // The height itself, against the bottom at 200 places along the move.
+        for s in &spans {
+            let Some(glide) = crate::cutter::Glide::new(cutter.bottom(), s.from, s.to) else { continue };
+            let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+            for _ in 0..4 {
+                let on = s.from + (s.to - s.from) * rng.next();
+                let (turn, out) = (rng.range(0.0, std::f64::consts::TAU), radius * rng.range(0.0, 1.0).sqrt());
+                let (x, y) = (on.x + out * turn.cos(), on.y + out * turn.sin());
+                let floor = glide.floor((x - s.from.x, y - s.from.y));
+                for k in 0..=200 {
+                    let p = s.from + (s.to - s.from) * (f64::from(k) / 200.0);
+                    let Some(h) = cutter.flute_bottom((p.x - x).hypot(p.y - y)) else { continue };
+                    assert!(floor <= p.z + h, "{:?} at {x} {y}: {floor} over {} of {s:?}", t.kind, p.z + h);
+                }
+            }
+        }
+    }
+}
+
 /// A setup turned over cuts the stock with the tool pointing up from below: the same sweep as
 /// straight down, upside down, to the last bit, and what a tool stepped finely along the same
 /// lines takes (SurfCAM row 215, 2026-12-23: the stock of a flipped bar took 113 s stepped).
@@ -4751,6 +4824,27 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
 }
 
 #[test]
+fn a_shallow_rapid_is_listed_however_many_deeper_rubs_there_are() {
+    // The shank rubs a slot's wall 1200 times at feed, then a rapid clips a corner by .5.
+    let mut moves = vec![rapid([-20.0, 10.0, 30.0]), rapid([-20.0, 10.0, 2.0])];
+    moves.extend((0..1200).map(|k| line([if k % 2 == 0 { 40.0 } else { 41.0 }, 10.0, 2.0])));
+    moves.push(rapid([-20.0, 10.0, 2.0]));
+    moves.push(rapid([-20.0, 30.0, 30.0]));
+    moves.push(rapid([50.0, 30.0, 30.0]));
+    let last = moves.len();
+    moves.push(rapid([50.0, 30.0, 19.5]));
+    let t = path(moves);
+    // Flutes 3 long under a shank as wide: 18 deep, the shank is in the stock on every move.
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 3.0, 30.0, 14.0);
+    let mut stock = DexelStock::boxed([0.0; 3], [100.0, 40.0, 20.0], 1.0).unwrap();
+    let options = SimOptions { max_events: 3, ..SimOptions::default() };
+    let r = simulate(&t, &short, &mut stock, &options).unwrap();
+    assert!(r.truncated && r.events.len() == 3, "{:?}", r.events);
+    let clip = r.events.iter().find(|e| e.move_index == last);
+    assert!(clip.is_some_and(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }) && e.depth < 1.0), "{:?}", r.events);
+}
+
+#[test]
 fn the_deepest_gouge_is_listed_however_many_came_before_it() {
     // Twenty cuts 0.5 into the part's top, then one 6 deep, with room for five.
     let mut moves = vec![rapid([5.0, 15.0, 30.0]), line([5.0, 15.0, 19.5])];
@@ -4977,4 +5071,155 @@ fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
             assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
         }
     }
+}
+
+/// The length of `picture`'s lines, and of the ones that stand upright.
+fn drawn_length(picture: &StockPicture) -> (f64, f64) {
+    let len = |l: &[[f64; 3]; 2]| (0..3).map(|k| (l[1][k] - l[0][k]) * (l[1][k] - l[0][k])).sum::<f64>().sqrt();
+    let upright = |l: &&[[f64; 3]; 2]| near(l[0][0], l[1][0], 1e-9) && near(l[0][1], l[1][1], 1e-9);
+    (picture.lines.iter().map(len).sum(), picture.lines.iter().filter(upright).map(len).sum())
+}
+
+/// George, 2026-12-23: "when lines for the in process stock boxes get too small, they all draw
+/// and make it hard to see what is underneath". Only the material's own edges are lines.
+#[test]
+fn a_stock_is_outlined_at_its_real_edges_and_never_at_its_columns() {
+    let mut s = block();
+    let whole = s.picture(1_000_000).unwrap();
+    assert_eq!(whole.lines.len(), 12, "a block has twelve edges");
+    assert_eq!(drawn_length(&whole), (4.0 * 160.0, 4.0 * 20.0));
+    // A round pocket 20 across, 8 deep: two round rims, and no line down its stepped wall.
+    s.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(30.0, 20.0, 12.0), Vec3::Z);
+    let p = s.picture(1_000_000).unwrap();
+    let (all, upright) = drawn_length(&p);
+    let rims = 2.0 * std::f64::consts::PI * 20.0;
+    assert!(near(all - 640.0, rims, 0.08 * rims), "{} of rim, not {rims}", all - 640.0);
+    assert!(near(upright, 80.0, 1e-9), "{upright}");
+    let mut wall = 0;
+    for (t, normals) in p.triangles.iter().zip(&p.normals) {
+        for (&k, n) in t.iter().zip(normals) {
+            let q = p.positions[k as usize];
+            let (x, y) = (q[0] - 30.0, q[1] - 20.0);
+            let r = (x * x + y * y).sqrt();
+            if n[2].abs() < 0.5 && r < 12.0 {
+                // The wall is shaded as the round wall it is, facing the middle.
+                let into = -(f64::from(n[0]) * x + f64::from(n[1]) * y) / r;
+                assert!(near(r, 10.0, s.cell()) && into > 0.9, "at {q:?} shaded by {n:?}");
+                wall += 1;
+            }
+        }
+    }
+    assert!(wall > 100, "{wall}");
+}
+
+#[test]
+fn a_sloping_stock_is_shaded_as_its_slope_without_lines_on_it() {
+    // One end cut off on a 45° slope from the middle of the top down to Z0, the way a saw does,
+    // and the other with a shallow one, 1 in 4.
+    let mut s = block();
+    s.saw_cut(Vec3::new(80.0, 0.0, 20.0), Vec3::new(1.0, 0.0, 1.0)).unwrap();
+    s.saw_cut(Vec3::new(40.0, 0.0, 20.0), Vec3::new(-1.0, 0.0, 4.0)).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    for (t, normals) in p.triangles.iter().zip(&p.normals) {
+        for (&k, n) in t.iter().zip(normals) {
+            let q = p.positions[k as usize];
+            let inside = q[1] > 3.0 && q[1] < 37.0 && q[2] > 3.0 && n[1].abs() < 0.5 && n[2] > -0.5;
+            if inside && q[0] > 83.0 {
+                assert!(n[0] > 0.6 && n[2] > 0.6, "the 45 degree slope at {q:?} is shaded by {n:?}");
+                assert!(near(q[0] + q[2], 100.0, s.cell()), "{q:?} is off the slope");
+            }
+            if inside && q[0] > 5.0 && q[0] < 35.0 && q[2] < 19.0 {
+                assert!(n[2] > 0.93 && n[0] < -0.1, "the shallow slope at {q:?} is shaded by {n:?}");
+            }
+        }
+    }
+    for l in &p.lines {
+        let on_a_slope = |q: &[f64; 3]| q[1] > 1.0 && q[1] < 39.0 && q[2] > 1.0 && q[2] < 19.0 && (q[0] > 1.0);
+        let mid = [0, 1, 2].map(|k| (l[0][k] + l[1][k]) / 2.0);
+        assert!(!on_a_slope(&mid), "a line on a slope: {l:?}");
+    }
+    assert!(p.lines.len() < 60, "{}", p.lines.len());
+    // The steep slope starts at a real edge, so that one is a line across the whole top.
+    assert!(p.lines.iter().any(|l| near((l[1][1] - l[0][1]).abs(), 40.0, 1e-6) && near(l[0][0], 80.0, 1.0) && near(l[0][2], 20.0, 1.0)), "{:?}", p.lines);
+}
+
+/// Vera, 2026-12-23: the material George looks for in this view is often .010 high.
+#[test]
+fn small_steps_and_engraving_in_a_flat_are_drawn_as_lines() {
+    let ten_thou = 0.254;
+    let between = |p: &StockPicture, x0: f64, x1: f64| p.lines.iter().filter(|l| l.iter().all(|q| q[0] > x0 && q[0] < x1)).count();
+    // Half the top faced .010 lower than the other half: one line across, where they meet.
+    let mut s = block();
+    let mill = flat(30.0);
+    simulate(&path(vec![rapid([80.0, -20.0, 20.0 - ten_thou]), line([80.0, 60.0, 20.0 - ten_thou])]), &mill, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    assert_eq!((between(&p, 64.0, 66.0), between(&p, 1.0, 64.0)), (1, 0), "{:?}", p.lines);
+    // A V groove .010 deep, a column wide, along Y: a line all round it.
+    let mut s = block();
+    let point = tool(ToolKind::ChamferMill, 6.0, 0.0, 10.0, 30.0, 6.0);
+    s.cut_span(&Cutter::from_tool(&point).unwrap(), &motion::spans(&path(vec![rapid([30.25, 10.1, 20.0 - ten_thou]), line([30.25, 30.1, 20.0 - ten_thou])]), None, 0.01).unwrap()[0]);
+    let p = s.picture(1_000_000).unwrap();
+    let (all, _) = drawn_length(&p);
+    assert!(near(all - 640.0, 41.0, 2.0) && between(&p, 29.0, 32.0) >= 4, "down both sides and across both ends: {:?}", p.lines);
+    // A floor cut by a ball in passes 1 mm apart has no flat, so no line on it.
+    let mut s = block();
+    let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
+    let mut moves = Vec::new();
+    for k in 0..=44 {
+        let (y, x) = (f64::from(k) - 2.0, [40.0, 110.0]);
+        moves.extend([rapid([x[0], y, 25.0]), line([x[0], y, 19.0]), line([x[1], y, 19.0]), rapid([x[1], y, 25.0])]);
+    }
+    simulate(&path(moves), &ball, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let on_the_floor = |l: &&[[f64; 3]; 2]| l.iter().all(|q| q[0] > 41.0 && q[0] < 99.0 && q[1] > 1.0 && q[1] < 39.0);
+    assert_eq!(p.lines.iter().filter(on_the_floor).count(), 0, "{:?}", p.lines);
+}
+
+#[test]
+fn a_stock_s_picture_is_the_same_on_any_core_count_and_moves_with_its_frame() {
+    use solidcraft_cam_par::with_threads;
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0)).unwrap();
+    let mut s = block();
+    s.cut_pose(&ball, Vec3::new(20.0, 20.0, 14.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&flat(6.0)).unwrap(), Vec3::new(60.0, 0.0, 5.0), Vec3::Z);
+    let one = with_threads(1, || s.picture(1_000_000).unwrap());
+    assert_eq!(one, with_threads(4, || s.picture(1_000_000).unwrap()));
+    let mesh = s.solid_mesh(1_000_000).unwrap();
+    assert_eq!((one.triangles.len(), one.normals.len()), (mesh.triangles.len(), mesh.triangles.len()));
+    assert!(one.positions.iter().zip(&mesh.positions).all(|(a, b)| a.iter().zip(b).all(|(a, b)| near(*a, *b, s.cell() + 1e-9))));
+    assert!(one.normals.iter().flatten().all(|n| near(f64::from(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1.0, 1e-5)));
+    // Nothing is drawn outside the material's own box, not even beside a shallow scratch along the
+    // edge of the top (Priya, 2026-12-23: a blank read .003 in taller than it is).
+    let scratch = Cutter::from_tool(&tool(ToolKind::BallEndMill, 3.0, 1.5, 20.0, 30.0, 3.0)).unwrap();
+    for k in 0..40 {
+        s.cut_pose(&scratch, Vec3::new(f64::from(k) * 0.7, f64::from(k) * 0.3, 19.6), Vec3::Z);
+        s.cut_pose(&scratch, Vec3::new(100.6, f64::from(k), 8.0), Vec3::Z);
+    }
+    let (lo, hi) = s.bounds().unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+    for q in p.positions.iter().chain(p.lines.iter().flatten()) {
+        assert!((0..3).all(|k| q[k] >= lo[k] - 1e-9 && q[k] <= hi[k] + 1e-9), "{q:?} is outside {lo:?} {hi:?}");
+    }
+    // Stood on its side, corners, lines and shading go with it.
+    let side = Rigid3::frame(Vec3::new(5.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let moved = one.clone().moved(&side);
+    let to = side.point(Vec3::new(one.lines[0][0][0], one.lines[0][0][1], one.lines[0][0][2]));
+    assert!(near(moved.lines[0][0][0], to.x, 1e-9) && near(moved.lines[0][0][1], to.y, 1e-9) && near(moved.lines[0][0][2], to.z, 1e-9));
+    let up = one.normals.iter().position(|n| n[0] == [0.0, 0.0, 1.0]).unwrap();
+    let z = side.vector(Vec3::Z);
+    assert!(moved.normals[up][0].iter().zip([z.x, z.y, z.z]).all(|(a, b)| near(f64::from(*a), b, 1e-6)));
+}
+
+#[test]
+fn a_stock_too_small_or_too_fine_for_a_picture_is_no_crash() {
+    // Fewer columns than a flat is wide, and a rib one column thick.
+    let small = DexelStock::boxed([0.0; 3], [2.0, 1.0, 1.0], 1.0).unwrap();
+    assert_eq!(small.picture(1000).unwrap().triangles.len(), small.solid_mesh(1000).unwrap().triangles.len());
+    let rib = DexelStock::boxed([0.0; 3], [30.0, 1.0, 10.0], 1.0).unwrap().picture(1000).unwrap();
+    assert!(rib.normals.iter().flatten().flatten().all(|v| v.is_finite()));
+    assert!(matches!(block().picture(4), Err(SimError::TooMuchWork(_))));
+    let mut gone = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    gone.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(1.0, 1.0, -1.0), Vec3::Z);
+    assert!(gone.picture(1000).is_err());
 }

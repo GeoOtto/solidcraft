@@ -309,9 +309,13 @@ pub fn handles(id: &str) -> bool {
     id == PRINT_ROWS
 }
 
-/// A ribbon click: opens the card, or closes it when open.
+/// A ribbon click: opens the card, or closes it when open. Open behind another tab, it comes to the
+/// front instead.
 pub fn start(app: &mut SolveApp, _id: &str) {
     if open(app) {
+        if crate::panel_runtime::bring_to_front(app, "print-callouts") {
+            return;
+        }
         close(app);
         return;
     }
@@ -388,7 +392,7 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
             app.set_status(e, true);
         }
     }
-    if card && !open(app) {
+    if card && !crate::panel_runtime::bring_to_front(app, "print-callouts") && !open(app) {
         start(app, PRINT_ROWS);
     }
 }
@@ -578,6 +582,8 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         if let Some((plane, _)) = from_print.clicked {
             card.print = Some(plane);
             card.scroll_to = from_print.clicked;
+            // Its row is in the list, which may be behind another tab.
+            crate::panel_runtime::bring_to_front(app, "print-callouts");
         }
         let mut linked = from_print.hovered.or(from_print.clicked);
         // The print laid over the part, linked the same way.

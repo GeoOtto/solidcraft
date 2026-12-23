@@ -588,7 +588,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     let mut pre4 = pre.clone();
     pre4.operations[0].suppressed = true;
     let found = pre_op_findings(&[pre4, held.clone()], &held);
-    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks operation in the pre-op".into() }]);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks toolpath in the pre-op".into() }]);
     // Gone, or naming itself: the held setup says its pre-op is missing.
     assert_eq!(pre_op_findings(std::slice::from_ref(&held), &held), vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
     let mut own = held.clone();

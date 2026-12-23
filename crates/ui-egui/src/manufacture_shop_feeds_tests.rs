@@ -58,8 +58,9 @@ fn app_with(tool: Value) -> (SolveApp, String, Tool) {
 }
 
 fn mill() -> Value {
-    json!({"id": "half", "number": 1, "description": "", "kind": "flat_end_mill", "diameter": 12.7, "corner_radius": 0.0,
-        "flute_length": 25.4, "body_length": 50.8, "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "material": "carbide", "coolant": "flood"})
+    json!({"id": "half", "number": 1, "length_offset": 1, "diameter_offset": 1, "description": "", "kind": "flat_end_mill",
+        "diameter": 12.7, "corner_radius": 0.0,
+        "flute_length": 25.4, "shoulder_length": 25.4, "body_length": 50.8, "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "material": "carbide", "coolant": "flood"})
 }
 
 fn table() -> Value {
@@ -196,15 +197,15 @@ fn with_the_folder_gone_a_tap_feeds_its_pitch_and_a_saved_toolpath_is_unchanged(
     let rpm = form.shop_feeds.answer().unwrap().value(ShopField::Rpm).unwrap().value;
     let (id, params) = form.save_command(&app.session.doc).unwrap();
     assert_eq!(params["feeds_folder_away"], true);
-    let mut copy = app.session.clone();
-    copy.execute(id, &params).unwrap();
-    let kept = &copy.doc.manufacture.setups[0].operations[0];
+    app.run(id, params).unwrap();
+    let kept = &app.session.doc.manufacture.setups[0].operations[0];
     assert!((kept.spindle_rpm - rpm).abs() < 1e-9 && kept.feeds_filled.len() >= 3, "{kept:?}");
-    assert!(
-        kept.feeds_filled
-            .iter()
-            .all(|f| matches!(&f.from, solidcraft_engine::doc::manufacture::FeedFrom::BuiltIn { why } if why.contains("can't be reached")))
-    );
+    use solidcraft_engine::doc::manufacture::model::FeedFrom;
+    // The speed and the feed stand in for the shop's; a mill's plunge says it is half the feed.
+    let why: Vec<&str> =
+        kept.feeds_filled.iter().filter_map(|f| if let FeedFrom::BuiltIn { why } = &f.from { Some(why.as_str()) } else { None }).collect();
+    assert_eq!(why.len(), kept.feeds_filled.len(), "all built in: {:?}", kept.feeds_filled);
+    assert_eq!(why.iter().filter(|w| w.contains("can't be reached")).count(), 2, "{why:?}");
 
     (form.spindle_rpm, form.cutting_feed, form.plunge_feed) = ("4321".into(), "1234".into(), "321".into());
     let (id, params) = form.save_command(&app.session.doc).unwrap();

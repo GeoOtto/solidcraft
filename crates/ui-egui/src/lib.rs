@@ -218,12 +218,14 @@ mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_casting_form;
 mod manufacture_clear_heights;
+mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
 mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
 mod manufacture_fixture_number;
+mod manufacture_fixture_read;
 mod manufacture_fixture_view;
 mod manufacture_generate;
 mod manufacture_height_view;
@@ -233,8 +235,12 @@ mod manufacture_label_icons;
 mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
+pub mod manufacture_my_defaults;
 mod manufacture_on_machine;
 pub mod manufacture_operation_form;
+mod manufacture_operation_layout;
+mod manufacture_page;
+mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 #[cfg(not(target_arch = "wasm32"))]
@@ -242,10 +248,13 @@ mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
+pub mod manufacture_probe_pick;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
-pub mod manufacture_stock;
+mod manufacture_setup_art;
+mod manufacture_setup_figure;
 mod manufacture_shop_feeds;
+pub mod manufacture_stock;
 mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;
@@ -4155,7 +4164,14 @@ impl SolveApp {
         }
         if matches!(
             id,
-            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.tools.library" | "cam.fixtures.library"
+            "cam.program"
+                | "cam.setup.create"
+                | "cam.setup.from_template"
+                | "cam.operation.create"
+                | "cam.operation.manual_nc"
+                | "cam.tools.import"
+                | "cam.tools.library"
+                | "cam.fixtures.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
@@ -6471,6 +6487,7 @@ impl SolveApp {
                 &self.preferences.ui_font,
             );
         }
+        solidcraft_ui_text::say_operation(self.preferences.cam_say_operation);
         solidcraft_ui_text::scope(&self.preferences.language)
     }
 

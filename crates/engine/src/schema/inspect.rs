@@ -1573,12 +1573,30 @@ pub struct MeasureTotal {
     pub vertices: u64,
 }
 
+/// The setup a measurement of toolpath picks reads in.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MeasuredSetup {
+    pub name: String,
+    /// Whether its axes point other ways than the design's.
+    pub turned: bool,
+    /// Its X axis in design coordinates.
+    pub x: [f64; 3],
+    /// Its Y axis in design coordinates.
+    pub y: [f64; 3],
+    /// Its Z axis in design coordinates.
+    pub z: [f64; 3],
+}
+
 /// The picked items measured: each item, then what its shape gives (for one item), what lies
 /// between the two, or the spacing of three or more round ones.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct MeasuredItems {
     /// Each item described: its kind, what it is and its own figures.
     pub items: Vec<Map<String, Value>>,
+    /// With a toolpath point or move among the items: the setup the measurement reads in, the
+    /// first such item's. Each point then carries its `setup_position` from that setup's zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<MeasuredSetup>,
     /// One item that is round: its diameter (mm).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<f64>")]

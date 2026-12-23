@@ -5,6 +5,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_tool_files::ToolFiles;
 use solidcraft_engine::doc::manufacture::model::Machine;
 
 /// The shop's tool library folder, used by itself where Preferences names none: nobody has to pick
@@ -49,35 +50,35 @@ pub(crate) struct Read {
 
 impl ReadFrom {
     /// Read the folder's libraries, then the job files: a tool both hold shows from the shared
-    /// one. Needs no design, only where the open one is.
-    fn read(&self) -> Read {
+    /// one. The folder's are kept at `kept` on this PC: `first` gets those at once, before the
+    /// shared drive is looked at, and only the files changed since are read from it, or `every`
+    /// one of them.
+    fn read(&self, kept: Option<&std::path::Path>, every: bool, first: impl FnOnce(Read)) -> Read {
+        let folder = &self.folder;
+        if folder.is_empty() {
+            return self.with_jobs(Read::default());
+        }
+        let mut shop = ToolFiles::kept(folder, kept);
+        if !shop.is_empty() {
+            first(shared(&shop));
+        }
+        if every {
+            shop.read_all_again();
+        }
+        let looked = shop.look();
+        if looked == Ok(true)
+            && let Some(kept) = kept
+        {
+            shop.keep(kept);
+        }
+        self.with_jobs(Read { no_folder: looked.err(), ..shared(&shop) })
+    }
+
+    /// `out` with the job files' tools after the folder's. Needs no design, only where the open
+    /// one is.
+    fn with_jobs(&self, mut out: Read) -> Read {
         let mut session = solidcraft_engine::Session::default();
         session.path = self.design.clone();
-        let folder = &self.folder;
-        let mut out = Read::default();
-        let mut names: Vec<String> = Vec::new();
-        if !folder.is_empty() {
-            match session.execute("cam.tools.library", &json!({ "folder": folder })) {
-                Ok(listing) => {
-                    let listed = listing["libraries"].as_array().into_iter().flatten();
-                    names = listed.filter_map(|n| n.as_str().map(str::to_string)).take(MAX_LIBRARIES).collect();
-                }
-                Err(e) => out.no_folder = Some(e.to_string()),
-            }
-        }
-        for name in names {
-            match session.execute("cam.tools.library", &json!({ "folder": folder, "name": name })) {
-                Ok(v) => {
-                    let library = &v["library"];
-                    for why in library["left_out"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        out.problems += 1;
-                        out.left_out.push(format!("{name}: {why}"));
-                    }
-                    out.libraries.push(Library { link: name.clone(), name, job: false, tools: library["tools"].clone() });
-                }
-                Err(_) => out.failed.push(name),
-            }
-        }
         for path in self.jobs.iter().take(MAX_LIBRARIES) {
             match session.execute("cam.tools.design_library", &json!({ "path": path })) {
                 Ok(v) => {
@@ -92,6 +93,23 @@ impl ReadFrom {
     }
 }
 
+/// Where the folder's libraries are kept on this PC; tests keep nothing in the user's folder.
+pub(crate) fn kept_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) { None } else { solidcraft_engine::cmd::manufacture_tool_files::kept_path() }
+}
+
+/// The folder's libraries as `files` holds them.
+fn shared(files: &ToolFiles) -> Read {
+    let (libraries, failed) = files.libraries();
+    let mut out = Read { failed, ..Default::default() };
+    for l in libraries.into_iter().take(MAX_LIBRARIES) {
+        out.problems += l.left_out.len();
+        out.left_out.extend(l.left_out.iter().map(|why| format!("{}: {why}", l.name)));
+        out.libraries.push(Library { link: l.name.clone(), name: l.name, job: false, tools: l.tools });
+    }
+    out
+}
+
 /// The libraries being read: a thread puts them here.
 pub(crate) type Slot = Arc<OnceLock<Arc<Read>>>;
 
@@ -100,7 +118,8 @@ pub(crate) type Slot = Arc<OnceLock<Arc<Read>>>;
 struct Last {
     from: ReadFrom,
     read: Arc<Read>,
-    at: web_time::Instant,
+    /// When the shared drive was looked at; `None` for the copy kept on this PC, shown meanwhile.
+    at: Option<web_time::Instant>,
 }
 
 fn last_id() -> egui::Id {
@@ -160,29 +179,37 @@ pub(crate) fn last(ctx: &egui::Context, from: &ReadFrom) -> Option<Arc<Read>> {
 }
 
 fn is_fresh(ctx: &egui::Context, from: &ReadFrom) -> bool {
-    ctx.data(|d| d.get_temp::<Last>(last_id())).is_some_and(|l| l.from == *from && l.at.elapsed() < FRESH)
+    ctx.data(|d| d.get_temp::<Last>(last_id())).is_some_and(|l| l.from == *from && l.at.is_some_and(|at| at.elapsed() < FRESH))
 }
 
 /// Read the libraries on a thread, which wakes the window when they are in. Where no thread is to
-/// be had (the browser has none) they are read here, and the slot is full already.
-pub(crate) fn start(ctx: &egui::Context, from: ReadFrom) -> Slot {
+/// be had (the browser has none) they are read here, and the slot is full already. `every` reads
+/// also the files that look unchanged since the copy on this PC.
+pub(crate) fn start(ctx: &egui::Context, from: ReadFrom, every: bool) -> Slot {
     let slot = Slot::default();
-    let keep = |ctx: &egui::Context, from: ReadFrom, read: Read, slot: &Slot| {
+    let show = |ctx: &egui::Context, from: ReadFrom, read: Read, at: Option<web_time::Instant>| {
         let read = Arc::new(read);
-        ctx.data_mut(|d| d.insert_temp(last_id(), Last { from, read: Arc::clone(&read), at: web_time::Instant::now() }));
-        let _ = slot.set(read);
+        ctx.data_mut(|d| d.insert_temp(last_id(), Last { from, read: Arc::clone(&read), at }));
+        read
     };
     let (put, asked, wake) = (Arc::clone(&slot), from.clone(), ctx.clone());
     let started = crate::worker::spawn("tool libraries", move || {
+        let meanwhile = |read: Read| {
+            // Never in place of what was read from the drive since the app started.
+            if last(&wake, &asked).is_none() {
+                show(&wake, asked.clone(), read, None);
+                wake.request_repaint();
+            }
+        };
         // A panic is a folder that could not be read, never a panel that waits for ever.
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| asked.read()));
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| asked.read(kept_path().as_deref(), every, meanwhile)));
         let read = read.unwrap_or_else(|_| Read { no_folder: Some(asked.folder.clone()), ..Default::default() });
-        keep(&wake, asked, read, &put);
+        let _ = put.set(show(&wake, asked, read, Some(web_time::Instant::now())));
         wake.request_repaint();
     });
     if started.is_err() {
-        let read = from.read();
-        keep(ctx, from, read, &slot);
+        let read = from.read(None, every, |_| {});
+        let _ = slot.set(show(ctx, from, read, Some(web_time::Instant::now())));
     }
     slot
 }
@@ -252,10 +279,16 @@ impl Shelf {
         }
         let from = place(app, ctx);
         if self.from.as_ref() == Some(&from) {
+            // The copy kept on this PC, while the shared drive is looked at.
+            if self.reading()
+                && let Some(read) = last(ctx, &from)
+            {
+                self.tools = Arc::new(tools_of(&read));
+            }
             return;
         }
         self.tools = Arc::new(last(ctx, &from).map(|read| tools_of(&read)).unwrap_or_default());
-        self.waiting = (!is_fresh(ctx, &from) && !(from.folder.is_empty() && from.jobs.is_empty())).then(|| start(ctx, from.clone()));
+        self.waiting = (!is_fresh(ctx, &from) && !(from.folder.is_empty() && from.jobs.is_empty())).then(|| start(ctx, from.clone(), false));
         self.from = Some(from);
     }
 

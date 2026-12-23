@@ -268,13 +268,13 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     }
     let stock = match super::manufacture_toolpath::kept_process(s, last, &made, &skipped, &shapes, &bodies, cancel) {
         Ok(stock) => stock,
-        Err(_) if cancel() => return StockCheck::unchecked("the stock check was stopped before every operation was checked".into()),
+        Err(_) if cancel() => return StockCheck::unchecked("the stock check was stopped before every toolpath was checked".into()),
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
     clock.lap("in-process stock simulated or kept");
     let mut out = StockCheck { unchecked: missing_tools, notes: read_notes(&solids), ..StockCheck::default() };
     if !stock.complete {
-        out.unchecked.push("the stock check was stopped before every operation was checked".into());
+        out.unchecked.push("the stock check was stopped before every toolpath was checked".into());
     }
     // Setups whose stock could not be made: none of their operations was cut, so the stock this
     // setup starts from (or its own) is not checked. Said, never read as clear.
@@ -367,8 +367,15 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
         // Each kind in its own line: stock no cut has reached, then within the cells' margin
         // (Verify Vera, 2026-12-20: a mixed line took the margin lines' depths as a length).
-        let (uncut, margin_only): (Vec<_>, Vec<_>) = may_touch.into_iter().partition(|(_, u)| *u);
-        for lines in [uncut, margin_only] {
+        // A rapid's apart from those at feed, so one that may touch is never behind a rub that may
+        // (Verify Vera, 2026-12-23).
+        let (rapids, feeds): (Vec<_>, Vec<_>) = may_touch.into_iter().partition(|(i, _)| i.rapid);
+        let mut kinds = Vec::with_capacity(4);
+        for lines in [rapids, feeds] {
+            let (uncut, margin_only): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(_, u)| *u);
+            kinds.extend([uncut, margin_only]);
+        }
+        for lines in kinds {
             if let Some(folded) = fold_may_touch(&name, lines, edge, units) {
                 out.issues.push(folded);
             }
@@ -447,15 +454,16 @@ pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, ed
     }
     let n = rest.len() + 1;
     let from = first.move_index.map_or_else(String::new, |m| format!(", from move {}", m + 1));
+    let (head, moves) = if first.rapid { (super::manufacture_output::RAPID, "rapid moves") } else { ("", "moves") };
     first.message = if uncut {
         format!(
-            "{name}: the tool may touch stock no cut has reached on {n} moves{from}: it comes no further into it than the stock check's thin layer (about {}), along up to {} of a move",
+            "{head}{name}: the tool may touch stock no cut has reached on {n} {moves}{from}: it comes no further into it than the stock check's thin layer (about {}), along up to {} of a move",
             length_words(edge, units),
             length_words(deepest, units)
         )
     } else {
         format!(
-            "{name}: the tool may touch the stock on {n} moves{from}, within the stock check's {} margin (the size of its cells), at most {} deep",
+            "{head}{name}: the tool may touch the stock on {n} {moves}{from}, within the stock check's {} margin (the size of its cells), at most {} deep",
             length_words(edge, units),
             length_words(deepest, units)
         )

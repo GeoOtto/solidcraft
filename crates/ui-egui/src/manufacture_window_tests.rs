@@ -53,11 +53,11 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.frames(2);
     let w = h.app.manufacture.as_ref().expect("New Setup opens the window");
     let Some(Form::Setup(f)) = w.form.clone() else { panic!("on a new setup's form") };
-    // A new program's first setup asks for a machine (no silent default); the shop's are listed,
-    // the UMC-750 first.
-    assert_eq!(f.machine, None);
+    // A new program's first setup has no machine until one is picked; the shop's are listed, the
+    // UMC-750 first.
+    assert_eq!(f.machine.as_deref(), Some(""));
     assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
-    assert!(setup_params(&h.app.session.doc, &f).is_err(), "Save refuses until a machine is picked");
+    assert_eq!(setup_params(&h.app.session.doc, &f).unwrap()["machine"], "", "and Save goes through without one");
     let f = SetupForm { machine: Some("haas-umc-750".into()), ..*f };
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
@@ -465,7 +465,9 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
+        adopt: None,
         folded: Vec::new(),
         queued_generate: None,
     };
@@ -508,7 +510,9 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let ops: Vec<String> = (0..4)
         .map(|_| {
-            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": {"stepover": 6.0, "stepdown": 1.0, "top": 25.4, "bottom": 24.4}});
+            let passes = json!({"top": 25.4, "bottom": 24.4, "stepdown": 1.0, "stepover": 6.0, "radial_stock_to_leave": 0.0,
+                "axial_stock_to_leave": 0.0, "clearance_height": 45.0, "retract_height": 35.0, "ramp_angle": null, "lead_radius": 0.0});
+            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
             let p = json!({"setup": setup, "tool": "em", "kind": kind, "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
             h.app.run("cam.operation.create", p).unwrap()["operation"].as_str().unwrap().to_string()
         })
@@ -777,10 +781,8 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
     assert!(shown(&mut h), "unfolded, they are back");
 }
 
-/// Simulate on a job opened with its toolpaths generated live reaches a playing playback, and its
-/// check runs after (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10: it sat on "Getting the
-/// simulation ready" for good).
-fn simulate_plays_the_setup(wait_for_live: bool) {
+/// A job just opened in the Manufacture tab, two facing operations with no toolpaths yet.
+fn two_faces() -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
@@ -796,41 +798,56 @@ fn simulate_plays_the_setup(wait_for_live: bool) {
         "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
     h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
     for bottom in [20.5, 20.0] {
-        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
-            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
-        h.app
-            .run(
-                "cam.operation.create",
-                json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
-                    "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
-            )
-            .unwrap();
+        add_face(&mut h, &setup, bottom);
     }
-    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
-        for _ in 0..1200 {
-            h.frames(1);
-            if done(h) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    h
+}
+
+/// A Face down to `bottom` on [`two_faces`]' part, its tool the setup's only one.
+fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
+    let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    h.app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap();
+}
+
+/// Draws frames until `done`, a minute at most.
+fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
+    for _ in 0..1200 {
+        h.frames(1);
+        if done(h) {
+            return;
         }
-        panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
-    };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
+}
+
+/// Simulate on a job opened with its toolpaths generated live reaches a playing playback, and its
+/// check runs after (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10: it sat on "Getting the
+/// simulation ready" for good).
+fn simulate_plays_the_setup(wait_for_live: bool) {
+    let mut h = two_faces();
     // Live updates make both toolpaths once the design has sat still for the pause.
     if wait_for_live {
-        wait(&mut h, "toolpaths made on open", &|h| {
+        wait_for(&mut h, "toolpaths made on open", &|h| {
             solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
                 && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
         });
     } else {
         // Pressed while the live generate still runs: the playback waits for it.
-        wait(&mut h, "a live generate running", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()));
+        wait_for(&mut h, "a live generate running", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()));
     }
     crate::scenario::clear_handles();
     h.frames(2);
     h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
-    wait(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
-    wait(&mut h, "the check run after it", &|h| {
+    wait_for(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    wait_for(&mut h, "the check run after it", &|h| {
         h.app.manufacture_actions.check_after.is_none()
             && h.app.manufacture_actions.check.running.is_none()
             && h.app.manufacture_actions.check.done.is_some()
@@ -846,6 +863,81 @@ fn simulate_after_the_live_toolpaths_are_made_plays_the_setup() {
 #[test]
 fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done() {
     simulate_plays_the_setup(false);
+}
+
+/// A generate that starts or ends while someone reaches for Simulate must not slide Stop under
+/// the pointer: its lines go under the two buttons, and how far along each toolpath is goes on
+/// its own row.
+#[test]
+fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
+    let mut h = two_faces();
+    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    let row = format!("cam:{first}");
+    let making = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some());
+    let at = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        let shown = |id: &str| crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn"));
+        // The rows too: one that moves as the stock is worked out is clicked in the wrong place.
+        (shown("cam:simulate"), shown("cam:show-stock"), shown(&row).y)
+    };
+    wait_for(&mut h, "the first generate", &making);
+    wait_for(&mut h, "its toolpaths", &|h| {
+        !making(h) && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+    });
+    let still = at(&mut h);
+    assert!(still.1.y > still.0.y, "the In-process stock box is under Simulate");
+    // Picking a toolpath brings its color key and its time up under them.
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(first.clone()));
+    for _ in 0..50 {
+        assert_eq!(at(&mut h), still, "a picked toolpath or its stock moved them");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // A change to the first has it made again.
+    h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
+    let mut seen = 0;
+    for _ in 0..1200 {
+        let now = at(&mut h);
+        assert_eq!(now, still, "Simulate or the stock box moved, a generate running: {}", making(&h));
+        if making(&h) {
+            assert!(crate::scenario::handle_at("cam:generate-stop").is_none_or(|stop| stop.y > now.1.y), "Stop goes under them");
+            seen += 1;
+        } else if seen > 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the change was never made: {seen} frames");
+}
+
+/// Simulate, Post and the In-process stock box stand above the part of the panel that scrolls: a
+/// program longer than the screen, a refusal's words or the check's red rows never push them out of
+/// sight (George's laptop, 2026-12-23).
+#[test]
+fn simulate_post_and_the_stock_box_stay_in_sight_above_a_long_list() {
+    let mut h = two_faces();
+    let at = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        ["cam:simulate", "cam:show-stock"].map(|id| crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn")))
+    };
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.live_on = false;
+    }
+    h.frames(2);
+    let still = at(&mut h);
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    for _ in 0..40 {
+        add_face(&mut h, &setup, 20.0);
+    }
+    let window = h.app.manufacture.as_mut().unwrap();
+    window.error = Some("it broke".into());
+    window.live_on = false;
+    h.frames(2);
+    assert_eq!(at(&mut h), still);
+    let last = h.app.session.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+    let row = crate::scenario::handle_at(&format!("cam:{last}")).unwrap();
+    assert!(row.y > still[1].y, "the toolpaths are under them");
 }
 
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
@@ -1176,41 +1268,150 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     f.stock.kind = index_of(StockType::FixedBox);
     // The form's own 0, in the shop's unit.
     let no_top = f.stock.fixed_top.clone();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
     // A typed size stays; only the blank ones are filled.
     f.stock.size = ["3".into(), String::new(), String::new()];
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size, ["3".to_string(), inch(1.2), inch(0.5)]);
     // A dovetail blank: the tenon along X takes 2/3 of the 1.2" across it.
     f.stock.kind = index_of(StockType::FixedDovetail);
     f.stock.tenon_width.clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.tenon_width, inch(0.8));
     // The tenon is under the part, so a dovetail blank's height has it too: 0.5 + 0.08.
     f.stock.size[2].clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size[2], inch(0.58));
     // Extra on top around the part stays on top, and the bottom's stays at the bottom.
     assert_eq!(f.stock.fixed_top, no_top);
     (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
     f.stock.size[2].clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.125"));
     // One typed stays.
     f.stock.size[2].clear();
     f.stock.fixed_top = "0.05".into();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.05"));
     // A tube: its outside around the part, its bore half of that; its top as the box's.
     f.stock.kind = index_of(StockType::FixedTube);
     f.stock.fixed_top = inch(0.0);
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.fixed_top, "0.125");
     assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
     let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
     assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
     assert!(!f.stock.has_blank_size());
+}
+
+/// The stock type picked again: every blank size is filled.
+fn pick_again(app: &crate::SolveApp, f: &mut SetupForm) {
+    f.stock.forget_cleared();
+    follow_stock_sizes(app, f);
+}
+
+/// George (2026-12-23): "the fixed size stock boxes have been blank". They fill whatever else in
+/// the form is unfinished, follow the part until typed over, and one cleared stays clear.
+#[test]
+fn fixed_stock_sizes_fill_with_the_rest_unfinished_and_follow_the_part() {
+    use crate::manufacture_setup::{DIRECTIONS, Origin};
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let mut f = *f;
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    // Zero set to picks with none picked, words for the offset and an op number that isn't one:
+    // Save would refuse all of them.
+    f.place.origin = Origin::Picks(Vec::new());
+    (f.offset, f.op_number, f.offset_place) = ("nope".into(), "ten".into(), "left".into());
+    assert!(setup_params(&doc, &f).is_err());
+    let part = std::mem::take(&mut f.place.part);
+    f.stock.kind = index_of(StockType::FixedBox);
+    pick_again(&h.app, &mut f);
+    assert!(f.stock.has_blank_size(), "no part ticked yet: nothing to go by");
+    // The part ticked later fills them.
+    f.place.part = part;
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(2.0), inch(1.0), inch(0.5)]);
+    // Turned so the part's X is up, the sizes turn with it, and the extra around it counts.
+    let dir = |k: &str| DIRECTIONS.iter().position(|(key, _)| solidcraft_ui_text::tr_by_id(key) == k);
+    (f.place.z, f.place.x) = (dir("+X"), dir("+Y"));
+    assert!(f.place.z.is_some() && f.place.x.is_some());
+    f.stock.side = "0.1".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(1.2), inch(0.7), inch(2.0)]);
+    // One typed over stays, and so does one cleared to type again.
+    f.stock.size = ["3".into(), String::new(), inch(2.0)];
+    f.stock.side = "0.2".into();
+    f.stock.top = "0.25".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), String::new(), inch(2.25)]);
+    assert_eq!(f.stock.fixed_top, "0.25", "the extra on top stays on top");
+    f.stock.top = "0.5".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(2.5).as_str(), "0.5"));
+    // Another type picked fills the cleared one again.
+    f.stock.kind = index_of(StockType::FixedDovetail);
+    pick_again(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), inch(0.9), inch(2.58)]);
+    // Around the part the tenon goes in the extra under it: on to a fixed blank and back to a
+    // plain fixed box, the height has it once and then not at all.
+    let kind = |f: &mut SetupForm, to: StockType| {
+        let before = f.stock.stock_type();
+        f.stock.kind = index_of(to);
+        crate::manufacture_stock::room_for_tenon(&doc, &mut f.stock, before);
+        pick_again(&h.app, f);
+    };
+    kind(&mut f, StockType::RelativeBox);
+    f.stock.bottom = inch(0.0);
+    kind(&mut f, StockType::RelativeDovetail);
+    assert_eq!(f.stock.bottom, inch(0.08));
+    kind(&mut f, StockType::FixedDovetail);
+    assert_eq!(f.stock.size[2], inch(2.58));
+    kind(&mut f, StockType::FixedBox);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.bottom.as_str()), (inch(2.5).as_str(), inch(0.0).as_str()));
+}
+
+/// A saved size cleared to type again stays clear, whatever else is changed meanwhile, though the
+/// form never filled it itself (Vera's review, 2026-12-23).
+#[test]
+fn a_saved_stock_size_cleared_to_type_again_stays_clear() {
+    use crate::manufacture_stock::edit_fields;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let doc = h.app.session.doc.clone();
+    let open = |stock: Value| {
+        let mut f = (*f).clone();
+        f.stock = edit_fields(&doc, &json!({"id": "s", "stock": stock}), vec![], vec![]);
+        follow_stock_sizes(&h.app, &mut f);
+        f
+    };
+    let mut round = open(json!({"kind": "cylinder", "radius": 50.8, "z_min": 0.0, "z_max": 25.4}));
+    assert_eq!(round.stock.diameter, length_input::shown(&doc, 101.6));
+    round.stock.diameter.clear();
+    follow_stock_sizes(&h.app, &mut round);
+    assert_eq!(round.stock.diameter, "");
+    let mut block = open(json!({"kind": "box", "min": [0.0, 0.0, 0.0], "max": [76.2, 50.8, 25.4],
+        "tenon": {"width": 12.7, "height": 2.032, "angle": 0.78, "along": "x"}}));
+    block.stock.size[1].clear();
+    follow_stock_sizes(&h.app, &mut block);
+    block.stock.tenon_height = "0.1".into();
+    follow_stock_sizes(&h.app, &mut block);
+    assert_eq!(block.stock.size, [length_input::shown(&doc, 76.2), String::new(), length_input::shown(&doc, 25.4)]);
 }
 
 /// George (2026-12-22): "this from body should be from selection, and i should be able to select
@@ -1308,7 +1509,7 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
 #[test]
 fn a_refused_save_says_why_beside_the_buttons() {
     crate::i18n::install();
-    refused_save_says(tr!("ui.cam.machine_pick_first"));
+    refused_save_says(tr!("ui.cam.bad_op_number"));
     // One that wraps to several lines shows its last line whole.
     refused_save_says(&"Diameter: this is a longer reason. ".repeat(4));
 }
@@ -1337,6 +1538,202 @@ fn refused_save_says(why: &str) {
     assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
     let strip_bottom = f64::from(400.0 - ui_kit::row_height() * 1.6);
     assert!(reason.y1 + f64::from(solidcraft_theme::Tokens::get().space_6) <= strip_bottom + 0.5, "cut off: {reason:?} {strip_bottom}");
+}
+
+/// A block in inches with a new setup's form open, as from Manufacture > New Setup.
+fn new_setup_open() -> (Harness, SetupForm) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 4.0, "width": 3.0, "height": 1.0, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let form = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    (h, form)
+}
+
+/// The setup form alone in a panel this wide and tall enough for all of it.
+struct Panel {
+    ctx: egui::Context,
+    size: egui::Vec2,
+}
+
+impl Panel {
+    fn new(width: f32) -> Panel {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        Panel { ctx, size: egui::vec2(width, 2400.0) }
+    }
+
+    /// One frame; every control's place, by role.
+    fn frame(&self, app: &mut SolveApp, f: &mut SetupForm, events: Vec<egui::Event>) -> Vec<(egui::accesskit::Role, egui::accesskit::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let (mut run, mut error) = (None, None);
+        let mut out = self.ctx.run_ui(input, |ui| {
+            setup_form(app, ui, f, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+        assert!(run.is_none(), "nothing runs until Save");
+        let nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+        nodes.iter().filter_map(|(_, n)| Some((n.role(), n.bounds()?))).collect()
+    }
+
+    fn press(&self, app: &mut SolveApp, f: &mut SetupForm, target: &str) {
+        let pos = crate::scenario::handle_at(target).unwrap_or_else(|| panic!("{target} is shown"));
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        self.frame(app, f, vec![egui::Event::PointerMoved(pos), button(true)]);
+        self.frame(app, f, vec![button(false)]);
+        self.frame(app, f, Vec::new());
+    }
+}
+
+/// Every kind of stock and of zero draws on the one-page setup form, narrow and wide, with every
+/// box and tick inside the panel (George, 2026-12-23: "Yes, build it like this").
+#[test]
+fn the_setup_form_stays_inside_its_panel_for_every_stock_and_zero() {
+    use crate::manufacture_setup::Origin;
+    use crate::manufacture_stock::STOCK_TYPES;
+    use egui::accesskit::Role;
+    crate::i18n::install();
+    let (mut h, form) = new_setup_open();
+    for width in [280.0, 340.0, 520.0] {
+        let zeros = [Origin::Stock([0, 0, 2]), Origin::Model([1, 1, 0]), Origin::Picks(Vec::new()), Origin::AsSet];
+        for (kind, zero) in (0..STOCK_TYPES.len()).zip(zeros.iter().cycle()) {
+            let panel = Panel::new(width);
+            let mut f = form.clone();
+            (f.stock.kind, f.place.origin) = (kind, zero.clone());
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = panel.frame(&mut h.app, &mut f, Vec::new());
+            }
+            assert_eq!(f.stock.kind, kind, "drawing the form changes nothing");
+            let off: Vec<_> = nodes
+                .iter()
+                .filter(|(role, _)| matches!(role, Role::TextInput | Role::ComboBox | Role::CheckBox | Role::Button | Role::RadioButton))
+                .filter(|(_, b)| b.x0 < -0.5 || b.x1 > f64::from(width) + 0.5)
+                .collect();
+            assert!(off.is_empty(), "{:?} at {width}: {off:?}", STOCK_TYPES[kind].0);
+        }
+    }
+}
+
+/// A picture of the stock sets its shape and keeps "Fixed size" as it was; a dot on the picture
+/// from above sets zero's X and Y and leaves its Z.
+#[test]
+fn stock_pictures_and_zero_dots_set_what_they_show() {
+    use crate::manufacture_setup::Origin;
+    use crate::manufacture_stock::{StockType, index_of};
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    let panel = Panel::new(340.0);
+    f.stock.kind = index_of(StockType::RelativeBox);
+    f.place.origin = Origin::Stock([0, 0, 2]);
+    for _ in 0..3 {
+        panel.frame(&mut h.app, &mut f, Vec::new());
+    }
+    panel.press(&mut h.app, &mut f, "cam:stock-shape:tube");
+    assert_eq!(f.stock.stock_type(), StockType::RelativeTube);
+    f.stock.kind = index_of(StockType::FixedTube);
+    panel.frame(&mut h.app, &mut f, Vec::new());
+    panel.press(&mut h.app, &mut f, "cam:stock-shape:box");
+    assert_eq!(f.stock.stock_type(), StockType::FixedBox, "a fixed size stays a fixed size");
+    assert!(!f.stock.has_blank_size(), "and never starts blank: {:?}", f.stock.size);
+    panel.press(&mut h.app, &mut f, "cam:zero-dot:21");
+    assert_eq!(f.place.origin, Origin::Stock([2, 1, 2]));
+    panel.press(&mut h.app, &mut f, "cam:zero-on:part");
+    assert_eq!(f.place.origin, Origin::Model([2, 1, 2]), "the same place, on the part");
+    panel.press(&mut h.app, &mut f, "cam:zero-dot:00");
+    assert_eq!(f.place.origin, Origin::Model([0, 0, 2]));
+}
+
+/// With no fixture the form says so where the fixture goes and again over Save; a fixture picked
+/// clears both (George, 2026-12-23).
+#[test]
+fn a_setup_with_nothing_holding_the_stock_says_so_twice() {
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    let panel = Panel::new(340.0);
+    for _ in 0..2 {
+        panel.frame(&mut h.app, &mut f, Vec::new());
+    }
+    assert!(crate::scenario::handle_at("cam:fix-asked").is_some());
+    let (checks, lines) = setup_checks(&h.app.session.doc, &f);
+    assert_eq!(checks.line, tr!("ui.cam.fix_nothing_holds"));
+    assert!(checks.tone == ui_kit::StatusTone::Warning && lines.iter().all(|l| !l.red), "said, never in the way of Save");
+    assert_eq!(checks.then == Then::Show, lines.iter().any(|l| l.text != checks.line), "Show only where the list says more");
+    assert!(setup_params(&h.app.session.doc, &f).is_ok());
+    f.workholding.design.push("Clamp".into());
+    let (checks, lines) = setup_checks(&h.app.session.doc, &f);
+    assert_eq!((checks.line.as_str(), checks.then, lines.len()), (tr!("ui.cam.setup_ready"), Then::Nothing, 0));
+}
+
+/// Bill, 2026-12-23: a Kurt on 1.5 in stock stood above it and the form said "Ready to save". The
+/// grip starts under the stock's top and follows it; one typed too deep is said over Save.
+#[test]
+fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    crate::manufacture_fixture_build::add(&h.app.session.doc, &mut f.workholding, &crate::manufacture_fixture_build::tests::vise());
+    let panel = Panel::new(340.0);
+    let draw = |h: &mut Harness, f: &mut SetupForm| {
+        for _ in 0..3 {
+            panel.frame(&mut h.app, f, Vec::new());
+        }
+        let grip = length_input::eval(&h.app.session.doc, &f.workholding.uses[0].grip, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+        (f.workholding.stock_height.unwrap(), grip, setup_checks(&h.app.session.doc, f))
+    };
+    let (height, grip, (checks, _)) = draw(&mut h, &mut f);
+    assert!(grip < height && grip >= height / 2.0 - 1e-3, "{grip} in {height}");
+    assert_eq!(checks.line, tr!("ui.cam.setup_ready"));
+    f.stock.top = "10 mm".into();
+    let (taller, deeper, _) = draw(&mut h, &mut f);
+    assert!(taller > height && deeper > grip && deeper < taller, "{deeper} in {taller}");
+    // The whole jaw, 40 mm, typed on stock that is not as tall.
+    f.workholding.uses[0].grip = "40 mm".into();
+    let (height, _, (checks, lines)) = draw(&mut h, &mut f);
+    assert!(height < 39.0, "{height}");
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_stock", name = "VISE", by = &tenths(&h.app.session.doc, 40.0 - height)));
+    assert!(checks.tone == ui_kit::StatusTone::Warning && lines.iter().all(|l| !l.red), "said, never in the way of Save");
+    // Between the part's top and the stock's.
+    f.workholding.uses[0].grip = format!("{} mm", height - 5.0);
+    let (_, _, (checks, _)) = draw(&mut h, &mut f);
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = &tenths(&h.app.session.doc, 5.0)));
+}
+
+/// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on
+/// the last one's (George, 2026-12-23: nothing blank, and never one picked for him).
+#[test]
+fn a_new_setup_has_no_machine_until_one_is_picked() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    // A machine already in the program is not picked either.
+    let shop = h.app.run("cam.machines.shop", json!({})).unwrap();
+    h.app.run("cam.machine.add", json!({"machine": shop["machines"][0]["id"]})).unwrap();
+    let new_form = |h: &mut Harness| {
+        h.app.start("cam.setup.create");
+        h.frames(2);
+        match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+            Some(Form::Setup(f)) => *f,
+            other => panic!("a setup form: {other:?}"),
+        }
+    };
+    let f = new_form(&mut h);
+    assert_eq!(f.machine.as_deref(), Some(""));
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert_eq!(p["machine"], "");
+    h.app.run("cam.setup.create", p).unwrap();
+    assert_eq!(h.app.session.doc.manufacture.setups[0].machine, None);
+    // The last setup's machine carries over once one was picked.
+    let picked = shop["machines"][1]["id"].as_str().unwrap().to_string();
+    h.app.run("cam.setup.create", json!({"machine": picked})).unwrap();
+    assert_eq!(new_form(&mut h).machine, Some(picked));
 }
 
 /// A new setup's stock and fixtures stay in the view while a number is half typed, and follow the

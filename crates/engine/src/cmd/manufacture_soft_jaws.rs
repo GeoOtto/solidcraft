@@ -134,6 +134,12 @@ fn jaws_of<'a>(u: &'a FixtureUse, fitted: Option<&str>) -> Vec<&'a str> {
     }
 }
 
+/// Whether `body` of `u`, with `fitted` in it, is a jaw [`cut_to_part`] cuts: its faces are not the
+/// library model's any more.
+pub(super) fn is_cut(u: &FixtureUse, fitted: Option<&str>, body: &str) -> bool {
+    u.config.cut.is_some() && !u.idle && u.at.is_none() && jaws_of(u, fitted).contains(&body)
+}
+
 /// A cut that failed or left nothing leaves its fixture out of the check and the drawing, with why:
 /// jaws drawn uncut would read as ready.
 fn leave_out(solids: &mut FixtureSolids, fixture: &str, reason: String) {

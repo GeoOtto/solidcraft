@@ -34,6 +34,9 @@ fn georges_list_of_twenty_three_folds_to_a_few_lines_the_worst_first() {
         at: Vec3::new(0.0, 0.0, 0.0),
         kind: FindingKind::FixtureUnchecked { fixture: "vise".into(), reason: "no model".into() },
     });
+    assert_eq!(finding_counts(&found), Counts { red: 1, other: 15 });
+    let not_made = ShownFinding { at: Vec3::new(0.0, 0.0, 0.0), kind: FindingKind::NotMade { why: "nothing to cut".into(), lengths: Vec::new() } };
+    assert_eq!(finding_lines(&[not_made], "in")[0].at, None, "a toolpath that was not made has no place to show");
     let groups = fold(finding_lines(&found, "in"));
     assert_eq!(groups.iter().map(|g| g.lines.len()).collect::<Vec<_>>(), [1, 13, 2], "{groups:?}");
     assert!(groups[0].lines[0].red && groups[0].lines[0].at.is_none(), "the real problem first, with no place to show: {groups:?}");
@@ -43,7 +46,7 @@ fn georges_list_of_twenty_three_folds_to_a_few_lines_the_worst_first() {
     assert!(head_text(&groups[1]).contains("13"), "{}", head_text(&groups[1]));
     // Shop words in inches: no internal name, no millimetres.
     let edit = &groups[2].lines[0].text;
-    assert!(edit.contains("39.872 in") && !edit.contains("edit-4") && !edit.contains("mm"), "{edit}");
+    assert!(edit.contains("39.8717 in") && !edit.contains("edit-4") && !edit.contains("mm"), "{edit}");
 }
 
 #[test]
@@ -60,11 +63,11 @@ fn lines_fold_only_when_they_say_the_same() {
 #[test]
 fn the_panels_line_counts_problems_in_red_and_warnings_apart() {
     crate::i18n::install();
-    let (r, w) = (Line::words("a", true), Line::words("b", false));
-    assert_eq!(summary(&[]), None);
-    assert_eq!(summary(&[w.clone(), w.clone()]), Some((tr!("ui.cam.findings_count", count = "2").to_string(), false)));
-    assert_eq!(summary(std::slice::from_ref(&r)), Some((tr!("ui.cam.warnings.problems", count = "1").to_string(), true)));
-    assert_eq!(summary(&[r, w]), Some((tr!("ui.cam.warnings.problems_and_warnings", problems = "1", warnings = "1").to_string(), true)));
+    let of = |red, other| summary(Counts { red, other });
+    assert_eq!(of(0, 0), None);
+    assert_eq!(of(0, 2), Some((tr!("ui.cam.findings_count", count = "2").to_string(), false)));
+    assert_eq!(of(1, 0), Some((tr!("ui.cam.warnings.problems", count = "1").to_string(), true)));
+    assert_eq!(of(1, 1), Some((tr!("ui.cam.warnings.problems_and_warnings", problems = "1", warnings = "1").to_string(), true)));
 }
 
 #[test]
@@ -86,6 +89,45 @@ fn a_places_line_shows_it_and_a_folded_one_opens() {
 }
 
 #[test]
+fn a_forms_list_opens_beside_it() {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 900.0));
+    let form = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 100.0), egui::vec2(400.0, 700.0));
+    let (pivot, at) = beside(form(1050.0), window);
+    assert!(pivot == egui::Align2::RIGHT_TOP && at.x < 1050.0, "{pivot:?} {at:?}");
+    let (pivot, at) = beside(form(10.0), window);
+    assert!(pivot == egui::Align2::LEFT_TOP && at.x > 410.0, "{pivot:?} {at:?}");
+}
+
+/// Where a list was before does not matter: a form's list never opens over that form.
+#[test]
+fn a_forms_list_stays_off_the_form_wherever_a_list_was_before() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 1000.0));
+    for x in [1090.0, 10.0, 1090.0, 1240.0] {
+        let form = egui::Rect::from_min_max(egui::pos2(x, 160.0), egui::pos2(if x > 100.0 { 1490.0 } else { 410.0 }, 900.0));
+        let frame = |app: &mut SolveApp| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                offer_draft(ui.ctx(), "Pocket 1", Arc::new(finding_lines(&[corner(94.0, 1.0)], "in")), form);
+                show(app, ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut h.app);
+        open(&h.app, &ctx, Of::Draft);
+        for _ in 0..4 {
+            frame(&mut h.app);
+        }
+        let card = ctx.data(|d| d.get_temp::<Popup>(popup_id())).expect("the list is open").card;
+        let at = ctx.memory(|m| m.area_rect(card)).expect("its card");
+        assert!(at.width() > 100.0 && !at.intersects(form), "{at:?} over {form:?}");
+        close(&ctx);
+    }
+}
+
+#[test]
 fn the_list_opens_over_a_form_not_saved_yet_and_esc_closes_only_the_list() {
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
@@ -94,14 +136,14 @@ fn the_list_opens_over_a_form_not_saved_yet_and_esc_closes_only_the_list() {
     let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let frame = |app: &mut SolveApp, events: Vec<egui::Event>, offered: bool| {
         let mut left = false;
-        let out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
             if offered {
-                offer_draft(ui.ctx(), "Pocket 1", Arc::new(vec![corner(94.0, 1.0)]));
+                offer_draft(ui.ctx(), "Pocket 1", Arc::new(finding_lines(&[corner(94.0, 1.0)], "in")), egui::Rect::ZERO);
             }
             show(app, ui.ctx());
             left = ui.input(|i| i.key_pressed(egui::Key::Escape));
         });
-        drop(out);
+        out.textures_delta.clear();
         left
     };
     open(&h.app, &ctx, Of::Draft);

@@ -73,7 +73,7 @@ pub struct ScribeCurve {
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ScribeError {
     /// The operation's strategy is not a fixed-axis scribe.
-    #[error("operation {0:?} is not a scribe operation")]
+    #[error("{0:?} is not a scribe toolpath")]
     NotScribe(String),
     /// A value that is not finite or is out of its range.
     #[error("the {name} {value} is not usable")]
@@ -88,7 +88,7 @@ pub enum ScribeError {
     #[error("nothing to scribe: {why}")]
     NothingToCut { why: String },
     /// More tip points than one operation may hold.
-    #[error("the scribe is too long for one operation: split the curves over more operations")]
+    #[error("the scribe is too long for one toolpath: split the curves over more toolpaths")]
     TooLong,
     /// The part could not be read for the tool to be lowered onto it.
     #[error("{0}")]
@@ -357,7 +357,7 @@ pub fn generate<K: Curves>(
         let why = match (unread.first(), first_miss) {
             (Some((reference, _)), _) => format!("curve {reference} could not be read"),
             (None, Some(miss)) => miss,
-            (None, None) => "the operation names no curves".to_string(),
+            (None, None) => "the toolpath names no curves".to_string(),
         };
         return Err(ScribeError::NothingToCut { why });
     }

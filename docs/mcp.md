@@ -892,7 +892,8 @@ computed physical properties.
 `measure` with `items` reports each item under `items` (`length_mm`, `area_mm2` or `position`).
 A circle, arc, hole or other cylindrical face also gives `diameter`, `radius`, `center` and
 `axis`, with `circumference` when it goes all the way round, or `arc_length` and `angle_deg`
-for an arc; `round` says which (`circle`, `arc`, `cylinder`). A slot (a sketch profile of two
+for an arc; `round` says which (`circle`, `arc`, `cylinder`). A cylindrical face's `length_mm`
+is its length along the axis. A slot (a sketch profile of two
 half circles and two lines, or one half-cylinder end of a slot in a solid) gives `slot`:
 `width`, `center_distance` and `overall_length`. With one item these fields are repeated at
 the top level. With two items:

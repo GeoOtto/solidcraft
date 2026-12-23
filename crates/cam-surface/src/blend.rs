@@ -1315,14 +1315,14 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: 
 
 /// Said once when there would be more passes than [`MAX_PASSES`].
 pub const TOO_MANY_NOTE: &str =
-    "the stepover is too small for the picked faces: the middle of them was left after the most passes one operation may have";
+    "the stepover is too small for the picked faces: the middle of them was left after the most passes one toolpath may have";
 /// Said once when the passes from one curve to the other can't get to a picked face.
 pub const UNJOINED_NOTE: &str = "a picked face doesn't join the two curves: it was left";
 /// Said once when a picked edge of the start or end curve is on none of the picked faces.
 pub const OFF_FACES_NOTE: &str = "an edge picked for Blend's start or end curve isn't on the picked faces: the passes don't follow it";
 /// Said once when the faces are too much for one Blend to be measured as finely as it should.
 pub const COARSE_NOTE: &str =
-    "Too much area for one Blend at this stepover: the spacing where passes meet was only checked roughly. Split the faces between two operations";
+    "Too much area for one Blend at this stepover: the spacing where passes meet was only checked roughly. Split the faces between two toolpaths";
 /// Said once where the passes stayed wider apart than asked.
 pub const WIDE_NOTE: &str = "Blend's passes come {} apart here, more than the {} between passes asked for";
 /// Said once where two picked faces nearly meet.

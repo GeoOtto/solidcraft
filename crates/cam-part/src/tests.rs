@@ -1898,21 +1898,54 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
     let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, top)).unwrap();
     let pocket = cylinder(Vec3::new(38.1, 25.4, floor), Vec3::Z, 15.0, 40.0).unwrap();
     let body = solidcraft_kernel::boolean(&plate, &pocket, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
-    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
-    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
-    let run = |down: f64| {
+    // And with holes in the floor under the tool, whose edges are near much of its flat.
+    let mut holed = body.clone();
+    for k in 0..6 {
+        let (s, c) = (std::f64::consts::TAU * f64::from(k) / 6.0).sin_cos();
+        let hole = cylinder(Vec3::new(38.1 + 8.0 * c, 25.4 + 8.0 * s, -1.0), Vec3::Z, 2.0, 40.0).unwrap();
+        holed = solidcraft_kernel::boolean(&holed, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    let facets = |body: &solidcraft_kernel::Body| {
+        let part = PartSolid::new(vec![through_step(body, "0.01")]).unwrap();
+        crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap()
+    };
+    let (plain, holed_facets) = (facets(&body), facets(&holed));
+    a_flats_bound_holds(&holed, &holed_facets, floor);
+    let run = |facets: &crate::FacetSolid, down: f64| {
         let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
         let z = floor - down;
         let moves = vec![m(MoveKind::Rapid, [33.1, 25.4, top + 5.0]), m(MoveKind::Linear, [33.1, 25.4, z]), m(MoveKind::Linear, [43.1, 25.4, z])];
         let began = std::time::Instant::now();
-        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(&facets), None, &opts).unwrap();
+        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(facets), None, &opts).unwrap();
         eprintln!("{down}: {} cells, {} events, {:.2} s", r.cells_searched, r.events.len(), began.elapsed().as_secs_f64());
         r
     };
-    // Asked of the kernel, the first took 2.76 M cells and 90 s, the second 10.8 s (1.5 s each now).
-    let r = run(0.009);
-    assert!(r.events.is_empty() && r.cells_searched < 200_000, "{} cells, {:?}", r.cells_searched, r.events);
-    let r = run(0.0109);
-    let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
-    assert!((depth - 0.0109).abs() < 1e-4, "{depth}: {:?}", r.events);
+    // Asked of the kernel, the first took 2.76 M cells and 90 s, the second 10.8 s.
+    for (name, facets) in [("plain", &plain), ("holed", &holed_facets)] {
+        let r = run(facets, 0.009);
+        assert!(r.events.is_empty() && r.cells_searched < 200_000, "{name}: {} cells, {:?}", r.cells_searched, r.events);
+        let r = run(facets, 0.0109);
+        let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
+        assert!((depth - 0.0109).abs() < 1e-4 && r.cells_searched < 200_000, "{name}: {depth}, {} cells: {:?}", r.cells_searched, r.events);
+    }
+}
+
+/// Boxes about a floor with holes in it: no point of one is deeper in the part than its bound
+/// says, by the kernel's own distance.
+fn a_flats_bound_holds(body: &solidcraft_kernel::Body, facets: &crate::FacetSolid, floor: f64) {
+    let mut dice = Dice(7);
+    let mut close = 0;
+    for _ in 0..400 {
+        let mid = Vec3::new(dice.between(26.0, 50.0), dice.between(13.0, 37.0), floor + dice.between(-0.4, 0.1));
+        let half = Vec3::new(dice.between(0.01, 2.0), dice.between(0.01, 2.0), dice.between(0.0, 0.05));
+        let (low, _) = facets.box_bounds(mid - half, mid + half).unwrap().unwrap();
+        close += usize::from(low > -0.5 && half.len() > 1.0);
+        for _ in 0..6 {
+            let at = |d: &mut Dice, h: f64| d.between(-h, h);
+            let p = mid + Vec3::new(at(&mut dice, half.x), at(&mut dice, half.y), at(&mut dice, half.z));
+            let d = exact_signed(body, p);
+            assert!(d >= low - 2e-5, "{p:?} is at {d}, the box {mid:?} by {half:?} says {low}");
+        }
+    }
+    assert!(close > 40, "only {close} large boxes bounded by the floor");
 }

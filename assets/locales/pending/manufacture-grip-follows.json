@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam.fix_grip_follows_stock": "Follows the stock height, 1/4 in below its top, until you type here.",
+    "ui.cam.fix_jaws_above_part": "The jaws of {name} stand {by} above the top of the part. Set a smaller Grip.",
+    "ui.cam.fix_jaws_above_stock": "The jaws of {name} stand {by} above the stock. Set a smaller Grip."
+  },
+  "de": {
+    "ui.cam.fix_grip_follows_stock": "Folgt der Rohteilhöhe, 1/4 Zoll unter der Oberkante, bis Sie hier etwas eingeben.",
+    "ui.cam.fix_jaws_above_part": "Die Backen von {name} stehen {by} über der Oberkante des Teils. Kleinere Spanntiefe eingeben.",
+    "ui.cam.fix_jaws_above_stock": "Die Backen von {name} stehen {by} über dem Rohteil. Kleinere Spanntiefe eingeben."
+  },
+  "ja": {
+    "ui.cam.fix_grip_follows_stock": "ここに入力するまで素材の高さに従います（上面より 1/4 インチ下）。",
+    "ui.cam.fix_jaws_above_part": "{name} の口金がパーツ上面より {by} 高くなっています。掴み代を小さくしてください。",
+    "ui.cam.fix_jaws_above_stock": "{name} の口金が素材より {by} 高くなっています。掴み代を小さくしてください。"
+  },
+  "zh": {
+    "ui.cam.fix_grip_follows_stock": "跟随坯料高度（低于其顶面 1/4 英寸），直到在此输入。",
+    "ui.cam.fix_jaws_above_part": "{name} 的钳口比零件顶面高出 {by}。请设置更小的夹持深度。",
+    "ui.cam.fix_jaws_above_stock": "{name} 的钳口比坯料高出 {by}。请设置更小的夹持深度。"
+  },
+  "ko": {
+    "ui.cam.fix_grip_follows_stock": "여기에 입력할 때까지 소재 높이를 따릅니다(윗면에서 1/4인치 아래).",
+    "ui.cam.fix_jaws_above_part": "{name}의 조가 파트 윗면보다 {by} 높습니다. 물림 깊이를 줄이세요.",
+    "ui.cam.fix_jaws_above_stock": "{name}의 조가 소재보다 {by} 높습니다. 물림 깊이를 줄이세요."
+  },
+  "vi": {
+    "ui.cam.fix_grip_follows_stock": "Theo chiều cao phôi, thấp hơn mặt trên 1/4 inch, cho đến khi bạn nhập ở đây.",
+    "ui.cam.fix_jaws_above_part": "Má kẹp của {name} cao hơn mặt trên chi tiết {by}. Hãy đặt độ sâu kẹp nhỏ hơn.",
+    "ui.cam.fix_jaws_above_stock": "Má kẹp của {name} cao hơn phôi {by}. Hãy đặt độ sâu kẹp nhỏ hơn."
+  },
+  "ar": {
+    "ui.cam.fix_grip_follows_stock": "يتبع ارتفاع الخامة، تحت سطحها بمقدار 1/4 بوصة، حتى تكتب هنا.",
+    "ui.cam.fix_jaws_above_part": "فكا {name} أعلى من سطح القطعة بمقدار {by}. اضبط عمق قبض أصغر.",
+    "ui.cam.fix_jaws_above_stock": "فكا {name} أعلى من الخامة بمقدار {by}. اضبط عمق قبض أصغر."
+  },
+  "he": {
+    "ui.cam.fix_grip_follows_stock": "עוקב אחרי גובה חומר הגלם, 1/4 אינץ' מתחת לראשו, עד שמקלידים כאן.",
+    "ui.cam.fix_jaws_above_part": "הלסתות של {name} גבוהות מראש החלק ב-{by}. הגדירו עומק אחיזה קטן יותר.",
+    "ui.cam.fix_jaws_above_stock": "הלסתות של {name} גבוהות מחומר הגלם ב-{by}. הגדירו עומק אחיזה קטן יותר."
+  }
+}
