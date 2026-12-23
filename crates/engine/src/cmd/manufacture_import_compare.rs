@@ -514,16 +514,13 @@ fn air_map(
 ) -> std::result::Result<AirMap, String> {
     let (lo, hi) = area(tool, original_tool, rebuilt, original).ok_or("a toolpath cuts nothing")?;
     let m = &s.doc.manufacture;
-    // Body stocks are read as exact solids, as the stock check reads them.
+    // Body stocks are read as the stock check reads them.
     let mut solids = Vec::new();
     for (id, _) in chain {
-        if let Some(Stock::Body { body }) = m.setup(id).map(|x| &x.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            let p = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
-            solids.push((body.clone(), p));
-        }
+        let Some(su) = m.setup(id) else { continue };
+        solids.extend(super::manufacture_stock_check::stock_solid(st, &su.stock)?);
     }
-    let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect();
     let mut runs = Vec::new();
     for (id, paths) in chain {
         let su = m.setup(id).ok_or("a setup its stock comes from is not in the program")?;
