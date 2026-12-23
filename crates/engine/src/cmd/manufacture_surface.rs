@@ -31,7 +31,6 @@ use solidcraft_doc::manufacture::model::{
     Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Stock, Tool,
     Toolpath,
 };
-use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_ceiling::setup_ceiling;
@@ -792,7 +791,7 @@ impl StockPrism {
             return Some(vec![Region2 { outer: Loop2 { segs: vec![arc] }, holes: Vec::new() }]);
         }
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for q in outer.segs.iter().map(Seg2::start) {
+        for q in outer.segs.iter().map(solidcraft_math::Seg2Geom::start) {
             lo = [lo[0].min(q.x), lo[1].min(q.y)];
             hi = [hi[0].max(q.x), hi[1].max(q.y)];
         }
