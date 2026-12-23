@@ -1128,7 +1128,7 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) -> Option<Out
 fn time_lines(app: &SolveApp, ui: &mut egui::Ui, setup: &str, time: &PostedTime) {
     ui_kit::status_line(ui, &tr!("manufacture.output.at_least", time = &clock(time.total)), ui_kit::StatusTone::Dim);
     if !time.leaves_out.is_empty() {
-        ui_kit::status_line(ui, &tr!("manufacture.output.not_counted", what = &time.leaves_out.join(", ")), ui_kit::StatusTone::Dim);
+        ui_kit::status_line(ui, &tr!("manufacture.output.time_leaves_out", list = &time.leaves_out.join(", ")), ui_kit::StatusTone::Dim);
     }
     if time.operations.is_empty() {
         return;

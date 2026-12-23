@@ -192,8 +192,14 @@ pub struct SheetFixture {
 }
 
 /// What the time worked out from the toolpaths alone does not count (before a program is posted).
-const TOOLPATH_TIME_LEAVES_OUT: [&str; 5] =
-    ["speeding up and slowing down", "tool changes and spindle starts", "moves between home and the part", "table turns", "program stops"];
+const TOOLPATH_TIME_LEAVES_OUT: [&str; 6] = [
+    "speeding up and slowing down",
+    "tool changes and spindle starts",
+    "moves between home and the part",
+    "table turns",
+    "probing cycles and engraved text",
+    "program stops",
+];
 
 /// What a caller adds to a setup that only the model or the screen knows.
 #[derive(Clone, Debug, Default, PartialEq)]

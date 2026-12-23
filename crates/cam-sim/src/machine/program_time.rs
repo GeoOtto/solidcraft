@@ -6,7 +6,9 @@
 //!   less than the control's time for one block, so a run of very short moves is slowed.
 //! - A rapid runs every linear axis at the machine's rapid rate at once: the longest way sets the
 //!   time, on a dogleg and on a straight line alike. Under `G234` it is a move at the top feed.
-//! - A move that turns the table takes as long as the slower of the turn and the travel.
+//! - A move that turns the table takes as long as the slower of the turn and the travel, at rapid
+//!   and under `G234`. Any other cut that turns it runs at a feed the program gives for the turn
+//!   and the travel together: its travel is counted and the turn is named as not timed.
 //! - A tool change takes the machine's tool-to-tool time; the way up to it and back is timed as
 //!   the moves the program makes.
 //!
@@ -94,6 +96,7 @@ pub fn program_time(program: &NcReadBack, machine: &Machine, options: &TimeOptio
         left_out: BTreeMap::new(),
     };
     let mut out = NcTime::default();
+    let mut starts = program.sections.iter().peekable();
     for (i, m) in program.motions.iter().enumerate() {
         if i % 4096 == 0 && cancel() {
             return None;
@@ -101,11 +104,16 @@ pub fn program_time(program: &NcReadBack, machine: &Machine, options: &TimeOptio
         c.parts = NcTimeParts::default();
         c.motion(m);
         out.total.add(&c.parts);
+        // Each operation from its own comment on, so two of one name stay two.
+        while let Some(s) = starts.next_if(|s| s.line <= m.line) {
+            out.sections.push(NcTimeSection { name: Some(s.name.clone()), operation: None, parts: NcTimeParts::default() });
+        }
         match out.sections.last_mut().filter(|s| s.name == m.section) {
             Some(s) => s.parts.add(&c.parts),
             None => out.sections.push(NcTimeSection { name: m.section.clone(), operation: None, parts: c.parts }),
         }
     }
+    out.sections.extend(starts.map(|s| NcTimeSection { name: Some(s.name.clone()), operation: None, parts: NcTimeParts::default() }));
     for f in &program.findings {
         if let NcFinding::Unread { .. } = f {
             c.leave_out(NotTimedKind::Unread);
@@ -177,8 +185,10 @@ impl Clock<'_> {
                 ways[i] = self.way(i, self.at[i], to);
                 self.at[i] = Some(to);
             } else if let Some(i) = ROTARY.iter().position(|a| a == l) {
-                let now = self.table[i].unwrap_or(0.0);
-                turn = turn.max((now - (now / std::f64::consts::TAU).round() * std::f64::consts::TAU).abs());
+                match self.table[i] {
+                    Some(now) => turn = turn.max((now - (now / std::f64::consts::TAU).round() * std::f64::consts::TAU).abs()),
+                    None => self.leave_out(NotTimedKind::Travel),
+                }
                 self.table[i] = Some(0.0);
             }
         }
@@ -245,6 +255,10 @@ impl Clock<'_> {
                 }
             },
         };
+        if turn > 1e-9 && !matches!(m.mode, NcMode::Tcpc { .. }) {
+            self.leave_out(NotTimedKind::TurningCut);
+            turn = 0.0;
+        }
         self.count_move(seconds, turn, rapid);
     }
 
@@ -331,7 +345,7 @@ impl Clock<'_> {
 
 #[cfg(test)]
 mod tests {
-    use solidcraft_cam_model::{Axis, AxisKind, NcAxes, PostOptions, RotaryLimits};
+    use solidcraft_cam_model::{Axis, AxisKind, NcAxes, NcSection, PostOptions, RotaryLimits};
 
     use super::*;
 
@@ -389,11 +403,12 @@ mod tests {
         mode: NcMode,
         h: Option<u32>,
         section: Option<String>,
+        sections: Vec<NcSection>,
     }
 
     impl Prog {
         fn new() -> Prog {
-            Prog { motions: Vec::new(), at: NcAxes::default(), mode: NcMode::Work { offset: G54 }, h: Some(1), section: None }
+            Prog { motions: Vec::new(), at: NcAxes::default(), mode: NcMode::Work { offset: G54 }, h: Some(1), section: None, sections: Vec::new() }
         }
         fn push(&mut self, kind: NcMotionKind, target: NcAxes, mode: NcMode, ipm: f64) -> &mut Self {
             let line = self.motions.len() + 1;
@@ -425,6 +440,12 @@ mod tests {
         fn feed(&mut self, words: &[(char, f64)], ipm: f64) -> &mut Self {
             self.go(NcMotionKind::Linear, words, ipm)
         }
+        /// An operation's comment, on a line of its own as the post writes it.
+        fn operation(&mut self, name: &str) -> &mut Self {
+            self.section = Some(name.into());
+            self.sections.push(NcSection { line: self.motions.len() + 1, name: name.into() });
+            self
+        }
         /// `G53 Z0.`
         fn z_home(&mut self) -> &mut Self {
             self.at.z = None;
@@ -438,7 +459,13 @@ mod tests {
             self.here(NcMotionKind::ToolChange { tool, by_hand: false })
         }
         fn time(&self, m: &Machine, o: &TimeOptions) -> NcTime {
-            program_time(&NcReadBack { motions: self.motions.clone(), findings: Vec::new(), resolution: 0.00254 }, m, o, &|| false).unwrap()
+            program_time(
+                &NcReadBack { motions: self.motions.clone(), findings: Vec::new(), resolution: 0.00254, sections: self.sections.clone() },
+                m,
+                o,
+                &|| false,
+            )
+            .unwrap()
         }
     }
 
@@ -561,18 +588,77 @@ mod tests {
         p.rapid(&[('X', 0.0), ('Y', 0.0), ('Z', 1.0), ('B', 0.0), ('C', 0.0)]);
         // B90 C-45 while Z goes up 2 in: 90 degrees at 50 a second, 1.8 s, against .1 s.
         p.rapid(&[('Z', 3.0), ('B', 90.0), ('C', -45.0)]);
-        // C5 round while cutting 10 in at 60 ipm: 10 s of cutting against 1 s of turning.
+        // C5 round while cutting 10 in at 60 ipm: 10 s of cutting, the turn named.
         p.feed(&[('X', 10.0), ('C', 5.0)], 60.0);
         // C home from C5 the short way: .1 s.
         p.push(NcMotionKind::Home { axes: vec!['C'] }, NcAxes { c: Some(0.0), ..NcAxes::default() }, NcMode::Machine, 0.0);
         let t = p.time(&m, &known());
         near(t.total.rotary_s, 1.8 + 0.1);
         near(t.total.feed_s, 10.0);
+        assert_eq!(count(&t, NotTimedKind::TurningCut), Some(1));
         let mut o = known();
         o.timing.rotary_rate = None;
         let t = p.time(&m, &o);
         near(t.total.rotary_s, 0.0);
-        assert_eq!(count(&t, NotTimedKind::Rotary), Some(3));
+        assert_eq!(count(&t, NotTimedKind::Rotary), Some(2));
+    }
+
+    #[test]
+    fn a_cut_that_only_turns_the_table_is_named_and_not_timed_as_a_rapid_turn() {
+        let m = mill(true);
+        let start = [('X', 0.0), ('Y', 0.0), ('Z', 1.0), ('B', 0.0), ('C', 0.0)];
+        let mut p = Prog::new();
+        // Once round C at feed with X Y Z standing still: at 50 degrees a second it would be 7.2 s.
+        p.rapid(&start).feed(&[('C', 360.0)], 60.0);
+        let t = p.time(&m, &known());
+        near(t.total.total_s(), 0.0);
+        assert_eq!(count(&t, NotTimedKind::TurningCut), Some(1));
+        // Mostly turn: 1 in of travel at 60 ipm is counted, the turn named.
+        p.feed(&[('X', 1.0), ('C', 0.0)], 60.0);
+        let t = p.time(&m, &known());
+        near(t.total.total_s(), 1.0);
+        near(t.total.feed_s, 1.0);
+        assert_eq!(count(&t, NotTimedKind::TurningCut), Some(2));
+        // Under G234 the feed is the tip's in the part: the slower of the two is the time.
+        let mut p = Prog::new();
+        p.mode = NcMode::Tcpc { offset: G54 };
+        p.rapid(&start).feed(&[('X', 1.0), ('C', 90.0)], 60.0);
+        let t = p.time(&m, &known());
+        near(t.total.rotary_s, 1.8);
+        assert_eq!(count(&t, NotTimedKind::TurningCut), None);
+    }
+
+    #[test]
+    fn a_table_sent_home_from_an_angle_not_known_is_named() {
+        let mut p = Prog::new();
+        p.push(NcMotionKind::Home { axes: vec!['B', 'C'] }, NcAxes { b: Some(0.0), c: Some(0.0), ..NcAxes::default() }, NcMode::Machine, 0.0);
+        let t = p.time(&mill(true), &known());
+        near(t.total.total_s(), 0.0);
+        assert_eq!(count(&t, NotTimedKind::Travel), Some(2));
+    }
+
+    #[test]
+    fn two_operations_of_one_name_in_a_row_keep_their_own_times() {
+        let mut p = Prog::new();
+        p.rapid(&[('X', 0.0), ('Y', 0.0), ('Z', 0.1)]);
+        // 1 in at 10 ipm, 6 s; then 2 in, 12 s.
+        p.operation("DRILL").feed(&[('Z', -0.9)], 10.0);
+        p.operation("DRILL").feed(&[('Z', 1.1)], 10.0);
+        let mut t = p.time(&mill(false), &known());
+        let named = |t: &NcTime| t.sections.iter().filter_map(|s| Some((s.operation.clone()?, s.parts.feed_s))).collect::<Vec<_>>();
+        t.name_operations(&[("op-1", "DRILL".into()), ("op-2", "DRILL".into())]);
+        let got = named(&t);
+        assert_eq!(got.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["op-1", "op-2"]);
+        near(got[0].1, 6.0);
+        near(got[1].1, 12.0);
+        // The first left out of the program: the one there is the second's.
+        let mut p = Prog::new();
+        p.rapid(&[('X', 0.0), ('Y', 0.0), ('Z', 1.1)]).operation("DRILL").feed(&[('Z', -0.9)], 10.0);
+        let mut t = p.time(&mill(false), &known());
+        t.name_operations(&[("op-2", "DRILL".into())]);
+        let got = named(&t);
+        assert_eq!((got.len(), got[0].0.as_str()), (1, "op-2"));
+        near(got[0].1, 12.0);
     }
 
     #[test]

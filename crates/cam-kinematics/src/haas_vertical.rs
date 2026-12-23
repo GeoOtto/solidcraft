@@ -153,12 +153,14 @@ fn shop_machine(id: &str) -> Option<Machine> {
     haas_verticals().into_iter().chain([crate::umc_750(), crate::umc_500(), crate::mazak_vc_ez_16x()]).find(|m| m.id == id)
 }
 
-/// The times Haas publishes, today's models: tool to tool from the specification table on each
+/// The times Haas publishes for the models it sells today (so 2.8 s is today's VM-3, not a figure
+/// for the shop's 2013 one, and so for the other older machines): tool to tool from the specification table on each
 /// machine's page (haas.co.uk/machines: VF-2SS 1.6 s; VM-3, VM-6, VF-9/40 and UMC-500 2.8 s;
 /// haascnc.com's UMC-750 page 2.8 s). The Super Mini Mill 2 has none: Haas lists only the Super
-/// Mini Mill, with a different time for each kind of tool changer. B and C 50 degrees a second from both UMC pages. One block takes no less than
-/// 1 ms ("up to 1000 blocks per second", haas.co.uk, "How does the Haas High Speed Machining
-/// option work?"). Haas publishes no acceleration, look-ahead depth or spindle start time that
+/// Mini Mill, with a different time for each kind of tool changer. B and C 50 degrees a second
+/// from both UMC pages. One block takes no less than 1 ms ("up to 1000 blocks per second",
+/// haas.co.uk, "How does the Haas High Speed Machining option work?"): that is with the High Speed
+/// Machining option, so a control without it is slower on very short moves. Haas publishes no acceleration, look-ahead depth or spindle start time that
 /// was found (2026-12-23), so there is no field for them and the estimate says so.
 pub(crate) fn haas_timing(tool_change_s: Option<f64>, rotary: bool) -> MachineTiming {
     MachineTiming { tool_change_s, rotary_rate: rotary.then(|| 50.0_f64.to_radians()), block_s: Some(0.001) }
