@@ -318,7 +318,10 @@ fn make_3d(
             } else {
                 0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance
             };
-            let loops = solidcraft_cam_surface::silhouette::outline(outlined, grow, stop).map_err(|e| e.to_string())?;
+            // Finishing picked faces, what a ring of them goes round is another surface: left out.
+            let around = outlined_is_picked(picked.as_ref()) && !matches!(strategy, Strategy::Adaptive3d { .. });
+            let read = if around { solidcraft_cam_surface::silhouette::outline_with_holes } else { solidcraft_cam_surface::silhouette::outline };
+            let loops = read(outlined, grow, stop).map_err(|e| e.to_string())?;
             if loops.is_empty() {
                 asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
                 boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
