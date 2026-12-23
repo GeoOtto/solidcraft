@@ -1206,7 +1206,7 @@ pub(crate) fn shop_words(doc: &Document, group: Group, field: Field, shop: Optio
     };
     // Roughing's stock to leave is rounded and capped: its rule is said, not one tool's amount.
     if matches!(field, F::WallStock | F::FloorStock) && strategy.roughs() {
-        return words(doc, field, &Amount::OfDiameter(crate::manufacture_operation_form::ROUGH_LEAVES_OF_DIAMETER));
+        return words(doc, field, &Amount::OfDiameter(solidcraft_engine::doc::manufacture::model::ROUGH_LEAVES_OF_DIAMETER));
     }
     let mut form = plain(doc, strategy, shop.cloned());
     if field.every() {

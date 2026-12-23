@@ -55,12 +55,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
-        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed) → operation: id"),
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed); leave_on?: [{operation, walls?: mm, floors?: mm}] (stock earlier contours and pockets of the setup now leave for this one) → operation: id"),
     CommandSpec::new("cam.operation.update", "Edit Toolpath", crate::checked!("cam.operation.update", operation_update))
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; fill?: [field] (take from the shop's table again) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; fill?: [field] (take from the shop's table again); leave_on?: [{operation, walls?: mm, floors?: mm}] (as cam.operation.create) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Toolpath", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
@@ -1339,14 +1339,53 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if let Some(tool) = tool {
         mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
     }
+    let leaving = left_for(cmd, s, si, at, &r.leave_on)?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
-    manufacture(s).setups[si].operations.insert(at, op);
+    let setup = &mut manufacture(s).setups[si];
+    leaving.into_iter().for_each(|(i, o)| setup.operations[i] = o);
+    setup.operations.insert(at, op);
     Ok(json!({ "operation": id }))
 }
 
 fn find_operation(cmd: &str, s: &Session, id: &str) -> Result<(usize, usize)> {
     s.doc.manufacture.find_operation(id).ok_or_else(|| bad(cmd, format!("no operation {id:?}")))
+}
+
+/// The operations before place `at` of setup `si` as `asked` has them leave stock, each with its
+/// place: all of them checked before any is changed. A hand-edited one is refused: its moves are
+/// not made from its values alone.
+fn left_for(cmd: &'static str, s: &Session, si: usize, at: usize, asked: &[LeaveOn]) -> Result<Vec<(usize, Operation)>> {
+    let mut out: Vec<(usize, Operation)> = Vec::new();
+    for a in asked {
+        let no = |why: &str| bad(cmd, format!("`leave_on`: operation {:?} {why}", a.operation));
+        let found = s.doc.manufacture.setups[si].operations.iter().take(at).enumerate().find(|(_, o)| o.id == a.operation);
+        let (i, mut op) = found.map(|(i, o)| (i, o.clone())).ok_or_else(|| no("is not before this one in its setup"))?;
+        if out.iter().any(|(k, _)| *k == i) {
+            return Err(no("is named twice"));
+        }
+        if !op.edits.is_empty() {
+            return Err(no("was edited by hand"));
+        }
+        let (passes, pocket) = match &mut op.kind {
+            OperationKind::ThreeAxis(model::Strategy::Contour2d { passes, .. })
+            | OperationKind::Positional { strategy: model::Strategy::Contour2d { passes, .. }, .. } => (passes, false),
+            OperationKind::ThreeAxis(model::Strategy::Pocket2d { passes, .. })
+            | OperationKind::Positional { strategy: model::Strategy::Pocket2d { passes, .. }, .. } => (passes, true),
+            _ => return Err(no("is neither a 2D contour nor a 2D pocket")),
+        };
+        if a.floors.is_some() && !pocket {
+            return Err(no("cuts no floor"));
+        }
+        if a.walls.into_iter().chain(a.floors).any(|v| !v.is_finite() || v < 0.0) {
+            return Err(no("can only leave 0 or more"));
+        }
+        passes.radial_stock_to_leave = a.walls.unwrap_or(passes.radial_stock_to_leave);
+        passes.axial_stock_to_leave = a.floors.unwrap_or(passes.axial_stock_to_leave);
+        mfg::check_operation(&mut op).map_err(|e| no(&e.to_string()))?;
+        out.push((i, op));
+    }
+    Ok(out)
 }
 
 fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1448,10 +1487,12 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         .findings
         .iter()
         .any(|f| matches!(f, model::SetupFinding::OperationsNotFollowed { operations, .. } if operations.contains(&id)));
-    if op == before && !flagged {
+    let leaving = left_for(CMD, s, si, oi, &r.leave_on)?;
+    if op == before && !flagged && leaving.is_empty() {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
     let setup = &mut manufacture(s).setups[si];
+    leaving.into_iter().for_each(|(i, o)| setup.operations[i] = o);
     setup.operations[oi] = op;
     setup.operation_checked(&id);
     Ok(json!({ "operation": id }))
