@@ -13,13 +13,17 @@
 //! 1. the row for this material, tool, cut and size ([`FeedFrom::ShopRow`]),
 //! 2. else the row for the nearest size the table has for that material, tool and cut, within a
 //!    factor of two, its chip load scaled to this tool's size ([`FeedFrom::NearestDiameter`]),
-//! 3. else built-in starting values ([`FeedFrom::BuiltIn`]), so no value is ever left blank.
+//! 3. else, where the shop's materials file has the material, worked out from it ([`from_materials`]),
+//! 4. else built-in starting values ([`FeedFrom::BuiltIn`]), so no value is ever left blank.
 //!
 //! The file is hostile input: a damaged row is left out and named, never a panic, and the rest of
 //! the table still reads.
 
 use serde_json::Value;
-use solidcraft_cam_model::{FeedFrom, ToolKind};
+use solidcraft_cam_model::{FeedFrom, Tool, ToolKind};
+
+use crate::feeds;
+use crate::materials::{Material, Materials, ToolMaterial};
 
 /// The file's name in the tool library folder.
 pub const FILE: &str = "shop-feeds.json";
@@ -200,14 +204,15 @@ pub fn material_group(text: &str) -> Option<(&'static str, &'static str)> {
     let any = |ws: &[&str]| ws.iter().any(|w| t.contains(w));
     let group = if any(&["stainless", " 303", " 304", " 316", " 17 4", " 15 5", " 416 ", " 420 ", " 440"]) {
         "Stainless steel"
-    } else if any(&["alum", " 6061", " 6063", " 7075", " 2024", " 5052", " mic 6", "tooling plate"]) {
-        "Aluminum"
     } else if any(&[
         "plastic", "nylon", "delrin", "acetal", "uhmw", "hdpe", "nylatron", "urethane", "peek", "polycarb", "acrylic", "pvc", "ptfe", "teflon",
     ]) {
         "Plastic"
     } else if any(&["bronze", "brass", "copper", "ampco"]) || has("c110") || has("c932") || has("c954") {
+        // Asked before aluminum: "Aluminum Bronze" is a bronze.
         "Bronze and copper"
+    } else if any(&["alum", " 6061", " 6063", " 7075", " 2024", " 5052", " mic 6", "tooling plate"]) {
+        "Aluminum"
     } else if any(&[
         "steel", "1018", "1020", "1045", "1060", "4140", "4340", "8620", " a36 ", " hrs ", " crs ", " dom ", "tgps", " p20 ", " o1 ", " a2 ", " d2 ",
         " s7 ", " h13 ",
@@ -271,6 +276,16 @@ pub fn tool_words(kind: ToolKind) -> Option<&'static str> {
     })
 }
 
+/// What a tool is made of: its record's words, else what its kind usually is. A drill, reamer or
+/// tap that doesn't say is taken for high-speed steel, the slower guess; a mill for carbide.
+pub fn tool_material(tool: &Tool) -> ToolMaterial {
+    use ToolKind::{CenterDrill, CounterBore, CounterSink, Drill, Reamer, SpotDrill, Tap};
+    tool.material.as_deref().and_then(ToolMaterial::from_text).unwrap_or(match tool.kind {
+        Drill | SpotDrill | CenterDrill | CounterBore | CounterSink | Reamer | Tap => ToolMaterial::Hss,
+        _ => ToolMaterial::Carbide,
+    })
+}
+
 /// What the table is asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Query {
@@ -283,6 +298,8 @@ pub struct Query {
     /// Tool diameter, mm.
     pub diameter: f64,
     pub flutes: u32,
+    /// What the tool is made of ([`tool_material`]), for the built-in speeds.
+    pub made_of: ToolMaterial,
     /// A tap's thread pitch, mm: it feeds exactly one pitch a turn, whatever a row says.
     pub tap_pitch: Option<f64>,
     /// The machine's top spindle speed, when known.
@@ -364,16 +381,17 @@ fn best_row<'a>(table: &'a Table, q: &Query, group: &str, band: &str) -> Option<
 }
 
 /// Built-in starting values for a material group: (surface speed sfm, chip load as a share of the
-/// diameter per tooth for milling, per revolution for holes). Generic carbide starting points,
-/// meant to be safe rather than fast.
-fn built_in(group: Option<&str>, band: &str, tool: &str, holes: bool) -> (f64, f64) {
+/// diameter per tooth for milling, per revolution for holes). Generic starting points for the
+/// tool's own material, meant to be safe rather than fast.
+fn built_in(group: Option<&str>, band: &str, tool: &str, made_of: ToolMaterial, holes: bool) -> (f64, f64) {
     let (sfm, mill, hole) = match group {
         Some("Aluminum") => (800.0, 0.008, 0.015),
         Some("Plastic") => (600.0, 0.008, 0.015),
         Some("Bronze and copper") => (400.0, 0.005, 0.010),
         Some("Steel") => (350.0, 0.004, 0.008),
-        // Stainless, and any material not known (titanium, Inconel): slow and light.
-        _ => (250.0, 0.003, 0.006),
+        Some("Stainless steel") => (250.0, 0.003, 0.006),
+        // A material not known may be titanium or Inconel: slow and light.
+        _ => (100.0, 0.003, 0.006),
     };
     let hard = match band {
         b if b.starts_with("pre-hard") => 0.7,
@@ -387,7 +405,15 @@ fn built_in(group: Option<&str>, band: &str, tool: &str, holes: bool) -> (f64, f
         "tap" => 0.1,
         _ => 1.0,
     };
-    (sfm * hard * slower, if holes { hole } else { mill } * hard)
+    // High-speed steel runs at about a third of carbide's speed. A tap's share above is already a
+    // high-speed steel tap's.
+    let made_of = match made_of {
+        _ if tool == "tap" => 1.0,
+        ToolMaterial::Carbide | ToolMaterial::Insert => 1.0,
+        ToolMaterial::Cobalt => 0.45,
+        ToolMaterial::Hss => 0.35,
+    };
+    (sfm * hard * slower * made_of, if holes { hole } else { mill } * hard)
 }
 
 /// What the table gives for `q`. Without a table to read, `table` is why, in plain words.
@@ -422,7 +448,7 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
                 (None, _) => "the setup's material is not known to the table; careful starting values".to_string(),
                 (Some((g, b)), Ok(_)) => format!("the shop's table has no {} {} row near {} for {g} ({b})", q.tool, q.cut, size_words(size_in)),
             };
-            let (sfm, share) = built_in(group, band, &q.tool, holes);
+            let (sfm, share) = built_in(group, band, &q.tool, q.made_of, holes);
             let chip_is = if holes { ChipIs::PerRev } else { ChipIs::PerTooth };
             (sfm, (share * size_in).min(MAX_BUILT_IN_CHIP), chip_is, FeedFrom::BuiltIn { why }, None)
         }
@@ -469,6 +495,41 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
         row: found.map(|(r, _)| r.clone()),
         notes,
     }
+}
+
+/// The speeds and feeds for `tool` worked out from the shop's materials file, in place of the
+/// built-in ones in `s`, whose steps stay. `None` when the file has no numbers for this material
+/// cut by what the tool is made of: another tool material's are never taken for it.
+pub fn from_materials(s: &Suggestion, tool: &Tool, material: &Material, materials: &Materials, max_rpm: Option<f64>) -> Option<Suggestion> {
+    let made_of = tool_material(tool);
+    let near = match made_of {
+        ToolMaterial::Cobalt => ToolMaterial::Hss,
+        ToolMaterial::Insert => ToolMaterial::Carbide,
+        same => same,
+    };
+    let data = [made_of, near].into_iter().find_map(|m| material.cutting.iter().find(|c| c.tool_material == m))?;
+    let only = Material { cutting: vec![data.clone()], ..material.clone() };
+    let bare = Tool { presets: Vec::new(), ..tool.clone() };
+    let e = feeds::expected(&bare, Some(&only), materials, feeds::Cut::default(), feeds::Limits { max_rpm, max_feed: None })?;
+    let good = |v: f64| v.is_finite() && v > 0.0;
+    if !(good(e.rpm) && good(e.feed) && good(e.plunge)) {
+        return None;
+    }
+    let rpm = e.rpm.round().clamp(1.0, TOP_RPM);
+    let per_rev = e.feed / e.rpm;
+    let from = FeedFrom::MaterialsFile { material: material.name.clone() };
+    let given = |value: f64| Given { value, from: from.clone() };
+    let chip = if s.chip_is == ChipIs::PerTooth { per_rev / f64::from(tool.flutes.max(1)) } else { per_rev };
+    Some(Suggestion {
+        surface_speed: rpm * std::f64::consts::PI * tool.diameter / 1000.0,
+        chip,
+        feed_per_rev: per_rev,
+        spindle_rpm: given(rpm),
+        cutting_feed: given(rpm * per_rev),
+        plunge_feed: given(rpm * e.plunge / e.rpm),
+        row: None,
+        ..s.clone()
+    })
 }
 
 #[cfg(test)]
