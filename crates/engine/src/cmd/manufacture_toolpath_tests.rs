@@ -4454,6 +4454,42 @@ fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
     }
 }
 
+/// A 118 degree drill leaves a cone .126 in deep at the foot of a blind .42 hole. A .37 thread mill
+/// sent down to .03 above the drill's tip runs into it, which is red; stopped above the cone it is
+/// clear (Verify Vera).
+#[test]
+fn a_thread_mill_sent_into_the_cone_a_drill_leaves_is_red() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.21, "height": 0.6, "base": [1.013 * IN, 1.021 * IN, 0.4 * IN], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut threader = tool_of("threader", 2, "thread_mill", 0.37 * IN);
+    threader["thread_pitch"] = json!(IN / 32.0);
+    threader["profile_angle"] = json!(60.0_f64.to_radians());
+    let mut drill = tool_of("drill", 1, "drill", 0.42 * IN);
+    drill["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [drill, threader]}));
+    let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"].as_str().unwrap().to_string();
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    // Its tip stops at the hole's flat floor, .4 up.
+    add_op_with(&mut s, &setup, "drill", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    for (bottom, into) in [(0.56, false), (0.43, true)] {
+        let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": 0.5 * IN,
+            "bottom": bottom * IN});
+        let op = add_op_with(&mut s, &setup, "threader", thread);
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let red = found.iter().any(|f| matches!(f.kind, FindingKind::HoleNotOpen { .. }));
+        assert_eq!(red, into, "threaded down to {bottom}: {found:?}");
+    }
+}
+
 /// Material an earlier operation left standing (Bill, 2026-12-22, rows 18 and 215: R under posts
 /// a pocket pass had left): a 1 in deep plate with a 2 x 1.4 in pocket 0.354 deep, its wall cut
 /// by one pass round. The hole in the middle still has the whole post over it, the one beside
