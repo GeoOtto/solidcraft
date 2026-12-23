@@ -229,6 +229,12 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.stock_relative_dovetail", "cam_dovetail"),
     ("ui.cam.stock_fixed_dovetail", "cam_dovetail"),
     ("ui.cam.stock_body", "body"),
+    ("ui.cam.stock_casting", "cam_stock"),
+    ("ui.cam.casting_measured", "measure"),
+    ("ui.cam.casting_measured_diameter", "cylinder"),
+    ("ui.cam.casting_extra", "offset_face"),
+    ("ui.cam.casting_same_size", "hole"),
+    ("ui.cam.casting_changes", "cam_stock"),
     ("ui.cam.stock_from_setup", "cam_setup"),
     // Dropdown options: tool types.
     ("ui.cam_tool_kind_flat_end_mill", "cylinder"),
