@@ -801,7 +801,7 @@ fn made<K: Regions>(
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::new(fx, tool, passes);
-                    let mut clear = |holes: &[bore::BoreHole], comp: Option<bore::BoreComp<'_>>, findings: &mut Vec<Finding>| {
+                    let clear = |holes: &[bore::BoreHole], comp: Option<bore::BoreComp<'_>>, findings: &mut Vec<Finding>| {
                         holes_clear_of(kernel, holes, |h| h.at, |one| cut(one, comp).map(|(m, _)| m), &keep, findings, stop)
                     };
                     match &comp {
