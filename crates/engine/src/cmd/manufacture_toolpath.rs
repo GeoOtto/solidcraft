@@ -1754,7 +1754,8 @@ const THIN_SLAB: f64 = 1e-4;
 /// a fillet dies out in a wall: George's bar, 2026-12-23) is taken as all that stands over it: the
 /// slab above it, the flat faces between the two and the sloped faces' boxes. The same line,
 /// followed up, leaves the body through one of those. A tool coming down into the slab has to
-/// pass what stands over it anyway, so this keeps it out of nothing it could have cut.
+/// pass what stands over it anyway; one going in sideways under an overhang is kept out of more
+/// than the body there, which is the safe side.
 fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
     prisms_above(frame, b, kind, f64::NEG_INFINITY)
 }

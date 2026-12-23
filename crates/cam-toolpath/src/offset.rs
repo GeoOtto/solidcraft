@@ -60,6 +60,7 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
     if let Some(q) = loosely(closed.as_deref().unwrap_or(regions)) {
         return Ok(q);
     }
+    stop.check()?;
     // A side no longer than a loose corner is wide may be that corner's noise too: without them.
     if let Some(q) = crate::weld::without(regions, 0.9 * crate::weld::WIDEST_GAP).and_then(|r| quick(&r).or_else(|| loosely(&r))) {
         return Ok(q);
@@ -91,7 +92,7 @@ fn grown_quickly(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>
 
 /// [`grown_quickly`] where a noisy corner stopped it ([`crate::dilate::grow_loosely`]).
 fn grown_loosely(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
-    crate::dilate::grow_loosely(regions, d, stop).filter(|g| clear_of_itself(g))
+    crate::dilate::grow_loosely(regions, d, clear_of_itself, stop)
 }
 
 /// Two sides nearer than this (mm), and not neighbours, make a pinch the quick offsets leave to
@@ -460,7 +461,8 @@ mod tests {
                 let (before, at, after) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
                 let (d0, d1) = ((at - before).normalized().expect("a side"), (after - at).normalized().expect("a side"));
                 let turn = d0.cross(d1).atan2(d0.dot(d1));
-                if i % 2 == 0 {
+                // A round hardly longer than the corner is loose is no round to anyone.
+                if i % 2 == 0 || 12.0 * turn.abs() < 20.0 * noise {
                     return (off(at), None, off(at));
                 }
                 let radius = 12.0;

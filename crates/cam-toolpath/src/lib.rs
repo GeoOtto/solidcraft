@@ -832,7 +832,11 @@ fn made<K: Regions>(
                 // Only a note about the stock: one that can't be worked out loses no toolpath.
                 match contour::stock_past_outermost(kernel, regions, cutter, *side, outline, outermost, passes.stepover, z, stop) {
                     Ok(left) => findings.extend(left),
-                    Err(ToolpathError::Kernel(why)) => log::warn!("{}: stock past the roughing passes not checked: {why}", op.name),
+                    Err(ToolpathError::Kernel(why)) => {
+                        log::warn!("{}: stock past the roughing passes not checked: {why}", op.name);
+                        let at = moves.last().map_or([0.0, 0.0, z], |m| m.to);
+                        findings.push(Finding { at, kind: FindingKind::note(STOCK_PAST_UNCHECKED_NOTE, &[]) });
+                    }
                     Err(e) => return Err(e),
                 }
             }
@@ -1913,6 +1917,9 @@ fn chamfer_levels(g: &Geometry, top: f64) -> Vec<ChamferLevel> {
 
 /// Two chamfer picks closer in height than this (mm) are cut as one level.
 const LEVEL_TOL: f64 = 1e-6;
+
+/// Said when a contour's roughing passes can't be held against the stock's outline.
+pub const STOCK_PAST_UNCHECKED_NOTE: &str = "Stock past the roughing passes was not checked: look for any left standing outside them";
 
 /// The note on a 2D adaptive whose optimal load is more than its passes take
 /// ([`adaptive::most_load`]): its lengths are the load asked for and the load it was cut at.
