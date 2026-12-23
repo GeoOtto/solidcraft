@@ -104,17 +104,38 @@ pub(crate) enum Crossing {
 }
 
 impl SurfaceBound {
-    /// What this surface, inside the box `lo..hi` (a face on it), says of the cylinder.
-    pub(crate) fn crossing(&self, c: &Cylinder, lo: Vec3, hi: Vec3) -> Crossing {
+    /// The origin and axis of a cylinder or cone, unless the box `lo..hi` (a face on it) reaches
+    /// a cone's apex.
+    pub(crate) fn straight_sided(&self, lo: Vec3, hi: Vec3) -> Option<(Vec3, Vec3)> {
+        let SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } = self else { return None };
+        let (from, to) = heights(*origin, *axis, lo, hi);
+        let (ra, rb) = (r0 + from * slope, r0 + to * slope);
+        ((ra > 0.0 && rb > 0.0) || (ra < 0.0 && rb < 0.0)).then_some((*origin, *axis))
+    }
+
+    /// What this surface, inside the box `lo..hi` (a face on it) and, where known, the heights
+    /// `along` its axis, says of the cylinder.
+    pub(crate) fn crossing(&self, c: &Cylinder, lo: Vec3, hi: Vec3, along: Option<(f64, f64)>) -> Crossing {
         if c.box_clear_of(lo, hi) {
             return Crossing::Misses;
         }
         match self {
             SurfaceBound::Plane { origin, normal } => plane_crossing(c, *origin, *normal),
-            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } => line_crossing(c, *origin, *axis, *r0, *slope, lo, hi),
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } => {
+                let (from, to) = heights(*origin, *axis, lo, hi);
+                let (a, b) = along.unwrap_or((from, to));
+                line_crossing(c, *origin, *axis, *r0, *slope, (from.max(a), to.min(b)))
+            }
             _ => Crossing::Unknown,
         }
     }
+}
+
+/// The heights along unit `axis` from `origin` the box `lo..hi` lies between.
+fn heights(origin: Vec3, axis: Vec3, lo: Vec3, hi: Vec3) -> (f64, f64) {
+    let (mid, half) = ((lo + hi) * 0.5 - origin, (hi - lo) * 0.5);
+    let (at, reach) = (mid.dot(axis), half.x * axis.x.abs() + half.y * axis.y.abs() + half.z * axis.z.abs() + SPARE);
+    (at - reach, at + reach)
 }
 
 fn plane_crossing(c: &Cylinder, origin: Vec3, normal: Vec3) -> Crossing {
@@ -139,8 +160,8 @@ fn plane_crossing(c: &Cylinder, origin: Vec3, normal: Vec3) -> Crossing {
 }
 
 /// A cylinder (`slope` 0) or cone of radius `r0` + h × `slope` at height h along unit `axis`
-/// from `origin`, inside the box `lo..hi`.
-fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64, lo: Vec3, hi: Vec3) -> Crossing {
+/// from `origin`, the face on it between the heights `span`.
+fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64, span: (f64, f64)) -> Crossing {
     // A cylinder lying across the tool (a fillet along the top of a wall the tool runs beside).
     if slope == 0.0 && axis.dot(c.axis).abs() <= 1e-6 {
         return across_crossing(c, origin, axis, r0.abs());
@@ -165,11 +186,9 @@ fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64, lo
         let (ra, rb) = (r0 + a * slope, r0 + b * slope);
         (if (ra < 0.0) == (rb < 0.0) { ra.abs().min(rb.abs()) } else { 0.0 }, ra.abs().max(rb.abs()))
     };
-    // Only what of it is in the box counts: a cone carried on below a hole's chamfer closes in on
+    // Only what of it the face can hold counts: a cone carried on below a hole's chamfer closes in on
     // a tool that stands in the hole, where the face does not go.
-    let (mid, half) = ((lo + hi) * 0.5 - origin, (hi - lo) * 0.5);
-    let (at, reach) = (mid.dot(axis), half.x * axis.x.abs() + half.y * axis.y.abs() + half.z * axis.z.abs() + SPARE);
-    let (b_lo, b_hi) = (h_lo.max(at - reach), h_hi.min(at + reach));
+    let (b_lo, b_hi) = (h_lo.max(span.0), h_hi.min(span.1));
     if b_lo > b_hi {
         return Crossing::Misses;
     }
@@ -244,6 +263,13 @@ fn across(axis: Vec3) -> Vec3 {
 /// How fine a body's edges are walked for [`Seams`] (mm off the curve).
 pub(crate) const EDGE_CHORD: f64 = 0.001;
 
+/// How near a walked edge's line a boundary of a face on it may be, its curve `off` the faces (the
+/// curve is within the chord of the line, a face's boundary within `off` of the curve; `off` is
+/// measured on the line: the chord again).
+pub(crate) fn allowance(off: f64) -> f64 {
+    off + 2.0 * EDGE_CHORD + SPARE
+}
+
 /// A body's edges, walked: where its faces meet.
 pub(crate) struct Seams {
     edges: Vec<Seam>,
@@ -272,9 +298,7 @@ impl Seams {
             if !(lo.is_finite() && hi.is_finite() && off.is_finite() && off >= 0.0) {
                 return None;
             }
-            // The curve is within the chord of the line, a face's boundary within `off` of the
-            // curve (measured on the line: the chord again).
-            edges.push(Seam { lo, hi, points, allow: off + 2.0 * EDGE_CHORD + SPARE });
+            edges.push(Seam { lo, hi, points, allow: allowance(off) });
         }
         Some(Seams { edges })
     }
@@ -283,7 +307,7 @@ impl Seams {
     #[cfg(test)]
     pub(crate) fn met_within(&mut self, off: f64) {
         for e in &mut self.edges {
-            e.allow = off + 2.0 * EDGE_CHORD + SPARE;
+            e.allow = allowance(off);
         }
     }
 

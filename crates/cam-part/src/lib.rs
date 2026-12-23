@@ -62,6 +62,9 @@ struct FaceBound {
     lo: Vec3,
     hi: Vec3,
     surface: SurfaceBound,
+    /// A cylinder's or cone's face: the heights along its axis it lies between, as its edges say
+    /// ([`spans_along`]); `None` where only the box is known.
+    along: Option<(f64, f64)>,
 }
 
 /// One body and what is measured of it once.
@@ -111,9 +114,45 @@ impl std::fmt::Debug for PartSolid {
 /// any vertex's). A file's stated figure is one for all its edges (a STEP's uncertainty, 0.01 mm
 /// in George's 102936), far above what clean geometry is off by. Measured once, here, the same on
 /// any number of cores. `None` when the kernel cannot walk the edges or name their faces.
-fn seams_of(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<whole::Seams> {
+///
+/// Tells each face on a cylinder or cone how far along its axis it goes ([`FaceBound::along`]).
+fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<whole::Seams> {
     let (lines, off) = edges_off(body, bounds, tolerance)?;
-    whole::Seams::new(lines, &off.iter().map(|o| o.0).collect::<Vec<_>>())
+    let spans = spans_along(&body.edge_faces_and_points(), &lines, &off, bounds);
+    let seams = whole::Seams::new(lines, &off.iter().map(|o| o.0).collect::<Vec<_>>())?;
+    for (b, along) in bounds.iter_mut().zip(spans) {
+        b.along = along;
+    }
+    Some(seams)
+}
+
+/// For each face on a cylinder or cone, the heights along its axis it lies between: those of its
+/// edges, each as far out as the face's boundary may stand off it. On such a surface the height
+/// has no peak but a cone's apex, so a face without its apex goes no further than its boundary.
+/// The kernel's face box is wider by the body's tolerance: 0.01 mm down a hole's chamfer on an
+/// imported part, where the cone is already narrower than a tool finishing the hole to size.
+/// `None` for any other face, one with an edge whose stand-off was not measured, and a cone whose
+/// box reaches its apex.
+fn spans_along(on: &[(Vec<u32>, Vec<Vec3>)], lines: &[Vec<Vec3>], off: &[(f64, bool)], bounds: &[FaceBound]) -> Vec<Option<(f64, f64)>> {
+    let mut spans: Vec<Option<(f64, f64)>> = vec![Some((f64::INFINITY, f64::NEG_INFINITY)); bounds.len()];
+    for (((faces, _), line), &(off, measured)) in on.iter().zip(lines).zip(off) {
+        for &f in faces {
+            let (Some(b), Some(span)) = (bounds.get(f as usize), spans.get_mut(f as usize)) else { continue };
+            let Some((origin, axis)) = b.surface.straight_sided(b.lo, b.hi).filter(|_| measured) else {
+                *span = None;
+                continue;
+            };
+            if let Some((lo, hi)) = span {
+                let allow = whole::allowance(off);
+                for p in line {
+                    let h = (*p - origin).dot(axis);
+                    (*lo, *hi) = (lo.min(h - allow), hi.max(h + allow));
+                }
+            }
+        }
+    }
+    // A face with no edge named, or a height that is not a number, is not said.
+    spans.into_iter().map(|s| s.filter(|(lo, hi)| lo <= hi && lo.is_finite() && hi.is_finite())).collect()
 }
 
 /// The walked edges of [`seams_of`], each with how far it stands off its faces and whether that
@@ -215,13 +254,13 @@ impl PartSolid {
                     return Err(ObstacleError::Failed(format!("face {f}'s box is not a box")));
                 }
                 let surface = body.face_exact(f).map_or(SurfaceBound::BoxOnly, |e| SurfaceBound::of(&e.surface, e.form.as_ref()));
-                bounds.push(FaceBound { lo: flo, hi: fhi, surface });
+                bounds.push(FaceBound { lo: flo, hi: fhi, surface, along: None });
             }
             let tolerance = body.tolerance();
             if !(tolerance.is_finite() && tolerance >= 0.0) {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
-            let seams = seams_of(&body, &bounds, tolerance);
+            let seams = seams_of(&body, &mut bounds, tolerance);
             members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
@@ -278,7 +317,7 @@ impl PartSolid {
         }
         let mut ask = Vec::new();
         for f in &m.bounds {
-            match f.surface.crossing(c, f.lo, f.hi) {
+            match f.surface.crossing(c, f.lo, f.hi, f.along) {
                 whole::Crossing::Misses => {}
                 whole::Crossing::Maybe(p) => ask.push(p),
                 whole::Crossing::Unknown => return None,
@@ -295,6 +334,9 @@ impl PartSolid {
             m.tolerance = mm;
             if let Some(s) = &mut m.seams {
                 s.met_within(mm);
+            }
+            for b in &mut m.bounds {
+                b.along = None;
             }
         }
         self

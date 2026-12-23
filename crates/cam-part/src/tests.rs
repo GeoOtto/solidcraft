@@ -1074,7 +1074,7 @@ fn a_cylinder_lying_across_the_tool_is_missed_only_where_no_point_of_it_is_in_th
         let surface = SurfaceBound::Revolved { origin, axis: along, profile: Profile::Line { r0: rho, slope: 0.0 } };
         let big = Vec3::new(1e3, 1e3, 1e3);
         asked += 1;
-        if !matches!(surface.crossing(&c, origin - big, origin + big), Crossing::Misses) {
+        if !matches!(surface.crossing(&c, origin - big, origin + big, None), Crossing::Misses) {
             continue;
         }
         missed += 1;
@@ -1308,7 +1308,7 @@ fn edges_hold_to_their_measure(body: &solidcraft_kernel::Body) -> (usize, usize)
 }
 
 #[test]
-fn every_edge_of_planes_cylinders_and_spheres_is_measured_and_holds_to_it() {
+fn every_edge_of_planes_cylinders_spheres_and_frustums_is_measured_and_holds_to_it() {
     let mut dice = Dice(0x00c0_ffee);
     for round in 0..6 {
         let at = Vec3::new(dice.between(-30.0, 30.0), dice.between(-30.0, 30.0), dice.between(-30.0, 30.0));
@@ -1325,10 +1325,11 @@ fn every_edge_of_planes_cylinders_and_spheres_is_measured_and_holds_to_it() {
         for (k, body) in bodies.iter().enumerate() {
             for b in [body.clone(), through_step(body, "0.01")] {
                 let (measured, all) = edges_hold_to_their_measure(&b);
-                // Every edge of a box, cylinder or sphere (seams and poles too). A cone the
-                // kernel holds on a spline form is bounded by the form's patches, so the edges
-                // on it keep the stated tolerance.
-                let want = if k < 3 { all } else { 0 };
+                // Every edge of a box, cylinder, sphere or frustum (seams and poles too), a
+                // frustum's spline form being proved to lie on its cone. A cone to a point is
+                // not (its form closes up at the apex): it is bounded by the form's patches, so
+                // the edges on it keep the stated tolerance.
+                let want = if k < 4 { all } else { 0 };
                 assert_eq!(measured, want, "round {round} body {k}: {measured} of {all} edges measured");
             }
         }
@@ -1397,24 +1398,23 @@ fn a_bore_finished_to_size_is_cleared_whole_with_a_chamfered_mouth_too() {
     let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
     let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, 19.05)).unwrap();
     let pin = cylinder(Vec3::new(38.1, 25.4, -1.0), Vec3::Z, 6.35, 21.05).unwrap();
-    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Difference).unwrap().unwrap();
+    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
     let mouth = Vec3::new(38.1 + 6.35, 25.4, 19.05);
     let chamfered = solidcraft_kernel::chamfer(&plain, &[mouth], 0.508).unwrap();
     let tool = flat(6.35);
-    for (name, body) in [("plain", &plain), ("chamfered", &chamfered)] {
+    for (name, body, hits) in [("plain", &plain, vec![2, 3]), ("chamfered", &chamfered, vec![3])] {
         let part = PartSolid::new(vec![through_step(body, "0.01")]).unwrap();
         let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
         let r = check_part(&down_the_bore(0.0), &tool, Some(&facets), None, &opts).unwrap();
         assert!(r.events.is_empty(), "{name}: {:?}", r.events);
-        assert!(r.cells_searched < 50_000, "{name}: {} cells", r.cells_searched);
-        // 0.05 into the wall is still found, as the exact part finds it.
+        assert!(r.cells_searched < 5_000, "{name}: {} cells", r.cells_searched);
+        // 0.05 into the wall is still found: by the first quarter turn (0.3175 down) in the plain
+        // hole, and in the chamfered one, wider by the chamfer 0.508 down, by the second (0.635).
         let mut into = down_the_bore(0.05);
         into.moves.truncate(4);
-        let exact = PartSolid::new(vec![through_step(body, "0.01")]).unwrap();
         let on = check_part(&into, &tool, Some(&facets), None, &opts).unwrap();
-        let want = check_part(&into, &tool, Some(&exact), None, &opts).unwrap();
-        let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
-        assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{name}: {:?} vs {:?}", on.events, want.events);
+        let moves: Vec<usize> = on.events.iter().map(|e| e.move_index).collect();
+        assert_eq!(moves, hits, "{name}: {:?}", on.events);
     }
 }
 
@@ -1423,7 +1423,7 @@ fn a_tool_in_a_chamfered_hole_too_low_or_too_wide_for_the_chamfer_is_not_cleared
     use solidcraft_cam_sim::Obstacle;
     let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, 19.05)).unwrap();
     let pin = cylinder(Vec3::new(38.1, 25.4, -1.0), Vec3::Z, 6.35, 21.05).unwrap();
-    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Difference).unwrap().unwrap();
+    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
     let body = solidcraft_kernel::chamfer(&plain, &[Vec3::new(38.1 + 6.35, 25.4, 19.05)], 0.508).unwrap();
     let part = crate::FacetSolid::from_part(PartSolid::new(vec![through_step(&body, "0.01")]).unwrap(), 0.00125, 0.01).unwrap();
     // On the hole's axis: heights from the plate's bottom, a radius, whether the cylinder misses.

@@ -454,7 +454,7 @@ impl Facets {
 }
 
 /// How many times [`without_flat`] goes over the facets: a row of flat ones needs a pass each.
-const FLAT_PASSES: usize = 32;
+const FLAT_PASSES: usize = 256;
 
 /// Takes the facets with three corners in a line out of `tris` (no area, so no normal), the
 /// surface left where it was and as closed as before: one is a corner lying on its neighbour's
@@ -484,12 +484,21 @@ fn without_flat(tris: &mut Vec<[u32; 3]>, nodes_at: &[Vec3]) -> Result<(), Strin
             let long = |k: usize| at(t[k]).dist(at(t[(k + 1) % 3]));
             let k = (0..3).fold(0, |best, k| if long(k) > long(best) { k } else { best });
             let (p, q, mid) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
-            let &m = edges.get(&(q, p)).ok_or_else(|| "the facets have a gap (an edge with one triangle)".to_string())?;
             let free = |x: usize| changed.get(x) == Some(&false);
-            if m == n || !free(n) || !free(m) {
+            if !free(n) {
                 continue;
             }
-            let Some(far) = tris.get(m).and_then(|o| o.iter().copied().find(|&c| c != p && c != q)) else { continue };
+            let &m = edges.get(&(q, p)).ok_or_else(|| "the facets have a gap (an edge with one triangle)".to_string())?;
+            if m == n || !free(m) {
+                continue;
+            }
+            let Some(&beside) = tris.get(m) else { continue };
+            let Some(far) = beside.iter().copied().find(|&c| c != p && c != q) else { continue };
+            // A flat neighbour with a longer edge of its own goes first (it lies on the other side
+            // of that): two that split each other in turn would never end.
+            if is_flat(&beside) && at(far).dist(at(p)).max(at(far).dist(at(q))) > at(p).dist(at(q)) {
+                continue;
+            }
             if far == mid {
                 // The same three corners turned the other way: nothing between them.
                 for x in [n, m] {
