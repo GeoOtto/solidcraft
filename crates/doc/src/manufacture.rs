@@ -187,30 +187,12 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
 /// Checks a machine's tool library name: a plain file name in the shared tool library folder,
 /// never a path (no slashes, no `..`, no drive letter).
 pub fn check_tool_library(name: Option<&str>) -> Result<(), Refusal> {
-    let Some(n) = name else { return Ok(()) };
-    if !name_is_valid(n)
-        || n.trim() != n
-        || n.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || n == "."
-        || n.contains("..")
-        || n.ends_with('.')
-        || n.chars().any(char::is_control)
-        || windows_device(n)
-    {
-        return Err("`tool_library` must be a plain library file name, not a path".into());
+    match name.and_then(model::library_name_problem) {
+        Some(_) => Err("`tool_library` must be a plain library file name, not a path".into()),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-/// Whether `name` (with or without an extension) is one of Windows' reserved device names, which
-/// a write on a shared Windows folder would send to a device instead of a file.
-fn windows_device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().trim_end();
-    let numbered = |kind: &str| {
-        stem.len() == 4 && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(kind)) && stem.as_bytes().get(3).is_some_and(|d| d.is_ascii_digit())
-    };
-    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|d| stem.eq_ignore_ascii_case(d)) || numbered("COM") || numbered("LPT")
-}
 
 /// Checks a setup's work offset place on the machine (`None` is fine: not known).
 pub fn check_offset_place(place: Option<&model::OffsetPlace>) -> Result<(), Refusal> {

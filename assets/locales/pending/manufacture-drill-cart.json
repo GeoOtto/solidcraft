@@ -1,0 +1,90 @@
+{
+  "en": {
+    "prefs.manufacture.drill_cart": "Drill cart",
+    "prefs.manufacture.drill_cart_help": "The tool library that holds the shop's drill cart. Drilling operations list its tools right after the job's, before the machine's library.",
+    "prefs.manufacture.drill_cart_none": "None",
+    "ui.cam_op_drill_fits_cart": "{tool} on the drill cart fits these holes.",
+    "ui.cam_op_drill_fits_job": "{tool} in this job fits these holes.",
+    "ui.cam_op_drill_fits_library": "{tool} in the machine's library fits these holes.",
+    "ui.cam_op_drill_fits_use": "Use it",
+    "ui.cam_op_tool_renumbered": "T{from} in the {library} library is T{to} in this job.",
+    "ui.cam_op_tools_cart": "From the drill cart"
+  },
+  "ar": {
+    "prefs.manufacture.drill_cart": "عربة المثاقب",
+    "prefs.manufacture.drill_cart_help": "مكتبة الأدوات التي تحمل عربة المثاقب في الورشة. تعرض عمليات الثقب أدواتها مباشرة بعد أدوات المهمة، قبل مكتبة الماكينة.",
+    "prefs.manufacture.drill_cart_none": "لا شيء",
+    "ui.cam_op_drill_fits_cart": "{tool} على عربة المثاقب يناسب هذه الثقوب.",
+    "ui.cam_op_drill_fits_job": "{tool} في هذه المهمة يناسب هذه الثقوب.",
+    "ui.cam_op_drill_fits_library": "{tool} في مكتبة الماكينة يناسب هذه الثقوب.",
+    "ui.cam_op_drill_fits_use": "استخدمه",
+    "ui.cam_op_tool_renumbered": "T{from} في مكتبة {library} هو T{to} في هذه المهمة.",
+    "ui.cam_op_tools_cart": "من عربة المثاقب"
+  },
+  "de": {
+    "prefs.manufacture.drill_cart": "Bohrerwagen",
+    "prefs.manufacture.drill_cart_help": "Die Werkzeugbibliothek mit dem Bohrerwagen der Werkstatt. Bohroperationen zeigen seine Werkzeuge direkt nach denen des Auftrags, vor der Maschinenbibliothek.",
+    "prefs.manufacture.drill_cart_none": "Keiner",
+    "ui.cam_op_drill_fits_cart": "{tool} auf dem Bohrerwagen passt zu diesen Bohrungen.",
+    "ui.cam_op_drill_fits_job": "{tool} in diesem Auftrag passt zu diesen Bohrungen.",
+    "ui.cam_op_drill_fits_library": "{tool} in der Maschinenbibliothek passt zu diesen Bohrungen.",
+    "ui.cam_op_drill_fits_use": "Verwenden",
+    "ui.cam_op_tool_renumbered": "T{from} in der Bibliothek {library} ist T{to} in diesem Auftrag.",
+    "ui.cam_op_tools_cart": "Vom Bohrerwagen"
+  },
+  "he": {
+    "prefs.manufacture.drill_cart": "עגלת מקדחים",
+    "prefs.manufacture.drill_cart_help": "ספריית הכלים שמחזיקה את עגלת המקדחים של הסדנה. פעולות קידוח מציגות את הכלים שלה מיד אחרי כלי העבודה, לפני ספריית המכונה.",
+    "prefs.manufacture.drill_cart_none": "ללא",
+    "ui.cam_op_drill_fits_cart": "{tool} בעגלת המקדחים מתאים לחורים האלה.",
+    "ui.cam_op_drill_fits_job": "{tool} בעבודה זו מתאים לחורים האלה.",
+    "ui.cam_op_drill_fits_library": "{tool} בספריית המכונה מתאים לחורים האלה.",
+    "ui.cam_op_drill_fits_use": "השתמש בו",
+    "ui.cam_op_tool_renumbered": "T{from} בספרייה {library} הוא T{to} בעבודה זו.",
+    "ui.cam_op_tools_cart": "מעגלת המקדחים"
+  },
+  "ja": {
+    "prefs.manufacture.drill_cart": "ドリルカート",
+    "prefs.manufacture.drill_cart_help": "工場のドリルカートを持つ工具ライブラリ。穴あけ加工では、ジョブの工具のすぐ後、機械のライブラリの前にその工具が並びます。",
+    "prefs.manufacture.drill_cart_none": "なし",
+    "ui.cam_op_drill_fits_cart": "ドリルカートの {tool} がこれらの穴に合います。",
+    "ui.cam_op_drill_fits_job": "このジョブの {tool} がこれらの穴に合います。",
+    "ui.cam_op_drill_fits_library": "機械のライブラリの {tool} がこれらの穴に合います。",
+    "ui.cam_op_drill_fits_use": "使う",
+    "ui.cam_op_tool_renumbered": "ライブラリ {library} の T{from} は、このジョブでは T{to} です。",
+    "ui.cam_op_tools_cart": "ドリルカートから"
+  },
+  "ko": {
+    "prefs.manufacture.drill_cart": "드릴 카트",
+    "prefs.manufacture.drill_cart_help": "공장의 드릴 카트를 담은 공구 라이브러리입니다. 드릴 작업은 작업 공구 바로 다음, 기계 라이브러리 앞에 그 공구를 보여 줍니다.",
+    "prefs.manufacture.drill_cart_none": "없음",
+    "ui.cam_op_drill_fits_cart": "드릴 카트의 {tool}이(가) 이 구멍에 맞습니다.",
+    "ui.cam_op_drill_fits_job": "이 작업의 {tool}이(가) 이 구멍에 맞습니다.",
+    "ui.cam_op_drill_fits_library": "기계 라이브러리의 {tool}이(가) 이 구멍에 맞습니다.",
+    "ui.cam_op_drill_fits_use": "사용",
+    "ui.cam_op_tool_renumbered": "{library} 라이브러리의 T{from}은(는) 이 작업에서 T{to}입니다.",
+    "ui.cam_op_tools_cart": "드릴 카트에서"
+  },
+  "vi": {
+    "prefs.manufacture.drill_cart": "Xe đẩy mũi khoan",
+    "prefs.manufacture.drill_cart_help": "Thư viện dao chứa xe đẩy mũi khoan của xưởng. Nguyên công khoan liệt kê dao của nó ngay sau dao của công việc, trước thư viện của máy.",
+    "prefs.manufacture.drill_cart_none": "Không có",
+    "ui.cam_op_drill_fits_cart": "{tool} trên xe đẩy mũi khoan vừa các lỗ này.",
+    "ui.cam_op_drill_fits_job": "{tool} trong công việc này vừa các lỗ này.",
+    "ui.cam_op_drill_fits_library": "{tool} trong thư viện của máy vừa các lỗ này.",
+    "ui.cam_op_drill_fits_use": "Dùng nó",
+    "ui.cam_op_tool_renumbered": "T{from} trong thư viện {library} là T{to} trong công việc này.",
+    "ui.cam_op_tools_cart": "Từ xe đẩy mũi khoan"
+  },
+  "zh": {
+    "prefs.manufacture.drill_cart": "钻头车",
+    "prefs.manufacture.drill_cart_help": "存放车间钻头车的刀具库。钻孔操作会在作业刀具之后、机床刀具库之前列出它的刀具。",
+    "prefs.manufacture.drill_cart_none": "无",
+    "ui.cam_op_drill_fits_cart": "钻头车上的 {tool} 适合这些孔。",
+    "ui.cam_op_drill_fits_job": "此作业中的 {tool} 适合这些孔。",
+    "ui.cam_op_drill_fits_library": "机床刀具库中的 {tool} 适合这些孔。",
+    "ui.cam_op_drill_fits_use": "使用",
+    "ui.cam_op_tool_renumbered": "{library} 刀具库中的 T{from} 在此作业中为 T{to}。",
+    "ui.cam_op_tools_cart": "来自钻头车"
+  }
+}
