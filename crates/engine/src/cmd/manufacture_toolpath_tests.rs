@@ -573,7 +573,7 @@ fn two_arcs_where_a_flat_top_runs_into_a_radius_are_cut_alone_on_the_outside() {
     run(&mut s, "solid.fillet", json!({"edges": [[l / 2.0, 0, h]], "radius": 0.125 * INCH, "body": "Part", "tangent_chain": true}));
     let setup = inch_setup(&mut s);
     // The arcs at the left front and the right back corners, .25 in round their centres.
-    let arc = |cx: f64, cy: f64| edge_where(&s, |p| (p.z - h).abs() < 1e-6 && ((p.x - cx).hypot(p.y - cy) - 0.25 * INCH).abs() < 1e-6);
+    let arc = |cx: f64, cy: f64| edge_where(&s, |p| (p.z - h).abs() < 1e-6 && ((p.x - cx).det_hypot(p.y - cy) - 0.25 * INCH).abs() < 1e-6);
     let (rx, ry) = (0.375 * INCH, 0.375 * INCH);
     let picks = [arc(rx, ry), arc(l - rx, w - ry)];
     let op = open_contour(&mut s, &setup, &picks, 0.6, 0.5);
@@ -584,7 +584,7 @@ fn two_arcs_where_a_flat_top_runs_into_a_radius_are_cut_alone_on_the_outside() {
     // Outside: every point at least a tool radius off the arcs' centres' .25 in rounds, and
     // nothing at the other two corners.
     for p in &c {
-        let off = (p[0] - rx).hypot(p[1] - ry).min((p[0] - l + rx).hypot(p[1] - w + ry));
+        let off = (p[0] - rx).det_hypot(p[1] - ry).min((p[0] - l + rx).det_hypot(p[1] - w + ry));
         assert!(off >= 0.25 * INCH + 5.0 - 1e-6, "{p:?}");
     }
     assert!(!c.iter().any(|p| p[0] > l - rx && p[1] < ry) && !c.iter().any(|p| p[0] < rx && p[1] > w - ry), "{c:?}");
@@ -620,9 +620,9 @@ fn whole_loops_picked_with_open_chain_on_are_each_cut_on_their_own_air_side() {
     run(&mut s, "solid.box", json!({"length": l, "width": w, "height": h, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.cylinder", json!({"radius": r, "height": h, "base": [l / 2.0, w / 2.0, 0], "operation": "cut", "targets": ["Part"]}));
     let setup = inch_setup(&mut s);
-    let from_hole = |p: &[f64; 3]| (p[0] - l / 2.0).hypot(p[1] - w / 2.0);
+    let from_hole = |p: &[f64; 3]| (p[0] - l / 2.0).det_hypot(p[1] - w / 2.0);
     let low = |p: &Vec3| p.z.abs() < 1e-9;
-    let hole = edge_where(&s, |p| low(p) && ((p.x - l / 2.0).hypot(p.y - w / 2.0) - r).abs() < 1e-6);
+    let hole = edge_where(&s, |p| low(p) && ((p.x - l / 2.0).det_hypot(p.y - w / 2.0) - r).abs() < 1e-6);
     let sides = [
         edge_where(&s, |p| low(p) && p.y.abs() < 1e-9),
         edge_where(&s, |p| low(p) && (p.x - l).abs() < 1e-9),
@@ -664,7 +664,7 @@ fn a_circle_between_a_cylinder_and_a_radius_is_cut_round_at_its_own_height() {
         let notes = findings_of(&mut s, &op);
         assert!(!notes.iter().any(|(k, _)| k == "pick_left_out" || k == "not_made"), "{notes:?}");
         let c = cuts_at(&mut s, &op, z);
-        assert!(!c.is_empty() && c.iter().all(|p| (p[0].hypot(p[1]) - 0.5 * INCH - 5.0).abs() < 1e-6), "{c:?}");
+        assert!(!c.is_empty() && c.iter().all(|p| (p[0].det_hypot(p[1]) - 0.5 * INCH - 5.0).abs() < 1e-6), "{c:?}");
     }
 }
 
