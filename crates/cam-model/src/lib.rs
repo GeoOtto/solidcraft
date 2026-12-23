@@ -36,7 +36,9 @@ pub use fixture::{
     DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount,
     Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
 };
-pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
+pub use machine::{
+    Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop, check_bodies,
+};
 pub use manual::{DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
