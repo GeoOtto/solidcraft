@@ -138,7 +138,8 @@ fn the_row_in_the_corner_keeps_clear_of_what_lies_over_the_view() {
     // over the History bar, between the other two.
     let (left, history, navigation) = (r(8.0, 166.0, 257.0, 941.0), r(8.0, 949.0, 1592.0, 992.0), r(610.0, 906.0, 990.0, 944.0));
     assert_eq!(row_spot(view, &[left, history, navigation], size), r(265.0, 913.0, 561.0, 941.0));
-    // No room between them: over the navigation bar.
-    let wide = r(400.0, 906.0, 990.0, 944.0);
-    assert_eq!(row_spot(view, &[left, history, wide], size), r(265.0, 870.0, 561.0, 898.0));
+    // No room between them: past the navigation bar, and over it when it runs to the edge.
+    let to = |right: f32| r(400.0, 906.0, right, 944.0);
+    assert_eq!(row_spot(view, &[left, history, to(990.0)], size), r(998.0, 913.0, 1294.0, 941.0));
+    assert_eq!(row_spot(view, &[left, history, to(1592.0)], size), r(265.0, 870.0, 561.0, 898.0));
 }
