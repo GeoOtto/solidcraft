@@ -145,10 +145,19 @@ fn stretches_of(paths: &[DisplayPath]) -> Vec<Stretch> {
 /// One drawn toolpath's paths and their stretches, while the toolpath is kept.
 type KeptStretches = (std::sync::Weak<Vec<DisplayPath>>, std::rc::Rc<Vec<Stretch>>);
 
+/// What the pointer was over, and the drawn toolpaths, view and pointer it was found with.
+struct LastHover {
+    toolpaths: Vec<(String, std::sync::Weak<Vec<DisplayPath>>)>,
+    view: (solidcraft_viewport::Mat4, egui::Rect, Pos2),
+    over: Option<solidcraft_engine::Sel>,
+}
+
 thread_local! {
     /// The window thread's stretches, so a pointer moving over a 3D toolpath of a million points
     /// searches only the few near it on each frame.
     static STRETCHES: std::cell::RefCell<Vec<KeptStretches>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The last hover, so a frame drawn with the pointer and the view still searches nothing.
+    static LAST_HOVER: std::cell::RefCell<Option<LastHover>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The stretches of `paths`, worked out once for as long as the toolpath is kept.
@@ -241,6 +250,25 @@ pub(crate) fn measure_pick(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) ->
     Some(Sel::ToolpathMove { operation, index, points })
 }
 
+/// [`measure_pick`], kept while the pointer, the view and the drawn toolpaths stay the same.
+fn hover_pick(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<solidcraft_engine::Sel> {
+    let view = (proj.vp, proj.rect, p);
+    let same = |last: &LastHover| {
+        last.view == view
+            && last.toolpaths.len() == toolpaths.len()
+            && last.toolpaths.iter().zip(toolpaths).all(|((op, of), t)| *op == t.operation && std::ptr::eq(of.as_ptr(), Arc::as_ptr(&t.paths)))
+    };
+    LAST_HOVER.with_borrow_mut(|last| {
+        if let Some(l) = last.as_ref().filter(|l| same(l)) {
+            return l.over.clone();
+        }
+        let over = measure_pick(toolpaths, proj, p);
+        let toolpaths = toolpaths.iter().map(|t| (t.operation.clone(), Arc::downgrade(&t.paths))).collect();
+        *last = Some(LastHover { toolpaths, view, over: over.clone() });
+        over
+    })
+}
+
 /// Whether the Measure tool is open, with no sketch tool taking the clicks.
 fn measuring(app: &SolveApp) -> bool {
     app.tool.is_none() && app.dialog.as_ref().is_some_and(|d| matches!(d.kind, crate::dialogs::Kind::Measure { .. }))
@@ -259,7 +287,7 @@ fn measure_hover_id() -> egui::Id {
 /// on the drawn toolpaths, kept for [`paint_measure`] to show. True when it would pick something,
 /// so nothing under the toolpath lights up as if it were the pick.
 pub(crate) fn measure_hover(app: &SolveApp, ctx: &egui::Context, proj: &Proj, p: Option<Pos2>) -> bool {
-    let over = p.filter(|_| measuring(app)).and_then(|p| measure_pick(&pickable(app, ctx), proj, p));
+    let over = p.filter(|_| measuring(app)).and_then(|p| hover_pick(&pickable(app, ctx), proj, p));
     let any = over.is_some();
     ctx.data_mut(|d| match over {
         Some(sel) => {

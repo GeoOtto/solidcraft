@@ -284,3 +284,32 @@ fn a_long_toolpath_is_searched_near_the_pointer_only_and_finds_the_same_point() 
         assert!((proj.to_screen(point).expect("on screen") - at).length() <= nearest + SAME_SPOT + 0.01, "{k}");
     }
 }
+
+/// The hover is kept while nothing changes, and found again when the pointer, the view or the
+/// toolpath does.
+#[test]
+fn a_kept_hover_follows_the_pointer_the_view_and_the_toolpath() {
+    let mut h = Harness::new();
+    generated(&mut h);
+    let mut proj = proj();
+    let shown = shown_toolpaths(&h.app.session)[0].clone();
+    let points = &shown.paths[0].points;
+    let (a, b) = (proj.to_screen(points[0]).expect("on screen"), proj.to_screen(points[points.len() - 1]).expect("on screen"));
+    let one = std::slice::from_ref(&shown);
+    for at in [a, a, b, b] {
+        let over = hover_pick(one, &proj, at);
+        assert!(over.is_some());
+        assert_eq!(over, measure_pick(one, &proj, at));
+    }
+    // Taken off the view.
+    assert!(hover_pick(&[], &proj, b).is_none());
+    // Made anew somewhere else, under a still pointer.
+    let moved = shown.paths.iter().map(|p| DisplayPath { points: p.points.iter().map(|q| *q + Vec3::new(1e4, 0.0, 0.0)).collect(), ..p.clone() });
+    let moved = ShownToolpath { paths: Arc::new(moved.collect()), ..shown.clone() };
+    assert!(hover_pick(one, &proj, b).is_some());
+    assert!(hover_pick(std::slice::from_ref(&moved), &proj, b).is_none());
+    // The view moved under a still pointer.
+    assert!(hover_pick(one, &proj, b).is_some());
+    proj.rect = proj.rect.translate(vec2(5000.0, 0.0));
+    assert!(hover_pick(one, &proj, b).is_none());
+}
