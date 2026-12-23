@@ -31,6 +31,7 @@ use solidcraft_doc::manufacture::model::{
     Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Stock, Tool,
     Toolpath,
 };
+use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_ceiling::setup_ceiling;
@@ -884,7 +885,7 @@ pub(crate) enum StockTops<'a> {
 impl StockTops<'_> {
     /// `Some(top)` of the material within `r` of `(x, y)` (`Some(None)`: none there), `None`
     /// when it can't be told.
-    fn near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+    pub(crate) fn near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         match self {
             // The conservative copy shows a wall the finishing tool touches (the part's own, or
             // one cut to it) up to its wall skin closer than it is: read inside that, or every
@@ -905,7 +906,7 @@ impl StockTops<'_> {
     }
 
     /// As [`StockTops::near`] but over the tool's whole disc, a wall's leftover included.
-    fn near_whole(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+    pub(crate) fn near_whole(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         match self {
             StockTops::Left(s) => s.top_near(x, y, r).ok(),
             #[cfg(test)]
@@ -946,6 +947,38 @@ pub(crate) struct Fed {
     /// Where the first sideways or slanted rapid fed whole through stock starts: the finishing
     /// tool cuts stock no roughing took there.
     pub through: Option<[f64; 3]>,
+}
+
+/// Every rapid straight down (the first move counts as one) stops [`PLUNGE_FROM`] above the stock
+/// within `radius` of it, and the rest of the way is fed at `plunge_feed`; one that ends above it
+/// is left as it is, and so is every other move. For a thread mill or a bore, which comes down in
+/// a hole that may not be open yet.
+pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, plunge_feed: f64) {
+    let mut out = Vec::with_capacity(moves.len());
+    let mut at: Option<[f64; 3]> = None;
+    for m in std::mem::take(moves) {
+        if m.kind.is_marker() {
+            out.push(m);
+            continue;
+        }
+        let to = m.to;
+        let p = at.replace(to).unwrap_or([to[0], to[1], f64::INFINITY]);
+        let down = matches!(m.kind, MoveKind::Rapid) && (to[0] - p[0]).hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2];
+        // Read to the tool's edge less the skin a cut wall shows: beside a finished wall is open.
+        let floor = match tops.near(to[0], to[1], radius).filter(|_| down) {
+            Some(Some(top)) if to[2] < top => top + PLUNGE_FROM,
+            _ => f64::NEG_INFINITY,
+        };
+        if to[2] >= floor {
+            out.push(m);
+            continue;
+        }
+        if floor < p[2] {
+            out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+        }
+        out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+    }
+    *moves = out;
 }
 
 /// Finishing passes (Parallel, Steep and shallow, 3D Contour) are planned against the part
