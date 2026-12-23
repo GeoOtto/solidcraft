@@ -528,7 +528,7 @@ theme_keys! {
         form_ink, form_dim, form_primary, form_primary_fill, form_error, form_error_fill, form_success, form_success_fill, dialog_body, dialog_footer, dialog_rule, control_fill, control_border, dialog_label, selected_ink, selected_bg,
         card_fill,
     ],
-    many: [continuity, logo, library_highlights, section_hatch, paper_lines, paper_dark_lines],
+    many: [continuity, toolpath_moves, logo, library_highlights, section_hatch, paper_lines, paper_dark_lines],
     icons: [highlight, agent, marker_halo],
 }
 
