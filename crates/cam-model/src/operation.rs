@@ -31,6 +31,12 @@ pub struct Operation {
     /// note, never silent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixtures_ignored: Vec<String>,
+    /// 2D and 3D Adaptive: a cut lighter than the side load asked runs faster than the typed
+    /// feed, up to 1.5 times it, so the chip keeps its thickness (George, 2026-12-16: vary the
+    /// feed with the load). Off: nothing cuts faster than the typed feed. A heavier cut slows
+    /// down either way.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub speed_up_light_cuts: bool,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -110,6 +116,10 @@ pub struct ImportCompare {
     /// The same for `leaves`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
+}
+
+fn is_yes(v: &bool) -> bool {
+    *v
 }
 
 /// Where an operation's speeds and feeds came from.

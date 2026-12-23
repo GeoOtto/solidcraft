@@ -922,6 +922,38 @@ fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
     assert!(moves[3].kind == MoveKind::Linear && near(moves[3].to, [0.8, 0.0, 3.0]) && moves[3].feed == 300.0, "{moves:?}");
 }
 
+/// A round end is read where it is: over a slope, a step beside it and a thin pin, the height read
+/// is never lower than the lowest the tool may really stand (its end sampled finely), and never
+/// more than a small share of the radius higher; read as a flat disc it stood up to a radius over.
+#[test]
+fn a_round_end_is_read_where_it_touches_the_stock() {
+    let (radius, n) = (3.175, 400);
+    let slope = |x: f64, _y: f64| x;
+    let step = |x: f64, _y: f64| if x > 2.0 { 3.0 } else { 0.0 };
+    let pin = |x: f64, y: f64| if (x - 1.0).hypot(y) < 0.2 { 2.0 } else { 0.0 };
+    let stocks: [&dyn Fn(f64, f64) -> f64; 3] = [&slope, &step, &pin];
+    // The points of the disc, finely: where from the axis, and how far out.
+    let points: Vec<(f64, f64, f64)> = (0..=n)
+        .flat_map(|k| (0..180).map(move |a| (radius * k as f64 / n as f64, (2.0 * a as f64).to_radians())))
+        .map(|(r, a)| (r * a.cos(), r * a.sin(), r))
+        .collect();
+    for (which, height) in stocks.iter().enumerate() {
+        for corner in [radius, 0.8] {
+            let top = |r: f64| Some(points.iter().filter(|p| p.2 <= r + 1e-9).map(|p| height(p.0, p.1)).max_by(f64::total_cmp));
+            let flat = radius - corner;
+            let rise = |r: f64| if r <= flat { 0.0 } else { corner - (corner * corner - (r - flat).powi(2)).max(0.0).sqrt() };
+            let real = points.iter().map(|p| height(p.0, p.1) - rise(p.2)).fold(f64::NEG_INFINITY, f64::max);
+            let got = round_top(top, radius, radius, corner).unwrap().unwrap();
+            assert!(got >= real - 1e-9, "stock {which}, corner {corner}: read {got}, the tool stands at {real}");
+            assert!(got <= real + 0.25 * corner + 0.02, "stock {which}, corner {corner}: read {got}, the tool stands at {real}");
+        }
+    }
+    // Nothing there, not told, and a flat end.
+    assert_eq!(round_top(|_| Some(None), 3.0, 3.0, 3.0), Some(None));
+    assert_eq!(round_top(|_| None, 3.0, 3.0, 3.0), None);
+    assert_eq!(round_top(|r| Some(Some(r)), 3.0, 3.0, 0.0), Some(Some(3.0)));
+}
+
 /// The area of a counter-clockwise outline of lines.
 fn area(regions: &[Region2]) -> f64 {
     regions.iter().flat_map(|g| &g.outer.segs).map(|s| 0.5 * (s.start().x * s.end().y - s.end().x * s.start().y)).sum()

@@ -222,6 +222,7 @@ impl SegGrid {
 /// [`engagement_after`] with the curves looked up in grids: `walls` holds the loops of `floor`
 /// and `removed` (in buckets at least the radius wide) and `swept` the sweep so far (buckets at
 /// least twice the radius wide). The same answer, without scanning every segment per sample.
+/// `floor` and `removed` are checked by the caller ([`check_regions`]), and `radius` is above 0.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn engagement_in_grids<K: Regions>(
     kernel: &K,
@@ -234,7 +235,7 @@ pub(crate) fn engagement_in_grids<K: Regions>(
     direction: Vec2,
 ) -> Result<f64, ToolpathError> {
     let near_swept = swept.near(centre, 2.0 * radius);
-    let material = Material::new(kernel, floor, removed, &near_swept, centre, radius)?;
+    let material = Material::of_checked(kernel, floor, removed, &near_swept, centre, radius)?;
     let Some(front) = direction.normalized().map(|u| u.angle()) else {
         return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 });
     };
@@ -363,6 +364,19 @@ impl<'a, K: Regions> Material<'a, K> {
         }
         check_regions(floor)?;
         check_regions(removed)?;
+        Self::of_checked(kernel, floor, removed, swept, centre, radius)
+    }
+
+    /// [`Material::new`] for a `floor` and `removed` checked already ([`check_regions`]): that
+    /// reads every segment, and a front asks at thousands of places.
+    fn of_checked(
+        kernel: &'a K,
+        floor: &'a [Region2],
+        removed: &'a [Region2],
+        swept: &'a [Seg2],
+        centre: Vec2,
+        radius: f64,
+    ) -> Result<Self, ToolpathError> {
         if swept.iter().any(|s| !matches!(s, Seg2::Line { .. } | Seg2::Arc { .. })) {
             return Err(ToolpathError::FreeForm);
         }

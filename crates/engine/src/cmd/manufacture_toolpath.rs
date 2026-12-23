@@ -3194,7 +3194,7 @@ fn start_over_stock<'a>(
     Some(Lifted { op, tops, notes })
 }
 
-/// A 3D finishing toolpath's plunges stopped above the stock before it (`left`, the
+/// A 3D finishing toolpath's plunges stopped just above the stock before it (`left`, the
 /// conservative in-process stock), the rest fed ([`super::manufacture_surface::feed_into_stock`]).
 /// With no stock left to read (`unread` says why, or the view can't be read), the setup's raw
 /// stock top is used, and a note says so; with neither, every plunge is fed from the link height.
@@ -3207,7 +3207,8 @@ fn feed_finishing(
     unread: Option<String>,
     toolpath: &mut Toolpath,
 ) {
-    use super::manufacture_surface::{PLUNGE_FROM, StockTops, feed_into_stock};
+    use super::manufacture_surface::{FINISH_FROM, PLUNGE_FROM, StockTops, feed_into_stock};
+    use solidcraft_doc::manufacture::model::ToolKind;
     if toolpath.moves.is_empty() {
         return;
     }
@@ -3219,6 +3220,10 @@ fn feed_finishing(
     let readable = left.filter(|l| l.top_near(first[0], first[1], radius).is_ok());
     let raw_top = || solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane.as_ref()).ok().map(|(_, hi)| hi[2]);
     let (tops, note) = match (readable, raw_top()) {
+        (Some(left), _) if matches!(tool.kind, ToolKind::BallEndMill | ToolKind::BullNoseEndMill) && tool.taper_angle.is_none() => {
+            let corner = if tool.kind == ToolKind::BallEndMill { radius } else { tool.corner_radius };
+            (StockTops::Round { left, radius, corner }, None)
+        }
         (Some(l), _) => (StockTops::Left(l), None),
         (None, Some(top)) => (
             StockTops::Raw(top),
@@ -3229,7 +3234,8 @@ fn feed_finishing(
         ),
         (None, None) => (StockTops::Unknown, Some("No stock could be read: every plunge feeds from the link height".to_string())),
     };
-    let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, PLUNGE_FROM, feeds.cutting, feeds.plunge);
+    let clearance = if note.is_none() { FINISH_FROM } else { PLUNGE_FROM };
+    let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, clearance, feeds.cutting, feeds.plunge);
     if let Some(text) = note {
         toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });
     }

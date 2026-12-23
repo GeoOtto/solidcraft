@@ -330,6 +330,10 @@ pub struct OperationCreateParams {
     /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
     #[serde(default)]
     pub fixtures_ignored: Vec<String>,
+    /// 2D and 3D Adaptive: cuts lighter than the side load asked run up to 1.5 times the cutting
+    /// feed. Left out: on. `false`: nothing cuts faster than the cutting feed.
+    #[serde(default)]
+    pub speed_up_light_cuts: Option<bool>,
 }
 
 /// Change an operation. Only the fields given change.
@@ -371,6 +375,10 @@ pub struct OperationUpdateParams {
     /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
     #[serde(default)]
     pub fixtures_ignored: Option<Vec<String>>,
+    /// 2D and 3D Adaptive: whether cuts lighter than the side load asked run up to 1.5 times the
+    /// cutting feed. Left out: kept.
+    #[serde(default)]
+    pub speed_up_light_cuts: Option<bool>,
 }
 
 /// Name one operation.

@@ -214,6 +214,12 @@ fn off_floors(zs: Vec<f64>, floors: &[[f64; 2]], s: &Rough3d) -> Vec<f64> {
         .collect()
 }
 
+/// The note where the deepest levels could not be cleared, beside the red finding there.
+pub const BOTTOM_LEFT_NOTE: &str = "Up to {} of stock is left above the lowest level, at height {}: the tool could not clear it";
+
+/// The note beside the red finding where a flat floor is left high.
+pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor at height {}";
+
 /// The note where flats are off and the levels leave stock standing on a flat face.
 pub const FLOOR_LEFT_NOTE: &str =
     "Find flats is off: up to {} of stock stays on the flat face at height {}, between two levels. Turn Find flats on, or set a level there";
@@ -703,6 +709,13 @@ fn rough_with<K: Regions + Sync>(
     {
         out.findings.push(Finding { at: [0.0, 0.0, s.bottom], kind: FindingKind::note(nothing_cut(&quiet, zs.len()), &[s.top, s.bottom]) });
     }
+    // The deepest levels could not be cleared: the red finding there says so, this how much is left.
+    if let Some(&lowest) = zs.last() {
+        let cleared = done_at.unwrap_or(s.top);
+        if cleared > lowest + s.tolerance && out.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)) {
+            out.findings.push(Finding { at: [0.0, 0.0, lowest], kind: FindingKind::note(BOTTOM_LEFT_NOTE, &[cleared - lowest, lowest]) });
+        }
+    }
     if s.flats.is_empty()
         && let Some((floor, left)) = left_on_floors(&zs, s)
     {
@@ -712,6 +725,9 @@ fn rough_with<K: Regions + Sync>(
     out.findings = crate::adaptive::across_levels(std::mem::take(&mut out.findings));
     Ok(out)
 }
+
+/// A stage of one level that took this long (seconds) gets a line of its own.
+pub(crate) const SLOW_STAGE: f64 = 1.0;
 
 /// Time summed by stage over every level of one roughing, on whichever thread worked it out, for
 /// the stage-time lines (`MILLMOLD_STAGE_TIMES`); nothing is timed when they are off.
@@ -728,6 +744,11 @@ impl Sums {
         let Some(at) = t else { return };
         let secs = at.elapsed().as_secs_f64();
         *t = Some(std::time::Instant::now());
+        // Said at once when it was slow, with the thread's name or number, so a run that is
+        // stopped still shows which level (the thread's last "begins" line) held it up.
+        if secs >= SLOW_STAGE {
+            solidcraft_cam_surface::stage_times::print(&format!("3D adaptive: slow: {what}"), secs);
+        }
         if let Ok(mut v) = self.0.lock() {
             match v.iter_mut().find(|(w, _, _)| *w == what) {
                 Some(e) => {
@@ -918,6 +939,30 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// `start`: where the tool is before it (`Some(None)`: nowhere yet), the link from there
     /// proved with the level; `None` when that is not known yet, and the link is proved later.
     fn level(
+        &self,
+        z: f64,
+        from: f64,
+        band_top: Option<f64>,
+        start: Option<Option<[f64; 3]>>,
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+        progress: &(dyn Fn(f64) + Sync),
+        seed: Option<&[Region2]>,
+    ) -> Result<LevelOut, Rough3dError> {
+        let what = || format!("3D adaptive: {} at {z:.3} mm", if seed.is_some() { "step-up level" } else { "level" });
+        let t = Sums::start();
+        if t.is_some() {
+            solidcraft_cam_surface::stage_times::begin(&what());
+        }
+        let out = self.level_made(z, from, band_top, start, surface_stop, progress, seed);
+        if let Some(t) = t {
+            let moves = out.as_ref().map_or(0, |o| o.moves.len());
+            solidcraft_cam_surface::stage_times::print(&format!("{}, {moves} moves", what()), t.elapsed().as_secs_f64());
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn level_made(
         &self,
         z: f64,
         from: f64,
@@ -1587,7 +1632,15 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
             _ => false,
         };
-        let near = if o.past_boundary { self.past(o, bounds, z, top, reach)? } else { bounds.to_vec() };
+        let near = if o.past_boundary {
+            self.past(o, bounds, z, top, reach)?
+        } else if self.remaining.is_some() {
+            // `bounds` is what is left to cut: a drilled hole in it is not in it, though the tool
+            // may come down there. Not past the drawn boundary.
+            crate::remaining::meet(kernel, &crate::remaining::grown(kernel, bounds, reach)?, self.boundary)?
+        } else {
+            bounds.to_vec()
+        };
         Ok(Some(Beside { cover, fixture_cover, near, checked }))
     }
 }

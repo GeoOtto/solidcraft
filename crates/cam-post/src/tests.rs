@@ -1650,6 +1650,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        speed_up_light_cuts: true,
     }
 }
 

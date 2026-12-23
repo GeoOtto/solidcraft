@@ -489,6 +489,7 @@ fn probe_op(p: Probe) -> Operation {
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        speed_up_light_cuts: true,
     }
 }
 
@@ -652,7 +653,8 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     };
     let config = FixtureConfig {
         name: String::new(),
-        jaw_set: None, plain_jaws: false,
+        jaw_set: None,
+        plain_jaws: false,
         gripper: false,
         opening: Opening::Value { mm: 0.0 },
         grip: None,
@@ -704,7 +706,13 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     assert!(matches!(&tp.findings[0].kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"));
     assert!(tp.findings[0].kind.holds_post());
-    held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None });
+    held.workholding.push(FixtureUse {
+        def: vise,
+        config: held.workholding[0].config.clone(),
+        at: Some(Frame::IDENTITY),
+        id: String::new(),
+        offset: None,
+    });
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "workholding"]);
 }

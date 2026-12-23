@@ -40,9 +40,9 @@ pub mod face;
 pub mod figures;
 pub mod fixtures;
 pub mod floor_left;
-pub mod keep_clear;
 mod geom2;
 mod grow;
+pub mod keep_clear;
 pub mod link;
 pub mod offset;
 pub mod outline;
@@ -50,8 +50,8 @@ pub mod pocket;
 pub mod probe;
 pub mod remaining;
 pub mod resolve;
-pub mod rough3d;
 pub mod rest;
+pub mod rough3d;
 pub mod slot;
 mod tabs;
 pub mod thread;
@@ -67,7 +67,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
+    Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -143,6 +144,9 @@ pub struct Feeds {
     /// [`feed_plane`]. `None`, or at or above the retract height, feeds down from the retract
     /// height.
     pub feed_plane: Option<f64>,
+    /// The most a light adaptive cut is sped up, as a multiple of the cutting feed:
+    /// [`adaptive::FEED_UP_MAX`], or 1 with the operation's speed-up off.
+    pub light_cuts: f64,
 }
 
 /// The feed height when an operation sets none (mm above the top): 0.2 in.
@@ -160,7 +164,7 @@ pub fn feed_plane(passes: &Passes, material_top: Option<f64>) -> Option<f64> {
 impl Feeds {
     /// The operation's feeds, or the tool preset it names.
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
-        let feeds = match op.preset {
+        let mut feeds = match op.preset {
             None => Feeds {
                 spindle_rpm: op.spindle_rpm,
                 cutting: op.cutting_feed,
@@ -168,6 +172,7 @@ impl Feeds {
                 ramp: op.plunge_feed,
                 coolant: op.coolant,
                 feed_plane: None,
+                light_cuts: 1.0,
             },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
@@ -178,9 +183,13 @@ impl Feeds {
                     ramp: p.ramp_feed,
                     coolant: p.coolant,
                     feed_plane: None,
+                    light_cuts: 1.0,
                 }
             }
         };
+        if op.speed_up_light_cuts {
+            feeds.light_cuts = adaptive::FEED_UP_MAX;
+        }
         for (name, v) in
             [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
         {
