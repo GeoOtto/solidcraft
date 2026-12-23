@@ -545,7 +545,8 @@ fn floor_picks(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, f
             match cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) {
                 Ok(read) => {
                     if read.narrower_above {
-                        let at = read.regions.first().and_then(|r| r.outer.segs.first()).map_or([0.0; 3], |sg| [sg.start().x, sg.start().y, depth]);
+                        let start = read.regions.first().and_then(|r| r.outer.segs.first()).map(solidcraft_geom::Seg2Geom::start);
+                        let at = start.map_or([0.0; 3], |p| [p.x, p.y, depth]);
                         out.narrower_above.push(at);
                     }
                     out.floors.extend(read.regions.iter().map(|_| read.sides));
@@ -639,7 +640,7 @@ pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, ki
             Some(z) => open_sides(&st, bodies, &frame, region, *z).ok()?,
             None => Vec::new(),
         };
-        let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, Stop::NEVER).ok()?;
+        let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, solidcraft_cam_toolpath::Stop::NEVER).ok()?;
         fit = fit.with(one);
     }
     (fit.pockets > 0).then_some(fit)
