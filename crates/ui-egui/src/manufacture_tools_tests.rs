@@ -566,3 +566,46 @@ fn an_imported_tool_library_keeps_each_tools_offsets() {
     let marks: Vec<_> = program["tools"].as_array().unwrap().iter().map(crate::manufacture_tool_offsets::apart).collect();
     assert_eq!(marks, [None, Some("H66".to_string())]);
 }
+
+/// The mark stays inside a narrow panel, on one line, whatever the tool's name is as long as.
+#[test]
+fn the_offsets_mark_is_never_cut_off_by_the_tools_name() {
+    let ctx = egui::Context::default();
+    let tool = json!({"number": 2, "length_offset": 5, "diameter_offset": 5});
+    for (width, name) in [(170.0, "T2 EM .5"), (170.0, "T2 EM .5 R.03 a much longer name than fits"), (400.0, "T2 EM .5")] {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+        let mut seen = (None, 0.0);
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let row = ui.horizontal(|ui| {
+                crate::manufacture_tool_offsets::marked(ui, &tool, |ui| {
+                    ui_kit::text(ui, name, ui_kit::Text::Cell);
+                })
+            });
+            seen = (row.inner.map(|mark| (mark, ui.max_rect().right())), row.response.rect.height());
+        });
+        out.textures_delta.clear();
+        let (Some((mark, right)), height) = seen else { panic!("no mark for {name}") };
+        assert!(mark.right() <= right + 0.5 && mark.width() > 20.0, "{name}: {mark:?} in {right}");
+        assert!(height < ui_kit::row_height() * 1.5, "{name}: {height}");
+    }
+}
+
+/// The form shows a feed rounded (36.66666699 in/min for a third of 110), which is not a change.
+#[test]
+fn saving_a_tool_as_it_was_changes_none_of_its_numbers() {
+    let tool = json!({
+        "id": "t", "number": 2, "length_offset": 2, "diameter_offset": 2, "kind": "flat_end_mill", "description": "EM", "diameter": 12.7 / 3.0,
+        "corner_radius": 0.0, "flute_length": 100.0 / 7.0, "body_length": 40.64, "shaft_diameter": 12.7, "flutes": 3, "coolant": "flood",
+        "presets": [{"name": "6061", "spindle_rpm": 9000.0, "cutting_feed": 2794.0, "entry_feed": 2794.0, "exit_feed": 2794.0,
+            "ramp_feed": 1397.0, "plunge_feed": 2794.0 / 3.0, "coolant": "flood"}]
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&inch_doc(), &tool);
+    let t = params(&f, &program);
+    for key in ["diameter", "flute_length", "body_length", "presets"] {
+        assert_eq!(t[key], tool[key], "{key}");
+    }
+    f.plunge_feed = "36.6".into();
+    assert!(close(&params(&f, &program)["presets"][0]["plunge_feed"], 36.6 * 25.4), "a typed feed is kept as typed");
+}

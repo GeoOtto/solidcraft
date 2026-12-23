@@ -89,6 +89,10 @@ pub struct PrintToModel {
     /// The design already has this part and revision from a print with another SHA-256: this is
     /// a changed print, on a plane of its own (its name ends with the new SHA-256's first 8).
     pub changed_print: bool,
+    /// What a person should know: a note pointed at a face that is gone went back to where it
+    /// would go unpointed (naming the row and the face).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// One row's note.
@@ -290,6 +294,10 @@ pub struct PrintRowListed {
     /// Its page on the print, from 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
+    /// Its box on that page, shares of the sheet as viewed from the top left: `[left, top,
+    /// right, bottom]` (where its tag goes on the print).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<[f64; 4]>,
     /// A scan row's crop: the picture on its page and the pixels `[x0, y0, x1, y1]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crop: Option<PrintCropListed>,
@@ -305,6 +313,12 @@ pub struct PrintRowListed {
     /// Checked at final inspection (picked).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub final_inspection: bool,
+    /// Accepted as an OK'd note, not a dimension: it has no model value and no in/out verdict.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept_as_note: bool,
+    /// The face a person pointed its note at ("Point at face").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointed: Option<PrintFaceListed>,
 }
 
 /// A scan row's crop.
@@ -440,7 +454,8 @@ pub struct PrintFindParams {
     /// The revision wanted (default: the job's).
     #[serde(default)]
     pub revision: Option<String>,
-    /// The folder holding the customers' part folders (default `K:\Current Projects`).
+    /// The folder holding the customers' part folders (the shop's, from Preferences); none: only
+    /// the job's and the design's folders are looked in.
     #[serde(default)]
     pub customers_folder: Option<String>,
 }
@@ -538,4 +553,28 @@ pub struct PrintOpListed {
     /// How it was found: `picked`, `cut` (the last setup whose operations cut the row's faces) or
     /// `holds` (the only setup holding the part).
     pub how: String,
+}
+
+/// `print.tagged_copy`'s input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintTaggedCopyParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The print PDF the list was read from (it must be the same bytes).
+    pub pdf: String,
+    /// The new file to write; never an existing file, never in an `Approved_Prints` folder.
+    pub out: String,
+}
+
+/// What `print.tagged_copy` wrote.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintTaggedCopy {
+    /// The file written.
+    pub file: String,
+    /// How many tags were drawn.
+    pub drawn: usize,
+    /// Why a row has no tag, one line each.
+    pub skipped: Vec<String>,
 }

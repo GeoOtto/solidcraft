@@ -28,13 +28,13 @@ use serde::Serialize;
 use crate::{IoError, Result};
 
 /// Millimetres to a PDF point.
-const MM_PER_PT: f64 = 25.4 / 72.0;
+pub(crate) const MM_PER_PT: f64 = 25.4 / 72.0;
 /// The most bytes one stream may inflate to.
-const MAX_STREAM_BYTES: usize = 64 << 20;
+pub(crate) const MAX_STREAM_BYTES: usize = 64 << 20;
 /// The most page and form content a whole print may inflate to; pages past it are not read.
 const MAX_DOCUMENT_BYTES: usize = 512 << 20;
 /// The reading thread's stack: deep nesting in a broken file must not overflow it.
-const READ_STACK_BYTES: usize = 64 << 20;
+pub(crate) const READ_STACK_BYTES: usize = 64 << 20;
 /// The most pages read.
 const MAX_PAGES: usize = 200;
 /// The most operators read on one page, forms included.
@@ -154,7 +154,7 @@ fn read_unguarded(bytes: &[u8]) -> Result<PrintText> {
 }
 
 /// A 2D affine matrix `[a b c d e f]`, PDF's row-vector convention.
-type Matrix = [f64; 6];
+pub(crate) type Matrix = [f64; 6];
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// `m` then `n`: a point is taken through `m` first.
@@ -169,11 +169,11 @@ fn then(m: &Matrix, n: &Matrix) -> Matrix {
     ]
 }
 
-fn apply(m: &Matrix, p: [f64; 2]) -> [f64; 2] {
+pub(crate) fn apply(m: &Matrix, p: [f64; 2]) -> [f64; 2] {
     [p[0] * m[0] + p[1] * m[2] + m[4], p[0] * m[1] + p[1] * m[3] + m[5]]
 }
 
-fn number(o: &Object) -> Option<f64> {
+pub(crate) fn number(o: &Object) -> Option<f64> {
     match o {
         Object::Integer(i) => Some(*i as f64),
         Object::Real(r) => Some(*r),
@@ -193,14 +193,14 @@ fn matrix_of(operands: &[Object]) -> Option<Matrix> {
     Some(m)
 }
 
-fn deref<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Object> {
+pub(crate) fn deref<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Object> {
     match o {
         Object::Reference(id) => doc.get_object(*id).ok(),
         other => Some(other),
     }
 }
 
-fn dict_of<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictionary> {
+pub(crate) fn dict_of<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictionary> {
     match deref(doc, o)? {
         Object::Dictionary(d) => Some(d),
         Object::Stream(s) => Some(&s.dict),
@@ -213,7 +213,7 @@ fn get_dict<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> Option<&'a 
 }
 
 /// A page attribute, inherited from its parents when the page itself has none.
-fn inherited<'a>(doc: &'a Document, page: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
+pub(crate) fn inherited<'a>(doc: &'a Document, page: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
     let mut node = page;
     for _ in 0..32 {
         if let Ok(o) = node.get(key) {
@@ -591,7 +591,7 @@ impl<'a> PageReader<'a> {
 }
 
 /// A page's sheet: its box in points and its turn, to take points to millimetres as viewed.
-struct Sheet {
+pub(crate) struct Sheet {
     x0: f64,
     y0: f64,
     w: f64,
@@ -600,7 +600,7 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn of(doc: &Document, page: Option<&Dictionary>) -> Sheet {
+    pub(crate) fn of(doc: &Document, page: Option<&Dictionary>) -> Sheet {
         let media = page
             .and_then(|p| inherited(doc, p, b"CropBox").or_else(|| inherited(doc, p, b"MediaBox")))
             .and_then(|o| o.as_array().ok())
@@ -621,6 +621,23 @@ impl Sheet {
             _ => [x, y],
         };
         [v[0] * MM_PER_PT, v[1] * MM_PER_PT]
+    }
+
+    /// The sheet's size as viewed, points.
+    pub(crate) fn size_pt(&self) -> (f64, f64) {
+        if self.rotate % 180 == 90 { (self.h, self.w) } else { (self.w, self.h) }
+    }
+
+    /// The matrix (`cm`) taking points on the sheet as viewed (origin lower left, y up) to the
+    /// page's own space: the inverse of [`Sheet::view`] without the millimetres.
+    pub(crate) fn viewed_to_page(&self) -> Matrix {
+        let m = match self.rotate {
+            90 => [0.0, 1.0, -1.0, 0.0, self.w, 0.0],
+            180 => [-1.0, 0.0, 0.0, -1.0, self.w, self.h],
+            270 => [0.0, -1.0, 1.0, 0.0, 0.0, self.h],
+            _ => IDENTITY,
+        };
+        [m[0], m[1], m[2], m[3], m[4] + self.x0, m[5] + self.y0]
     }
 
     /// The sheet's size as viewed, millimetres.
@@ -833,7 +850,7 @@ fn spans_of(glyphs: &[Glyph]) -> Vec<TextSpan> {
         // A glyph's reading direction: along its advance, else square to its up vector.
         let dir = if length(along) > 1e-9 { [along[0] / length(along), along[1] / length(along)] } else { [g.up[1] / size, -g.up[0] / size] };
         if let Some(o) = open.as_mut() {
-            let same_dir = (o.dir[0] * dir[0] + o.dir[1] * dir[1]).clamp(-1.0, 1.0).acos().to_degrees() <= SAME_DIRECTION_DEG;
+            let same_dir = cad_geom::det::acos((o.dir[0] * dir[0] + o.dir[1] * dir[1]).clamp(-1.0, 1.0)).to_degrees() <= SAME_DIRECTION_DEG;
             let same_size = (size - o.size).abs() <= SAME_SIZE_SHARE * o.size.max(size);
             let gap = [g.start[0] - o.end[0], g.start[1] - o.end[1]];
             let ahead = gap[0] * o.dir[0] + gap[1] * o.dir[1];

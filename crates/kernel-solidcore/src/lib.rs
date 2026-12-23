@@ -540,6 +540,7 @@ pub use native::native_preview_mesh;
 pub use native::shared_brep_record;
 pub use native::smlib_body;
 pub use native::{RestoreHeld, decode_native_body, decode_native_body_with};
+pub use offset::same_surface_pieces;
 pub use offset::with_same_surface;
 pub use offset_curve::FaceOffset;
 pub use offset_curve::OffsetFrom;

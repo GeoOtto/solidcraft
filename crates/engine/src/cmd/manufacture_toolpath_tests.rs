@@ -2627,7 +2627,8 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     assert_eq!(floors, vec![10.0, 3.0, 12.0]);
     // The flat-floored Ø6 and the pointed Ø6.8 are blind; the countersink is air all the way out.
     assert_eq!(g.holes[0].open_depth, 0.0, "{:?}", g.holes[0]);
-    assert!(g.holes[1].open_depth >= 3.0, "{:?}", g.holes[1]);
+    // Its air runs on past the part's underside, as far down as is looked.
+    assert_eq!(g.holes[1].open_depth, 25.0, "{:?}", g.holes[1]);
     assert_eq!(g.holes[2].open_depth, 0.0, "{:?}", g.holes[2]);
     // A 118° Ø6.8 drill's point (2.04) past each floor: only the countersunk hole goes unnamed.
     let found = drill::through_findings(&g.holes, point, 0.0, true);
@@ -3374,6 +3375,183 @@ fn a_contour_round_one_part_body_keeps_out_of_another_in_the_setup() {
     }
 }
 
+/// A block X 0..4, Y 0..2, Z 0..1 in, cut down to `floors` (each X from, X to and its height), as
+/// the setup's only part, with a 3/8 end mill `T2`: the setup.
+fn stepped(s: &mut Session, setup: &str, floors: &[(f64, f64, f64)]) {
+    const IN: f64 = 25.4;
+    run(s, "solid.box", json!({"length": 4.0 * IN, "width": 2.0 * IN, "height": IN, "corner": [0, 0, 0], "operation": "new", "body_name": "Steps"}));
+    for (from, to, z) in floors {
+        let (length, height) = ((to - from) * IN, (1.0 - z) * IN);
+        run(
+            s,
+            "solid.box",
+            json!({"length": length, "width": 2.0 * IN, "height": height, "corner": [from * IN, 0, z * IN], "operation": "cut", "targets": ["Steps"]}),
+        );
+    }
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["diameter"] = json!(0.375 * IN);
+    run(s, "cam.tools.add", json!({"tools": [mill]}));
+    run(s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Steps"]}));
+}
+
+/// The edge of Steps along Y (X `x`) or, with `x` None, along the front (Y 0), at height `z`, in
+/// inches: the one holding `at` on its own axis.
+fn step_edge(s: &Session, x: Option<f64>, z: f64, at: f64) -> String {
+    const IN: f64 = 25.4;
+    let st = s.world_state().unwrap();
+    let b = st.body("Steps").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let near = |a: f64, b: f64| (a - b * IN).abs() < 1e-6;
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| {
+        let along = |p: &solidcraft_kernel_api::Vec3| if x.is_some() { p.y } else { p.x };
+        let (lo, hi) = pts.iter().map(along).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        pts.len() >= 2 && pts.iter().all(|p| near(p.z, z) && x.map_or(near(p.y, 0.0), |x| near(p.x, x))) && lo < at * IN && hi > at * IN
+    });
+    format_geometry_ref("Steps", &names[i.expect("an edge there")])
+}
+
+/// A 2D contour of `edges` down to `bottom`, leaving `stock` (inches): its findings and its cutting moves.
+fn contour_steps(s: &mut Session, setup: &str, edges: &[String], side: &str, bottom: f64, stock: f64, open_chain: bool) -> (Vec<Finding>, Vec<Move>) {
+    const IN: f64 = 25.4;
+    let mut passes = passes(IN, bottom * IN);
+    passes["radial_stock_to_leave"] = json!(stock * IN);
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes, "side": side, "open_chain": open_chain});
+    let made = run(
+        s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+    );
+    let op = made["operation"].as_str().unwrap().to_string();
+    let g = run(s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    let cuts = moves_of(s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    (found, cuts)
+}
+
+/// Whether `found` says in red that Steps kept cutting out.
+fn steps_blocked(found: &[Finding]) -> bool {
+    found.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Steps") && f.kind.holds_post())
+}
+
+/// How deep `cuts` run into the steps `solids` (X from, X to, top; all of Y 0..2), inches: 0 clear.
+fn into_steps(cuts: &[Move], solids: &[(f64, f64, f64)]) -> f64 {
+    const IN: f64 = 25.4;
+    let mut deepest = 0.0_f64;
+    for m in cuts {
+        let [x, y, z] = m.to.map(|v| v / IN);
+        for (from, to, top) in solids {
+            if z < top - 1e-3 {
+                let (dx, dy) = ((from - x).max(x - to).max(0.0), (-y).max(y - 2.0).max(0.0));
+                deepest = deepest.max(0.1875 - dx.hypot(dy));
+            }
+        }
+    }
+    deepest
+}
+
+#[test]
+fn a_contour_of_edges_at_two_heights_keeps_out_of_the_step_beside_the_lower_one() {
+    // Iggy, 2026-12-23: steps at .25, .5 and .75 in, the front edges of the lowest and the highest
+    // picked. The lowest step's outline runs along the foot of the middle one, which stands over
+    // it but not over the highest pick, so the contour ran its right side through the middle step.
+    let (mut s, setup) = plate();
+    stepped(&mut s, &setup, &[(0.0, 1.5, 0.25), (1.5, 2.25, 0.5), (2.25, 4.0, 0.75)]);
+    let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
+    let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0, false);
+    let into = into_steps(&cuts, &[(1.5, 2.25, 0.5), (2.25, 4.0, 0.75)]);
+    assert!(into < 1e-3, "{into} in into a step");
+    assert!(steps_blocked(&found), "{found:?}");
+    let reaches = |cuts: &[Move], x: f64, z: f64| cuts.iter().any(|m| (m.to[0] / 25.4 - x).abs() < 1e-3 && (m.to[2] / 25.4 - z).abs() < 1e-6);
+    assert!(reaches(&cuts, -0.1875, 0.25), "the lowest step's open side is still cut");
+    assert!(reaches(&cuts, 4.1875, 0.25), "the highest step's open side is still cut");
+    // Down to the highest pick only, nothing stands in the way of either.
+    let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.75, 0.0, false);
+    assert!(!steps_blocked(&found), "{found:?}");
+    assert!(reaches(&cuts, 1.6875, 0.75) && reaches(&cuts, 2.0625, 0.75), "both are cut all round");
+}
+
+#[test]
+fn an_open_contour_at_two_heights_keeps_out_of_the_far_wall_of_a_slot() {
+    // A slot .3 wide down to .25, one side .5 tall and the other .6: a 3/8 end mill along the
+    // lower side's top edge cuts .075 into the other. Picked alone it was kept out; with an edge
+    // at .75 picked too it was not, as the .6 side does not stand over that one.
+    let (mut s, setup) = plate();
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.5), (1.0, 1.3, 0.25), (1.3, 2.25, 0.6), (2.25, 4.0, 0.75)]);
+    let low = step_edge(&s, Some(1.0), 0.5, 1.0);
+    let high = step_edge(&s, None, 0.75, 3.0);
+    for edges in [vec![low.clone()], vec![low, high]] {
+        let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0, true);
+        let into = into_steps(&cuts, &[(0.0, 1.0, 0.5), (1.3, 2.25, 0.6), (2.25, 4.0, 0.75)]);
+        assert!(into < 1e-3, "{into} in into the part, {} picked", edges.len());
+        assert!(steps_blocked(&found), "{found:?}");
+        assert_eq!(cuts.iter().any(|m| m.to[0] > 2.0 * 25.4), edges.len() == 2, "the higher edge is still cut");
+    }
+}
+
+#[test]
+fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
+    // Verify Vera, 2026-12-23: steps at .25 and .75 with a floor at .1 between them, both front
+    // edges picked. All the way round the higher one, down its wall to the lower one's top, is
+    // cut: with no stock left, and with .01 cut past the wall on purpose.
+    let (mut s, setup) = plate();
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)]);
+    let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
+    for stock in [0.0, -0.01] {
+        let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, stock, false);
+        let off = 0.1875 + stock;
+        let runs = |axis: usize, v: f64, from: f64, to: f64| {
+            let on = |m: &Move| (m.to[axis] / 25.4 - v).abs() < 1e-3 && (m.to[2] / 25.4 - 0.25).abs() < 1e-6;
+            let along: Vec<f64> = cuts.iter().filter(|m| on(m)).map(|m| m.to[1 - axis] / 25.4).collect();
+            along.iter().any(|a| *a <= from + 1e-3) && along.iter().any(|a| *a >= to - 1e-3)
+        };
+        assert!(runs(0, 2.0 - off, 0.0, 2.0) && runs(0, 4.0 + off, 0.0, 2.0), "both ends, {stock} left: {found:?}");
+        assert!(runs(1, -off, 2.0, 4.0) && runs(1, 2.0 + off, 2.0, 4.0), "both sides, {stock} left: {found:?}");
+    }
+}
+
+#[test]
+fn a_contour_cut_below_both_picks_into_a_shelf_is_a_gouge_simulate_names() {
+    // Verify Vera, 2026-12-23: a shelf at .2 beside the higher pick stands over neither, so the
+    // pass round that pick still cuts it down to .1. The part check has to say it.
+    let (mut s, setup) = plate();
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.2), (2.0, 4.0, 0.75)]);
+    let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
+    let (_, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.1, 0.0, false);
+    assert!(into_steps(&cuts, &[(1.0, 2.0, 0.2)]) > 0.1, "the shelf is cut into");
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "gouge"), "{r}");
+}
+
+#[test]
+fn a_contour_round_the_top_of_a_drafted_boss_and_a_lower_edge_leaves_the_boss_whole() {
+    // A cone .5 round at its foot, .4 at its top, on a block's top. A pass round the cone's top
+    // edge, down at its foot, cuts .1 into it: left out in red, with the block's edge still cut.
+    const IN: f64 = 25.4;
+    let (mut s, setup) = plate();
+    stepped(&mut s, &setup, &[(0.0, 4.0, 0.25)]);
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 0.5 * IN, "top_radius": 0.4 * IN, "height": 0.5 * IN, "base": [2.0 * IN, IN, 0.25 * IN], "axis": [0, 0, 1], "operation": "join", "targets": ["Steps"]}),
+    );
+    let top = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Steps").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 0.75 * IN).abs() < 1e-6)).expect("the cone's top");
+        format_geometry_ref("Steps", &names[i])
+    };
+    let edges = [step_edge(&s, None, 0.25, 2.0), top];
+    let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0, false);
+    assert!(steps_blocked(&found), "{found:?}");
+    let near = cuts.iter().filter(|m| m.to[2] < 0.26 * IN).map(|m| (m.to[0] / IN - 2.0).hypot(m.to[1] / IN - 1.0)).fold(f64::INFINITY, f64::min);
+    assert!(near >= 0.5 + 0.1875 - 0.02, "a cut {near} from the cone's axis");
+    assert!(cuts.iter().any(|m| (m.to[1] / IN + 0.1875).abs() < 1e-3 && m.to[2] < 0.26 * IN), "the block's front is cut");
+}
+
 #[test]
 fn a_contour_round_a_floor_keeps_out_of_the_part_standing_beside_it() {
     // George's comparison part 8 (2026-12-22): a floor with the part standing up beside it. The
@@ -3998,4 +4176,254 @@ fn a_whole_outline_cut_from_one_picked_edge_is_said() {
     assert!(said(&[sides[0].clone(), sides[0].clone(), sides[0].clone(), sides[0].clone()], false), "one edge four times is one edge");
     assert!(!said(&sides, false));
     assert!(!said(&sides[..1], true));
+}
+
+/// A part whose round walls came in as two half faces each, as many STEP writers leave them, in
+/// an inch design: a 2 x 2 x 1/2 in block with a Ø1/2 in hole through its middle under a
+/// countersink from Ø1 in on top down to the hole at 1/4 in. One setup with an end mill.
+pub(crate) fn split_walls() -> (Session, String) {
+    use solidcraft_kernel::{SplitTool, split_faces, step_export, step_import};
+    // Lengths are inches; points are mm.
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": 2, "width": 2, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.25, "height": 0.5, "base": [25.4, 25.4, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 0.5, "top_radius": 0.25, "height": 0.25, "base": [25.4, 25.4, 12.7], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let st = s.world_state().unwrap();
+    let whole = &st.body("Part").unwrap().body;
+    let round = round_faces(whole);
+    assert_eq!(round.len(), 2, "one wall and one cone");
+    let along =
+        solidcraft_kernel::api::record::Plane { origin: Vec3::new(25.4, 25.4, 0.0), x: Vec3::new(0.0, 1.0, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+    let halves = split_faces(whole, &round, &SplitTool::Plane(along)).unwrap();
+    // Through a STEP file, so the pieces are the file's and no split anyone asked for.
+    let text = step_export(&[&halves], "SolidCraft").unwrap();
+    assert!(round_faces(&step_import(&text).unwrap().bodies[0].body).len() >= 4, "the file keeps the halves");
+    let dir = tempfile::Builder::new().prefix("solidcraft-halves-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let path = dir.path().join("Part.step");
+    std::fs::write(&path, text).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 50, "part_bodies": [name], "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (s, setup)
+}
+
+fn round_faces(b: &Body) -> Vec<usize> {
+    (0..b.face_count())
+        .filter(|i| matches!(solidcraft_kernel::face_surface(b, *i), Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. })))
+        .collect()
+}
+
+/// The pieces of [`split_walls`]' hole wall, or of its cone, by name.
+pub(crate) fn split_pieces(s: &Session, cone: bool) -> Vec<String> {
+    let st = s.world_state().unwrap();
+    let b = &st.bodies[0];
+    let names = solidcraft_doc::naming::face_names(b);
+    round_faces(&b.body)
+        .into_iter()
+        .filter(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cone { .. })) == cone)
+        .map(|i| format_geometry_ref(&b.name, &names[i]))
+        .collect()
+}
+
+/// A hole whose wall is two half faces is one hole, whichever half is named, or both: drilled,
+/// thread milled, bored and measured once, all the way round (Iggy, 2026-12-22, from SurfCAM
+/// comparison parts).
+#[test]
+fn a_hole_in_two_half_faces_is_one_whole_hole() {
+    let (s, _) = split_walls();
+    let halves = split_pieces(&s, false);
+    assert!(halves.len() >= 2, "{halves:?}");
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
+    let read = |kind: Value| {
+        let strategy: Strategy = serde_json::from_value(kind).unwrap();
+        let (g, _, left) = geometry(&st, su, &frame, &strategy, &tool).unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        g
+    };
+    for named in [&halves[..1], &halves[1..2], &halves[..]] {
+        let drill = read(json!({"strategy": "drill", "holes": named, "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+        assert_eq!(drill.holes.len(), 1, "{named:?}: {:?}", drill.holes);
+        assert!((drill.holes[0].depth - 6.35).abs() < 1e-6, "{:?}", drill.holes[0]);
+        // A chamfering drill is sized at the cone's top: still one hole, 1/2 in deep.
+        let chamfer =
+            read(json!({"strategy": "drill", "holes": named, "cycle": {"cycle": "drill", "dwell_s": 0.0}, "chamfer": {"by": "width", "width": 0.5}}));
+        assert_eq!(chamfer.holes.len(), 1, "{named:?}: {:?}", chamfer.holes);
+        assert!((chamfer.holes[0].depth - 12.7).abs() < 1e-6, "{:?}", chamfer.holes[0]);
+        let thread = read(json!({"strategy": "thread_mill", "holes": named, "internal": true, "pitch": 1.0}));
+        assert_eq!(thread.threads.len(), 1, "{named:?}: {:?}", thread.threads);
+        let bore = read(json!({"strategy": "bore", "holes": named, "internal": true, "passes": passes(12.7, 0.0)}));
+        assert_eq!((bore.bores.len(), bore.wall_loops.len()), (1, 0), "{named:?}: {:?}", bore.bores);
+        let probe = read(json!({"strategy": "probe", "probe": "bore", "target": named}));
+        assert_eq!(probe.probe_targets.len(), 1, "{named:?}: {:?}", probe.probe_targets);
+        assert!(bore.bores[0].full && (bore.bores[0].diameter - 12.7).abs() < 1e-6, "{:?}", bore.bores[0]);
+    }
+}
+
+/// A countersink whose cone is two half faces is one bore, whichever half is named, or both. It is
+/// its own bore beside a hole of its small end's size, and beside a counterbore of its big end's
+/// (Verify Vera).
+#[test]
+fn a_countersink_in_two_half_faces_is_bored_once_and_apart_from_its_hole() {
+    const IN: f64 = 25.4;
+    let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
+    let read = |s: &Session, named: &[String]| {
+        let st = s.world_state().unwrap();
+        let su = &s.doc.manufacture.setups[0];
+        let strategy: Strategy =
+            serde_json::from_value(json!({"strategy": "bore", "holes": named, "internal": true, "passes": passes(IN, 0.0)})).unwrap();
+        let (g, _, left) = geometry(&st, su, &Frame::of_wcs(&su.wcs).unwrap(), &strategy, &tool).unwrap();
+        assert!(left.is_empty() && g.wall_loops.is_empty(), "{named:?}: {left:?}");
+        assert!(g.bores.iter().all(|b| b.full), "{named:?}: {:?}", g.bores);
+        g.bores
+    };
+    // Each cone's big end, small end and height, in inches.
+    let cones = |bores: &[solidcraft_cam_toolpath::bore::BoreHole]| -> Vec<[f64; 3]> {
+        bores.iter().filter_map(|b| b.cone.as_ref()).map(|c| [c.top_diameter / IN, c.bottom_diameter / IN, (c.top - c.bottom) / IN]).collect()
+    };
+    let near = |got: &[[f64; 3]], want: [f64; 3]| got.len() == 1 && got[0].iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+
+    let (s, _) = split_walls();
+    let (hole, cone) = (split_pieces(&s, false), split_pieces(&s, true));
+    assert!(hole.len() >= 2 && cone.len() >= 2, "{hole:?} {cone:?}");
+    for named in [&cone[..1], &cone[1..2], &cone[..]] {
+        let bores = read(&s, named);
+        assert!(bores.len() == 1 && near(&cones(&bores), [1.0, 0.5, 0.25]), "{named:?}: {bores:?}");
+    }
+    let bores = read(&s, &[hole, cone].concat());
+    assert!(bores.len() == 2 && near(&cones(&bores), [1.0, 0.5, 0.25]), "{bores:?}");
+
+    // A .5 in counterbore whose floor is a cone from .5 in down to the .266 in hole.
+    let (mut s, _, _, _) = counterbored_inch_plate();
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 0.25, "top_radius": 0.133, "height": 0.117, "base": [IN, IN, 0.704 * IN], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 0.25 * IN).abs() < 1e-6));
+    let cone = face_named(&s, |f| matches!(f, FaceSurface::Cone { .. }));
+    for named in [[wall.clone(), cone.clone()], [cone, wall]] {
+        let bores = read(&s, &named);
+        assert!(bores.len() == 2 && near(&cones(&bores), [0.5, 0.266, 0.117]), "{named:?}: {bores:?}");
+    }
+}
+
+/// Only pieces of one surface go together: a fillet running into another fillet, and a wall
+/// under a cone, each stand for themselves.
+#[test]
+fn a_round_face_beside_a_different_round_is_not_taken_with_it() {
+    use crate::cmd::manufacture_plane::whole_round_faces;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": 2, "width": 2, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    // Two upright corners at 1/4 in, then the top edge between them at 1/8 in: three rounds meet.
+    run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 6.35], [50.8, 0, 6.35]], "radius": 0.25, "body": "Part"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[25.4, 0, 12.7]], "radius": 0.125, "body": "Part"}));
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let round: Vec<usize> =
+        (0..b.body.face_count()).filter(|i| !matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { .. }))).collect();
+    assert!(round.len() >= 3, "{round:?}");
+    for f in round {
+        assert_eq!(whole_round_faces(b, &[f]), vec![f]);
+    }
+    let (s, _) = split_walls();
+    let st = s.world_state().unwrap();
+    let b = &st.bodies[0];
+    for f in round_faces(&b.body) {
+        let kind = |i: usize| matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Cone { .. }));
+        let pieces = whole_round_faces(b, &[f]);
+        assert!(pieces.len() >= 2 && pieces.iter().all(|p| kind(*p) == kind(f)), "{f}: {pieces:?}");
+    }
+    // The table read once for the body says of each face what asking about it alone does.
+    let table = b.face_pieces();
+    assert_eq!(table.len(), b.body.face_count());
+    for (f, pieces) in table.iter().enumerate() {
+        let mut alone = solidcraft_kernel::with_same_surface(&b.body, &[f]);
+        alone.sort_unstable();
+        assert_eq!(*pieces, alone, "face {f}");
+    }
+}
+
+/// How long reading 208 split holes takes, and how much of it finding the halves is: asked of the
+/// body once (as now), and once a hole (as it first was).
+#[test]
+#[ignore = "a timing, run by hand"]
+fn time_drilling_a_plate_of_split_holes() {
+    use solidcraft_kernel::api::record::Plane;
+    use solidcraft_kernel::{SplitTool, extrude, split_faces, step_export};
+    let (nx, ny, pitch) = (16, 13, 12.7);
+    let side = |n: i32| f64::from(n + 1) * pitch;
+    let at = |n: i32| f64::from(n + 1) * pitch;
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(side(nx), 0.0), Vec2::new(side(nx), side(ny)), Vec2::new(0.0, side(ny))];
+    let holes = (0..nx).flat_map(|i| (0..ny).map(move |j| Loop2::circle(Vec2::new(at(i), at(j)), 3.175))).collect();
+    let mut plate = extrude(&Plane::XY, &[Region2 { outer: Loop2::polygon(&corners), holes }], 0.0, 12.7).unwrap().pop().unwrap();
+    for j in 0..ny {
+        let row: Vec<usize> = round_faces(&plate)
+            .into_iter()
+            .filter(|f| {
+                matches!(solidcraft_kernel::face_surface(&plate, *f), Some(FaceSurface::Cylinder { origin, .. }) if (origin.y - at(j)).abs() < 1e-6)
+            })
+            .collect();
+        let along = Plane { origin: Vec3::new(0.0, at(j), 0.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+        plate = split_faces(&plate, &row, &SplitTool::Plane(along)).unwrap();
+    }
+    let dir = tempfile::Builder::new().prefix("solidcraft-plate-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let path = dir.path().join("Plate.step");
+    std::fs::write(&path, step_export(&[&plate], "SolidCraft").unwrap()).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": [name], "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}}));
+    let halves = split_pieces(&s, false);
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
+    let b = &st.bodies[0];
+    let timed = |what: &str, f: &dyn Fn() -> usize| {
+        let t = std::time::Instant::now();
+        let n = f();
+        eprintln!("{what}: {:.3} s ({n})", t.elapsed().as_secs_f64());
+    };
+    let faces = round_faces(&b.body);
+    timed("the halves, once a body", &|| b.face_pieces().len());
+    timed("the halves, once a hole", &|| faces.iter().map(|f| solidcraft_kernel::with_same_surface(&b.body, &[*f]).len()).sum());
+    timed("the halves of every face, from the table", &|| {
+        faces.iter().map(|f| crate::cmd::manufacture_plane::whole_round_faces(b, &[*f]).len()).sum()
+    });
+    let mut one = Vec::new();
+    for f in &faces {
+        if crate::cmd::manufacture_plane::whole_round_faces(b, &[*f]).iter().min() == Some(f) {
+            one.push(halves[faces.iter().position(|g| g == f).unwrap()].clone());
+        }
+    }
+    for (what, holes) in [("one half of each", &one), ("both halves of each", &halves)] {
+        let strategy: Strategy =
+            serde_json::from_value(json!({"strategy": "drill", "holes": holes, "cycle": {"cycle": "drill", "dwell_s": 0.0}})).unwrap();
+        timed(&format!("Drill's holes, {what} named"), &|| geometry(&st, su, &frame, &strategy, &tool).unwrap().0.holes.len());
+    }
 }

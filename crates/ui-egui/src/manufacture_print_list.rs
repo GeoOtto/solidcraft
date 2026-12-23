@@ -1,0 +1,691 @@
+//! The Print Callouts panel's body (George, 2026-12-22, OK'd from a picture: "that is much
+//! better"): one line a callout, its tag number in the colour its tag has on the print, what the
+//! print says, what the model measures, then a check to accept it and an X to leave it off. The
+//! chips over the list pick which rows show (it opens on the ones still to check), and a click on
+//! a line opens the rest of it under the line: the sizes to pick from, both values and the limits
+//! of a row the model is outside of, a ± to type, a scan's picture, "Point at face".
+
+use super::*;
+
+/// Which rows the list shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Filter {
+    #[default]
+    ToCheck,
+    Accepted,
+    NotOnModel,
+    LeftOff,
+    All,
+}
+
+impl Filter {
+    const ALL: [Self; 5] = [Self::ToCheck, Self::Accepted, Self::NotOnModel, Self::LeftOff, Self::All];
+
+    pub(super) fn has(self, row: &Value) -> bool {
+        let state = row["state"].as_str().unwrap_or_default();
+        match self {
+            Self::ToCheck => state == "waiting",
+            Self::Accepted => state == "accepted",
+            Self::NotOnModel => state == "not_on_model",
+            Self::LeftOff => state == "left_off",
+            Self::All => true,
+        }
+    }
+
+    fn label(self, count: usize) -> String {
+        let count = count.to_string();
+        match self {
+            Self::ToCheck => tr!("ui.print_rows.show_to_check", count = &count),
+            Self::Accepted => tr!("ui.print_rows.show_accepted", count = &count),
+            Self::NotOnModel => tr!("ui.print_rows.show_not_found", count = &count),
+            Self::LeftOff => tr!("ui.print_rows.show_left_off", count = &count),
+            Self::All => tr!("ui.print_rows.show_all", count = &count),
+        }
+        .to_string()
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::ToCheck => "print_rows_to_check",
+            Self::Accepted => "print_rows_accepted",
+            Self::NotOnModel => "print_rows_not_found",
+            Self::LeftOff => "print_rows_left_off",
+            Self::All => "print_rows_all",
+        }
+    }
+}
+
+/// What a row's check does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Check {
+    /// Accepts it, with the size it picks when the row lists several.
+    Accept(Option<usize>),
+    /// A person has to look first: more than one size fits, the model is outside the print's
+    /// limits, there is no tolerance, or it was read from a scan. The check opens the line.
+    Look,
+    /// Nothing to accept.
+    No,
+}
+
+/// The line that says a row's print limits; one side alone says so, none says nothing.
+pub(super) fn limits_text(row: &Value, len: &dyn Fn(f64) -> String) -> Option<String> {
+    let nominal = row["print_mm"].as_f64()?;
+    let side = |key: &str| row[key].as_f64().map(|d| len(nominal + d));
+    let text = match (side("lower_mm"), side("upper_mm")) {
+        (Some(low), Some(high)) => match row["tolerance_from"].as_str() {
+            Some("title_block") => tr!("ui.print_rows.limits_title_block", low = &low, high = &high),
+            Some("typed") => tr!("ui.print_rows.limits_typed", low = &low, high = &high),
+            _ => tr!("ui.print_rows.limits", low = &low, high = &high),
+        },
+        (None, Some(high)) => tr!("ui.print_rows.at_most", high = &high),
+        (Some(low), None) => tr!("ui.print_rows.at_least", low = &low),
+        (None, None) => return None,
+    };
+    Some(text.to_string())
+}
+
+/// Inside the print's limits; a side the print doesn't give isn't checked.
+fn inside(row: &Value, mm: f64) -> bool {
+    let Some(nominal) = row["print_mm"].as_f64() else { return true };
+    let under = row["upper_mm"].as_f64().is_none_or(|u| mm <= nominal + u + LIMIT_SLACK_MM);
+    let over = row["lower_mm"].as_f64().is_none_or(|l| mm >= nominal + l - LIMIT_SLACK_MM);
+    under && over
+}
+
+/// A row's model sizes, each as shown once however many places have it: the ones inside the
+/// print's limits, then the ones outside, as (index in the row's sizes, mm).
+pub(super) fn sizes_of(row: &Value, len: &dyn Fn(f64) -> String) -> (Vec<(usize, f64)>, Vec<(usize, f64)>) {
+    let mut seen: Vec<String> = Vec::new();
+    let all = row["sizes"].as_array().into_iter().flatten().enumerate().filter_map(|(k, s)| Some((k, s["model_mm"].as_f64()?)));
+    all.filter(|(_, mm)| {
+        let text = len(*mm);
+        let new = !seen.contains(&text);
+        if new {
+            seen.push(text);
+        }
+        new
+    })
+    .partition(|(_, mm)| inside(row, *mm))
+}
+
+/// The sizes a line stands for, as places in the row's sizes: the ones that fit while it still
+/// has several to pick from (the one its check accepts, when only one does), else the first. None
+/// fits: the ones it says are outside.
+pub(super) fn sizes_shown(row: &Value, len: &dyn Fn(f64) -> String) -> Vec<usize> {
+    if row["status"] != "several" || row["state"] == "accepted" {
+        return vec![0];
+    }
+    let (fits, outside) = sizes_of(row, len);
+    let shown = if fits.is_empty() { outside } else { fits };
+    shown.into_iter().map(|(k, _)| k).collect()
+}
+
+/// The faces to light for the size at `k`. A hole's own size names no faces: they come from the
+/// round faces read at the same size, never from a distance that happens to match it.
+fn size_faces(row: &Value, k: usize, len: &dyn Fn(f64) -> String) -> Vec<Sel> {
+    let Some(sizes) = row["sizes"].as_array() else { return Vec::new() };
+    let Some(size) = sizes.get(k) else { return Vec::new() };
+    let own = faces(size);
+    if !own.is_empty() || !matches!(size["what"].as_str(), Some("hole" | "counterbore" | "countersink")) {
+        return own;
+    }
+    let shown = size["model_mm"].as_f64().map(len);
+    sizes.iter().filter(|s| s["what"] == "diameter" && s["model_mm"].as_f64().map(len) == shown).flat_map(faces).collect()
+}
+
+fn needs_tolerance(row: &Value) -> bool {
+    // A thread is checked with a gauge, not a ± (it goes on as its note).
+    !row["tolerance_from"].is_string() && row["kind"] != "thread" && row["sizes"].as_array().is_some_and(|s| !s.is_empty())
+}
+
+pub(super) fn check_of(row: &Value, typed: bool, len: &dyn Fn(f64) -> String) -> Check {
+    let no_sizes = row["sizes"].as_array().is_none_or(Vec::is_empty);
+    match row["state"].as_str() {
+        Some("accepted") => return Check::No,
+        // A row matched to the model whose note or dimension was deleted can be accepted again.
+        Some("not_on_model") if no_sizes => return Check::No,
+        _ => {}
+    }
+    if row["scan"].as_bool() == Some(true) {
+        // With no piece of the picture it can't be checked, so it can only be left off.
+        return if row["crop"].is_null() { Check::No } else { Check::Look };
+    }
+    match row["status"].as_str() {
+        Some("outside") => Check::Look,
+        Some("several") => match sizes_of(row, len).0[..] {
+            [(k, _)] if typed || !needs_tolerance(row) => Check::Accept(Some(k)),
+            _ => Check::Look,
+        },
+        _ if needs_tolerance(row) && !typed => Check::Look,
+        _ => Check::Accept(None),
+    }
+}
+
+/// A typed ±, mm.
+fn typed_mm(typed: &HashMap<(u64, u64), String>, key: (u64, u64), unit: &str) -> Option<f64> {
+    let text = typed.get(&key)?.trim().trim_start_matches('±').trim();
+    text.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| v / unit_scale(unit).0)
+}
+
+/// Where a row stands, as its tag's colour (on the print too).
+pub(crate) fn tag_colour(row: &Value) -> egui::Color32 {
+    let t = solidcraft_theme::Tokens::get();
+    match row["state"].as_str() {
+        Some("accepted") => t.agent_ok,
+        Some("left_off") => t.text_dim,
+        Some("waiting") if row["status"].as_str().is_some_and(|s| s != "unmatched") => t.warning,
+        _ => t.error,
+    }
+}
+
+/// The row's number in its ring, as its tag on the print.
+fn tag(ui: &mut egui::Ui, number: u64, row: &Value) {
+    let t = solidcraft_theme::Tokens::get();
+    let side = ui.available_height().min(ui_kit::row_height());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    let colour = tag_colour(row);
+    ui.painter().circle_stroke(rect.center(), side / 2.0 - t.space_2, egui::Stroke::new(1.5, colour));
+    let font = egui::FontId::proportional(t.font_small);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, number.to_string(), font, colour);
+    let tip = match row["state"].as_str() {
+        Some("accepted") if row["kept_as_note"] == true => tr!("ui.print_rows.tag_note"),
+        Some("accepted") => tr!("ui.print_rows.accepted"),
+        Some("left_off") => tr!("ui.print_rows.left_off"),
+        Some("waiting") => tr!("ui.print_rows.tag_waiting"),
+        _ => tr!("ui.print_rows.tag_not_found"),
+    };
+    ui_kit::BackingTooltipExt::backing_on_hover_text(response, tip);
+}
+
+/// What the model measures, and whether that is trouble.
+fn model_text(row: &Value, len: &dyn Fn(f64) -> String) -> (String, bool) {
+    let first = row["sizes"].as_array().and_then(|s| s.first()).and_then(|s| s["model_mm"].as_f64());
+    let several = row["status"] == "several" && row["state"] != "accepted";
+    match first {
+        Some(_) if several => match sizes_of(row, len) {
+            (fits, _) if fits.len() == 1 => (len(fits[0].1), false),
+            (fits, out) if fits.is_empty() => (tr!("ui.print_rows.none_fit", count = &out.len().to_string()).to_string(), true),
+            (fits, _) => (tr!("ui.print_rows.sizes_fit", count = &fits.len().to_string()).to_string(), false),
+        },
+        Some(mm) => (len(mm), row["status"] == "outside"),
+        None if row["state"] == "not_on_model" => (tr!("ui.print_rows.not_found").to_string(), true),
+        None => (tr!("ui.print_rows.a_note").to_string(), false),
+    }
+}
+
+/// What the body did this frame, for the card.
+#[derive(Default)]
+pub(super) struct Drawn {
+    pub ask: Option<Ask>,
+    pub hovered: Vec<Sel>,
+    pub row: Option<(u64, u64)>,
+}
+
+pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn {
+    let mut out = Drawn::default();
+    let t = solidcraft_theme::Tokens::get();
+    let busy = reading() || finding();
+    let unit = crate::length_input::unit(&app.session.doc).to_string();
+    let len = |mm: f64| format_length(mm, &unit, PLACES);
+    let prints = match &card.reply {
+        Ok(v) => v["prints"].as_array().cloned().unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    // One print at a time: the one picked, else the first.
+    let print = prints.iter().find(|p| p["plane"].as_u64() == card.print).or_else(|| prints.first());
+    let plane = print.and_then(|p| p["plane"].as_u64());
+    tools(app, ui, plane, busy, &mut out.ask);
+    if !card.choices.is_empty() {
+        ui_kit::text(ui, &tr!("ui.print_rows.choices", why = card.choices_why.as_str()), ui_kit::Text::Note("print_rows_choices"));
+        for (n, path) in card.choices.iter().enumerate() {
+            let file = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |f| f.to_string_lossy().into_owned());
+            ui.push_id(("print_rows_choice", n), |ui| {
+                if tip(ui_kit::icon_label_button(ui, &file, "drawing_print", !busy, false), path).clicked() {
+                    out.ask = Some(Ask::ReadChoice(path.clone()));
+                }
+            });
+        }
+    }
+    if let Err(e) = &card.reply {
+        ui_kit::text(ui, e, ui_kit::Text::Error("print_rows_error"));
+        return out;
+    }
+    let (Some(print), Some(plane)) = (print, plane) else {
+        ui_kit::text(ui, tr!("ui.print_rows.none"), ui_kit::Text::Note("print_rows_none"));
+        return out;
+    };
+    if prints.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            for p in &prints {
+                let (Some(id), name) = (p["plane"].as_u64(), p["name"].as_str().unwrap_or_default()) else { continue };
+                if tip(ui_kit::choice_chip(ui, &format!("print_rows_print:{id}"), name, id == plane), name).clicked() {
+                    card.print = Some(id);
+                }
+            }
+        });
+    }
+    zero(ui, print, plane, busy, &len, &mut out.ask);
+    let rows: Vec<&Value> = print["rows"].as_array().into_iter().flatten().collect();
+    ui.horizontal_wrapped(|ui| {
+        for filter in Filter::ALL {
+            let count = rows.iter().filter(|r| filter.has(r)).count();
+            // An empty kind is left out, but never the one showing.
+            if (count > 0 || filter == card.filter || filter == Filter::ToCheck)
+                && ui_kit::choice_chip(ui, filter.key(), &filter.label(count), filter == card.filter).clicked()
+            {
+                card.filter = filter;
+            }
+        }
+    });
+    let confirmed = print["confirmed"].as_u64().unwrap_or(0);
+    let footer = if confirmed > 0 { t.control_height + t.space_8 * 2.0 } else { 0.0 };
+    let full = ui.available_rect_before_wrap();
+    egui::ScrollArea::vertical().id_salt("print_rows_list").max_height((full.height() - footer).max(0.0)).auto_shrink([false, false]).show(
+        ui,
+        |ui| {
+            list(app, ui, card, print, plane, &rows, &len, &unit, &mut out);
+        },
+    );
+    // Accept all stays at the panel's bottom, as a form's Save does.
+    if confirmed > 0 {
+        let strip = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - footer), full.max);
+        ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(strip.shrink2(egui::vec2(0.0, t.space_8))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                let label = tr!("ui.print_rows.accept_matching", count = &confirmed.to_string());
+                let button = ui_kit::icon_label_action(ui, &label, Some("finish"), true, true);
+                if tip(button, tr!("ui.print_rows.accept_all_tip")).clicked() {
+                    out.ask = Some(Ask::AcceptAll { plane });
+                }
+            },
+        );
+    }
+    out
+}
+
+fn tip(response: egui::Response, text: &str) -> egui::Response {
+    ui_kit::BackingTooltipExt::backing_on_hover_text(response, text)
+}
+
+/// Read print, Show print, Tagged copy, and the rest behind the dots.
+fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask: &mut Option<Ask>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let viewing = plane.is_some() && crate::manufacture_print_view::viewing(app) == plane;
+    #[cfg(target_arch = "wasm32")]
+    let _ = app;
+    // With a print, a narrow panel keeps the main button's words and shows the others as icons: a
+    // row too long for the panel would push the list past its edge.
+    let labels = [(tr!("ui.print_rows.read"), false), (tr!("ui.print_rows.view"), true), (tr!("ui.print_rows.tagged"), false)];
+    let gap = ui.spacing().item_spacing.x;
+    let all: f32 = labels.iter().map(|(l, primary)| ui_kit::icon_label_width(ui, l, Some("open"), *primary) + gap).sum();
+    let compact = plane.is_some() && all + ui_kit::row_height() * 1.5 > ui.available_width();
+    let action = |ui: &mut egui::Ui, label: &str, icon: &str| {
+        if compact { ui_kit::icon_action(ui, label, icon, !busy, false) } else { ui_kit::icon_label_action(ui, label, Some(icon), !busy, false) }
+    };
+    ui.horizontal_wrapped(|ui| {
+        let read = if plane.is_some() {
+            action(ui, tr!("ui.print_rows.read"), "open")
+        } else {
+            ui_kit::icon_label_action(ui, tr!("ui.print_rows.read"), Some("open"), !busy, true)
+        };
+        if tip(read, tr!("ui.print_rows.read_tip")).clicked() {
+            *ask = Some(Ask::ReadPrint);
+        }
+        if let Some(plane) = plane {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let label = if viewing { tr!("ui.print_rows.view_hide") } else { tr!("ui.print_rows.view") };
+                if tip(ui_kit::icon_label_action(ui, label, Some("drawing_print"), !busy, !viewing), tr!("ui.print_rows.view_tip")).clicked() {
+                    *ask = Some(Ask::ViewPrint { plane });
+                }
+            }
+            let copy = action(ui, tr!("ui.print_rows.tagged"), "export");
+            if tip(copy, tr!("ui.print_rows.tagged_tip")).clicked() {
+                *ask = Some(Ask::TaggedCopy { plane });
+            }
+        }
+        let more = tip(ui_kit::icon_action(ui, tr!("ui.print_rows.more"), "dots", !busy, false), tr!("ui.print_rows.more"));
+        let entry = |id: &str, label: &str, icon: &str, why: &str| {
+            let mut item = ui_kit::Item::action(id, label, icon);
+            item.tip = Some(why.to_owned());
+            item
+        };
+        let items = [
+            entry("ui.print_rows.read_other", tr!("ui.print_rows.read_other"), "open", tr!("ui.print_rows.read_other_tip")),
+            entry("ui.print_rows.read_scan", tr!("ui.print_rows.read_scan_button"), "drawing_print", tr!("ui.print_rows.read_scan_tip")),
+        ];
+        match ui_kit::Menu::button_items(&more, &items).map(|i| i.id) {
+            Some(id) if id == "ui.print_rows.read_other" => *ask = Some(Ask::ReadOther),
+            Some(id) if id == "ui.print_rows.read_scan" => *ask = Some(Ask::ReadScan),
+            _ => {}
+        }
+    });
+}
+
+/// Where the print's dimensions are measured from, when that is not the model's origin, and the
+/// press that moves the part there.
+fn zero(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, len: &dyn Fn(f64) -> String, ask: &mut Option<Ask>) {
+    let zero = &print["zero"];
+    if zero["at_origin"] != false {
+        return;
+    }
+    let at: Vec<String> = ["X", "Y", "Z"]
+        .iter()
+        .zip(zero["zero_mm"].as_array().into_iter().flatten())
+        .filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm))))
+        .collect();
+    ui_kit::text(ui, &tr!("ui.print_rows.zero", at = &at.join(", ")), ui_kit::Text::Note("print_rows_zero"));
+    let button = ui_kit::icon_label_action(ui, tr!("ui.print_rows.zero_move"), Some("point"), !busy, false);
+    if tip(button, tr!("ui.print_rows.zero_move_tip")).clicked() {
+        *ask = Some(Ask::ZeroMove { plane });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list(
+    app: &SolveApp,
+    ui: &mut egui::Ui,
+    card: &mut Card,
+    print: &Value,
+    plane: u64,
+    rows: &[&Value],
+    len: &dyn Fn(f64) -> String,
+    unit: &str,
+    out: &mut Drawn,
+) {
+    let side = ui_kit::row_height();
+    // Room for "Look" whole beside the X; a narrow panel shows its icon.
+    let narrow = ui.available_width() < NARROW;
+    let look = side * 1.5 + ui_kit::icon_label_width(ui, tr!("ui.print_rows.look"), None, false) + 8.0;
+    let actions = if narrow { side * 3.0 } else { look.max(side * 3.0) };
+    let columns = [
+        ui_kit::Column::new(tr!("ui.print_rows.col_tag"), 0.1).min_content_width(side + 2.0),
+        ui_kit::Column::new(tr!("ui.print_rows.col_print"), 1.0).flex(),
+        ui_kit::Column::new(tr!("ui.print_rows.col_model"), 0.1).min_content_width(MODEL_WIDTH),
+        ui_kit::Column::new(tr!("ui.print_rows.col_ok"), 0.4).icon_only().min_content_width(actions),
+    ];
+    // A tag clicked on the print opens its line, whatever the list was showing.
+    let scroll_to = card.scroll_to.take();
+    if let Some((_, number)) = scroll_to {
+        if !rows.iter().any(|r| r["number"].as_u64() == Some(number) && card.filter.has(r)) {
+            card.filter = Filter::All;
+        }
+        card.open = scroll_to;
+    }
+    // Another line open, by its check, its Look or its tag: its sizes outside the limits start
+    // folded away.
+    if card.outside_shown.is_some_and(|key| card.open != Some(key)) {
+        card.outside_shown = None;
+    }
+    let empty = if card.filter == Filter::ToCheck { tr!("ui.print_rows.all_checked") } else { tr!("ui.print_rows.nothing_here") };
+    let sizes_faces = |row: &Value| -> Vec<Sel> { sizes_shown(row, len).into_iter().flat_map(|k| size_faces(row, k, len)).collect() };
+    ui_kit::table_fitted(ui, "print_rows", &columns, empty, |ui, table| {
+        table.headers(ui, |_, _| false);
+        let filter = card.filter;
+        for row in rows.iter().filter(|r| filter.has(r)) {
+            let Some(number) = row["number"].as_u64() else { continue };
+            let key = (plane, number);
+            let is_open = card.open == Some(key);
+            let linked = card.linked == Some(key);
+            let typed = typed_mm(&card.typed, key, unit);
+            let check = check_of(row, typed.is_some(), len);
+            let line = table.row(ui, &number.to_string(), is_open || linked, |cells| {
+                cells.cell(|ui| tag(ui, number, row));
+                cells.cell(|ui| {
+                    ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
+                });
+                cells.cell(|ui| {
+                    let (text, bad) = model_text(row, len);
+                    ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
+                });
+                cells.cell(|ui| {
+                    if let Some(ask) = row_buttons(ui, row, key, check, typed, narrow) {
+                        match ask {
+                            RowPress::Ask(ask) => out.ask = Some(ask),
+                            RowPress::Open => card.open = if is_open { None } else { Some(key) },
+                        }
+                    }
+                });
+            });
+            if scroll_to == Some(key) {
+                line.scroll_to_me(Some(egui::Align::Center));
+            }
+            if ui.rect_contains_pointer(line.rect) {
+                out.hovered = sizes_faces(row);
+                out.row = Some(key);
+            } else if linked && out.row.is_none() {
+                out.hovered = sizes_faces(row);
+            }
+            if line.clicked() {
+                card.open = if is_open { None } else { Some(key) };
+            }
+            if is_open {
+                let under = egui::Frame::NONE.inner_margin(egui::Margin { left: (side + 16.0) as i8, right: 12, top: 4, bottom: 10 });
+                under.show(ui, |ui| ui.push_id(("print_rows_more", number), |ui| more(app, ui, card, print, row, key, check, len, unit, out)));
+            }
+        }
+    });
+}
+
+enum RowPress {
+    Ask(Ask),
+    Open,
+}
+
+fn accept(key: (u64, u64), pick: Option<usize>, outside_ok: bool, tolerance: Option<f64>) -> Ask {
+    let mut row = json!({"number": key.1, "outside_ok": outside_ok});
+    if let Some(k) = pick {
+        row["pick"] = json!(k);
+    }
+    if let Some(t) = tolerance {
+        row["plus_mm"] = json!(t);
+        row["minus_mm"] = json!(t);
+    }
+    Ask::Accept { plane: key.0, row }
+}
+
+/// The check and the X at a line's right end.
+fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, typed: Option<f64>, narrow: bool) -> Option<RowPress> {
+    let mut press = None;
+    ui.push_id(("print_rows_buttons", key), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if row["state"] == "waiting" && ui_kit::icon_action(ui, tr!("ui.print_rows.leave_off_tip"), "close", true, false).clicked() {
+                press = Some(RowPress::Ask(Ask::LeaveOff { plane: key.0, number: key.1 }));
+            }
+            match check {
+                Check::Accept(pick) => {
+                    if ui_kit::icon_action(ui, tr!("ui.print_rows.accept"), "finish", true, false).clicked() {
+                        press = Some(RowPress::Ask(accept(key, pick, false, typed)));
+                    }
+                }
+                Check::Look => {
+                    let look = if narrow {
+                        ui_kit::icon_action(ui, tr!("ui.print_rows.look_tip"), "eye", true, false)
+                    } else {
+                        tip(ui_kit::button(ui, tr!("ui.print_rows.look"), ui_kit::Button::Small), tr!("ui.print_rows.look_tip"))
+                    };
+                    if look.clicked() {
+                        press = Some(RowPress::Open);
+                    }
+                }
+                Check::No => {}
+            }
+        });
+    });
+    press
+}
+
+/// The model's size whole, "12.5000 in".
+const MODEL_WIDTH: f32 = 76.0;
+
+/// The list narrower than this shows "Look" as its icon.
+const NARROW: f32 = 370.0;
+
+/// A callout this short is never cut on its line, characters.
+const SHORT_CALLOUT: usize = 6;
+
+/// The rest of a row, under its line.
+#[allow(clippy::too_many_arguments)]
+fn more(
+    app: &SolveApp,
+    ui: &mut egui::Ui,
+    card: &mut Card,
+    print: &Value,
+    row: &Value,
+    key: (u64, u64),
+    check: Check,
+    len: &dyn Fn(f64) -> String,
+    unit: &str,
+    out: &mut Drawn,
+) {
+    let (plane, number) = key;
+    let state = row["state"].as_str().unwrap_or_default();
+    // The callout whole, where its line may have cut it short.
+    let text = row["text"].as_str().unwrap_or_default();
+    if text.chars().count() > SHORT_CALLOUT {
+        ui_kit::text(ui, text, ui_kit::Text::Hint("print_rows_text"));
+    }
+    if let Some(text) = limits_text(row, len) {
+        ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_limits"));
+    }
+    if state == "not_on_model" {
+        let why = row["why"].as_str().unwrap_or_default();
+        ui_kit::text(ui, &tr!("ui.print_rows.not_on_model", why = why), ui_kit::Text::Note("print_rows_why"));
+    }
+    if row["scan"].as_bool() == Some(true) && state != "accepted" {
+        ui_kit::text(ui, tr!("ui.print_rows.scan"), ui_kit::Text::Note("print_rows_scan"));
+        scan_picture(app, ui, card, print, row, plane, out);
+    }
+    if check != Check::No {
+        if needs_tolerance(row) {
+            ui_kit::text(ui, tr!("ui.print_rows.typed_label"), ui_kit::Text::Note("print_rows_typed"));
+            ui.allocate_ui(egui::vec2(96.0, ui_kit::row_height()), |ui| {
+                ui_kit::text_field_tip(ui, card.typed.entry(key).or_default(), "±", tr!("ui.print_rows.typed_tip"));
+            });
+        }
+        let typed = typed_mm(&card.typed, key, unit);
+        if let Some(ask) = pick(ui, card, row, key, typed, len, out) {
+            out.ask = Some(ask);
+        }
+    }
+    // A row's note can be pointed at the face it means ("HARDEN THIS FACE"), waiting or OK'd as a
+    // note; pressed again it gives up.
+    if state == "waiting" || row["kept_as_note"].as_bool() == Some(true) {
+        if card.pointing == Some(key) {
+            ui_kit::text(ui, tr!("ui.print_rows.point_click"), ui_kit::Text::Note("print_rows_point"));
+            if ui_kit::icon_label_action(ui, tr!("ui.cancel"), Some("close"), true, false).clicked() {
+                out.ask = Some(Ask::PointCancel);
+            }
+        } else {
+            let point = ui_kit::icon_label_action(ui, tr!("ui.print_rows.point"), Some("point"), true, false);
+            if tip(point, tr!("ui.print_rows.point_tip")).clicked() {
+                out.ask = Some(Ask::PointAt { plane, number });
+            }
+        }
+    }
+}
+
+/// The sizes a row can take, or its one Accept; the ones outside the print's limits only after
+/// both values are shown.
+fn pick(
+    ui: &mut egui::Ui,
+    card: &mut Card,
+    row: &Value,
+    key: (u64, u64),
+    typed: Option<f64>,
+    len: &dyn Fn(f64) -> String,
+    out: &mut Drawn,
+) -> Option<Ask> {
+    let mut ask = None;
+    let status = row["status"].as_str().unwrap_or_default();
+    let print = row["print_mm"].as_f64().map(len).unwrap_or_default();
+    let size = |k: usize| size_faces(row, k, len);
+    match status {
+        "outside" => {
+            let mm = row["sizes"][0]["model_mm"].as_f64().map(len).unwrap_or_default();
+            ui_kit::text(ui, &tr!("ui.print_rows.outside", model = &mm, print = &print), ui_kit::Text::Report("print_rows_outside", true));
+            let anyway = ui_kit::icon_label_action(ui, tr!("ui.print_rows.accept_anyway"), Some("finish"), true, false);
+            if tip(anyway, tr!("ui.print_rows.accept_anyway_tip")).clicked() {
+                ask = Some(accept(key, None, true, typed));
+            }
+        }
+        "several" => {
+            let (fits, outside) = sizes_of(row, len);
+            if !fits.is_empty() {
+                ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Note("print_rows_pick"));
+                ui.horizontal_wrapped(|ui| {
+                    for (k, mm) in &fits {
+                        let button = tip(ui_kit::button(ui, len(*mm), ui_kit::Button::Enabled(true)), tr!("ui.print_rows.use_tip"));
+                        if button.hovered() {
+                            out.hovered = size(*k);
+                        }
+                        if button.clicked() {
+                            ask = Some(accept(key, Some(*k), false, typed));
+                        }
+                    }
+                });
+            }
+            if !outside.is_empty() {
+                let shown = card.outside_shown == Some(key) || fits.is_empty();
+                let label = tr!("ui.print_rows.outside_sizes", count = &outside.len().to_string());
+                if !fits.is_empty() && ui_kit::button(ui, label, ui_kit::Button::Small).clicked() {
+                    card.outside_shown = if shown { None } else { Some(key) };
+                }
+                if shown {
+                    ui_kit::text(ui, &tr!("ui.print_rows.outside_pick", print = &print), ui_kit::Text::Report("print_rows_outside", true));
+                    ui.horizontal_wrapped(|ui| {
+                        for (k, mm) in &outside {
+                            let label = tr!("ui.print_rows.use_anyway", size = &len(*mm));
+                            let button = tip(ui_kit::button(ui, label, ui_kit::Button::Enabled(true)), tr!("ui.print_rows.accept_anyway_tip"));
+                            if button.hovered() {
+                                out.hovered = size(*k);
+                            }
+                            if button.clicked() {
+                                ask = Some(accept(key, Some(*k), true, typed));
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        // Accept always goes through (George): a row with no tolerance, or one that can't be a
+        // dimension yet, is kept as its note, OK'd, and the status line says so.
+        _ => {
+            if ui_kit::icon_label_action(ui, tr!("ui.print_rows.accept"), Some("finish"), true, true).clicked() {
+                ask = Some(accept(key, None, false, typed));
+            }
+        }
+    }
+    ask
+}
+
+/// A scanned row's piece of the picture, or why there is none.
+fn scan_picture(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card, print: &Value, row: &Value, plane: u64, out: &mut Drawn) {
+    if row["crop"].is_null() {
+        let why = row["no_crop"].as_str().unwrap_or_default();
+        ui_kit::text(ui, &tr!("ui.print_rows.no_picture", why = why), ui_kit::Text::Note("print_rows_no_picture"));
+        return;
+    }
+    let pdf = PDFS.with(|c| c.borrow().get(&(app.session.document_id.clone(), plane)).cloned());
+    let sha = print["sha256"].as_str().unwrap_or_default();
+    let picture = row_picture(ui.ctx(), &mut card.pages, &mut card.pictures, plane, sha, pdf.as_deref(), row);
+    let failed = matches!(picture, Some(Err(_)));
+    match picture {
+        Some(Ok(texture)) => {
+            let image = egui::Image::new(&texture).max_size(egui::vec2(ui.available_width(), PICTURE_HEIGHT)).shrink_to_fit();
+            tip(ui.add(image), tr!("ui.print_rows.scan_picture_tip"));
+        }
+        Some(Err(why)) => {
+            ui_kit::text(ui, &tr!("ui.print_rows.no_picture", why = &why), ui_kit::Text::Note("print_rows_no_picture"));
+        }
+        None => {}
+    }
+    // The PDF not known (or not the one read): ask where it is.
+    if pdf.is_none() || failed {
+        let show = ui_kit::icon_label_action(ui, tr!("ui.print_rows.show_print"), Some("drawing_print"), true, false);
+        if tip(show, tr!("ui.print_rows.show_print_tip")).clicked() {
+            out.ask = Some(Ask::ShowPrint { plane });
+        }
+    }
+}
