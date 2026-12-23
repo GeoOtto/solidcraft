@@ -211,7 +211,51 @@ fn with_measure_open_the_point_under_the_pointer_shows_before_the_click_and_read
     let p = &r["items"][0]["setup_position"];
     assert!((p[0].as_f64().unwrap() - 4.0).abs() < 1e-9 && (p[2].as_f64().unwrap() - 4.0).abs() < 1e-9, "{r}");
     let lines = crate::quick_measure::item_lines(&h.app, &r["items"][0]);
-    assert!(lines[0].starts_with(tr!("ui.cam.pick.from_setup_zero")), "{lines:?}");
+    let setup = h.app.session.doc.manufacture.setups[0].name.clone();
+    assert!(lines[0].starts_with(&*tr!("ui.cam.pick.from_setup_zero", setup = &setup)), "{lines:?}");
+}
+
+/// In a setup turned from the design, the offsets between toolpath points go along the setup's
+/// axes, and a second pick reads from the first one's setup, by name.
+#[test]
+fn offsets_between_toolpath_points_go_along_the_first_picks_setup() {
+    use solidcraft_engine::Sel;
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    {
+        let m = std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture);
+        // Setup Z is the design's Y, so setup Y is the design's -Z.
+        (m.setups[0].wcs.x_axis, m.setups[0].wcs.z_axis) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let mut other = m.setups[0].clone();
+        (other.id, other.name) = ("other".into(), "Side 2".into());
+        other.operations.truncate(1);
+        other.operations[0].id = "elsewhere".into();
+        (other.wcs.origin, other.wcs.z_axis) = ([50.0, 50.0, 50.0], [0.0, 0.0, 1.0]);
+        m.setups.push(other);
+    }
+    let first = h.app.session.doc.manufacture.setups[0].name.clone();
+    let at = |operation: &str, point: Vec3| Sel::ToolpathPoint { operation: operation.into(), index: 0, point };
+    let (a, b) = (Vec3::new(5.0, 6.0, 7.0), Vec3::new(5.0, 18.7, 7.0));
+    let offsets = |r: &Value| {
+        let (_, _, a, b) = crate::dialogs::shown_distance(r, None).expect("a distance");
+        crate::dialogs::axis_offsets(r, a, b)
+    };
+    let near = |got: [f64; 3], want: [f64; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9);
+    for second in [at(&op, b), at("elsewhere", b)] {
+        let r = h.app.session.measure_items(&[at(&op, a), second]);
+        assert!(near(offsets(&r), [0.0, 0.0, 12.7]), "half an inch apart in setup Z: {r}");
+        assert_eq!((r["setup"]["name"].as_str(), r["setup"]["turned"].as_bool()), (Some(first.as_str()), Some(true)));
+        for it in r["items"].as_array().expect("items") {
+            assert_eq!(it["setup"], first.as_str(), "both read from the first pick's setup");
+        }
+    }
+    // Picked the other way round, the other setup's: its axes are the design's.
+    let r = h.app.session.measure_items(&[at("elsewhere", a), at(&op, b)]);
+    assert!(near(offsets(&r), [0.0, 12.7, 0.0]), "{r}");
+    assert_eq!((r["setup"]["name"].as_str(), r["setup"]["turned"].as_bool()), (Some("Side 2"), Some(false)));
+    // With no toolpath picked nothing says a setup, and the offsets are the design's.
+    let r = json!({"from": [0.0, 0.0, 0.0], "to": [1.0, -2.0, 3.0], "distance_mm": 14f64.sqrt()});
+    assert!(near(offsets(&r), [1.0, 2.0, 3.0]));
 }
 
 /// The search passes over stretches of a long path away from the pointer, and finds the same as
