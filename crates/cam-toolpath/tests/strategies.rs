@@ -6012,3 +6012,48 @@ fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
     stub.flute_length = 3.0;
     assert_eq!(rapids(2.0, 0.3, 2, &stub), 0);
 }
+
+#[test]
+fn an_open_floor_runs_out_only_beside_the_pick_and_as_far_as_each_side_needs() {
+    // Verify Vera, 2026-12-23. 50 of extra stock in front, for the vise. A floor open in front,
+    // where the part ends, and on its right over a lower floor: cut out to the stock's edge in
+    // front, a tool's width over the lower floor, never in front of the wall on its left. And one
+    // beside a rib 4 thick that ends at the part's edge: nothing behind the rib is touched.
+    let r = tool().diameter / 2.0;
+    let wall = |x0: f64, x1: f64| region(rect(x0, 0.0, x1, 50.0), vec![]);
+    let p = || passes(0.0, -5.0, 5.0, 4.0);
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p(),
+        optimal_load: 2.0,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    for (name, floor, walls, left, right) in
+        [("lower floor", wall(20.0, 50.0), vec![wall(0.0, 20.0)], 20.0, 50.0), ("rib", wall(40.0, 100.0), vec![wall(36.0, 40.0)], 40.0, 100.0)]
+    {
+        for (kind, s) in [
+            ("pocket", Strategy::Pocket2d { faces: vec![], passes: p(), rest: false }),
+            ("adaptive", adaptive(false)),
+            ("adaptive from outside", adaptive(true)),
+        ] {
+            let (mut setup, geo) = open_floor(floor.clone(), walls.clone());
+            setup.stock = Stock::Box { min: [-3.0, -50.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+            let (x0, x1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.x), b.max(q.x)));
+            let (y0, y1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.y), b.max(q.y)));
+            assert!(x0 >= left + r - 0.02, "{name}, {kind}: at x {x0}, past the wall at {left}");
+            assert!(x1 <= right + 25.0, "{name}, {kind}: out to x {x1}, {right} is where the pick ends");
+            // Every bit of stock beside the pick is gone, out to its edges.
+            assert!(y0 - r < -50.0 && y1 + r > 53.0, "{name}, {kind}: y {y0} to {y1}");
+            for i in 0..=20 {
+                for j in 0..=50 {
+                    let q = v(left + 0.5 + (right - left - 0.5) * f64::from(i) / 20.0, -49.5 + 102.0 * f64::from(j) / 50.0);
+                    assert!(cut.iter().any(|c| c.dist(q) <= r + 0.05), "{name}, {kind}: uncut at {q:?}");
+                }
+            }
+        }
+    }
+}
