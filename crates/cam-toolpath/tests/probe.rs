@@ -462,16 +462,12 @@ fn stock_left_is_measured_as_part_of_the_size() {
             })
             .unwrap()
     };
-    let round = |internal: bool| {
-        [target("c", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal, bottom: -20.0, top: 0.0 })]
-    };
+    let round =
+        |internal: bool| [target("c", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal, bottom: -20.0, top: 0.0 })];
     assert_eq!(cycle(ProbeKind::Bore, &round(true)), ProbeCycle::Bore { diameter: 29.5 });
     assert!(matches!(cycle(ProbeKind::Boss, &round(false)), ProbeCycle::Boss { diameter, .. } if diameter == 30.5));
     let walls = |out: f64| {
-        [
-            target("w", side(ProbeAxis::X, -out, 0.0, (0.0, 50.0), -20.0, 0.0)),
-            target("e", side(ProbeAxis::X, out, 100.0, (0.0, 50.0), -20.0, 0.0)),
-        ]
+        [target("w", side(ProbeAxis::X, -out, 0.0, (0.0, 50.0), -20.0, 0.0)), target("e", side(ProbeAxis::X, out, 100.0, (0.0, 50.0), -20.0, 0.0))]
     };
     assert!(matches!(cycle(ProbeKind::WebX, &walls(1.0)), ProbeCycle::Web { width, .. } if width == 100.5));
     assert!(matches!(cycle(ProbeKind::PocketX, &walls(-1.0)), ProbeCycle::Pocket { width, .. } if width == 99.5));

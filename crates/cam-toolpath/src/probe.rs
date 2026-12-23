@@ -47,7 +47,9 @@
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::probe::TOUCH_TOL;
-use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Stock, Tool, Vec3};
+use solidcraft_cam_model::{
+    Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Stock, Tool, Vec3,
+};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::Vec2Geom;
 

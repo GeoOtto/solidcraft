@@ -1072,7 +1072,15 @@ fn a_bore_check_that_updates_a_tool_writes_t_v_and_u_in_place_of_s_and_stops_pas
     };
     let tool = |id: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: id.into(), null_band, limit: 0.127 };
     let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0127))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    assert_block(&text, &["G65 P9810 X2. Y1. Z-0.25 F40.", "G65 P9814 D0.75 Q0.4 T1. V0.0005 U0.005", "IF[ABS[#188-0.75]GT0.005]#3000=4(TOOL CORRECTION OVER LIMIT)", "G65 P9810 X2. Y1. Z1. F40."]);
+    assert_block(
+        &text,
+        &[
+            "G65 P9810 X2. Y1. Z-0.25 F40.",
+            "G65 P9814 D0.75 Q0.4 T1. V0.0005 U0.005",
+            "IF[ABS[#188-0.75]GT0.005]#3000=4(TOOL CORRECTION OVER LIMIT)",
+            "G65 P9810 X2. Y1. Z1. F40.",
+        ],
+    );
     assert!(!text.contains("P9814 D0.75 Q0.4 S"), "{text}");
     // The manual's default null band, 0: every error corrects the tool.
     let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
@@ -1110,7 +1118,10 @@ fn a_size_check_writes_h_and_no_offset_and_stops_the_operator_past_it() {
         ]
     };
     let text = post_probe(54, probe_path("Check web", check(0.0254)), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    assert_block(&text, &["G65 P9812 X2. Z-0.25 Q0.4 R0.2 H0.001", "IF[ABS[#188-2.]GT0.001]#3006=1(SIZE OUT OF TOLERANCE)", "G65 P9810 X1. Y1. Z1. F40."]);
+    assert_block(
+        &text,
+        &["G65 P9812 X2. Z-0.25 Q0.4 R0.2 H0.001", "IF[ABS[#188-2.]GT0.001]#3006=1(SIZE OUT OF TOLERANCE)", "G65 P9810 X1. Y1. Z1. F40."],
+    );
     // A tolerance that rounds to nothing would stop every part.
     for bad in [0.0, 1.0e-7, f64::NAN] {
         let r = post_probe(54, probe_path("Check web", check(bad)), PostOptions::default());
@@ -1154,7 +1165,13 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
             kinematics: None,
             options: PostOptions::default(),
         };
-        crate::haas::post_programs(&job).unwrap().iter().flat_map(|p| p.warnings.iter()).filter(|w| w.text.starts_with("corrects T1")).map(|w| w.text.clone()).collect()
+        crate::haas::post_programs(&job)
+            .unwrap()
+            .iter()
+            .flat_map(|p| p.warnings.iter())
+            .filter(|w| w.text.starts_with("corrects T1"))
+            .map(|w| w.text.clone())
+            .collect()
     };
     let (computer, wear) = (Compensation::Computer, Compensation::Wear);
     // Both cuts in wear comp: only the first-run note.
@@ -1180,7 +1197,11 @@ fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
     let moves = vec![
         rapid(p(2.0, 1.0, 1.0)),
         guarded(p(2.0, 1.0, -0.25)),
-        probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+        probe_updating(
+            p(2.0, 1.0, -0.25),
+            ProbeCycle::Bore { diameter: 0.75 * IN },
+            ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.01 * IN },
+        ),
         guarded(p(2.0, 1.0, 1.0)),
     ];
     let posted = |print: ProbePrint| {
@@ -1194,7 +1215,8 @@ fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
             feed: 1016.0,
             clearance: 5.08,
             from_stock: false,
-            update: ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 },
+            stock_left: 0.0,
+            update: ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.01 * IN },
             angle: Default::default(),
             print,
         }));
@@ -1202,10 +1224,10 @@ fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
         run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Check bore", moves.clone())], PostOptions::default(), None)
             .unwrap_or_else(|e| panic!("{e}"))
     };
-    assert_block(&posted(ProbePrint::NextComponent), &["G65 P9814 D0.75 Q0.4 T1. V0. W2."]);
-    assert_block(&posted(ProbePrint::NextFeature), &["G65 P9814 D0.75 Q0.4 T1. V0. W1."]);
+    assert_block(&posted(ProbePrint::NextComponent), &["G65 P9814 D0.75 Q0.4 T1. V0. U0.01 W2."]);
+    assert_block(&posted(ProbePrint::NextFeature), &["G65 P9814 D0.75 Q0.4 T1. V0. U0.01 W1."]);
     let off = posted(ProbePrint::Off);
-    assert_block(&off, &["G65 P9814 D0.75 Q0.4 T1. V0."]);
+    assert_block(&off, &["G65 P9814 D0.75 Q0.4 T1. V0. U0.01"]);
     assert!(!off.contains(" W"), "{off}");
 }
 

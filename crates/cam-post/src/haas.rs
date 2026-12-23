@@ -1937,7 +1937,11 @@ impl<'a> Haas<'a> {
     /// rounded: a bound of 0 would stop the machine on every part.
     fn bound(&self, name: &str, mm: f64) -> Result<String, String> {
         let word = self.len(mm);
-        if mm.is_finite() && mm > 0.0 && word != self.len(0.0) { Ok(word) } else { Err(format!("the probe's {name} must be a length above 0, not {mm}")) }
+        if mm.is_finite() && mm > 0.0 && word != self.len(0.0) {
+            Ok(word)
+        } else {
+            Err(format!("the probe's {name} must be a length above 0, not {mm}"))
+        }
     }
 
     /// The program's own stop after a cycle that checks a size or corrects a tool: the size the
