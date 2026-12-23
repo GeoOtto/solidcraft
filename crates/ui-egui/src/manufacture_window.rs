@@ -2407,9 +2407,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
         crate::manufacture_workholding::settle_holder(app, &mut f.workholding, &params);
     }
     // The setup runs in the work offset of the vise holding the stock (as the engine makes it).
-    if let Some(offset) = crate::manufacture_workholding::followed_offset(&mut f.workholding) {
-        f.offset = offset;
-    }
+    crate::manufacture_workholding::follow_offsets(&mut f.workholding, &mut f.offset);
     if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }
