@@ -97,7 +97,7 @@ fn holes_fill_faces_move_and_the_setup_takes_the_copy() {
         let st = h.app.session.model.state();
         let b = &st.body("Part casting").unwrap().body;
         let wall = (0..b.face_count()).find(|i| face_surface(b, *i).is_some_and(round(0.125))).unwrap();
-        let t = b.topology();
+        let t = Query::of(b);
         (0..b.edge_count()).find(|e| !t.edge_is_line(*e) && t.edge_faces(*e).contains(&wall)).unwrap()
     };
     h.app.session.selection = vec![Sel::Edge { body: "Part casting".into(), index: rim, point: cad_values::Vec3::ZERO }];
