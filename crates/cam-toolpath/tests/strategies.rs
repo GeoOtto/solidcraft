@@ -5575,7 +5575,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
@@ -5615,6 +5615,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
                 internal: true,
                 passes: p.clone(),
                 pitch: None,
+                radial_passes: None,
                 finishing_passes: 1,
                 spring_pass: false,
                 direction: CutDirection::Climb,
@@ -5657,6 +5658,7 @@ fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
         internal: true,
         passes: passes(0.0, -5.0, 5.0, 4.0),
         pitch: Some(2.0),
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: solidcraft_cam_model::CutDirection::Climb,
