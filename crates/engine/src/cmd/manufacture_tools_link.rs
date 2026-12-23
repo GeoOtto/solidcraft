@@ -28,7 +28,7 @@ use solidcraft_doc::manufacture::model::{Tool, ToolSource};
 
 use super::CommandSpec;
 use super::design_link::{resolve, same_file, stored};
-use super::manufacture::manufacture;
+use super::manufacture::{manufacture, replace_tool};
 use super::manufacture_tools::{folder_path, load};
 use crate::params::bad;
 use crate::schema::manufacture_tools::*;
@@ -245,10 +245,8 @@ fn linked(cmd: &str, s: &Session, id: &str) -> Result<Tool> {
 }
 
 fn replace_job_tool(s: &mut Session, t: Tool) {
-    let m = manufacture(s);
-    if let Some(slot) = m.tools.iter_mut().find(|x| x.id == t.id) {
-        *slot = t;
-    }
+    // Every caller read the tool from the job, so it is there.
+    let _ = replace_tool(manufacture(s), t);
 }
 
 fn take_cmd(s: &mut Session, p: &Value) -> Result<Value> {
