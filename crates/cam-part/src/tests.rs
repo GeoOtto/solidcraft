@@ -768,11 +768,12 @@ fn an_edge_is_held_to_how_far_it_really_stands_off_its_two_faces() {
         part.member_misses_cylinder(0, &c).is_some()
     };
     // Faces that meet exactly: to the walk alone.
-    assert!(over(0.0, 0.0025) && !over(0.0, 0.0015));
+    let walk = crate::whole::EDGE_CHORD;
+    assert!(over(0.0, 2.5 * walk) && !over(0.0, 1.5 * walk));
     // A real gap of 0.004 is held to 0.004 and the walk, not to 0 and not to more.
-    assert!(!over(0.004, 0.004 + 0.005) && over(0.004, 0.004 + 0.007));
+    assert!(!over(0.004, 0.008 + 1.5 * walk) && over(0.004, 0.008 + 2.5 * walk));
     // Vera's: two planes 0.01 apart at the edge, the tool 0.005 into the gap, or just above it.
-    assert!(!over(0.01, 0.005) && !over(0.01, 0.01 + 0.011) && over(0.01, 0.01 + 0.013));
+    assert!(!over(0.01, 0.005) && !over(0.01, 0.02 + 1.5 * walk) && over(0.01, 0.02 + 2.5 * walk));
 }
 
 #[test]
@@ -1343,7 +1344,8 @@ fn a_seam_is_measured_against_its_one_face() {
     let read = PartSolid::new(vec![through_step(&boss, "0.01")]).unwrap();
     let m = &read.members[0];
     let (_, off) = crate::edges_off(&m.body, &m.bounds, m.tolerance).unwrap();
-    assert!(off.iter().all(|&(o, sure)| sure && o < crate::whole::EDGE_CHORD), "{off:?}");
+    // (A little over the chord: what is measured is a bound on it.)
+    assert!(off.iter().all(|&(o, sure)| sure && o < 1.5 * crate::whole::EDGE_CHORD), "{off:?}");
     // Its seam moved 0.004 out from the axis (the face meeting itself only to within that): held
     // to 0.004 and the walk, not to 0.
     use solidcraft_kernel::api::record::brep::Curve;
@@ -1436,4 +1438,42 @@ fn a_tool_in_a_chamfered_hole_too_low_or_too_wide_for_the_chamfer_is_not_cleared
     // Into the wall below the chamfer.
     assert_ne!(says(1.0, 30.0, 6.35 + 0.001), Some(true));
     assert_ne!(says(18.0, 30.0, 6.35 + 0.02), Some(true));
+}
+
+#[test]
+fn a_counterbore_cut_a_hair_past_its_floor_or_wall_is_cleared_whole() {
+    // Comparison row 131 (2026-12-22): counterbores took 66.5 s and 3.2 M cells of a Post. Their
+    // depth, typed 0.394 in for a 10 mm floor, goes 0.0076 into the part: inside the tolerance, so
+    // no finding, but no pose on the floor was cleared whole.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let (cx, cy, top, floor) = (38.1, 25.4, 19.05, 9.05);
+    let cut = |b: &solidcraft_kernel::Body, r: f64, z: f64| {
+        solidcraft_kernel::boolean(b, &cylinder(Vec3::new(cx, cy, z), Vec3::Z, r, 40.0).unwrap(), solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+    };
+    let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, top)).unwrap();
+    let body = cut(&cut(&plate, 5.5, floor), 3.3, -5.0);
+    let part = PartSolid::new(vec![through_step(&body, "0.0005")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    // A 1/4 flat round the wall for a quarter turn on the floor, `into` the wall and `down` past it.
+    let run = |into: f64, down: f64| {
+        let r = 5.5 - 3.175 + into;
+        let z = floor - down;
+        let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let moves = vec![
+            m(MoveKind::Rapid, [cx + r, cy, top + 5.0]),
+            m(MoveKind::Linear, [cx + r, cy, z]),
+            m(MoveKind::Arc { center: [cx, cy, z], normal: [0.0, 0.0, 1.0], ccw: true }, [cx, cy + r, z]),
+        ];
+        check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(&facets), None, &opts).unwrap()
+    };
+    for (into, down) in [(0.0, 0.0), (0.008, 0.0), (0.0, 0.004), (0.0, 0.0076)] {
+        let r = run(into, down);
+        assert!(r.events.is_empty(), "{into} {down}: {:?}", r.events);
+        assert!(r.cells_searched < 2_000, "{into} {down}: {} cells", r.cells_searched);
+    }
+    // Past the tolerance is still found.
+    for (into, down) in [(0.02, 0.0), (0.0, 0.02)] {
+        assert!(!run(into, down).events.is_empty(), "{into} {down}");
+    }
 }

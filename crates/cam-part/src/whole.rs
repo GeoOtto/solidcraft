@@ -260,8 +260,9 @@ fn across(axis: Vec3) -> Vec3 {
     (pick - axis * pick.dot(axis)).normalized().unwrap_or(Vec3::new(1.0, 0.0, 0.0))
 }
 
-/// How fine a body's edges are walked for [`Seams`] (mm off the curve).
-pub(crate) const EDGE_CHORD: f64 = 0.001;
+/// How fine a body's edges are walked for [`Seams`] (mm off the curve): a small share of a check's
+/// tolerance (0.01), since a tool nearer an edge than a few of these is not cleared whole.
+pub(crate) const EDGE_CHORD: f64 = 0.0002;
 
 /// How near a walked edge's line a boundary of a face on it may be, its curve `off` the faces (the
 /// curve is within the chord of the line, a face's boundary within `off` of the curve; `off` is
