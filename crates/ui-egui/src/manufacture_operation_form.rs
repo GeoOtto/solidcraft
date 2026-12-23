@@ -1773,6 +1773,11 @@ impl OperationForm {
         }
     }
 
+    /// Whether the probe measures the stock with nothing to pick (`ProbeKind::found_on_stock`).
+    pub(crate) fn stock_alone(&self) -> bool {
+        self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock())
+    }
+
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
         if let Some(kept) = &self.kept_kind {
             return serde_json::to_value(kept).map_err(|e| e.to_string());
@@ -1780,8 +1785,7 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        let alone = self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
-        if self.strategy == StrategyChoice::Probe && !alone && self.geometry.is_empty() {
+        if self.strategy == StrategyChoice::Probe && !self.stock_alone() && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
@@ -4500,6 +4504,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
+            // "Nothing picked yet" over a ticked stock box read as broken (George, 2026-12-23).
+            Geometry::Surfaces if form.strategy == StrategyChoice::Probe && form.stock_alone() => tr!("ui.cam_op_probe_from_stock_whole").to_string(),
             Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => {
                 tr!("ui.cam_op_probe_none_picked").to_string()
             }
@@ -4516,10 +4522,14 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tr!("ui.cam_op_pick_elsewhere")
         } else if geometry == Geometry::Edges {
             tr!("ui.cam_op_pick_edges_how")
+        } else if form.strategy == StrategyChoice::Probe && form.from_stock {
+            tr!("ui.cam_op_probe_from_stock_pick")
         } else {
             tr!("ui.cam_op_pick_how")
         };
-        ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
+        if !(form.strategy == StrategyChoice::Probe && form.stock_alone()) {
+            ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
+        }
         if geometry == Geometry::Edges {
             tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
         }
