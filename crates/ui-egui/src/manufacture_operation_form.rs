@@ -651,7 +651,21 @@ pub struct OperationForm {
     /// An operation opened as it was saved, its tool and type not changed yet: its numbers stay
     /// as they are, even one the table gave and would give differently now.
     pub(crate) shop_as_saved: bool,
+    /// What the feed boxes were at which speed, for [`OperationForm::follow_speed`].
+    speed_base: Option<SpeedBase>,
 }
+
+/// The feeds as the form filled them and the speed they go with, so a typed speed moves them
+/// from the same start each time and never from a rounded step on the way.
+#[derive(Clone, Debug)]
+struct SpeedBase {
+    rpm: f64,
+    /// Each feed: its value at `rpm`, and the text it was last shown as.
+    feeds: [Option<(f64, String)>; 2],
+}
+
+/// The feed boxes a typed speed moves.
+const FEEDS: [ShopField; 2] = [ShopField::CuttingFeed, ShopField::PlungeFeed];
 
 /// The heights the form filled in by itself, as text; `None` for one it never filled (an edited
 /// operation's saved heights are the person's).
@@ -953,6 +967,7 @@ impl OperationForm {
             shop_feeds: Default::default(),
             shop_filled: Default::default(),
             shop_as_saved: false,
+            speed_base: None,
         };
         form.filled = Filled {
             top: Some(form.top.clone()),
@@ -1410,6 +1425,7 @@ impl OperationForm {
         self.shop_filled = ShopField::ALL.map(|f| Some(self.shop_text(f).clone()));
         self.shop_feeds = Default::default();
         self.shop_as_saved = false;
+        self.speed_base = None;
     }
 
     /// The box a table value goes in.
@@ -1441,13 +1457,63 @@ impl OperationForm {
 
     /// The table's value for a box, and its text as the box shows it.
     fn shop_value(&self, doc: &Document, field: ShopField) -> Option<(ShopValue, String)> {
-        let value = self.shop_feeds.answer()?.value(field)?.clone();
+        let mut value = self.shop_feeds.answer()?.value(field)?.clone();
+        // A feed goes with a speed: beside another speed it is offered for each turn the same.
+        if FEEDS.contains(&field)
+            && let Some(at) = self.shop_feeds.answer().and_then(|a| a.value(ShopField::Rpm)).map(|v| v.value)
+            && shown_rpm(at) != self.spindle_rpm.trim()
+            && let Some(rpm) = self.typed_rpm(doc)
+        {
+            value.value *= rpm / at;
+            value.why.moved_to = Some(shown_rpm(rpm));
+        }
         let shown = match field {
             ShopField::Rpm => shown_rpm(value.value),
             ShopField::CuttingFeed | ShopField::PlungeFeed => mm_per_min(doc, value.value),
             ShopField::Stepdown | ShopField::Stepover => length_input::shown(doc, value.value),
         };
         Some((value, shown))
+    }
+
+    /// The speed in the box, when it reads as one.
+    fn typed_rpm(&self, doc: &Document) -> Option<f64> {
+        length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless).ok().filter(|v| v.is_finite() && *v > 0.0)
+    }
+
+    /// A new speed moves the feeds nobody typed, so each turn feeds the same (Vera, 2026-12-23:
+    /// half the speed at the full feed is twice the chip). A typed feed stays, and so do an
+    /// engraving's and a probe's, which go with no speed.
+    pub(crate) fn follow_speed(&mut self, doc: &Document) {
+        if matches!(self.strategy, StrategyChoice::Engrave | StrategyChoice::Probe) {
+            return;
+        }
+        let Some(rpm) = self.typed_rpm(doc) else { return };
+        let mut base = self.speed_base.take().unwrap_or(SpeedBase { rpm, feeds: [None, None] });
+        let moved = (rpm - base.rpm).abs() > 1e-9;
+        for (slot, field) in base.feeds.iter_mut().zip(FEEDS) {
+            let at = ShopField::ALL.iter().position(|f| *f == field);
+            let last = at.and_then(|i| self.shop_filled.get(i)).and_then(Option::as_ref);
+            let text = self.shop_text(field).clone();
+            if last != Some(&text) {
+                *slot = None;
+                continue;
+            }
+            match slot {
+                Some((feed, shown)) if *shown == text => {
+                    if moved {
+                        let to = mm_per_min(doc, *feed * rpm / base.rpm);
+                        self.shop_text_mut(field).clone_from(&to);
+                        if let Some(last) = at.and_then(|i| self.shop_filled.get_mut(i)) {
+                            *last = Some(to.clone());
+                        }
+                        *shown = to;
+                    }
+                }
+                // Filled since: it goes with the speed there now.
+                _ => *slot = eval_feed(doc, &text).ok().map(|feed| (feed * base.rpm / rpm, text)),
+            }
+        }
+        self.speed_base = Some(base);
     }
 
     /// Whether the box holds the table's value, however it is written (`.25` for `0.25 in`).
@@ -1503,6 +1569,7 @@ impl OperationForm {
                 self.use_shop(doc, field);
             }
         }
+        self.speed_base = None;
     }
 
     /// A new operation's name, the shop's way (George, 2026-12-06): the tool's code and what the
@@ -1622,6 +1689,7 @@ impl OperationForm {
             *slot = ours.then(|| self.shop_text(field).clone());
         }
         self.shop_filled = filled;
+        self.speed_base = None;
     }
 
     /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
@@ -2245,6 +2313,24 @@ impl OperationForm {
             p.insert("fill".into(), json!(fill));
         }
         Ok((id, p))
+    }
+
+    /// What to say beside a tap's feeds: the program feeds a tap one pitch a turn whatever is
+    /// typed, and a tap with no pitch at the feed typed.
+    fn tap_feed_note(&self, doc: &Document) -> Option<String> {
+        let tool = doc.manufacture.tool(&self.tool).filter(|t| t.kind == ToolKind::Tap)?;
+        if self.strategy != StrategyChoice::Drill || CYCLES.get(self.cycle) != Some(&"tap") {
+            return None;
+        }
+        let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) else {
+            return Some(tr!("ui.cam_op_tap_no_pitch").to_string());
+        };
+        let feed = pitch * self.typed_rpm(doc)?;
+        let typed = eval_feed(doc, &self.plunge_feed).ok()?;
+        ((typed - feed).abs() > 5e-3 * feed).then(|| {
+            let (shown, unit) = (mm_per_min(doc, feed), length_input::unit(doc));
+            tr!("ui.cam_op_tap_feed_is_pitch", feed = &format!("{shown} {unit}/min")).to_string()
+        })
     }
 
     /// The boxes the form filled from the table and nobody typed in since. A feed beside a typed
@@ -4754,13 +4840,18 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     if form.shop_feeds.reading() {
         ui_kit::status_line(ui, tr!("ui.cam_shop_feeds_reading"), ui_kit::StatusTone::Dim);
     }
+    form.follow_speed(doc);
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| shop_row(doc, ui, form, ShopField::Rpm, tr!("ui.cam_op_spindle"), ""));
+    form.follow_speed(doc);
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::CuttingFeed, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), "")
     });
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), "")
     });
+    if let Some(why) = form.tap_feed_note(doc) {
+        ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
+    }
     let coolants = [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),
