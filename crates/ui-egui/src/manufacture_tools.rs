@@ -894,7 +894,7 @@ pub fn show_window(app: &mut crate::SolveApp, ctx: &egui::Context) {
 /// that names one. Boxes that don't make a tool yet, or a job with no material, ask nothing.
 fn read_shop_feeds(app: &mut crate::SolveApp, program: &Value, f: &mut ToolForm) {
     let doc = &app.session.doc;
-    let setup = doc.manufacture.setups.iter().find(|s| s.material.is_some()).map(|s| s.id.clone());
+    let setup = doc.manufacture.setups.iter().find(|s| s.material.is_some() || s.material_text.is_some()).map(|s| s.id.clone());
     let tool = f.command(doc, program).ok().and_then(|(_, p)| serde_json::from_value(p["tools"][0].clone()).ok());
     let (Some(setup), Some(tool)) = (setup, tool) else {
         f.shop_feeds = None;

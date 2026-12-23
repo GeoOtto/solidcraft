@@ -2018,7 +2018,15 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         ui,
         || {
             let id = if f.editing.is_some() { "cam.setup.update" } else { "cam.setup.create" };
-            setup_params(&app.session.doc, f).map(|p| (id, p))
+            setup_params(&app.session.doc, f).map(|mut p| {
+                // A changed material fills the shop's speeds and feeds afresh in the operations
+                // that took them.
+                let folder = app.preferences.cam_tool_library.trim();
+                if let (true, false, Some(p)) = (f.editing.is_some(), folder.is_empty(), p.as_object_mut()) {
+                    p.insert("feeds_folder".into(), json!(folder));
+                }
+                (id, p)
+            })
         },
         run,
         error,
