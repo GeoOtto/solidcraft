@@ -1257,7 +1257,7 @@ fn program_view(
         _ => setups.iter().rev().find_map(last_live),
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
-    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
+    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
     match asked {
         Some(RowAction::Simulate { setup, operation }) => {
             crate::manufacture_actions::simulate_from(app, ui.ctx(), &setup, operation.as_deref());
