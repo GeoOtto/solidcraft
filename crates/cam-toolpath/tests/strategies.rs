@@ -4789,7 +4789,7 @@ fn left_standing(tp: &solidcraft_cam_model::Toolpath, picked: &Region2, outside:
     let reached = |p: Vec2| {
         (0..72).any(|a| {
             let a = f64::from(a) * 5f64.to_radians();
-            (0..=5).any(|d| free(p + v(a.cos(), a.sin()) * (r * f64::from(d) / 5.0)))
+            (0..=5).any(|d| free(p + v(a.det_cos(), a.det_sin()) * (r * f64::from(d) / 5.0)))
         })
     };
     let step = 0.4;

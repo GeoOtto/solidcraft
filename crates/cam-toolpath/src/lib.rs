@@ -141,18 +141,36 @@ impl Feeds {
     /// The operation's feeds, or the tool preset it names.
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
         let feeds = match op.preset {
-            None => {
-                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant, link: 0.0, link_gap: FREE_GAP }
-            }
+            None => Feeds {
+                spindle_rpm: op.spindle_rpm,
+                cutting: op.cutting_feed,
+                plunge: op.plunge_feed,
+                ramp: op.plunge_feed,
+                coolant: op.coolant,
+                link: 0.0,
+                link_gap: FREE_GAP,
+            },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
-                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant, link: 0.0, link_gap: FREE_GAP }
+                Feeds {
+                    spindle_rpm: p.spindle_rpm,
+                    cutting: p.cutting_feed,
+                    plunge: p.plunge_feed,
+                    ramp: p.ramp_feed,
+                    coolant: p.coolant,
+                    link: 0.0,
+                    link_gap: FREE_GAP,
+                }
             }
         };
         let feeds = Feeds { link: op.free_feed.unwrap_or_else(|| worked_out_free_feed(feeds.cutting)), ..feeds };
-        for (name, v) in
-            [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp), ("feed when not cutting", feeds.link)]
-        {
+        for (name, v) in [
+            ("spindle speed", feeds.spindle_rpm),
+            ("cutting feed", feeds.cutting),
+            ("plunge feed", feeds.plunge),
+            ("ramp feed", feeds.ramp),
+            ("feed when not cutting", feeds.link),
+        ] {
             if !(v.is_finite() && v > 0.0) {
                 return Err(ToolpathError::Parameter { name, value: v });
             }
@@ -650,19 +668,7 @@ fn made<K: Regions>(
                         Some(fx) => {
                             let lifted = fixtures::KeepOut::lift(fx, passes);
                             let mut keep = fixtures::KeepOut::new(fx, tool, passes);
-                            rest::adaptive_levels(
-                                kernel,
-                                &floor,
-                                cutter,
-                                &lifted,
-                                load,
-                                &feeds,
-                                style,
-                                rem,
-                                Some(&mut keep),
-                                Some(&beside),
-                                stop,
-                            )?
+                            rest::adaptive_levels(kernel, &floor, cutter, &lifted, load, &feeds, style, rem, Some(&mut keep), Some(&beside), stop)?
                         }
                         None => rest::adaptive_levels(kernel, &floor, cutter, passes, load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
