@@ -796,17 +796,22 @@ fn two_faces() -> Harness {
         "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
     h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
     for bottom in [20.5, 20.0] {
-        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
-            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
-        h.app
-            .run(
-                "cam.operation.create",
-                json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
-                    "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
-            )
-            .unwrap();
+        add_face(&mut h, &setup, bottom);
     }
     h
+}
+
+/// A Face down to `bottom` on [`two_faces`]' part, its tool the setup's only one.
+fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
+    let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    h.app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap();
 }
 
 /// Draws frames until `done`, a minute at most.
@@ -897,6 +902,36 @@ fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("the change was never made: {seen} frames");
+}
+
+/// Simulate, Post and the In-process stock box stand above the part of the panel that scrolls: a
+/// program longer than the screen, a refusal's words or the check's red rows never push them out of
+/// sight (George's laptop, 2026-12-23).
+#[test]
+fn simulate_post_and_the_stock_box_stay_in_sight_above_a_long_list() {
+    let mut h = two_faces();
+    let at = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        ["cam:simulate", "cam:show-stock"].map(|id| crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn")))
+    };
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.live_on = false;
+    }
+    h.frames(2);
+    let still = at(&mut h);
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    for _ in 0..40 {
+        add_face(&mut h, &setup, 20.0);
+    }
+    let window = h.app.manufacture.as_mut().unwrap();
+    window.error = Some("it broke".into());
+    window.live_on = false;
+    h.frames(2);
+    assert_eq!(at(&mut h), still);
+    let last = h.app.session.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+    let row = crate::scenario::handle_at(&format!("cam:{last}")).unwrap();
+    assert!(row.y > still[1].y, "the toolpaths are under them");
 }
 
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
