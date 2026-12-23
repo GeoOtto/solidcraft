@@ -6,7 +6,7 @@ use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
-use crate::ToolpathError;
+use crate::{Stop, ToolpathError};
 use crate::adaptive::split_at_points;
 use crate::geom2::{TOL, length, seg_meets_seg};
 
@@ -56,10 +56,11 @@ fn holder<K: Regions>(kernel: &K, keep: &[(String, Vec<Region2>)], p: Vec2) -> R
 /// runs are turned to start with a kept one (the last run then ends where the first starts);
 /// `from` stays the distance along `segs`, so a turned run's `from` may be past where a later
 /// one starts. Empty when `segs` is.
-pub(crate) fn runs<K: Regions>(kernel: &K, segs: &[Seg2], closed: bool, keep: &[(String, Vec<Region2>)]) -> Result<Vec<Run>, ToolpathError> {
+pub(crate) fn runs<K: Regions>(kernel: &K, segs: &[Seg2], closed: bool, keep: &[(String, Vec<Region2>)], stop: Stop) -> Result<Vec<Run>, ToolpathError> {
     let mut out: Vec<Run> = Vec::new();
     let mut at = 0.0;
     for s in segs {
+        stop.check()?;
         let mut points: Vec<Vec2> = Vec::new();
         for (_, regions) in keep {
             for r in regions {
@@ -103,7 +104,7 @@ pub(crate) fn runs<K: Regions>(kernel: &K, segs: &[Seg2], closed: bool, keep: &[
 /// ([`Run::air`]), whether or not a fixture stands there. An air stretch no longer than `short`,
 /// clear of every fixture, is kept: feeding across it is quicker than lifting over it. A chain
 /// with nothing left out comes back as one run from its own start.
-pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence, reach: &[Region2], short: f64) -> Result<Vec<Run>, ToolpathError> {
+pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence, reach: &[Region2], short: f64, stop: Stop) -> Result<Vec<Run>, ToolpathError> {
     struct Piece {
         seg: Seg2,
         from: f64,
@@ -113,6 +114,7 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
     let mut pieces: Vec<Piece> = Vec::new();
     let mut at = 0.0;
     for s in segs {
+        stop.check()?;
         let mut points: Vec<Vec2> = Vec::new();
         for lp in keep.iter().flat_map(|(_, rs)| rs).chain(reach).flat_map(|r| r.loops()) {
             for k in &lp.segs {
@@ -183,8 +185,9 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
 
 /// Whether every one of `segs` stays out of `keep`: it meets no keep-out loop (but at its own
 /// ends, where it may touch) and its middle is outside.
-pub(crate) fn clear_of<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[(String, Vec<Region2>)]) -> Result<bool, ToolpathError> {
+pub(crate) fn clear_of<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[(String, Vec<Region2>)], stop: Stop) -> Result<bool, ToolpathError> {
     for s in segs {
+        stop.check()?;
         if holder(kernel, keep, s.mid())?.is_some() || holder(kernel, keep, s.start())?.is_some() || holder(kernel, keep, s.end())?.is_some() {
             return Ok(false);
         }
@@ -237,8 +240,9 @@ pub(crate) fn cut_outside<K: Regions>(
     clearance: f64,
     fence: &Fence,
     blocked: &mut Vec<(String, f64, Vec2)>,
+    stop: Stop,
 ) -> Result<(), ToolpathError> {
-    for r in runs(kernel, segs, closed, fence)? {
+    for r in runs(kernel, segs, closed, fence, stop)? {
         let Some(p) = r.segs.first().map(|s| s.start()) else { continue };
         match &r.dropped {
             Some(name) => blocked.push((name.clone(), r.len(), p)),
