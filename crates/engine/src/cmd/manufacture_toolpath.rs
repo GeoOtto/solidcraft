@@ -563,6 +563,12 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
 /// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
 /// is taken at its box, larger than it is, never smaller.
 fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
+    prisms_above(frame, b, kind, f64::NEG_INFINITY)
+}
+
+/// [`prisms`], without the slabs that end at `floor` or below it (a height in `frame`): each slab
+/// costs two sections of the body, and a tool that stays above `floor` never meets those.
+fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.body.edge_faces_and_points();
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
@@ -604,9 +610,10 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-    let mut out = Vec::new();
-    for w in levels.windows(2) {
-        let [bottom, top] = [w[0], w[1]];
+    let slabs: Vec<[f64; 2]> = levels.windows(2).map(|w| [w[0], w[1]]).filter(|[_, top]| *top > floor).collect();
+    // Each slab on its own, so they are read on every core.
+    let read = solidcraft_cam_par::try_map(slabs.len(), |i| {
+        let Some(&[bottom, top]) = slabs.get(i) else { return Ok(None) };
         // Just inside each end, so a flat face at the level is not cut edge-on.
         let inset = ((top - bottom) * 1e-3).min(1e-3);
         let mut regions = Vec::new();
@@ -615,11 +622,9 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
             regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
-        if !regions.is_empty() {
-            out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
-        }
-    }
-    Ok(out)
+        Ok((!regions.is_empty()).then(|| Obstacle { kind, name: b.name.clone(), regions, bottom, top }))
+    })?;
+    Ok(read.into_iter().flatten().collect())
 }
 
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
@@ -632,6 +637,7 @@ fn geometry(
     setup: &Setup,
     frame: &Frame,
     strategy: &Strategy,
+    tool: &Tool,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
     let mut used = Vec::new();
@@ -801,13 +807,24 @@ fn geometry(
             // Every move of every cycle is checked against the part and the setup's fixture
             // bodies. Fixtures from the fixture library are not read here yet: the simulation
             // checks them on the program.
+            // Only what stands above the lowest the tip goes: the rest is never met. A cycle off
+            // the stock is checked against the stock, not the part, and planned later.
+            let floor = if p.from_stock {
+                None
+            } else {
+                let bands = solidcraft_cam_toolpath::probe::tool_bands(tool).ok();
+                bands.and_then(|bands| solidcraft_cam_toolpath::probe::lowest_tip(&Solidcore, p, &g.probe_targets, &bands))
+            };
+            let floor = floor.unwrap_or(f64::NEG_INFINITY);
             for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
                 for name in names {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
                     }
-                    g.obstacles.extend(prisms(frame, b, kind)?);
+                    if !(p.from_stock && kind == ObstacleKind::Part) {
+                        g.obstacles.extend(prisms_above(frame, b, kind, floor)?);
+                    }
                     used.push(b.name.clone());
                 }
             }
@@ -1607,7 +1624,7 @@ fn strategy_toolpath(
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
             // A pick that can't be read is left out and named; the rest is cut.
-            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
+            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, need_tool()?)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }

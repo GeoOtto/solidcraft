@@ -1302,7 +1302,8 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        if self.strategy == StrategyChoice::Probe && !self.from_stock && self.geometry.is_empty() {
+        let alone = self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
+        if self.strategy == StrategyChoice::Probe && !alone && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
@@ -1507,7 +1508,7 @@ impl OperationForm {
         };
         Ok(Probe {
             probe,
-            target: if self.from_stock { Vec::new() } else { target },
+            target,
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
             feed: eval_feed(doc, &self.probe_feed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
