@@ -269,6 +269,30 @@ fn straight_along(body: &Body, edge: usize, axis: UnitVec3) -> bool {
     (b - a).normalized().is_some_and(|d| d.dot(axis.vec()).abs() >= 1.0 - 1e-9)
 }
 
+/// How closely [`cylinder_length`] follows an edge that is no circle across the axis (mm).
+const LENGTH_SAG: f64 = 1e-5;
+
+/// How long the patch of cylindrical faces `patch` is along `axis`: from the lowest to the highest
+/// point of the edges around it, where a cylinder's ends always are. A circle square to the axis
+/// gives its level exactly; any other edge (a slanted cut, the saddle rim of a cross bore) is
+/// followed on its own curve to within [`LENGTH_SAG`]. `None` where an edge gives no points.
+pub(crate) fn cylinder_length(body: &Body, mesh: &Mesh, patch: &[usize], origin: Vec3, axis: UnitVec3) -> Option<f64> {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut reach = |p: Vec3| {
+        let level = (p - origin).dot(axis.vec());
+        low = low.min(level);
+        high = high.max(level);
+    };
+    for edge in border_edges(mesh, patch) {
+        match solidcraft_kernel::edge_circle(body, edge) {
+            Some(circle) if circle.axis.vec().dot(axis.vec()).abs() >= 1.0 - 1e-12 => reach(circle.center),
+            _ => body.edge_points(edge, LENGTH_SAG)?.into_iter().for_each(|(_, p)| reach(p)),
+        }
+    }
+    let length = high - low;
+    (length.is_finite() && length > 0.0).then_some(length)
+}
+
 /// The area of a cylindrical band: the radius of the surface, the turn the band covers
 /// and the distance between its two rims.
 fn cylinder_band(body: &Body, mesh: &Mesh, patch: &[usize], origin: Vec3, axis: UnitVec3, radius: f64) -> Option<f64> {
