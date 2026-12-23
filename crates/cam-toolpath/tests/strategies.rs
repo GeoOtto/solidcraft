@@ -1964,7 +1964,7 @@ fn a_drills_r_plane_is_its_feed_height_and_through_holes_can_reach_the_stocks_bo
     let hole = |x: f64, open_depth: f64| Hole { at: v(x, 10.0), top: -2.0, depth: 10.0, diameter: None, open_depth };
     // Three holes 10 deep from Z -2: blind, open to under the part, and open for less than the
     // 8 mm of stock left under them (a cross bore).
-    let geo = Geometry { holes: vec![hole(10.0, 0.0), hole(40.0, drill::OPEN_REACH), hole(70.0, 3.0)], ..Default::default() };
+    let geo = Geometry { holes: vec![hole(10.0, 0.0), hole(40.0, drill::OPEN_ALL), hole(70.0, 3.0)], ..Default::default() };
     let mut s = setup();
     s.stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
     let run = |feed_height: Option<f64>, to_stock_bottom: bool, break_through: f64| {
