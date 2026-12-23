@@ -1253,10 +1253,6 @@ mod tests {
 
     const INCH: f64 = 25.4;
 
-    /// Every series is the catalogue's, in its order and under its name, and every size of each
-    /// reads back through the service as a thread of that series under the same designation. The
-    /// last series, Custom, alone in the last group, lists no sizes: a custom thread is made from
-    /// its designation alone, so a Thread of it needs one.
     /// Shops, prints and Fusion write a number size with no `#` (comparison part 5, 2026-12-22).
     #[test]
     fn a_number_size_is_read_without_its_sign() {
@@ -1274,6 +1270,10 @@ mod tests {
         assert!(read_shop_thread("6-31 UNC").is_err() && read_shop_thread("").is_err());
     }
 
+    /// Every series is the catalogue's, in its order and under its name, and every size of each
+    /// reads back through the service as a thread of that series under the same designation. The
+    /// last series, Custom, alone in the last group, lists no sizes: a custom thread is made from
+    /// its designation alone, so a Thread of it needs one.
     #[test]
     fn every_series_is_the_catalogues_and_its_sizes_read_back() {
         let series = thread_series();

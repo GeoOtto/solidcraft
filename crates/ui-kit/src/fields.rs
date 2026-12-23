@@ -1782,6 +1782,11 @@ fn dropdown_menu_width(
         dimension(ui.available_width())
     };
     let selected_text = if leading_icon.is_some() { egui::WidgetText::from(leading_icon_text(current)) } else { current.into() };
+    // The room the box leaves its text: inside its padding, beside its arrow.
+    let spacing = ui.spacing();
+    let room = width - 2.0 * spacing.button_padding.x - spacing.icon_width - spacing.icon_spacing;
+    let text = selected_text.clone().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let cut_short = !compact && text.size().x > room - 1.0;
     let widget = ui.make_persistent_id(egui::IdSalt::new(&id));
     let combo = egui::ComboBox::from_id_salt(id)
         .width(width)
@@ -1789,6 +1794,9 @@ fn dropdown_menu_width(
         .selected_text(selected_text)
         .icon(dropdown_arrow)
         .close_behavior(close_behavior);
+    // A long value ends in "…" at the control's edge; left to itself the box grows with it, off
+    // the form's right edge, and takes the rows after it along.
+    let combo = if compact { combo } else { combo.truncate() };
     let popup = super::container::show_combo(ui, widget, combo, add);
     let response = popup.response;
     // The native popup closes on Escape; keep the same key from reaching the enclosing window.
@@ -1813,7 +1821,8 @@ fn dropdown_menu_width(
         info.current_text_value = Some(current.to_owned());
         info
     });
-    response
+    // The end that was cut off can be what tells two values apart (a tool's corner radius).
+    if cut_short { response.backing_on_hover_text(current) } else { response }
 }
 
 /// Selection target state; filled targets retain their reserved trailing space.
