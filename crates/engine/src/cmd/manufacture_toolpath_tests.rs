@@ -881,7 +881,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
 }
 
 #[test]
-fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow() {
+fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow() {
     let (mut s, setup) = plate();
     run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
     let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
@@ -904,7 +904,8 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     assert_eq!(moves[0].kind, MoveKind::Rapid);
     let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).expect("a cycle");
     assert!((cycle.to[0] - 68.08).abs() < 1e-9 && (cycle.to[1] - 20.0).abs() < 1e-9 && (cycle.to[2] - 13.0).abs() < 1e-9, "{cycle:?}");
-    // The 20 mm pocket in X is under 6 + 2 x 10.16 = 26.32: left out, named on the toolpath.
+    // The 20 mm pocket in X has room for the 6 mm ball, but its walls stand only 4 (Z16 to Z20)
+    // and the tip goes 3 + 1 + 3 = 7 under their top: left out, named on the toolpath.
     let walls = vec![
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
@@ -915,7 +916,7 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]
+            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
         ),
         "{findings:?}"
     );
