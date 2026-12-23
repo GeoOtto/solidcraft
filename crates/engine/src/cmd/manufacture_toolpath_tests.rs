@@ -3431,7 +3431,7 @@ fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
     let st = s.world_state().unwrap();
     let part = &st.bodies[0];
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    assert!(section_clear(&frame, part, &[10.02, 10.06, 10.2]).unwrap_err().contains("does not close"));
+    assert!(section_clear(&frame, part, &[10.02, 10.06, 10.2]).unwrap_err().contains("could not be read"));
     let names = solidcraft_doc::naming::edge_names(part);
     let on = |p: &solidcraft_kernel_api::Vec3| (p.y - 10.0).abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6;
     let edge = part.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the floor's front edge");
