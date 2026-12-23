@@ -5367,6 +5367,28 @@ mod open_chains {
         }
     }
 
+    /// Half of the front edge chamfered .03 in wide, the tip .05 in below it: the tool's round
+    /// (radius .08 in at the top, its axis .05 in off the edge) reaches .0624 in past the end the
+    /// edge goes on from, said in orange; the end at the corner has nothing past it.
+    #[test]
+    fn a_chamfer_that_stops_along_a_smooth_edge_says_how_far_its_round_reaches() {
+        let mut t = tool();
+        t.kind = ToolKind::ChamferMill;
+        t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+        let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+        let notes = |to: f64| {
+            let mut oc = front(true, false);
+            oc.chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(to, 0.0) }];
+            let (_, found) =
+                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, &feeds(), Stop::NEVER).unwrap();
+            found
+        };
+        assert!(notes(100.0).is_empty());
+        let half = notes(50.0);
+        let [Finding { at, kind: FindingKind::Note { lengths, .. } }] = &half[..] else { panic!("{half:?}") };
+        assert!((at[0] - 50.0).abs() < 1e-9 && (lengths[0] / 25.4 - 0.0624).abs() < 1e-4, "{half:?}");
+    }
+
     /// A wall past the start that straight on would hit, with room to curve off before it.
     #[test]
     fn a_part_past_an_end_is_curved_away_from_where_there_is_room() {
