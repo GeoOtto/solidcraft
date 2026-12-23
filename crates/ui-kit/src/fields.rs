@@ -463,8 +463,8 @@ pub(super) fn scrub(ui: &Ui, label: &Response, value: &mut String, clamp_positiv
         ui.ctx().data_mut(|data| data.remove::<Scrub>(id));
         return false;
     };
-    // A right-click on the name is for the row's menu.
-    let dragged = label.dragged_by(egui::PointerButton::Primary);
+    // A right-click on the name is for the row's menu, and so is the touch that opened it.
+    let dragged = label.dragged_by(egui::PointerButton::Primary) && !super::row_menu::touch_opened_menu(ui.ctx());
     if label.hovered() || dragged {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }

@@ -13,7 +13,7 @@ const TAG: &str = "sc_row_menu";
 /// Where the row's text box was drawn, and the entry picked in its menu.
 const BOX: &str = "sc_row_menu_box";
 const PICKED: &str = "sc_row_menu_picked";
-/// When the touch began that opened the row's menu: one touch opens it once.
+/// When the touch began that last opened a row's menu.
 const TOUCHED: &str = "sc_row_menu_touched";
 
 /// What the tag holds.
@@ -55,12 +55,19 @@ pub struct RowMenu<R> {
 /// Where a finger has been held still for as long as a menu asks: the touch screen's right-click.
 /// Answers on every frame until the finger lifts or moves away.
 fn held_touch(ctx: &egui::Context) -> Option<egui::Pos2> {
-    let options = ctx.options(|o| o.input_options.clone());
+    let options = ctx.options(|o| o.input_options);
     ctx.input(|i| {
         let held = i.any_touches() && i.pointer.primary_down() && i.time - i.pointer.press_start_time()? > options.max_click_duration;
         let from = i.pointer.press_origin()?;
         (held && from.distance(i.pointer.latest_pos()?) <= options.max_click_dist).then_some(from)
     })
+}
+
+/// Whether the touch under way has opened a row's menu: it opens no second one, and it drags no
+/// number until it lifts.
+pub(crate) fn touch_opened_menu(ctx: &egui::Context) -> bool {
+    let began = ctx.input(|i| i.pointer.press_start_time());
+    began.is_some() && ctx.data(|d| d.get_temp::<Option<f64>>(Id::unique(TOUCHED))).flatten() == began
 }
 
 /// Whether a row's entries are needed this frame: a right-click or a held touch is under way, or a menu is open.
@@ -95,13 +102,11 @@ pub fn with_row_menu<R>(ui: &mut Ui, id: Id, items: Vec<Item>, add: impl FnOnce(
             && !in_box
             && rect.contains(at)
             && ctx.layer_id_at(at) == Some(row.layer_id)
+            && !touch_opened_menu(&ctx)
         {
             let began = ctx.input(|i| i.pointer.press_start_time());
-            let opened = ctx.data(|d| d.get_temp::<Option<f64>>(id.with(TOUCHED))).flatten();
-            if opened != began {
-                ctx.data_mut(|d| d.insert_temp(id.with(TOUCHED), began));
-                picked = picked.or(Menu::button_items_triggered(&row, &items, true).picked);
-            }
+            ctx.data_mut(|d| d.insert_temp(Id::unique(TOUCHED), began));
+            picked = picked.or(Menu::button_items_triggered(&row, &items, true).picked);
         }
     }
     RowMenu { inner: drawn.inner, picked, rect, text_box }
