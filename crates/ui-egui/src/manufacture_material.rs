@@ -151,7 +151,7 @@ pub fn refresh(app: &mut SolveApp, f: &mut MaterialFields) {
     f.read_from = Some(folder.clone());
     if folder.is_empty() {
         f.set_list(Vec::new());
-        f.note = Some(tr!("ui.cam.material_no_folder").to_string());
+        f.note = None;
         return;
     }
     match app.session.execute("cam.materials", &json!({ "folder": folder })) {
@@ -184,7 +184,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
         },
         |ui, f| {
             ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_text_tip"), |ui| {
-                ui_kit::text_row(ui, tr!("ui.cam.material_text"), &mut f.text, tr!("ui.cam.material_text_hint"));
+                ui_kit::text_row(ui, tr!("ui.cam.material_text"), &mut f.text, tr!("ui.cam.on_machine_hint"));
             });
         },
     );
@@ -195,7 +195,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
     // Once its list is there, the folder is changed in Preferences.
     if f.list.is_empty()
         && app.services.pick_folder.is_some()
-        && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false).clicked()
+        && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false)
+            .on_hover_text(tr!("ui.cam.material_no_folder"))
+            .clicked()
     {
         let current = app.preferences.cam_tool_library.clone();
         app.pick_folder(&current, |app, path| {

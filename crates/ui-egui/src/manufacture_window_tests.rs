@@ -1319,6 +1319,7 @@ fn a_setup_with_nothing_holding_the_stock_says_so_twice() {
     assert!(setup_params(&h.app.session.doc, &f).is_ok());
     f.workholding.design.push("Clamp".into());
     assert_eq!(setup_checks(&h.app.session.doc, &f).line, tr!("ui.cam.setup_ready"));
+}
 
 /// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on
 /// the last one's (George, 2026-12-23: nothing blank, and never one picked for him).

@@ -234,16 +234,6 @@ pub(crate) fn follows(tip: &str) -> ui_kit::RowMark<'_> {
     ui_kit::RowMark { icon: "link", tip, button: false }
 }
 
-/// The line that says what that mark means.
-pub(crate) fn follows_key(ui: &mut egui::Ui) {
-    let t = Tokens::get();
-    ui.horizontal_top(|ui| {
-        let (at, _) = ui.allocate_exact_size(vec2(t.space_16, t.space_16), egui::Sense::hover());
-        solidcraft_ui_kit::tint::icon(ui.painter(), at, "link", 1.0);
-        ui.vertical(|ui| ui_kit::text(ui, tr!("ui.cam.follows_key"), ui_kit::Text::Note("cam_follows_key")));
-    });
-}
-
 /// A closed fold's line: the settings most often looked for in it, with their values.
 pub(crate) fn more_line(rows: &[(&str, &str)]) -> String {
     rows.iter().map(|(label, value)| format!("{label} {value}")).collect::<Vec<_>>().join(" · ")

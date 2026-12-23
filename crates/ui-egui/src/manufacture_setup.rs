@@ -1091,9 +1091,11 @@ fn show_axes(ui: &mut egui::Ui, f: &mut Placement, read: Option<&solidcraft_engi
             ui_kit::text(ui, why, ui_kit::Text::Error("cam_zero_pick_error"));
         }
         match &r.zero {
-            Ok(_) => ui_kit::text(ui, tr!("ui.cam.zero_pinned"), ui_kit::Text::Note("cam_zero_state")),
-            Err(why) => ui_kit::text(ui, why, ui_kit::Text::Note("cam_zero_state")),
-        };
+            Ok(_) => {}
+            Err(why) => {
+                ui_kit::text(ui, why, ui_kit::Text::Note("cam_zero_state"));
+            }
+        }
     }
 }
 
@@ -1138,13 +1140,13 @@ fn show_zero_picks(
     if let (Some(i), Origin::Picks(p)) = (remove, &mut f.origin) {
         p.remove(i);
     }
-    if picks.is_empty() {
-        ui_kit::text(ui, tr!("ui.cam.zero_picks_none"), ui_kit::Text::Note("cam_zero_picks_none"));
-    } else if let Some(r) = read.filter(|r| r.pins.len() == picks.len()) {
+    if let Some(r) = read.filter(|r| !picks.is_empty() && r.pins.len() == picks.len()) {
         match &r.zero {
-            Ok(_) => ui_kit::text(ui, tr!("ui.cam.zero_pinned"), ui_kit::Text::Note("cam_zero_state")),
-            Err(why) => ui_kit::text(ui, why, ui_kit::Text::Note("cam_zero_state")),
-        };
+            Ok(_) => {}
+            Err(why) => {
+                ui_kit::text(ui, why, ui_kit::Text::Note("cam_zero_state"));
+            }
+        }
     }
     pick_row(ui, f, PickFor::Zero);
     // A side or the middle of the stock.

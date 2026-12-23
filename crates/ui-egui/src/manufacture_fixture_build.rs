@@ -423,6 +423,23 @@ fn pick_saved(app: &mut SolveApp, f: &mut WorkholdingFields, k: usize) {
     }
 }
 
+/// The pieces as they stand: each by its place in the list and how deep it stands, followed by
+/// all that stands on it before the next one on the table.
+pub(crate) fn tree(f: &WorkholdingFields) -> Vec<(usize, usize)> {
+    let on = |i: usize| f.uses.get(i).and_then(|u| u.on.as_deref()).and_then(|id| f.uses.iter().position(|o| o.use_id() == id));
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(f.uses.len());
+    // Read from the end, so the next one drawn is the last pushed.
+    let mut next: Vec<(usize, usize)> = (0..f.uses.len()).rev().filter(|i| on(*i).is_none()).map(|i| (i, 0)).collect();
+    while let Some((i, deep)) = next.pop() {
+        out.push((i, deep));
+        next.extend((0..f.uses.len()).rev().filter(|k| on(*k) == Some(i)).map(|k| (k, deep + 1)));
+    }
+    // Pieces a damaged file stands on each other are still listed.
+    let lost: Vec<_> = (0..f.uses.len()).filter(|i| !out.iter().any(|(k, _)| k == i)).map(|i| (i, 0)).collect();
+    out.extend(lost);
+    out
+}
+
 /// The names saved fixtures in this form are or were known by.
 fn groups(f: &WorkholdingFields) -> Vec<String> {
     let here = f.uses.iter().filter_map(|u| u.group.as_ref().map(|g| g.id.clone()));
@@ -444,6 +461,13 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     }
     let draws: [fn(&egui::Painter, egui::Rect); KINDS.len()] = [art::vise, art::riser, art::clamp, art::new_plate, art::saved];
     let labels = KINDS.map(solidcraft_ui_text::tr_by_id);
+    // Joint points to click: said on the pictures' hover.
+    let joints = f.uses.iter().any(|u| !u.def.stations.is_empty());
+    let about = if joints {
+        format!("{}\n{}", tr!("ui.cam.fix_piece_add_tip"), tr!("ui.cam.fix_joint_tip"))
+    } else {
+        tr!("ui.cam.fix_piece_add_tip").to_string()
+    };
     let tiles: Vec<page::Tile<'_>> = draws
         .into_iter()
         .zip(&labels)
@@ -451,7 +475,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         .map(|(k, (draw, label))| page::Tile {
             art: page::Art::Drawn(draw),
             label,
-            about: tr!("ui.cam.fix_piece_add_tip"),
+            about: &about,
             on: f.build.kind == k + 1,
             target: format!("cam:fix-add:{k}"),
         })
@@ -460,14 +484,8 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         f.build.kind = if f.build.kind == k + 1 { 0 } else { k + 1 };
     }
     let onto = f.build.target.as_ref().and_then(|(on, _)| find(f, on)).map(|u| u.def.name.clone());
-    match onto {
-        Some(name) => {
-            ui_kit::text(ui, &tr!("ui.cam.fix_goes_on", name = name.as_str()), ui_kit::Text::Note("cam_fix_goes_on"));
-        }
-        None if f.uses.iter().any(|u| !u.def.stations.is_empty()) => {
-            ui_kit::text(ui, tr!("ui.cam.fix_joint_tip"), ui_kit::Text::Note("cam_fix_joint_tip"));
-        }
-        None => {}
+    if let Some(name) = onto {
+        ui_kit::text(ui, &tr!("ui.cam.fix_goes_on", name = name.as_str()), ui_kit::Text::Note("cam_fix_goes_on"));
     }
     crate::manufacture_joint_make::show_rows(app, ui, f);
     // Not over a list being picked from: the vise that ends the guess is the next press there.
@@ -551,8 +569,7 @@ fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFiel
             ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_across"), "cam_fix_plate_across", &mut form.across, &counts);
         },
     );
-    ui_kit::text(ui, tr!("ui.cam.fix_plate_tip"), ui_kit::Text::Note("cam_fix_plate_tip"));
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).clicked() {
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).on_hover_text(tr!("ui.cam.fix_plate_tip")).clicked() {
         make_plate(app, f);
     }
 }

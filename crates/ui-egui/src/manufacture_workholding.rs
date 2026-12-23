@@ -425,11 +425,10 @@ pub fn design_param(f: &WorkholdingFields) -> Option<Value> {
 /// fixture.
 pub fn show_design(ui: &mut egui::Ui, f: &mut WorkholdingFields, bodies: &[String], part: &mut Vec<String>) {
     f.design.retain(|b| bodies.contains(b) && !part.contains(b));
-    ui_kit::text(ui, tr!("ui.cam.fix_design"), ui_kit::Text::Heading("cam_fix_design"));
     if bodies.len() < 2 {
-        ui_kit::text(ui, tr!("ui.cam.fix_design_none"), ui_kit::Text::Note("cam_fix_design_none"));
         return;
     }
+    ui_kit::text(ui, tr!("ui.cam.fix_design"), ui_kit::Text::Heading("cam_fix_design"));
     for body in bodies {
         let mut on = f.design.contains(body);
         ui.push_id(("cam_fix_design", body.as_str()), |ui| {
@@ -702,11 +701,10 @@ fn jaw_rows(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields, shop_height: &
     if u.def.seat.is_none() && u.def.jaw_sets.is_empty() {
         return;
     }
-    if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
+    if ui_kit::checkbox_row_with_help(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels, tr!("ui.cam.fix_parallels_tip")) {
         tick_parallels(doc, u, shop_height, stock_height);
     }
     if u.parallels {
-        ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
         ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
         ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
         ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
@@ -788,14 +786,13 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         let auto = u.def.jaw_sets.iter().any(|j| !j.grips.is_plain());
         jaw_tiles(ui, u, auto);
         if u.jaw_set == 0 && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper) {
-            if ui_kit::checkbox_row(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper) {
+            if ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip")) {
                 u.gripper = !u.gripper;
             }
-            ui_kit::text(ui, tr!("ui.cam.fix_gripper_tip"), ui_kit::Text::Note("cam_fix_gripper_tip"));
         }
     }
     if seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle) {
-        if ui_kit::checkbox_row(ui, "cam_fix_cut", tr!("ui.cam.fix_cut"), u.cut) {
+        if ui_kit::checkbox_row_with_help(ui, "cam_fix_cut", tr!("ui.cam.fix_cut"), u.cut, tr!("ui.cam.fix_cut_tip")) {
             u.cut = !u.cut;
             if u.cut && u.cut_into.trim().is_empty() {
                 (u.cut_into, u.cut_clearance) = (length_input::shown(doc, CUT_INTO), length_input::shown(doc, 0.0));
@@ -804,7 +801,6 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             }
         }
         if u.cut {
-            ui_kit::text(ui, tr!("ui.cam.fix_cut_tip"), ui_kit::Text::Note("cam_fix_cut_tip"));
             grip_row(ui, u, tr!("ui.cam.fix_cut_depth"));
             page::pair(
                 ui,
@@ -842,7 +838,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         // The setup runs in the offset of the vise holding the stock and no other: a box on
         // another vise would read as if its parts ran in it (Felix, 2026-12-23).
         if u.holds() || !u.offset.trim().is_empty() {
-            ui_kit::hint_row(ui, tr!("ui.cam.fix_offset"), &mut u.offset, tr!("ui.cam.fix_offset_hint"));
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_offset_tip"), |ui| {
+                ui_kit::hint_row(ui, tr!("ui.cam.fix_offset"), &mut u.offset, tr!("ui.cam.box_none"));
+            });
         }
         if typed_offset(u).is_err() {
             ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
@@ -855,19 +853,29 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         if u.place_beside.is_some() {
             ui_kit::text(ui, tr!("ui.cam.fix_table_placing"), ui_kit::Text::Note("cam_fix_table_placing"));
         } else if u.table {
-            ui_kit::text(ui, tr!("ui.cam.fix_table_tip"), ui_kit::Text::Note("cam_fix_table_tip"));
-            page::pair(
-                ui,
-                u,
-                |ui, u| {
-                    ui_kit::expr_row(ui, tr!("ui.cam.fix_table_x"), &mut u.table_x);
-                    ui_kit::expr_row(ui, tr!("ui.cam.fix_table_z"), &mut u.table_z);
-                },
-                |ui, u| {
-                    ui_kit::expr_row(ui, tr!("ui.cam.fix_table_y"), &mut u.table_y);
-                    ui_kit::choice_row(ui, tr!("ui.cam.fix_table_turn"), "cam_fix_table_turn", &mut u.table_turn, &TURN_NAMES);
-                },
-            );
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_table_tip"), |ui| {
+                // Two pairs, so Tab goes X, Y, Z, turned.
+                page::pair(
+                    ui,
+                    u,
+                    |ui, u| {
+                        ui_kit::expr_row(ui, tr!("ui.cam.fix_table_x"), &mut u.table_x);
+                    },
+                    |ui, u| {
+                        ui_kit::expr_row(ui, tr!("ui.cam.fix_table_y"), &mut u.table_y);
+                    },
+                );
+                page::pair(
+                    ui,
+                    u,
+                    |ui, u| {
+                        ui_kit::expr_row(ui, tr!("ui.cam.fix_table_z"), &mut u.table_z);
+                    },
+                    |ui, u| {
+                        ui_kit::choice_row(ui, tr!("ui.cam.fix_table_turn"), "cam_fix_table_turn", &mut u.table_turn, &TURN_NAMES);
+                    },
+                );
+            });
         }
     }
     if !others.is_empty() || u.on.is_some() {
@@ -964,17 +972,22 @@ pub(crate) fn missing(f: &WorkholdingFields) -> Vec<String> {
     let none = nothing_holds(f).then(|| tr!("ui.cam.fix_nothing_holds_how").to_string());
     let guess = build::guessed(f).map(|name| tr!("ui.cam.fix_place_guessed", name = name).to_string());
     let undrawn = f.build.not_drawn.as_ref().map(|why| tr!("ui.cam.fix_not_drawn", why = why.as_str()).to_string());
-    [none, guess, undrawn, f.library_note.clone()].into_iter().flatten().collect()
+    // Shown in red inside the section, which may be folded.
+    let held = f.hold_note.as_ref().map(|(_, why)| tr!("ui.cam.fix_hold_failed", why = why).to_string());
+    [none, guess, undrawn, held, f.library_note.clone()].into_iter().flatten().chain(f.build.notes.iter().cloned()).collect()
 }
 
 /// The library's folder and the button that changes it.
 fn library_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &WorkholdingFields) {
-    if f.folder.is_empty() {
-        ui_kit::text(ui, tr!("ui.cam.fix_library_none"), ui_kit::Text::Note("cam_fix_library_none"));
-    } else {
+    let none = f.folder.is_empty();
+    if !none {
         ui_kit::value_row(ui, tr!("ui.cam.fix_library"), &f.folder);
     }
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "library", true, false).clicked() {
+    let mut choose = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "library", true, false);
+    if none {
+        choose = choose.on_hover_text(tr!("ui.cam.fix_library_none"));
+    }
+    if choose.clicked() {
         choose_folder(app);
     }
 }
@@ -1014,9 +1027,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         add(ui, f)
     }
     let mut remove = None;
-    for i in 0..f.uses.len() {
-        // A piece is set in under the one it stands on.
-        let deep = f.uses.get(i).map_or(0, |u| build::under(f, u.use_id()).len().saturating_sub(1)).min(3);
+    // Each piece, set in, right under the one it stands on, so two of the same riser read apart.
+    for (i, deep) in build::tree(f) {
+        let deep = deep.min(3);
         ui.push_id(("cam_fix_use", i), |ui| {
             ui.add_space(t.space_6);
             let set_in = (t.space_16 * deep as f32) as i8;

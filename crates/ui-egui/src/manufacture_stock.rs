@@ -505,16 +505,19 @@ fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let mut retyped = Vec::new();
     let doc = &app.session.doc;
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.saw_cuts_tip"), |ui| {
-        ui_kit::text(ui, tr!("ui.cam.saw_cuts"), ui_kit::Text::Heading("cam_saw_cuts"));
-        ui_kit::text(ui, tr!("ui.cam.saw_cuts_tip"), ui_kit::Text::Note("cam_saw_cuts_tip"));
+        ui_kit::text(ui, tr!("ui.cam.saw_cuts"), ui_kit::Text::Heading("cam_saw_cuts")).on_hover_text(tr!("ui.cam.saw_cuts_tip"));
         let mut remove = None;
         for (i, c) in f.cuts.iter_mut().enumerate() {
             ui.push_id(("cam_saw_cut", i), |ui| {
                 ui_kit::text(ui, &format!("{}. {}", i + 1, cut_words(doc, c)), ui_kit::Text::Cell);
-                if c.read.is_some() && ui_kit::expr_row(ui, tr!("ui.cam.saw_cut_at"), &mut c.at_text) {
+                let typed = c.read.is_some()
+                    && ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.saw_cut_drag_note"), |ui| {
+                        ui_kit::expr_row(ui, tr!("ui.cam.saw_cut_at"), &mut c.at_text)
+                    });
+                if typed {
                     retyped.push(i);
                 }
-                ui_kit::text_row(ui, tr!("ui.cam.saw_cut_note"), &mut c.note, tr!("ui.cam.saw_cut_note_hint"));
+                ui_kit::text_row(ui, tr!("ui.cam.saw_cut_note"), &mut c.note, tr!("ui.cam.box_none"));
                 ui.horizontal_wrapped(|ui| {
                     if ui_kit::icon_label_button(ui, tr!("ui.cam.saw_cut_flip"), "", true, false).clicked() {
                         c.normal = c.normal.map(|x| -x);
@@ -533,7 +536,7 @@ fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
         }
         let axes = ["X", "Y", "Z"];
         ui_kit::choice_row(ui, tr!("ui.cam.saw_cut_axis"), "cam_saw_cut_axis", &mut f.cut_axis, &axes);
-        ui_kit::expr_row(ui, tr!("ui.cam.saw_cut_at"), &mut f.cut_at);
+        ui_kit::hint_row(ui, tr!("ui.cam.saw_cut_at"), &mut f.cut_at, tr!("ui.cam.on_machine_hint"));
         let letter = axes.get(f.cut_axis).copied().unwrap_or("X");
         let keep = [format!("−{letter}"), format!("+{letter}")];
         let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
@@ -552,7 +555,6 @@ fn saw_cuts(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
             }
         }
     }
-    ui_kit::text(ui, tr!("ui.cam.saw_cut_drag_note"), ui_kit::Text::Note("cam_saw_cut_drag_note"));
     let mut add = None;
     ui.horizontal_wrapped(|ui| {
         let room = f.cuts.len() < solidcraft_engine::doc::manufacture::MAX_SAW_CUTS;
@@ -774,22 +776,20 @@ fn pick_shape(ui: &mut egui::Ui, f: &mut StockFields) {
 
 /// The dovetail tenon under a blank.
 fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
-    ui_kit::text(ui, tr!("ui.cam.tenon_note"), ui_kit::Text::Note("cam_tenon_note"));
     page::pair(
         ui,
         f,
         |ui, f| {
             let follows = f.tenon_width_filled.as_ref() == Some(&f.tenon_width);
             let mark = follows.then(|| page::follows(tr!("ui.cam.tenon_width_follows")));
-            ui_kit::marked_expr_row(ui, tr!("ui.cam.tenon_width"), &mut f.tenon_width, "", mark);
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.tenon_width_blank"), |ui| {
+                ui_kit::marked_expr_row(ui, tr!("ui.cam.tenon_width"), &mut f.tenon_width, tr!("ui.cam.tenon_width_hint"), mark);
+            });
         },
         |ui, f| {
             ui_kit::expr_row(ui, tr!("ui.cam.tenon_height"), &mut f.tenon_height);
         },
     );
-    if f.tenon_width.trim().is_empty() {
-        ui_kit::text(ui, tr!("ui.cam.tenon_width_blank"), ui_kit::Text::Note("cam_tenon_width_blank"));
-    }
     page::pair(
         ui,
         f,

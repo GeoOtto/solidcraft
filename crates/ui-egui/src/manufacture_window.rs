@@ -1988,7 +1988,6 @@ fn setup_head(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
         if templates {
             page::head_line(ui, what, tr!("ui.cam.from_template"), "cam_template", tr!("ui.cam.template_tip"), "cam:from-template")
         } else {
-            ui_kit::text(ui, what, ui_kit::Text::Inline);
             false
         }
     });
@@ -1998,7 +1997,6 @@ fn setup_head(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
         ui.data_mut(|d| d.insert_temp(open_id, open));
         crate::manufacture_templates::show(app, ui, f, open || f.template.pick != 0);
     }
-    page::follows_key(ui);
 }
 
 /// Works the drawn setup out again when the form's parameters changed.
@@ -2114,7 +2112,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     load_machines(app, f);
     setup_head(app, ui, f);
     page::pair(ui, f, machine_row, |ui, f| {
-        ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
+        ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, tr!("ui.cam.on_machine_hint"));
     });
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
     // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
@@ -2239,14 +2237,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let more = page::more_line(&[&more[..], &rounded.map(|r| (tr!("ui.cam.stock_round_to"), r)).into_iter().collect::<Vec<_>>()].concat());
     if ui_kit::section(ui, "cam_setup_more", tr!("ui.cam_op_more"), false, |ui| {
         let unit = length_input::unit(&app.session.doc);
-        ui_kit::text_row(
-            ui,
-            // The unit in the label too: the hint naming it shows only while the row is empty
-            // (Bench Ben, #448).
-            &format!("{} ({unit})", tr!("ui.cam.offset_place")),
-            &mut f.offset_place,
-            &tr!("ui.cam.offset_place_hint", unit = unit),
-        );
+        ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.offset_place_tip"), |ui| {
+            // The unit in the label: the hint shows only while the row is empty (Bench Ben, #448).
+            ui_kit::text_row(ui, &format!("{} ({unit})", tr!("ui.cam.offset_place")), &mut f.offset_place, tr!("ui.cam.not_known"));
+        });
         crate::manufacture_stock::show_more(ui, &mut f.stock);
     })
     .is_none()
