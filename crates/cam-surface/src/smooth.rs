@@ -8,6 +8,9 @@
 //! checked with the tool grown by `d` - widened by `d` across its axis and the chord lowered by
 //! `d` (every piece is open upward, so that holds the tool swept by a ball of radius `d`).
 
+use std::collections::HashSet;
+use std::sync::Mutex;
+
 use cad_geom::det::DetMath;
 use solidcraft_cam_smooth::{Arc, Guard, P};
 
@@ -15,23 +18,68 @@ use crate::path::widened;
 use crate::search::MoveCheck;
 use crate::{search::Surface, Stack, Stop, SurfaceError};
 
+/// The moves the fitter had proved, for the last check ([`crate::verify::verify`]): the same move,
+/// to the last bit, asked again of the same part with the same tool, boundary and tolerance gets
+/// the same answer, so it is not worked out twice. A move that differs in anything, or was never
+/// proved, is not in here and is checked in full.
+pub struct Proved {
+    tolerance: f64,
+    moves: Mutex<HashSet<Key>>,
+}
+
+/// Where a move starts and ends, and an arc's center, normal and way round.
+type Key = ([u64; 3], [u64; 3], Option<([u64; 3], [u64; 3], bool)>);
+
+fn key(from: P, to: P, arc: Option<&Arc>) -> Key {
+    let bits = |p: P| p.map(f64::to_bits);
+    (bits(from), bits(to), arc.map(|a| (bits(a.center), bits(a.normal), a.ccw)))
+}
+
+impl Proved {
+    /// None yet, for proofs at `tolerance`.
+    pub fn at(tolerance: f64) -> Proved {
+        Proved { tolerance, moves: Mutex::default() }
+    }
+
+    pub(crate) fn keep(&self, from: P, to: P, arc: Option<&Arc>) {
+        // A lock another thread broke loses the note, never a check.
+        if let Ok(mut m) = self.moves.lock() {
+            m.insert(key(from, to, arc));
+        }
+    }
+
+    /// Whether this very cutting move was proved at `tolerance`.
+    pub fn holds(&self, from: P, to: P, arc: Option<&Arc>, tolerance: f64) -> bool {
+        tolerance.to_bits() == self.tolerance.to_bits() && self.moves.lock().is_ok_and(|m| m.contains(&key(from, to, arc)))
+    }
+}
+
 /// The proof a 3D strategy hands the fitter.
 pub struct SurfaceGuard<'a> {
     pub part: &'a dyn Surface,
     pub stack: &'a Stack,
     /// The loops a cutting move's tool centre must stay in, if any.
     pub region: Option<&'a [Vec<[f64; 2]>]>,
-    /// The strategy's tolerance (the moves are checked to a quarter of it, as the last check does).
-    pub tolerance: f64,
+    /// The strategy's tolerance (the moves are checked to a quarter of it, as the last check
+    /// does), and the moves proved at it.
+    pub proved: &'a Proved,
     pub stop: Stop<'a>,
 }
 
 impl Guard for SurfaceGuard<'_> {
     fn line(&self, from: P, to: P) -> bool {
-        line_clear(self.part, self.stack, self.region, from, to, self.tolerance, self.stop).unwrap_or(false)
+        let clear = line_clear(self.part, self.stack, self.region, from, to, self.proved.tolerance, self.stop).unwrap_or(false);
+        if clear {
+            self.proved.keep(from, to, None);
+        }
+        clear
     }
     fn arc(&self, from: P, arc: &Arc) -> bool {
-        arc_clear(self.part, self.stack, self.region, from, arc, self.tolerance, self.stop).unwrap_or(false)
+        let clear = arc_clear(self.part, self.stack, self.region, from, arc, self.proved.tolerance, self.stop).unwrap_or(false);
+        if clear {
+            self.proved.keep(from, arc.to, Some(arc));
+        }
+        clear
     }
 }
 
@@ -40,16 +88,24 @@ pub(crate) struct SharedGuard<'a> {
     pub part: &'a dyn Surface,
     pub stack: &'a Stack,
     pub region: Option<&'a [Vec<[f64; 2]>]>,
-    pub tolerance: f64,
+    pub proved: &'a Proved,
     pub flag: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 impl Guard for SharedGuard<'_> {
     fn line(&self, from: P, to: P) -> bool {
-        line_clear(self.part, self.stack, self.region, from, to, self.tolerance, Stop::quiet(self.flag)).unwrap_or(false)
+        let clear = line_clear(self.part, self.stack, self.region, from, to, self.proved.tolerance, Stop::quiet(self.flag)).unwrap_or(false);
+        if clear {
+            self.proved.keep(from, to, None);
+        }
+        clear
     }
     fn arc(&self, from: P, arc: &Arc) -> bool {
-        arc_clear(self.part, self.stack, self.region, from, arc, self.tolerance, Stop::quiet(self.flag)).unwrap_or(false)
+        let clear = arc_clear(self.part, self.stack, self.region, from, arc, self.proved.tolerance, Stop::quiet(self.flag)).unwrap_or(false);
+        if clear {
+            self.proved.keep(from, arc.to, Some(arc));
+        }
+        clear
     }
 }
 
