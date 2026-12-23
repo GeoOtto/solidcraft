@@ -691,13 +691,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let old = &s.doc.manufacture.setups[i];
     let reads = (&setup.material, &setup.material_text, &setup.machine) != (&old.material, &old.material_text, &old.machine);
-    let feeds_filled = match feeds_folder.filter(|_| reads) {
+    let (feeds_filled, feeds_kept) = match feeds_folder.filter(|_| reads) {
         Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, &s.doc.manufacture),
-        None => Vec::new(),
+        None => Default::default(),
     };
     let id = setup.id.clone();
     manufacture(s).setups[i] = setup;
-    serde_json::to_value(SetupUpdated { setup: id, feeds_filled }).map_err(|e| bad(CMD, e.to_string()))
+    serde_json::to_value(SetupUpdated { setup: id, feeds_filled, feeds_kept }).map_err(|e| bad(CMD, e.to_string()))
 }
 
 /// The setup `cam.setup.update` would leave, and where it is: read-only, so the setup form can

@@ -150,6 +150,9 @@ pub enum FeedFrom {
     NearestDiameter { row: String, row_diameter: f64 },
     /// The tool's own preset, used before a built-in value when the table has no row.
     ToolPreset { name: String },
+    /// Worked out from the shop's materials file for `material` and what the tool is made of, when
+    /// the table has no row and the tool no preset for it.
+    MaterialsFile { material: String },
     /// Built-in starting values: the table has no row for this material, tool or cut.
     BuiltIn { why: String },
 }

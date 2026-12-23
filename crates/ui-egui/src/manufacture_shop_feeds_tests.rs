@@ -41,4 +41,7 @@ fn the_hover_names_the_source_size_material_and_parts() {
     assert!(table.ends_with("Parts it came from: 38"), "{table}");
     assert!(why(ShopField::CuttingFeed).contains("0.375 in"));
     assert_eq!(why(ShopField::PlungeFeed), "Built-in value: the shop table has nothing for this");
+    let listed = json!({"values": [{"field": "spindle_rpm", "value": 900.0, "from": {"kind": "materials_file", "material": "304 Stainless"}}]});
+    let v = ShopFeeds::read(&listed).value(ShopField::Rpm).cloned().unwrap();
+    assert_eq!(why_text(&doc, &v), "From the shop's materials file, for this material and tool\n304 Stainless");
 }

@@ -1876,7 +1876,7 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
 }
 
 /// The shop's table (George, 2026-12-22): a new operation starts at its values, a typed box
-/// stays and can go back, the app's own value never replaces the tool's preset, a contour keeps
+/// stays and can go back, the app's own stepover never replaces the tool's, a contour keeps
 /// its one full-depth pass, and a saved operation is never moved.
 #[test]
 fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
@@ -1900,13 +1900,12 @@ fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
     let doc = &app.session.doc;
 
     let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
-    let plunge = form.plunge_feed.clone();
     form.cutting_feed = "900".into();
     form.shop_feeds.clone_from(&held);
     form.take_shop(doc);
     assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str(), form.stepover.as_str()), ("7640", "4 mm", "3 mm"));
     assert_eq!(form.cutting_feed, "900", "a typed feed stays");
-    assert_eq!(form.plunge_feed, plunge, "the tool's own plunge beats a built-in one");
+    assert_eq!(form.plunge_feed, "123", "the speeds and feeds come as one set, never one from another material's");
     form.use_shop(doc, ShopField::CuttingFeed);
     assert_eq!(form.cutting_feed, "1500");
 
@@ -1923,8 +1922,25 @@ fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
     assert_eq!(contour.stepdown, one_pass);
     assert_eq!(contour.spindle_rpm, "7640");
 
+    // The app's own stepover never replaces one the tool gives.
+    let mut own = end_mill();
+    own["presets"][0]["stepover"] = json!(1.5);
+    run(&mut app, "cam.tools.add", json!({"tools": [own]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    let mut guess = Held::default();
+    guess.set_answer(ShopFeeds::read(&json!({"values": [value("stepover", 1.0, "built_in"), value("spindle_rpm", 5000.0, "built_in")]})));
+    pocket.shop_feeds = guess;
+    pocket.take_shop(doc);
+    assert_eq!((pocket.stepover.as_str(), pocket.spindle_rpm.as_str()), ("1.5 mm", "5000"));
+
     let (id, params) = OperationForm::new(doc, &p, &setup, StrategyChoice::Face).command(doc).unwrap();
     let made = run(&mut app, id, params);
+    let named = json!({"feeds_kept": [made["operation"]]});
+    let told = crate::manufacture_window::kept_feeds(&app.session.doc, &named).unwrap();
+    assert!(told.contains(&app.session.doc.manufacture.setup(&setup).unwrap().operations[0].name), "{told}");
+    assert_eq!(crate::manufacture_window::kept_feeds(&app.session.doc, &json!({"setup": setup})), None);
     let p = program(&mut app);
     let doc = &app.session.doc;
     let mut saved = OperationForm::edit(doc, &p, made["operation"].as_str().unwrap()).unwrap();
@@ -2015,9 +2031,7 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
     form.stepdown = "7 mm".into();
 
     let (id, params) = form.save_command(&app.session.doc).unwrap();
-    // The table has no plunge feed, and the app's own guess never replaces the tool's.
-    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "stepover"]), "{params}");
-    assert_eq!(params["plunge_feed"], 500.0);
+    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]), "{params}");
     let shown = [params["spindle_rpm"].clone(), params["cutting_feed"].clone(), params["plunge_feed"].clone()];
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let saved = |app: &SolveApp| app.session.doc.manufacture.setups[0].operations[0].clone();
@@ -2026,7 +2040,7 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
         let shown = shown.as_f64().unwrap();
         assert!((got - shown).abs() <= 1e-6 * shown, "saved {got}, shown {shown}");
     }
-    assert_eq!(o.feeds_filled.len(), 3, "{:?}", o.feeds_filled);
+    assert_eq!(o.feeds_filled.len(), 4, "{:?}", o.feeds_filled);
 
     // The table changes; the saved operation opens as it was saved, and says what it is now.
     std::fs::write(dir.join("shop-feeds.json"), table(500).to_string() + " ").unwrap();
