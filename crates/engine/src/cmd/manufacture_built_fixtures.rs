@@ -27,7 +27,7 @@ const SAVE: TypedContract<BuiltFixtureSaveParams> = TypedContract::new();
 const EXPAND: TypedContract<BuiltFixtureExpandParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("cam.fixtures.built", "Built Fixtures", crate::checked!("cam.fixtures.built", list))
+    CommandSpec::new("cam.fixtures.built", "Saved Fixtures", crate::checked!("cam.fixtures.built", list))
         .icon("library")
         .contract(&LIST)
         .output(output_schema_for::<BuiltFixtureList>)
@@ -35,14 +35,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .read_only()
         .doc_only()
         .params("folder → fixtures: the ones built from other fixtures, hashes, problems"),
-    CommandSpec::new("cam.fixtures.built.save", "Save Built Fixture", crate::checked!("cam.fixtures.built.save", save))
+    CommandSpec::new("cam.fixtures.built.save", "Save As One Fixture", crate::checked!("cam.fixtures.built.save", save))
         .icon("save")
         .contract(&SAVE)
         .output(output_schema_for::<BuiltFixtureSaved>)
         .noundo()
         .doc_only()
         .params("folder; setup: its id, or cam.setup.create/update parameters; uses: ids; name; id? + was? to replace one; proshop? → id, fixture, sha256, replaced"),
-    CommandSpec::new("cam.fixtures.built.expand", "Pieces Of A Built Fixture", crate::checked!("cam.fixtures.built.expand", expand))
+    CommandSpec::new("cam.fixtures.built.expand", "Pieces Of A Saved Fixture", crate::checked!("cam.fixtures.built.expand", expand))
         .icon("library")
         .contract(&EXPAND)
         .output(output_schema_for::<BuiltFixturePieces>)
