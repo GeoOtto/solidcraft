@@ -231,6 +231,13 @@ const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::CornerInternal,
 ];
 
+/// The probe form's print choices, in the order shown (the manual's W: none, W1., W2.).
+const PROBE_PRINTS: &[solidcraft_engine::doc::manufacture::model::ProbePrint] = &[
+    solidcraft_engine::doc::manufacture::model::ProbePrint::Off,
+    solidcraft_engine::doc::manufacture::model::ProbePrint::NextFeature,
+    solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent,
+];
+
 /// The surface groups' roles, in the Role list's order.
 const ROLES: [&str; 3] = ["avoid", "cut", "ride"];
 /// Where steep starts for a new Steep and Shallow operation, from flat (George, 2026-12-06).
@@ -511,8 +518,8 @@ pub struct OperationForm {
     /// An angle probing's settings (P9843), kept as the operation has them until the form shows
     /// them, so an edit never drops them.
     pub probe_angle: AngleSettings,
-    /// Whether each measuring cycle prints its result (the manual's W), kept as the operation has
-    /// it; the form has no row for it yet.
+    /// Whether each measuring cycle prints its result (the manual's W): the "Print result" row,
+    /// Off on a new operation.
     pub probe_print: solidcraft_engine::doc::manufacture::model::ProbePrint,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
@@ -3757,6 +3764,11 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     } else {
         tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
     }
+    // Off unless chosen: the shop's probing lines print nothing (Post thread, 2026-12-20).
+    let prints = [tr!("ui.cam_op_probe_print_off"), tr!("ui.cam_op_probe_print_next_feature"), tr!("ui.cam_op_probe_print_next_component")];
+    let mut print = PROBE_PRINTS.iter().position(|p| *p == form.probe_print).unwrap_or(0);
+    tip(ui, tr!("ui.cam_op_tip_probe_print"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_print"), "cam_op_probe_print", &mut print, &prints));
+    form.probe_print = PROBE_PRINTS.get(print).copied().unwrap_or_default();
     let unit = length_input::unit(&app.session.doc).to_string();
     tip(ui, tr!("ui.cam_op_tip_overtravel"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_overtravel"), &mut form.overtravel));
     tip(ui, tr!("ui.cam_op_tip_probe_feed"), |ui| {
