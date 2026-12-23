@@ -1837,7 +1837,16 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
         levels.truncate(1);
     }
     let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
-        let sections = standing_over(frame, b, z, corner)?;
+        let mut sections = standing_over(frame, b, z, corner)?;
+        // A sloped face's box is grown by the body's tolerance, so a countersink's reaches over
+        // the flat top it opens in, and a section read there is the whole top face, all round the
+        // very edges a chamfer follows (George's comparison part 4, 2026-12-23: every chamfer on
+        // that face was left out). What a chamfer's edges bound is no wall over them. Vera's rule
+        // keeps contours as they are.
+        if each {
+            let touch = solidcraft_cam_toolpath::fixtures::PART_TOUCH.max(section_clearance(b));
+            sections.retain(|s| s.top > z + touch);
+        }
         Ok(sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect())
     };
     let ball = tool.kind == solidcraft_doc::manufacture::model::ToolKind::BallEndMill;

@@ -6101,7 +6101,8 @@ fn a_chamfer_round_a_top_edge_is_cut_past_a_section_read_a_hair_over_it() {
     let make = |over: Option<f64>| {
         let outline = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
         let read = |h: f64| OwnSection { name: "Part".into(), regions: vec![outline.clone()], bottom: h, top: h, over: Some(0.0) };
-        let geo = Geometry { regions: vec![outline.clone()], own_part: over.map(read).into_iter().collect(), ..Default::default() };
+        let own_part = over.map(read).into_iter().collect();
+        let geo = Geometry { regions: vec![outline.clone()], region_tops: vec![0.0], own_part, ..Default::default() };
         generate(&K, &setup(), &op(s.clone()), &t, &geo).unwrap()
     };
     let free = make(None);
