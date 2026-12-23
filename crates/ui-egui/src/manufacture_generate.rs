@@ -515,6 +515,54 @@ mod tests {
         assert_eq!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).len(), 1);
     }
 
+    /// George, 2026-12-23: "when the setup stock is edited or a toolpath above it is edited it
+    /// should not show the old in process stock": it is gone from the view in the next frame, and
+    /// back once the new one is worked out. An open setup form draws its own stock alone.
+    #[test]
+    fn an_edited_blank_or_toolpath_takes_the_old_stock_out_of_the_view() {
+        use crate::manufacture_stock_view as stock;
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.live_on = false;
+        }
+        let drawn = |h: &Harness| {
+            stock::prepare(&h.app, &h.ctx);
+            stock::scene_key(&h.app)
+        };
+        let settled = |h: &mut Harness, cut: bool| {
+            for _ in 0..3000 {
+                h.frame();
+                let busy = h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some() || w.queued_generate.is_some());
+                let says = stock::status(&h.ctx);
+                if !busy && drawn(h) != 0 && says.is_none() == cut && says.as_deref() != Some(tr!("ui.cam.stock_working")) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(settled(&mut h, true), "cut: {:?}", stock::status(&h.ctx));
+        // The blank is edited: the old stock is gone at once, then the new blank is drawn, uncut.
+        h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 6.0, "top": 1.0}})).unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), 0, "the old stock stayed");
+        assert!(settled(&mut h, false), "the new blank: {:?}", stock::status(&h.ctx));
+        // The toolpath is made again: the blank stays until it is cut. Then the toolpath is edited.
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        assert!(settled(&mut h, true), "cut again: {:?}", stock::status(&h.ctx));
+        h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), 0, "the edited toolpath's cut stayed");
+        // An edit that changes neither leaves the stock where it is.
+        assert!(settled(&mut h, false));
+        let before = drawn(&h);
+        h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [200, 0, 0], "operation": "new", "body_name": "Other"})).unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), before);
+    }
+
     #[test]
     fn generate_is_made_beside_the_window_and_shows_when_done() {
         let mut h = Harness::new();
