@@ -764,6 +764,45 @@ fn is_thread(token: &str) -> bool {
     metric || numbered || unified || fraction_pitch
 }
 
+/// The text with a value's tolerance set apart from it: `2.362±.005`, `2.362 +/- .005` and
+/// `1.575+.005/-.002` read as `2.362 ±.005`, `2.362 ±.005` and `1.575 +.005 -.002`. A minus is
+/// only taken for a sign after a plus in the same word, so `1/4-20` and `1-1/2` are left alone.
+fn apart_from_tolerance(text: &str) -> String {
+    let text = text.replace("+/-", "\u{00B1}");
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut chars = text.chars().peekable();
+    let mut after_plus = false;
+    while let Some(ch) = chars.next() {
+        let signs_a_number = chars.peek().is_some_and(|n| n.is_ascii_digit() || *n == '.');
+        match ch {
+            '\u{00B1}' => {
+                while chars.next_if(|n| n.is_whitespace()).is_some() {}
+                out.push(' ');
+            }
+            '+' if signs_a_number => {
+                after_plus = true;
+                out.push(' ');
+            }
+            '-' if after_plus && signs_a_number => out.push(' '),
+            '/' if after_plus && chars.peek() == Some(&'-') => continue,
+            _ if ch.is_whitespace() => after_plus = false,
+            _ => {}
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Two signed numbers written straight after a value, on its own line: `+.005 -.002`.
+fn written_deviations(after: &[&str]) -> Option<[f64; 2]> {
+    let signed = |w: &&str| {
+        let bare = w.strip_prefix(['+', '-']).filter(|b| b.chars().all(|c| c.is_ascii_digit() || c == '.'))?;
+        number(bare).map(|v| if w.starts_with('-') { -v } else { v })
+    };
+    let (a, b) = (signed(after.first()?)?, signed(after.get(1)?)?);
+    Some([a.max(b), a.min(b)])
+}
+
 fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     let texts: Vec<String> = lines.iter().map(Line::text).collect();
     let all: Vec<&Piece> = lines.iter().flat_map(|l| l.pieces.iter().chain(&l.upper).chain(&l.lower)).collect();
@@ -782,7 +821,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
             || (i > 0 && up.contains(" X ") && t.contains('\u{00B0}') && !up.contains("CHAMFER"))
     };
     let main_text: Vec<&str> = texts.iter().enumerate().filter(|(i, t)| !cbore_line(t) && !csk_line(*i, t)).map(|(_, t)| t.as_str()).collect();
-    let main_joined = main_text.join(" ");
+    let main_joined = apart_from_tolerance(&main_text.join(" "));
     let words: Vec<&str> = main_joined.split_whitespace().collect();
     let mut c = Callout {
         number: 0,
@@ -918,6 +957,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     c.deviations = lines
         .iter()
         .find_map(|l| l.tols.first().map(|(_, d)| *d))
+        .or_else(|| value_word.and_then(|i| written_deviations(&words[i + 1..])))
         .or_else(|| words.iter().find_map(|w| w.strip_prefix('\u{00B1}').and_then(number)).map(|t| [t, -t]));
     // A limit dimension: two values one over the other.
     if lines.len() >= 2

@@ -64,6 +64,28 @@ fn values_stacked_one_under_another_stay_apart() {
 }
 
 #[test]
+fn a_tolerance_written_on_the_sizes_own_line_is_read() {
+    let one = |text: &str| {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        (c[0].kind, c[0].value, c[0].places, c[0].deviations)
+    };
+    let size = |value, places, deviations| (CalloutKind::Dimension, Some(value), Some(places), Some(deviations));
+    assert_eq!(one("1.575 +.005 -.002"), size(1.575, 3, [0.005, -0.002]));
+    assert_eq!(one("1.575 -.002 +.005"), size(1.575, 3, [0.005, -0.002]));
+    assert_eq!(one("1.575+.005/-.002"), size(1.575, 3, [0.005, -0.002]));
+    // Both on one side of the size.
+    assert_eq!(one("1.575 +.005 +.002"), size(1.575, 3, [0.005, 0.002]));
+    for text in ["2.362 \u{00B1}.005", "2.362\u{00B1}.005", "2.362 \u{00B1} .005", "2.362 +/-.005", "2.362+/- .005"] {
+        assert_eq!(one(text), size(2.362, 3, [0.005, -0.005]), "{text}");
+    }
+    // A dash is no sign on its own, and one signed number is not a tolerance.
+    assert_eq!((one("1-1/2").1, one("1-1/2").3), (Some(1.5), None));
+    assert_eq!(one("1/4-20 UNC-2B").3, None);
+    assert_eq!((one("2.362 +.005").1, one("2.362 +.005").3), (Some(2.362), None));
+}
+
+#[test]
 fn a_stacked_tolerance_joins_its_value() {
     // " 1.251" + "+" + "-" + ".001" + ".000", the deviations smaller, above and below the baseline.
     let c = read(vec![
