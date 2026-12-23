@@ -1053,6 +1053,27 @@ fn a_stop_writes_nothing_and_each_step_is_said() {
     let _ = std::fs::remove_dir_all(&gcode);
 }
 
+/// Sent as a command by a client that then cancels it (comparison part 9, 2026-12-22: such a post
+/// could not be stopped), the post stops where the window's own Stop would, writing nothing.
+#[test]
+fn a_cancelled_client_command_stops_the_post_and_writes_nothing() {
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    let dir = scratch("cancelled-command");
+    let path = dir.join("a.nc");
+    let params = json!({"setup": setup, "path": path.to_string_lossy()});
+    let progress = std::sync::Arc::new(solidcraft_doc::progress::Progress::default());
+    progress.cancel();
+    let r = solidcraft_doc::progress::watch(progress, || run(&mut s, "cam.post", params.clone()));
+    assert_eq!(r["held"], json!(true), "{r}");
+    assert!(!path.exists(), "nothing written");
+    // Watched and not cancelled, it is written.
+    let r = solidcraft_doc::progress::watch(Default::default(), || run(&mut s, "cam.post", params));
+    assert_eq!(r["held"], json!(false), "{r}");
+    assert!(path.is_file(), "written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_post() {
     use std::cell::Cell;
