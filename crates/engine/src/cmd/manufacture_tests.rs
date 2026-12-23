@@ -1151,8 +1151,7 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     let ZeroGeometry::Point { name } = &rim else { panic!("{rim:?}") };
     let geometry = format!("Part::{name}");
     assert_eq!(crate::cmd::manufacture_pick::zero_kind(&st, &geometry), Some(crate::cmd::manufacture_pick::Zero::RoundCentre));
-    let by_geometry =
-        json!({"wcs": {"origin_at": {"at": "geometry", "geometry": geometry}}, "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}});
+    let by_geometry = json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}, "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}});
     assert!(close(crate::cmd::manufacture::setup_preview(&s, &by_geometry).unwrap().wcs.origin, [12.7, 25.4, 25.4]));
     zero(&[part(rim)], [12.7, 25.4, 25.4]);
     zero(&[part(wall), named(plane, "Two inch")], [12.7, 25.4, 50.8]);

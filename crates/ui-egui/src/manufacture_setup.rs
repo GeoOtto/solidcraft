@@ -60,9 +60,17 @@ pub enum AxisFrom {
     Setup(String),
 }
 
-/// The rows a setup set axis by axis starts with: stock left, front and top, as a new setup.
-pub const NEW_AXES: [AxisFrom; 3] =
-    [AxisFrom::Side { part: false, side: 0 }, AxisFrom::Side { part: false, side: 0 }, AxisFrom::Side { part: false, side: 2 }];
+/// The rows a setup set axis by axis starts with: the sides zero was on (left, front and top
+/// from anything else), of the part when it was on the part or when the stock has no box of its
+/// own to take a side of.
+fn new_axes(was: &Origin, no_stock_box: bool) -> [AxisFrom; 3] {
+    let (part, sides) = match was {
+        Origin::Model(s) => (true, *s),
+        Origin::Stock(s) => (no_stock_box, *s),
+        _ => (no_stock_box, [0, 0, 2]),
+    };
+    sides.map(|side| AxisFrom::Side { part, side })
+}
 
 const AXIS_NAMES: [&str; 3] = ["x", "y", "z"];
 
@@ -322,6 +330,9 @@ pub struct Placement {
     pub earlier: Vec<(String, String)>,
     /// The axes the next clicked spot sets, when zero is set axis by axis (X and Y at first).
     pub spot_axes: [bool; 3],
+    /// The stock is carried over from an earlier setup, so it has no box whose sides zero can
+    /// take: axis by axis starts on the part's.
+    pub no_stock_box: bool,
 }
 
 impl Placement {
@@ -439,7 +450,7 @@ impl Placement {
             return Err(tr!("ui.cam.spot_no_axes").to_string());
         }
         if !matches!(self.origin, Origin::Axes(_)) {
-            self.origin = Origin::Axes(NEW_AXES);
+            self.origin = Origin::Axes(new_axes(&self.origin, self.no_stock_box));
         }
         if let Origin::Axes(rows) = &mut self.origin {
             for (row, on) in rows.iter_mut().zip(self.spot_axes) {
@@ -832,7 +843,7 @@ pub fn show_origin(
             6 => {
                 // A setup that was zeroed axis by axis starts from its rows.
                 f.pick = Some(PickFor::Spot);
-                Origin::Axes(f.zero_was.as_deref().and_then(axes_rows).unwrap_or(NEW_AXES))
+                Origin::Axes(f.zero_was.as_deref().and_then(axes_rows).unwrap_or_else(|| new_axes(&f.origin, f.no_stock_box)))
             }
             _ => Origin::AsSet,
         };
@@ -840,7 +851,7 @@ pub fn show_origin(
     if matches!(f.origin, Origin::AsSet)
         && let Some(was) = f.zero_was.clone()
     {
-        ui_kit::text(ui, &tr!("ui.cam.zero_from_picks_saved", n = &was.len().to_string()), ui_kit::Text::Note("cam_zero_saved_picks"));
+        ui_kit::text(ui, &saved_zero_words(&was), ui_kit::Text::Note("cam_zero_saved_picks"));
         if let Some(moved) = moved {
             ui_kit::text(ui, moved, ui_kit::Text::Error("cam_zero_moved"));
         }
@@ -876,6 +887,17 @@ pub fn show_origin(
         Origin::AsSet | Origin::Design | Origin::Picks(_) | Origin::Axes(_) => {}
     }
     pick_row(ui, f, PickFor::Origin);
+}
+
+/// What a saved setup's zero was set from: axis by axis, or how many picks.
+fn saved_zero_words(was: &[Value]) -> String {
+    if axes_rows(was).is_some() {
+        tr!("ui.cam.zero_from_axes_saved").to_string()
+    } else if was.len() == 1 {
+        tr!("ui.cam.zero_from_one_pick_saved").to_string()
+    } else {
+        tr!("ui.cam.zero_from_picks_saved", n = &was.len().to_string()).to_string()
+    }
 }
 
 /// Zero axis by axis: one row each for X, Y and Z (a side of the stock or the part, the clicked
@@ -915,11 +937,14 @@ fn show_axes(ui: &mut egui::Ui, f: &mut Placement, read: Option<&solidcraft_engi
         }
     }
     f.origin = Origin::Axes(rows);
-    ui.horizontal(|ui| {
-        ui_kit::text(ui, tr!("ui.cam.spot_for"), ui_kit::Text::Cell);
-        for (i, name) in ["X", "Y", "Z"].into_iter().enumerate() {
-            ui.push_id(("cam_spot_axis", i), |ui| ui_kit::checkbox(ui, name, &mut f.spot_axes[i]).on_hover_text(tr!("ui.cam.spot_for_tip")));
-        }
+    // The ticks sit in the rows' own field column: a label beside them takes all the width it is
+    // given, and pushed them off the form's right edge.
+    ui_kit::row(ui, tr!("ui.cam.spot_for"), |ui| {
+        ui.horizontal(|ui| {
+            for (i, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                ui.push_id(("cam_spot_axis", i), |ui| ui_kit::checkbox(ui, name, &mut f.spot_axes[i]).on_hover_text(tr!("ui.cam.spot_for_tip")));
+            }
+        });
     });
     pick_row(ui, f, PickFor::Spot);
     if let Some(r) = read {
@@ -1365,6 +1390,45 @@ mod tests {
         assert_eq!(axes_rows(&[json!({"on": "side", "of": "part", "axis": "x", "side": "min"})]), None, "every axis must be set");
     }
 
+    /// The spot's X, Y and Z ticks are all inside a form as narrow as the docked one (a hands-on
+    /// try, 2026-12-22: they were off its right edge).
+    #[test]
+    fn the_spots_axis_ticks_are_inside_a_narrow_form() {
+        crate::i18n::install();
+        let mut f = Placement { origin: Origin::Axes(new_axes(&NEW_ORIGIN, false)), ..Placement::new(vec!["Part".into()], |_| true) };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| show_axes(ui, &mut f, None));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let ticks: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::CheckBox).map(|(_, n)| n.bounds().unwrap()).collect();
+        assert_eq!(ticks.len(), 3);
+        assert!(ticks.iter().all(|b| b.x0 >= 0.0 && b.x1 <= 300.0), "{ticks:?}");
+    }
+
+    /// Axis by axis starts on the sides zero was on, and on the part's when the stock is carried
+    /// over from an earlier setup and has no box to take a side of (a hands-on try, 2026-12-22).
+    #[test]
+    fn axis_by_axis_starts_where_zero_was_and_never_on_a_stock_with_no_box() {
+        let side = |part: bool, sides: [usize; 3]| sides.map(|side| AxisFrom::Side { part, side });
+        assert_eq!(new_axes(&NEW_ORIGIN, false), side(false, [0, 0, 2]));
+        assert_eq!(new_axes(&Origin::Model([1, 1, 0]), false), side(true, [1, 1, 0]));
+        assert_eq!(new_axes(&Origin::Stock([1, 1, 2]), true), side(true, [1, 1, 2]));
+        assert_eq!(new_axes(&Origin::AsSet, true), side(true, [0, 0, 2]));
+    }
+
+    /// A saved zero is told by how it was set, never "1 picks".
+    #[test]
+    fn a_saved_zero_is_told_by_how_it_was_set() {
+        crate::i18n::install();
+        let one = json!({"on": "stock", "geometry": {"kind": "face", "name": "+z"}});
+        assert_eq!(saved_zero_words(&[json!({"on": "setup", "setup": "s1"})]), tr!("ui.cam.zero_from_axes_saved").to_string());
+        assert_eq!(saved_zero_words(std::slice::from_ref(&one)), tr!("ui.cam.zero_from_one_pick_saved").to_string());
+        assert_eq!(saved_zero_words(&[one.clone(), one]), tr!("ui.cam.zero_from_picks_saved", n = "2").to_string());
+    }
+
     /// A click for zero is taken only for the axes it can set (Verify Vera on #685): a rounded
     /// edge along X keeps the spot clicked, a bore's wall gives its center for X and Y and the
     /// spot for Z, and a cross hole, or a construction axis or plane lying the wrong way, is
@@ -1430,7 +1494,7 @@ mod tests {
             assert!(f.take_pick(&s, wrong).is_err(), "{wrong:?}");
             assert_eq!((&f.origin, f.pick), (&was, Some(PickFor::Origin)), "{wrong:?}");
         }
-        f.origin = Origin::Axes(NEW_AXES);
+        f.origin = Origin::Axes(new_axes(&NEW_ORIGIN, false));
         f.take_pick(&s, &bore).unwrap();
         assert_eq!((kinds(&f), f.pick), (["axis", "axis", ""].map(String::from), None));
         f.pick = Some(PickFor::Origin);
