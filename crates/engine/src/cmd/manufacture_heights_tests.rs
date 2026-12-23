@@ -410,6 +410,12 @@ mod raw_stock {
         Some([found[0].clone(), found[1].clone()])
     }
 
+    /// Lifts `moves` over stock standing to 40, their own top at 25. Whether it said so.
+    fn lift_over_40(moves: &mut Vec<Move>) -> bool {
+        let over = Standing { tops: &RawTop(40.0), skin: 0.0, edge: 0.0, raw_top: 40.0, radius: 6.0, blind: false };
+        lift(moves, &over, 25.0, 300.0).is_some()
+    }
+
     #[test]
     fn a_lift_goes_up_across_and_down_and_stays_out_of_cutter_compensation() {
         let m = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: Default::default() };
@@ -433,8 +439,7 @@ mod raw_stock {
             m(Rapid, [50.0, 0.0, 60.0]),
         ];
         let was = moves.clone();
-        let over = Standing { tops: &RawTop(40.0), skin: 0.0, edge: 0.0, raw_top: 40.0, radius: 6.0, blind: false };
-        assert!(lift(&mut moves, &over, 25.0, 300.0).is_some());
+        assert!(lift_over_40(&mut moves));
         let spans = compensation_spans(&moves).unwrap();
         assert_eq!(spans.len(), 2);
         // The first span as it was, move for move.
@@ -445,6 +450,33 @@ mod raw_stock {
         let (z, start) = (40.0 + 5.08, 40.0 + 2.54);
         assert_eq!(between, [(true, [0.0, 20.0, z]), (true, [50.0, 0.0, z]), (true, [50.0, 0.0, start]), (false, [50.0, 0.0, 30.0])]);
         assert_eq!(slant(&moves), None);
+    }
+
+    #[test]
+    fn a_feed_height_typed_close_over_the_stock_is_left_alone() {
+        let m = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: Default::default() };
+        use MoveKind::{Linear, Rapid};
+        // Stock to 40, across at `over`, down at a rapid to .050 in over it, fed from there.
+        let made = |over: f64| {
+            vec![
+                m(Rapid, [0.0, 0.0, 60.0]),
+                m(Rapid, [0.0, 0.0, over]),
+                m(Rapid, [0.0, 0.0, 41.27]),
+                m(Linear, [0.0, 0.0, 20.0]),
+                m(Rapid, [0.0, 0.0, over]),
+                m(Rapid, [50.0, 0.0, over]),
+                m(Rapid, [50.0, 0.0, 41.27]),
+                m(Linear, [50.0, 0.0, 20.0]),
+                m(Rapid, [50.0, 0.0, 60.0]),
+            ]
+        };
+        let mut high = made(45.08);
+        assert!(!lift_over_40(&mut high));
+        assert_eq!(high, made(45.08));
+        // Across too low: that is lifted, and the ways down still stop where they did.
+        let mut low = made(41.5);
+        assert!(lift_over_40(&mut low));
+        assert_eq!(low, made(45.08));
     }
 
     /// The end of the plate milled from the side, .5 of stock standing over it that way.
@@ -502,6 +534,23 @@ mod raw_stock {
         run(&mut s, "cam.operation.delete", json!({"operation": first}));
         generated(&mut s, &pocket);
         assert!(near(across(&moves(&mut s, &pocket)), 1.7));
+    }
+
+    #[test]
+    fn a_pocket_lifted_after_a_slot_that_failed_names_it() {
+        let (mut s, setup) = job(0.5);
+        // Its edge is not on the part: nothing comes off.
+        add(
+            &mut s,
+            &setup,
+            "fm",
+            &json!({"kind": "three_axis", "strategy": "slot", "edges": ["Part::none"], "passes": heights(1.5, 1.0, 0.25, 2.0)}),
+        );
+        let (_, tool, kind, _) = operations(&s).swap_remove(0);
+        let pocket = add(&mut s, &setup, tool, &kind);
+        let found = generated(&mut s, &pocket)["findings"].clone();
+        let named = found.as_array().unwrap().iter().any(|f| f["text"].as_str().is_some_and(|t| t.contains("as if Slot 1 cut nothing")));
+        assert!(named, "{found}");
     }
 
     #[test]
