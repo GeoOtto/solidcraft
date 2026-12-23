@@ -256,6 +256,75 @@ fn a_picked_floor_is_cleared_straight_across_its_holes_and_round_its_boss() {
     }
 }
 
+/// Whether a move at z 15 or below passes within `r` of (`x`, `y`).
+fn deep_near(moves: &[Move], x: f64, y: f64, r: f64) -> bool {
+    let deep: Vec<[f64; 2]> = moves.iter().filter(|m| m.to[2] < 15.0 + 1e-6).map(|m| [m.to[0], m.to[1]]).collect();
+    deep.windows(2).any(|w| {
+        let (ux, uy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let l = ux * ux + uy * uy;
+        let t = if l > 0.0 { (((x - w[0][0]) * ux + (y - w[0][1]) * uy) / l).clamp(0.0, 1.0) } else { 0.0 };
+        (w[0][0] + ux * t - x).powi(2) + (w[0][1] + uy * t - y).powi(2) < r * r
+    })
+}
+
+#[test]
+fn a_curved_slots_floor_is_cut_and_not_the_bore_it_runs_round() {
+    // Verify Vera, 2026-12-23: the slot's inner side is an arc round the part's middle, which is
+    // the wall and the bore, none of it the floor's.
+    let mut s = Session::default();
+    let round = |s: &mut Session, r: f64, base: f64, height: f64, operation: &str, name: &str| {
+        let p = json!({"radius": r, "height": height, "base": [0, 0, base], "axis": [0, 0, 1], "operation": operation, "body_name": name, "targets": ["Part"]});
+        run(s, "solid.cylinder", p);
+    };
+    round(&mut s, 45.0, 0.0, 20.0, "new", "Part");
+    run(&mut s, "solid.box", json!({"length": 32, "width": 60, "height": 5, "corner": [0, -30, 15], "operation": "cut", "targets": ["Part"]}));
+    round(&mut s, 16.0, 15.0, 5.0, "join", "Post");
+    round(&mut s, 10.0, 0.0, 20.0, "cut", "Bore");
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor_face(&s)], "passes": passes(20.0, 15.0)}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    let moves = moves_of(&mut s, &op);
+    assert!(deep_near(&moves, 24.0, 0.0, 4.0), "{found:?}");
+    assert!(!deep_near(&moves, 0.0, 0.0, 15.0), "over the bore");
+    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::PickLeftOut { .. })), "{found:?}");
+}
+
+#[test]
+fn from_outside_clears_an_inside_corner_radius_of_the_picked_top() {
+    // Verify Vera, 2026-12-23: from outside the pick is the part that stays, and its inside corner
+    // is an arc no hole is behind.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 30, "height": 20, "corner": [40, 30, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 30, "width": 20, "height": 20, "corner": [30, 40, 0], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 10, "height": 20, "base": [40, 40, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
+    let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [top], "passes": passes(20.0, 15.0), "optimal_load": 1.0, "from_outside": true});
+    let op = add_op(&mut s, &setup, kind);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    // The tool's 5 mm radius in the 10 mm corner: its center runs 5 round (40, 40).
+    let at = 40.0 - 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+    assert!(deep_near(&moves_of(&mut s, &op), at, at, 0.5), "stock stands in the inside corner: {g}");
+}
+
 #[test]
 fn a_contour_inside_a_slot_across_the_part_reads_its_open_ends_and_runs_off_them() {
     // Paul's 2-10865 look-alike (2026-12-19): a slot 20 wide, 5 deep, right across the plate,
