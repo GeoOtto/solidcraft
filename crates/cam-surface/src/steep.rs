@@ -1505,9 +1505,33 @@ fn shallow_passes(
         }
         Ok(found)
     };
-    let edge = match &s.edge_band {
+    // The loops go straight past where the ball would only dip in over a sharp outside edge.
+    let corner = Roll::of(stack, s.tolerance);
+    let undipped = |run: Vec<[f64; 2]>, stop: Stop| -> Result<Vec<[f64; 2]>, SurfaceError> {
+        let Some(roll) = corner else { return Ok(run) };
+        let rolls = |p: [f64; 2], stop: Stop| -> Result<bool, SurfaceError> {
+            match part.drop(stack, p[0], p[1], s.tolerance, stop)?.z {
+                Some(z) => roll.rolls(part, stack, [p[0], p[1], z], stop),
+                None => Ok(false),
+            }
+        };
+        without_dips(run, 2.0 * (roll.corner + roll.flat), s.tolerance, &rolls, stop)
+    };
+    let mut edge = match &s.edge_band {
         Some(e) if e.width > 0.0 => {
-            match band::plan(region, sp, e, s.stepover, s.tolerance, climb, s.direction == CutDirection::Both, Some(&steepness), Some(&bare), stop)? {
+            match band::plan(
+                region,
+                sp,
+                e,
+                s.stepover,
+                s.tolerance,
+                climb,
+                s.direction == CutDirection::Both,
+                Some(&steepness),
+                Some(&bare),
+                Some(&undipped),
+                stop,
+            )? {
                 band::Planned::Band(b) => Some(b),
                 band::Planned::TooCoarse => {
                     // Never silent: no band was made, so the passes are all parallel.
@@ -1522,6 +1546,12 @@ fn shallow_passes(
         _ => None,
     };
     clock.lap("Blend band plan");
+    if let Some(b) = &mut edge {
+        for run in &mut b.runs {
+            *run = undipped(std::mem::take(run), stop)?;
+        }
+        clock.lap("Blend loops straight past outside corners");
+    }
     let along = back([1.0, 0.0]);
     // A shallow pass that runs onto a wall climbs it: a vertical wall has no width seen from
     // above, so the overlap into the steep part takes in the whole climb (George's picture,
@@ -1749,9 +1779,133 @@ fn named(out: &mut Planned, from: usize, name: &str) {
     );
 }
 
-/// A followed pass cut where it touches: the stretches where the tip is above the floor (on the
-/// floor, or with nothing under the tool, it touches nothing), each linked and kept.
-#[allow(clippy::too_many_arguments)]
+/// A loop seen from above, without the dips it makes round an outside corner where two fillets
+/// meet in a sharp edge: the loop comes round the corner, dips in towards it and out again, and in
+/// the dip the ball only rolls over that edge (George, 2026-12-23: "shouldnt the path follow
+/// around"). A dip no wider than the tool is spanned by the straight line that touches the loop on
+/// both sides of it, eased into and out of, so the pass bends one way all the way round.
+fn without_dips(
+    mut run: Vec<[f64; 2]>,
+    tool: f64,
+    tolerance: f64,
+    rolls: &dyn Fn([f64; 2], Stop) -> Result<bool, SurfaceError>,
+    stop: Stop,
+) -> Result<Vec<[f64; 2]>, SurfaceError> {
+    let closed = run.len() > 3 && run.first() == run.last();
+    // A closed loop is gone through twice, the second time from its other side: a dip where it
+    // starts is then in its middle.
+    for _ in 0..if closed { 2 } else { 1 } {
+        let mut out: Vec<[f64; 2]> = Vec::with_capacity(run.len());
+        let mut i = 0;
+        while let Some(&p) = run.get(i) {
+            stop.check()?;
+            out.push(p);
+            i += 1;
+            if let Some((j, deepest)) = dip_end(&run, i - 1, tool, tolerance)
+                && rolls(run[deepest], stop)?
+            {
+                let q = run[j];
+                let ease = 0.4 * (q[0] - p[0]).hypot(q[1] - p[1]);
+                // Back along the loop from where the line starts, and on along it from its end.
+                let mut back = out.len() - 1;
+                while back > 1 && (out[back][0] - p[0]).hypot(out[back][1] - p[1]) < ease {
+                    back -= 1;
+                }
+                let mut on = j;
+                while on + 2 < run.len() && (run[on][0] - q[0]).hypot(run[on][1] - q[1]) < ease {
+                    on += 1;
+                }
+                let to = |a: [f64; 2], b: [f64; 2]| [b[0] - a[0], b[1] - a[1]];
+                let line = to(p, q);
+                let at = |t: f64| [p[0] + t * line[0], p[1] + t * line[1]];
+                let into = back.checked_sub(1).and_then(|k| eased(out[back], to(out[k], out[back]), at(0.4), line));
+                let off = run.get(on + 1).and_then(|&n| eased(at(0.6), line, run[on], to(run[on], n)));
+                if let Some(bend) = into {
+                    out.truncate(back + 1);
+                    out.extend(bend);
+                }
+                match off {
+                    Some(bend) => {
+                        out.push(at(0.6));
+                        out.extend(bend);
+                        i = on + 1;
+                    }
+                    None => i = j,
+                }
+            }
+        }
+        run = out;
+        if closed {
+            run.pop();
+            let half = run.len() / 2;
+            run.rotate_left(half);
+            run.extend(run.first().copied());
+        }
+    }
+    Ok(run)
+}
+
+/// The points after `a` of a smooth bend from `a`, going along `u`, to `b`, going along `v`: a
+/// parabola that touches both lines. `None` where it would not run on from the one to the other.
+fn eased(a: [f64; 2], u: [f64; 2], b: [f64; 2], v: [f64; 2]) -> Option<Vec<[f64; 2]>> {
+    const STEPS: usize = 12;
+    let cross = u[0] * v[1] - u[1] * v[0];
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    // Where the two lines meet: `a + s u`, `b - t v`.
+    let (s, t) = ((ab[0] * v[1] - ab[1] * v[0]) / cross, (u[0] * ab[1] - u[1] * ab[0]) / cross);
+    let reach = ab[0].hypot(ab[1]);
+    if !(s > 0.0 && t > 0.0 && s * u[0].hypot(u[1]) <= reach && t * v[0].hypot(v[1]) <= reach) {
+        return None;
+    }
+    let c = [a[0] + s * u[0], a[1] + s * u[1]];
+    let on = |k: usize| {
+        let t = k as f64 / STEPS as f64;
+        let (x, y, z) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+        [x * a[0] + y * c[0] + z * b[0], x * a[1] + y * c[1] + z * b[1]]
+    };
+    Some((1..=STEPS).map(on).collect())
+}
+
+/// The dip that starts at point `i` of a loop: the last point no farther than `tool` from it such
+/// that the whole loop between, and the loop just outside both, lies on one side of the straight
+/// line between them; and the deepest point between. `None` where the loop bends one way, or dips
+/// in by no more than `tolerance`.
+fn dip_end(run: &[[f64; 2]], i: usize, tool: f64, tolerance: f64) -> Option<(usize, usize)> {
+    let p = *run.get(i)?;
+    let before = *run.get(i.checked_sub(1)?)?;
+    let side = |to: [f64; 2], q: [f64; 2]| (to[0] - p[0]) * (q[1] - p[1]) - (to[1] - p[1]) * (q[0] - p[0]);
+    let (mut way, mut best) = (0.0, None);
+    for j in i + 1..run.len().saturating_sub(1) {
+        let (q, last) = (run[j], run[j - 1]);
+        way += (q[0] - last[0]).hypot(q[1] - last[1]);
+        // The loop's length, so a loop that comes back past its start is not looked at whole.
+        if way > 2.0 * tool {
+            break;
+        }
+        let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+        if d > tool || d <= tolerance {
+            continue;
+        }
+        let (a, b) = (side(q, before), side(q, run[j + 1]));
+        if a * b < 0.0 {
+            continue;
+        }
+        let sign = if a + b < 0.0 { -1.0 } else { 1.0 };
+        let mut deepest = (0.0, i);
+        let all = (i + 1..j).all(|k| {
+            let h = sign * side(q, run[k]) / d;
+            if h > deepest.0 {
+                deepest = (h, k);
+            }
+            h >= -1e-9
+        });
+        if all && deepest.0 > tolerance {
+            best = Some((j, deepest.1));
+        }
+    }
+    best
+}
+
 /// The tool's end, for telling a touch on a face from a roll over an edge: the flutes' corner
 /// radius and flat (`None` for a flat end, which does not roll).
 #[derive(Clone, Copy)]
@@ -2080,6 +2234,38 @@ fn without_micro_moves(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dip between two outside bends goes when the ball rolls in it, and stays when it does not;
+    /// an inside corner and a plain outside corner are no dips.
+    #[test]
+    fn only_a_dip_the_ball_rolls_over_is_spanned() {
+        let line = |c: &[[f64; 2]]| -> Vec<[f64; 2]> {
+            let mut out: Vec<[f64; 2]> = c
+                .windows(2)
+                .flat_map(|w| {
+                    (0..10).map(move |k| k as f64 / 10.0).map(move |t| [w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1])])
+                })
+                .collect();
+            out.extend(c.last());
+            out
+        };
+        let run = |c: &[[f64; 2]], rolls: bool| without_dips(line(c), 4.0, 0.01, &|_, _| Ok(rolls), Stop::NEVER).unwrap();
+        // Round a corner of the first quadrant, in towards it and out again.
+        let dent = [[-1.0, 10.0], [-1.0, 0.0], [-0.2, -0.2], [0.0, -1.0], [10.0, -1.0]];
+        let turns = |p: &[[f64; 2]]| {
+            p.windows(3).fold((0.0f64, 0.0f64), |(l, r), w| {
+                let (u, v) = ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [w[2][0] - w[1][0], w[2][1] - w[1][1]]);
+                let t = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+                (l + t.max(0.0), r - t.min(0.0))
+            })
+        };
+        let (left, right) = turns(&run(&dent, true));
+        assert!((left - std::f64::consts::FRAC_PI_2).abs() < 1e-6 && right < 1e-6, "{left} {right}");
+        assert_eq!(run(&dent, false), line(&dent));
+        for plain in [&[[0.0, 5.0], [0.0, 0.0], [5.0, 0.0]][..], &[[0.0, 5.0], [0.0, 0.0], [-5.0, 0.0]], &[[0.0, 0.0], [2.0, 0.5], [5.0, 0.0]]] {
+            assert_eq!(run(plain, true), line(plain));
+        }
+    }
 
     /// An arc seen from above stays on its circle, turns the way the tool goes and leaves no chord
     /// farther than the tolerance off it, for short and long arcs either way round; a line keeps

@@ -985,6 +985,21 @@ fn loops_go_round_an_outside_corner_where_two_fillets_meet() {
         lifts += usize::from(near(a) && b[2] > a[2] + 1.0);
     }
     assert!(round >= 2 && lifts == 0, "{round} loops go round the corner, {lifts} lifts beside it");
+    // Each bends one way round the corner, with no wave in it where the ball rolls over the edge.
+    let (mut round_it, mut back) = (0.0f64, 0.0f64);
+    for w in loops.windows(3) {
+        let [a, b, c] = [w[0].to, w[1].to, w[2].to];
+        let cut = w[1..].iter().all(|m| m.kind != MoveKind::Rapid && m.role != MoveRole::Link);
+        let ([ux, uy], [vx, vy]) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        if !cut || !near(b) || ux.hypot(uy) < 1e-6 || vx.hypot(vy) < 1e-6 {
+            continue;
+        }
+        // The same way round for every loop, whichever way it is cut.
+        let way = (b[0] * vy - b[1] * vx).signum();
+        let turn = way * (ux * vy - uy * vx).atan2(ux * vx + uy * vy).to_degrees();
+        if turn > 0.0 { round_it += turn } else { back -= turn }
+    }
+    assert!(round_it > 80.0 * 5.0 && back < 15.0, "the loops bend {round_it} degrees round the corner and {back} back");
 }
 
 /// A mould-style cavity: a pocket with R6 corners and an R4 fillet round its floor.
