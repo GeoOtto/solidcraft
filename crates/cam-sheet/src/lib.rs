@@ -726,6 +726,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 length(*run, units, true)
             ),
         ),
+        FindingKind::HoleNotOpen { stands } => (
+            "hole_not_open",
+            format!(
+                "Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first",
+                length(*stands, units, true)
+            ),
+        ),
         FindingKind::HeightUnresolved { height, why } => {
             ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
         }

@@ -152,6 +152,10 @@ pub enum FindingKind {
     /// of them in all, from `at`. The roughing is missing or runs after it, so the finishing tool
     /// cuts the full stock (Verify Vera, 2026-12-10). Red: Post holds the program.
     UnroughedStock { length: f64 },
+    /// A thread mill comes down in a hole nothing before it has opened: `stands` (mm) of
+    /// material may still stand where it comes down, which it feeds through and can't cut. `at`
+    /// is the hole, at the material's top.
+    HoleNotOpen { stands: f64 },
     /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
     /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
     /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
@@ -284,6 +288,7 @@ impl FindingKind {
             | Self::CoreLeft { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::UnroughedStock { .. }
+            | Self::HoleNotOpen { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

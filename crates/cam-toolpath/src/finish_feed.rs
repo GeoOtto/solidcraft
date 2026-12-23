@@ -430,3 +430,29 @@ pub fn feed_down(moves: &mut Vec<Move>, tops: &dyn StockTops, radius: f64, insid
     *moves = out;
     changed
 }
+
+/// Where `moves` come straight down, rapid or fed, from above the stock within `radius` into it:
+/// the point at the stock's top and how deep under it they go (mm), once for each move that ends
+/// lower. A descent that starts under the stock's top is inside what is already cut. Read over
+/// the tool's whole disc (`radius` its own), the ring a pilot leaves counts, and so does an open
+/// hole's own wall where the stock shows it close beside the tool.
+pub fn comes_down_through(moves: &[Move], tops: &dyn StockTops, radius: f64) -> Vec<([f64; 3], f64)> {
+    let mut through = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    // Where the descent it is on began.
+    let mut from = f64::INFINITY;
+    for m in moves.iter().filter(|m| !m.kind.is_marker()) {
+        let to = m.to;
+        let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+        if !(straight && at.replace(to).is_none_or(|p| (to[0] - p[0]).det_hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2])) {
+            at = Some(to);
+            from = to[2];
+        } else if let Some(Some(top)) = tops.top_near(to[0], to[1], radius)
+            && to[2] < top
+            && from >= top
+        {
+            through.push(([to[0], to[1], top], top - to[2]));
+        }
+    }
+    through
+}

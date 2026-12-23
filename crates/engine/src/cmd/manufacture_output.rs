@@ -457,10 +457,18 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     format!("{op} and its original imported toolpath {original} are both on, so both would cut")
                 }
                 FindingKind::ImportCutsDeeper { by, at_least, .. } => {
-                    format!("{op} cuts {} {} deeper or wider than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                    format!(
+                        "{op} cuts {} {} deeper or wider than its original imported toolpath",
+                        if *at_least { "at least" } else { "up to" },
+                        length_in(*by, units)
+                    )
                 }
                 FindingKind::ImportLeavesMore { by, at_least, .. } => {
-                    format!("{op} leaves {} {} more than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                    format!(
+                        "{op} leaves {} {} more than its original imported toolpath",
+                        if *at_least { "at least" } else { "up to" },
+                        length_in(*by, units)
+                    )
                 }
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
@@ -472,6 +480,12 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     format!(
                         "{op} cuts stock no roughing has taken: {} of its moves between passes go through it. Check that the roughing runs before it",
                         length_in(*length, units)
+                    )
+                }
+                FindingKind::HoleNotOpen { stands } => {
+                    format!(
+                        "{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first",
+                        length_in(*stands, units)
                     )
                 }
                 FindingKind::AngleProbeNotFirst { before } => {

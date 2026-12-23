@@ -2058,17 +2058,25 @@ fn a_drill_starts_over_a_post_an_earlier_operation_left() {
     assert!(in_pocket < 0.8, "R {in_pocket}: open to the floor at 0.646");
 }
 
-/// A thread mill in a hole nothing has drilled comes down at a rapid only to above the stock, the
-/// rest at the feed; once the hole is drilled through, at a rapid down in it.
+/// A thread mill sent to a hole nothing has drilled can't cut its way down: red at that hole, and
+/// no rapid into the metal (Verify Vera). Once the hole is drilled through, neither.
 #[test]
-fn a_thread_mill_rapids_down_only_in_a_hole_already_open() {
+fn a_thread_mill_over_a_hole_not_open_yet_is_red_at_it() {
     const IN: f64 = 25.4;
     let (mut s, setup, hole, _) = counterbored_inch_plate();
+    let make = |s: &mut Session, tool: &str, kind: Value, before: Option<&str>| -> String {
+        let mut p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        if let Some(b) = before {
+            p["before"] = json!(b);
+        }
+        run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    };
     let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 18.0, "major_diameter": 0.3125 * IN});
-    let op = add_op_with(&mut s, &setup, "threader", thread);
-    // The lowest a rapid goes down to: the one back up out of the hole is in metal already cut.
-    let lowest = |s: &mut Session| -> f64 {
-        run(s, "cam.operation.generate", json!({"operation": op}));
+    let op = make(&mut s, "threader", thread, None);
+    let made = |s: &mut Session| -> (Vec<Finding>, f64) {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        // The lowest a rapid goes down to: the one back up out of the hole is in metal already cut.
         let (mut from, mut lowest) = (f64::INFINITY, f64::INFINITY);
         for m in moves_of(s, &op).iter().filter(|m| !m.kind.is_marker()) {
             let z = m.to[2] / IN;
@@ -2077,13 +2085,118 @@ fn a_thread_mill_rapids_down_only_in_a_hole_already_open() {
             }
             from = z;
         }
-        lowest
+        (findings.into_iter().filter(|f| matches!(f.kind, FindingKind::HoleNotOpen { .. })).collect(), lowest)
     };
-    let shut = lowest(&mut s);
-    assert!(shut >= 1.04, "a rapid goes down to {shut}, the stock's top is 1.04");
-    let mut drill = json!({"setup": setup, "tool": "drill", "before": op, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
-    drill["kind"] = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
-    run(&mut s, "cam.operation.create", drill);
-    let open = lowest(&mut s);
-    assert!(open < 0.81, "down in the open hole at a rapid: {open}");
+    let (red, lowest) = made(&mut s);
+    let [Finding { at, kind: FindingKind::HoleNotOpen { stands } }] = red.as_slice() else { panic!("{red:?}") };
+    assert!((at[0] - IN).det_hypot(at[1] - IN) < 1.0 && *stands > 0.2 * IN, "at {at:?}, {stands}");
+    assert!(red[0].kind.holds_post() && lowest >= 1.04, "a rapid goes down to {lowest}, the stock's top is 1.04");
+    let drill = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    make(&mut s, "drill", drill, Some(&op));
+    let (red, lowest) = made(&mut s);
+    assert!(red.is_empty(), "{red:?}");
+    assert!(lowest < 0.81, "down in the open hole at a rapid: {lowest}");
+}
+
+/// A hole too narrow for the stock's cells on a big plate (.159 in on 20 x 20 in) reads as closed
+/// whether it is drilled or not: what the drill's own toolpath cut tells. The thread mill feeds
+/// all the way down here, which a hole nothing opened is red for as much as a rapid.
+#[test]
+fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
+    const IN: f64 = 25.4;
+    // A .12 thread mill in a .159 hole, and one that fits closely: .37 in .42, .025 of room.
+    for (hole_dia, tool_dia, major) in [(0.159, 0.12, 0.19), (0.42, 0.37, 0.5)] {
+        let mut s = Session::default();
+        run(&mut s, "document.units", json!({"units": "in"}));
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": hole_dia / 2.0, "height": 0.5, "base": [10.013 * IN, 10.021 * IN, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+        );
+        let mut threader = tool_of("threader", 2, "thread_mill", tool_dia * IN);
+        threader["thread_pitch"] = json!(IN / 32.0);
+        threader["profile_angle"] = json!(60.0_f64.to_radians());
+        // The pilot on a shank as thick as the hole: only what cuts opens it.
+        let drill = |id: &str, number: u32, dia: f64| {
+            let mut d = tool_of(id, number, "drill", dia * IN);
+            d["tip_angle"] = json!(118.0_f64.to_radians());
+            d["shaft_diameter"] = json!(hole_dia * IN);
+            d
+        };
+        run(&mut s, "cam.tools.add", json!({"tools": [drill("pilot", 1, 0.8 * tool_dia), drill("drill", 3, hole_dia), threader]}));
+        let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+        let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": major * IN});
+        let op = add_op_with(&mut s, &setup, "threader", thread);
+        let red = |s: &mut Session| -> Vec<f64> {
+            let g = run(s, "cam.operation.generate", json!({"operation": op}));
+            let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            found.iter().filter_map(|f| if let FindingKind::HoleNotOpen { stands } = f.kind { Some(stands / IN) } else { None }).collect()
+        };
+        let not_open = |found: &[f64]| matches!(found, [stands] if (0.3..0.51).contains(stands));
+        let found = red(&mut s);
+        assert!(not_open(&found), "{hole_dia} not drilled: {found:?}");
+        let drilled = |s: &mut Session, with: &str| {
+            run(
+                s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": with, "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0,
+                   "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
+            );
+        };
+        drilled(&mut s, "pilot");
+        let found = red(&mut s);
+        assert!(not_open(&found), "{hole_dia}: the thread mill won't go in a pilot: {found:?}");
+        drilled(&mut s, "drill");
+        assert_eq!(red(&mut s), Vec::<f64>::new(), "{hole_dia} drilled right through");
+    }
+}
+
+/// A 118 degree drill leaves a cone .126 in deep at the foot of a blind .42 hole. A .37 thread mill
+/// sent down to .03 above the drill's tip runs into it, which is red; stopped above the cone it is
+/// clear (Verify Vera).
+#[test]
+fn a_thread_mill_sent_into_the_cone_a_drill_leaves_is_red() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.21, "height": 0.6, "base": [1.013 * IN, 1.021 * IN, 0.4 * IN], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut threader = tool_of("threader", 2, "thread_mill", 0.37 * IN);
+    threader["thread_pitch"] = json!(IN / 32.0);
+    threader["profile_angle"] = json!(60.0_f64.to_radians());
+    let mut drill = tool_of("drill", 1, "drill", 0.42 * IN);
+    drill["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [drill, threader]}));
+    let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    // Its tip stops at the hole's flat floor, .4 up.
+    add_op_with(
+        &mut s,
+        &setup,
+        "drill",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+    );
+    for (bottom, into) in [(0.56, false), (0.43, true)] {
+        let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": 0.5 * IN,
+            "bottom": bottom * IN});
+        let op = add_op_with(&mut s, &setup, "threader", thread);
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let red = found.iter().any(|f| matches!(f.kind, FindingKind::HoleNotOpen { .. }));
+        assert_eq!(red, into, "threaded down to {bottom}: {found:?}");
+    }
 }
