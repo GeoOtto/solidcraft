@@ -1092,7 +1092,7 @@ fn loops_go_round_an_outside_corner_where_two_fillets_meet() {
     let standing = |x: f64, y: f64| {
         let part_z = part.drop(&point, x, y, 1e-3, Stop::NEVER).unwrap().z.unwrap();
         let over = |p: &[f64; 3]| {
-            let d2 = (p[0] - x).powi(2) + (p[1] - y).powi(2);
+            let d2 = (p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y);
             (d2 < r * r).then(|| p[2] + r - (r * r - d2).sqrt())
         };
         cut.iter().filter_map(over).fold(f64::INFINITY, f64::min) - part_z

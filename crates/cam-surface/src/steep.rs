@@ -1607,7 +1607,7 @@ fn seen_from_above(from: [f64; 3], m: &Move, tolerance: f64) -> Vec<[f64; 2]> {
         let step = 2.0 * (1.0 - (tolerance / r).min(0.5)).det_acos();
         let n = (turn.abs() / step).ceil().clamp(1.0, 1000.0) as usize;
         for k in 1..n {
-            let (sn, cs) = (turn * k as f64 / n as f64).sin_cos();
+            let (sn, cs) = (turn * k as f64 / n as f64).det_sin_cos();
             out.push([center[0] + u[0] * cs - u[1] * sn, center[1] + u[0] * sn + u[1] * cs]);
         }
     }
