@@ -526,8 +526,10 @@ pub(super) fn scrub(ui: &Ui, label: &Response, value: &mut String, clamp_positiv
         state.waited = 0;
     }
     let points = x - state.origin;
-    // A press that hasn't moved is no drag: the number stays as typed, not rounded to the step.
-    if points == 0.0 && now.number == state.anchor {
+    // A press that hasn't moved is no drag: the number stays as typed, not rounded to the step. A
+    // finger is never quite still, so it has to move as far as a touch may before it drags.
+    let still = if ui.input(|i| i.any_touches()) { ui.ctx().options(|o| o.input_options.max_click_dist) } else { 0.0 };
+    if points.abs() <= still && now.number == state.anchor {
         ui.ctx().data_mut(|data| data.insert_temp(id, state));
         return false;
     }

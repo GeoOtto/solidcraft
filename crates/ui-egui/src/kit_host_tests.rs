@@ -562,6 +562,41 @@ mod fields {
         }
     }
 
+    /// A finger resting on a row's name shakes a little: the number stays as typed until it moves
+    /// as far as a drag.
+    #[test]
+    fn a_resting_finger_on_a_value_rows_label_leaves_the_number_as_typed() {
+        let ctx = crate::ui_kit::test_support::context();
+        crate::params_dialog::install_expressions(&ctx);
+        let mut value = "0.2257 mm".to_owned();
+        let mut frame = |events: Vec<egui::Event>| {
+            registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
+            crate::ui_kit::test_support::raw_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() },
+                |ui| {
+                    ui.set_width(280.0);
+                    scope(ui, |ui| {
+                        expr_row(ui, "Distance", &mut value);
+                    });
+                },
+            );
+            value.clone()
+        };
+        frame(vec![]);
+        let at = registry::rect_of("dialog:label:Distance").unwrap().center();
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+        let down = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        assert_eq!(frame(vec![touch(egui::TouchPhase::Start, at), egui::Event::PointerMoved(at), down]), "0.2257 mm");
+        let mut to = |dx: f32| {
+            let pos = at + egui::vec2(dx, 0.0);
+            frame(vec![touch(egui::TouchPhase::Move, pos), egui::Event::PointerMoved(pos)])
+        };
+        assert_eq!(to(3.0), "0.2257 mm", "a shake");
+        assert_ne!(to(30.0), "0.2257 mm", "a drag");
+    }
+
     /// A label drag that reaches the window's edge moves the cursor to the opposite edge and goes
     /// on scrubbing, and the frame that reports the jump changes the value only by what the hand
     /// did (#22495). Off, the cursor is never moved and the drag stops at the edge. Where the host

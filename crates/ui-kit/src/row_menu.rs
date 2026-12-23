@@ -13,6 +13,8 @@ const TAG: &str = "sc_row_menu";
 /// Where the row's text box was drawn, and the entry picked in its menu.
 const BOX: &str = "sc_row_menu_box";
 const PICKED: &str = "sc_row_menu_picked";
+/// When the touch began that opened the row's menu: one touch opens it once.
+const TOUCHED: &str = "sc_row_menu_touched";
 
 /// What the tag holds.
 #[derive(Clone)]
@@ -50,11 +52,23 @@ pub struct RowMenu<R> {
     pub text_box: Option<Rect>,
 }
 
-/// Whether a row's entries are needed this frame: a right-click is under way or a menu is open.
+/// Where a finger has been held still for as long as a menu asks: the touch screen's right-click.
+/// Answers on every frame until the finger lifts or moves away.
+fn held_touch(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let options = ctx.options(|o| o.input_options.clone());
+    ctx.input(|i| {
+        let held = i.any_touches() && i.pointer.primary_down() && i.time - i.pointer.press_start_time()? > options.max_click_duration;
+        let from = i.pointer.press_origin()?;
+        (held && from.distance(i.pointer.latest_pos()?) <= options.max_click_dist).then_some(from)
+    })
+}
+
+/// Whether a row's entries are needed this frame: a right-click or a held touch is under way, or a menu is open.
 /// Rows whose entries take work to make pass none otherwise. The other buttons ask for none: the
 /// view is turned and moved with them held, a frame at a time.
 pub fn row_menu_wanted(ctx: &egui::Context) -> bool {
     Menu::any_open(ctx)
+        || held_touch(ctx).is_some()
         || ctx.input(|i| {
             let right = egui::PointerButton::Secondary;
             i.pointer.button_down(right) || i.pointer.button_pressed(right) || i.pointer.button_released(right) || i.key_pressed(egui::Key::F10)
@@ -77,6 +91,17 @@ pub fn with_row_menu<R>(ui: &mut Ui, id: Id, items: Vec<Item>, add: impl FnOnce(
         let in_box = text_box.is_some_and(|b| ctx.pointer_interact_pos().is_some_and(|p| b.contains(p)));
         if Menu::response_is_open(&row) || (!in_box && Menu::context_active(&row)) {
             picked = picked.or(Menu::context_items(&row, &items));
+        } else if let Some(at) = held_touch(&ctx)
+            && !in_box
+            && rect.contains(at)
+            && ctx.layer_id_at(at) == Some(row.layer_id)
+        {
+            let began = ctx.input(|i| i.pointer.press_start_time());
+            let opened = ctx.data(|d| d.get_temp::<Option<f64>>(id.with(TOUCHED))).flatten();
+            if opened != began {
+                ctx.data_mut(|d| d.insert_temp(id.with(TOUCHED), began));
+                picked = picked.or(Menu::button_items_triggered(&row, &items, true).picked);
+            }
         }
     }
     RowMenu { inner: drawn.inner, picked, rect, text_box }
