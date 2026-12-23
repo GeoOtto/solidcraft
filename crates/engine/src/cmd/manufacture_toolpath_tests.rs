@@ -5775,12 +5775,14 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     let [steep, flow, blend] = ["steep_shallow3d", "flow3d", "blend3d"].map(|k| add_op(&mut s, &setup, finish(k)));
     let all = [&unmade, &wide, &deep, &first, &drilled, &rest, &parallel, &contour, &steep, &flow, &blend].map(Clone::clone);
 
-    // The toolpaths kept now, and those the finishing ones were fed from.
+    // The toolpaths the design has now, and those the finishing ones were fed from.
     let made = |s: &mut Session| {
         run(s, "cam.operation.generate", json!({"setup": setup}));
+        let keys: Vec<u64> = all.iter().map(|op| key_of(s, op).unwrap().0).collect();
         let kept = store();
-        let newest = |op: &String| kept.iter().rev().find(|e| e.session == s.uid && e.operation == *op).unwrap();
-        all.iter().map(|op| (newest(op).raw.clone(), newest(op).unfed.clone())).collect::<Vec<_>>()
+        // Not the one made last: a change put back takes the toolpath made before it again.
+        let now = |(op, key): (&String, &u64)| kept.iter().rev().find(|e| e.session == s.uid && e.operation == *op && e.key == *key).unwrap();
+        all.iter().zip(&keys).map(|e| (now(e).raw.clone(), now(e).unfed.clone())).collect::<Vec<_>>()
     };
     let fresh = |s: &mut Session, was: &[(Arc<Toolpath>, Option<Arc<Unfed>>)], what: &str| {
         for cores in [1, 4] {
@@ -5862,5 +5864,8 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     assert!(start(&over) > start(&renamed[d].0) + 1.0, "{} over {}", start(&over), start(&renamed[d].0));
     switch(&mut s, false);
     let back = made(&mut s);
-    assert!(every().all(|i| *back[i].0 == *renamed[i].0), "back as it was");
+    for i in every() {
+        assert!(*back[i].0 == *renamed[i].0, "{} is not back as it was", all[i]);
+    }
+    fresh(&mut s, &back, "switched off and on");
 }
