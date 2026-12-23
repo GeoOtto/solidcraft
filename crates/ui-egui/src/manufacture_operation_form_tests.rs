@@ -2263,3 +2263,43 @@ fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
     saved.take_shop(doc);
     assert_eq!((saved.spindle_rpm.clone(), saved.stepdown.clone()), before, "a saved operation keeps its own");
 }
+
+/// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
+/// value back; a box holding the shop's value has the mark instead, which does nothing.
+#[test]
+fn the_button_beside_a_typed_speed_puts_the_shops_back() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, read_once};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    let mut held: Held = None;
+    read_once(&mut app, &mut held, &setup, Some("face"), &tool);
+    held.as_mut().unwrap().1 = Some(ShopFeeds::read(&json!({"values": {"spindle_rpm": {"value": 7640.0, "from": "shop_table", "why": {}}}})));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.shop_feeds = held;
+    form.spindle_rpm = "900".into();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.frames(3);
+    let mark = format!("dialog:mark:{}", tr!("ui.cam_op_spindle"));
+    let press = |h: &mut crate::scenario::Harness| {
+        let pos = solidcraft_ui_registry::rect_of(&mark).expect("the mark is drawn").center();
+        for pressed in [None, Some(true), Some(false)] {
+            h.app.synthetic.push(match pressed {
+                None => egui::Event::PointerMoved(pos),
+                Some(pressed) => egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            });
+            h.frames(1);
+        }
+        h.frames(1);
+        match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => f.spindle_rpm.clone(),
+            _ => panic!("the form is open"),
+        }
+    };
+    assert_eq!(press(&mut h), "7640");
+    assert_eq!(press(&mut h), "7640", "the mark is not a button");
+}
