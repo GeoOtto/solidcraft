@@ -13,7 +13,7 @@ use crate::length_input;
 use crate::manufacture_cut_figure::{self as figure, Cut, CutDim, Scene};
 use crate::manufacture_operation_form::{OperationForm, StrategyChoice, eval_feed, mm_per_min, shown_rpm, tip, trim_number};
 use crate::manufacture_page as page;
-pub(crate) use crate::manufacture_page::{pair, picture_choice, section, section_with_tip, watch};
+pub(crate) use crate::manufacture_page::{pair, picture_choice, section, section_with_tip, typed_in, watch};
 use crate::manufacture_shop_feeds::ShopField;
 use crate::ui_kit;
 
