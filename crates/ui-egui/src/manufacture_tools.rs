@@ -449,7 +449,31 @@ impl ToolForm {
             }
         }
         t.insert("presets".into(), Value::Array(presets));
-        Ok(("cam.tools.add", json!({ "tools": [Value::Object(t)] })))
+        let mut tool = Value::Object(t);
+        if let Some(base) = &self.base {
+            keep_shown(&mut tool, base);
+        }
+        Ok(("cam.tools.add", json!({ "tools": [tool] })))
+    }
+}
+
+/// Put `base`'s own number back wherever `tool`'s differs from it only by the rounding of the text
+/// the form showed, so saving a tool as it was does not make it differ from its library.
+fn keep_shown(tool: &mut Value, base: &Value) {
+    match (tool, base) {
+        (Value::Object(t), Value::Object(b)) => t.iter_mut().for_each(|(k, v)| {
+            if let Some(b) = b.get(k) {
+                keep_shown(v, b);
+            }
+        }),
+        (Value::Array(t), Value::Array(b)) => t.iter_mut().zip(b).for_each(|(v, b)| keep_shown(v, b)),
+        (tool, base) => {
+            if let (Some(now), Some(was)) = (tool.as_f64(), base.as_f64())
+                && (now - was).abs() <= was.abs() * 1e-7
+            {
+                *tool = base.clone();
+            }
+        }
     }
 }
 

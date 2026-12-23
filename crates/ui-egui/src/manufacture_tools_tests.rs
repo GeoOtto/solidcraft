@@ -589,3 +589,22 @@ fn the_offsets_mark_is_never_cut_off_by_the_tools_name() {
         assert!(height < ui_kit::row_height() * 1.5, "{name}: {height}");
     }
 }
+
+/// The form shows a feed rounded (36.66666699 in/min for a third of 110), which is not a change.
+#[test]
+fn saving_a_tool_as_it_was_changes_none_of_its_numbers() {
+    let tool = json!({
+        "id": "t", "number": 2, "length_offset": 2, "diameter_offset": 2, "kind": "flat_end_mill", "description": "EM", "diameter": 12.7 / 3.0,
+        "corner_radius": 0.0, "flute_length": 100.0 / 7.0, "body_length": 40.64, "shaft_diameter": 12.7, "flutes": 3, "coolant": "flood",
+        "presets": [{"name": "6061", "spindle_rpm": 9000.0, "cutting_feed": 2794.0, "entry_feed": 2794.0, "exit_feed": 2794.0,
+            "ramp_feed": 1397.0, "plunge_feed": 2794.0 / 3.0, "coolant": "flood"}]
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&inch_doc(), &tool);
+    let t = params(&f, &program);
+    for key in ["diameter", "flute_length", "body_length", "presets"] {
+        assert_eq!(t[key], tool[key], "{key}");
+    }
+    f.plunge_feed = "36.6".into();
+    assert!(close(&params(&f, &program)["presets"][0]["plunge_feed"], 36.6 * 25.4), "a typed feed is kept as typed");
+}
