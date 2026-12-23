@@ -274,7 +274,9 @@ pub(crate) fn simulate_eroded_from(
     let reach_y: Vec<(f64, f64)> = spans
         .iter()
         .map(|s| {
-            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            // Straight down, or straight up from below in a setup turned over.
+            let upright = (s.axis_from - Vec3::Z).len2() < 1e-18 || (s.axis_from + Vec3::Z).len2() < 1e-18;
+            let r = if s.fixed_axis() && upright { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         })
         .collect();
