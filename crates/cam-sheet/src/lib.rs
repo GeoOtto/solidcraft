@@ -831,7 +831,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
     let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
-        FindingKind::EngagementOverLimit { angle, limit, length: run } => {
+        FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean) } if *limit > 0.0 => {
+            let wider = |a: f64| match 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0) {
+                more if more.is_finite() => format!("{:.0}%", more.max(0.0)),
+                _ => "?%".to_string(),
+            };
+            let run = length(*run, units, true);
+            ("engagement_over_limit", format!("Cut {} wider than the load set along {run}, {} at the worst, {place}", wider(*mean), wider(*angle)))
+        }
+        FindingKind::EngagementOverLimit { angle, limit, length: run, .. } => {
             ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
         }
         FindingKind::NoEntry { helix_diameter } => {

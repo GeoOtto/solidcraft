@@ -618,6 +618,17 @@ fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
         assert_eq!(one, all, "material from {bottom} to {top}");
     }
 
+    // Straight walls between a floor, a step and a dome: the levels at once take one height's
+    // outline for the others it stands for, and each read for itself is the same.
+    let boxed = |a: [f64; 3], b: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let (low, high) = (boxed([-16.0, -12.0, 0.0], [14.0, 12.0, 6.0]), boxed([-9.0, -8.0, 5.0], [6.0, 8.0, 13.0]));
+    let stepped = facets_of(&[&low, &high], 0.01);
+    let s = Rough3d { top: 14.0, bottom: 0.0, stepdown: 1.0, fine_stepdown: Some(0.4), ..settings() };
+    let one = rough(&K, &stepped, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+    let all = rough_spread(&K, &stepped, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, Some(&on_threads), None).unwrap();
+    assert!(one.moves.len() > 100);
+    assert_eq!(one, all);
+
     // A stop set before it starts ends it, at once or from inside a level.
     let flag = AtomicBool::new(true);
     let stopped = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::on(&flag), Some(&on_threads), None);

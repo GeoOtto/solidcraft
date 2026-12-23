@@ -628,7 +628,12 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
 pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
-        FindingKind::EngagementOverLimit { angle, limit, length } => {
+        // How much wider than the typed load, not angles: 136° for 120° says nothing in the shop.
+        FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean) } if *limit > 0.0 => {
+            let wider = |a: f64| format!("{:.0}", 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0).max(0.0));
+            tr!("ui.cam.finding.engagement_wider_along", wider = &wider(*mean), length = &write(*length), worst = &wider(*angle)).to_string()
+        }
+        FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
             tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &write(*length)).to_string()
         }
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &write(*helix_diameter)).to_string(),
