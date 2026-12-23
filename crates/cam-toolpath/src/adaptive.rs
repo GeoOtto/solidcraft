@@ -4303,61 +4303,78 @@ pub fn clear_level_air<K: Regions>(
 /// gives worked out alone. Only levels of one operation (one cutter, side load, entry and style)
 /// may share one.
 pub struct Kept {
-    held: std::sync::Mutex<Vec<std::sync::Arc<KeptOne>>>,
-    /// Off, every level works its own passes out.
-    share: bool,
+    passes: Held<PassesOf, Worked>,
+    /// What the tool stays out of beside the stock, by the stock's sections and what they grow by.
+    pub(crate) covers: Held<Vec<(Vec<Region2>, f64)>, Vec<Region2>>,
+    /// A level's bounds grown by the reach, by the stock left there and the bounds.
+    pub(crate) reaches: Held<[Vec<Region2>; 2], Vec<Region2>>,
+    /// The area joined to the air beside it, and that air, by what they were worked out from.
+    pub(crate) airs: Held<[Vec<Region2>; 5], Option<(Vec<Region2>, Vec<Region2>)>>,
 }
+
+/// What a level's passes come from: its area, the stock and the air beside it.
+type PassesOf = (Vec<Region2>, Option<Vec<Region2>>, Option<Vec<Region2>>);
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { held: std::sync::Mutex::default(), share: true }
+        Kept { passes: Held::new(true), covers: Held::new(true), reaches: Held::new(true), airs: Held::new(true) }
     }
-}
-
-/// The last few areas are kept: levels come from the top down, a few at a time.
-const KEPT: usize = 8;
-
-/// One area's passes, worked out by the first level that asks while the others wait for them.
-struct KeptOne {
-    area: Vec<Region2>,
-    material: Option<Vec<Region2>>,
-    air: Option<Vec<Region2>>,
-    worked: std::sync::Mutex<Option<std::sync::Arc<Worked>>>,
 }
 
 impl Kept {
     /// Shares nothing: what a test compares the shared passes with.
     #[cfg(test)]
     pub(crate) fn alone() -> Kept {
-        Kept { share: false, ..Kept::default() }
+        Kept { passes: Held::new(false), covers: Held::new(false), reaches: Held::new(false), airs: Held::new(false) }
     }
-    /// How many sets of passes are held.
+    /// How many sets of passes, and of areas joined to their air, are held.
     #[cfg(test)]
-    pub(crate) fn sets(&self) -> usize {
-        self.held.lock().map_or(0, |all| all.len())
+    pub(crate) fn sets(&self) -> [usize; 2] {
+        [self.passes.len(), self.airs.len()]
     }
-    fn get(
+}
+
+/// The last few answers are kept: levels come from the top down, a few at a time.
+const KEPT: usize = 8;
+
+/// Answers by what each was worked out from: exactly the same again gives the same answer, worked
+/// out by the first that asks while the others wait for it.
+pub(crate) struct Held<A, V> {
+    all: std::sync::Mutex<Vec<std::sync::Arc<HeldOne<A, V>>>>,
+    /// Off, every one that asks works its own out.
+    share: bool,
+}
+
+struct HeldOne<A, V> {
+    from: A,
+    got: std::sync::Mutex<Option<std::sync::Arc<V>>>,
+}
+
+impl<A, V> Held<A, V> {
+    fn new(share: bool) -> Held<A, V> {
+        Held { all: std::sync::Mutex::default(), share }
+    }
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.all.lock().map_or(0, |all| all.len())
+    }
+    /// The answer for what `same` knows again, `from` giving that to keep.
+    pub(crate) fn get<E>(
         &self,
-        area: &[Region2],
-        material: Option<&[Region2]>,
-        air: Option<&[Region2]>,
-        work: impl FnOnce() -> Result<Worked, ToolpathError>,
-    ) -> Result<std::sync::Arc<Worked>, ToolpathError> {
+        same: impl Fn(&A) -> bool,
+        from: impl FnOnce() -> A,
+        work: impl FnOnce() -> Result<V, E>,
+    ) -> Result<std::sync::Arc<V>, E> {
         if !self.share {
             return Ok(std::sync::Arc::new(work()?));
         }
         let one = {
             // (A lock left by a panic still holds whole entries.)
-            let mut all = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match all.iter().find(|k| k.area == area && k.material.as_deref() == material && k.air.as_deref() == air) {
+            let mut all = self.all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match all.iter().find(|k| same(&k.from)) {
                 Some(k) => k.clone(),
                 None => {
-                    let k = std::sync::Arc::new(KeptOne {
-                        area: area.to_vec(),
-                        material: material.map(<[Region2]>::to_vec),
-                        air: air.map(<[Region2]>::to_vec),
-                        worked: std::sync::Mutex::default(),
-                    });
+                    let k = std::sync::Arc::new(HeldOne { from: from(), got: std::sync::Mutex::default() });
                     if all.len() >= KEPT {
                         all.remove(0);
                     }
@@ -4366,14 +4383,14 @@ impl Kept {
                 }
             }
         };
-        let mut held = one.worked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(w) = held.as_ref() {
-            return Ok(w.clone());
+        let mut held = one.got.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(v) = held.as_ref() {
+            return Ok(v.clone());
         }
         // A failure is not kept: the next level that asks finds it out for itself.
-        let w = std::sync::Arc::new(work()?);
-        *held = Some(w.clone());
-        Ok(w)
+        let v = std::sync::Arc::new(work()?);
+        *held = Some(v.clone());
+        Ok(v)
     }
 }
 
@@ -4470,7 +4487,11 @@ pub fn clear_level_kept<K: Regions>(
         worked_out(kernel, plan, material.unwrap_or(&floor), r, ae, stop, spread)
     };
     let worked = match area {
-        Area::ToolCentre(t) => kept.get(t, material, air, work)?,
+        Area::ToolCentre(t) => kept.passes.get(
+            |(a, m, b)| a == t && m.as_deref() == material && b.as_deref() == air,
+            || (t.to_vec(), material.map(<[Region2]>::to_vec), air.map(<[Region2]>::to_vec)),
+            work,
+        )?,
         Area::Floor(_) => std::sync::Arc::new(work()?),
     };
     progress(PLAN_SHARE);
