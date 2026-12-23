@@ -18,7 +18,7 @@ use solidcraft_math::{Loop2Geom, Seg2Geom};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::adaptive::{Area, Entry, FrontStyle, clear_level_air};
+use crate::adaptive::{Area, Entry, FrontStyle, Kept, clear_level_kept};
 use crate::fixtures::{FIXTURE_SECTION_TOL, Fixtures, avoid_of};
 use crate::link::TOL_LINK;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
@@ -417,7 +417,7 @@ pub fn rough_outside<K: Regions + Sync>(
     pieces: Option<crate::adaptive::Spread<'_>>,
     outside: Option<Outside<'_>>,
 ) -> Result<Roughed, Rough3dError> {
-    let mut got = rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, outside)?;
+    let mut got = rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, outside, &Kept::default())?;
     // Down through what the levels above really cut, at the link feed.
     let stop = match surface_stop.flag() {
         Some(f) => Stop::on(f),
@@ -459,7 +459,7 @@ pub fn rough_spread<K: Regions + Sync>(
     spread: Option<Spread<'_>>,
     pieces: Option<crate::adaptive::Spread<'_>>,
 ) -> Result<Roughed, Rough3dError> {
-    rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, None)
+    rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, None, &Kept::default())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -476,6 +476,7 @@ fn rough_with<K: Regions + Sync>(
     spread: Option<Spread<'_>>,
     pieces: Option<crate::adaptive::Spread<'_>>,
     outside: Option<Outside<'_>>,
+    kept: &Kept,
 ) -> Result<Roughed, Rough3dError> {
     if !(s.tolerance.is_finite() && s.tolerance > 0.0) {
         return Err(ToolpathError::Parameter { name: "tolerance", value: s.tolerance }.into());
@@ -508,8 +509,23 @@ fn rough_with<K: Regions + Sync>(
     let outlines = Outlines::new();
     let sums = Sums::default();
     let rests = Rests::default();
-    let job =
-        Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent, pieces, outside, outlines: &outlines, sums: &sums, rests: &rests };
+    let job = Job {
+        kernel,
+        part,
+        stack,
+        cutter,
+        boundary,
+        s,
+        feeds,
+        remaining,
+        extent,
+        pieces,
+        outside,
+        outlines: &outlines,
+        sums: &sums,
+        rests: &rests,
+        kept,
+    };
     // Rest roughing worked out at once: whether each level has anything to cut, read with its
     // band up to the level above (as it is when every level above is done), so the guess about
     // where each level's entry comes down from follows the levels that will cut.
@@ -1002,6 +1018,7 @@ struct Job<'a, K: Regions + Sync> {
     outlines: &'a Outlines,
     sums: &'a Sums,
     rests: &'a Rests,
+    kept: &'a Kept,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
@@ -1042,7 +1059,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         progress: &(dyn Fn(f64) + Sync),
         seed: Option<&[Region2]>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines, sums, .. } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines, sums, kept, .. } = *self;
         let mut t = Sums::start();
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
@@ -1207,7 +1224,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // share shown holds still until it passes where the first got to.
             let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
             progress(LEVEL_OUTLINE_SHARE);
-            match clear_level_air(
+            match clear_level_kept(
                 kernel,
                 Area::ToolCentre(&area),
                 material_here.as_deref(),
@@ -1221,6 +1238,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 &clearing,
                 pieces,
                 air.as_deref(),
+                kept,
             ) {
                 Ok((moves, findings)) => {
                     sums.lap(&mut t, "clearing (2D adaptive)");
@@ -1766,5 +1784,125 @@ mod tests {
         assert!(fell.is_err());
         assert_eq!(read(CELLS_AT_ONCE), CELLS_AT_ONCE as u64);
         read(f64::NAN);
+    }
+
+    /// Heights that share one set of passes make, move for move and note for note, what each makes
+    /// on its own, also where a jaw beside the stock reaches only the lower ones: their air is
+    /// another, so they share only among themselves (asked by Vera, 2026-12-23).
+    #[test]
+    fn heights_that_share_passes_cut_as_each_does_alone_beside_a_jaw() {
+        use solidcraft_cam_model::{Coolant, Tool, ToolKind};
+        use solidcraft_kernel_api::record::{Vec2, Vec3};
+        fn flat_tool(d: f64) -> Tool {
+            Tool {
+                id: "t".into(),
+                number: 1,
+                length_offset: 1,
+                diameter_offset: 1,
+                kind: ToolKind::FlatEndMill,
+                description: String::new(),
+                vendor: None,
+                product_id: None,
+                diameter: d,
+                corner_radius: 0.0,
+                tip_angle: None,
+                flute_length: 25.0,
+                shoulder_length: 30.0,
+                body_length: 40.0,
+                overall_length: 75.0,
+                shaft_diameter: d,
+                neck_diameter: None,
+                taper_angle: None,
+                flutes: 3,
+                centre_cutting: None,
+                thread_teeth: None,
+                profile_angle: None,
+                tip_diameter: None,
+                thread_pitch: None,
+                material: None,
+                coolant: Coolant::Flood,
+                shaft: Vec::new(),
+                source: None,
+                manual_tool_change: false,
+                holder: None,
+                presets: vec![],
+                extra: Default::default(),
+            }
+        }
+        fn block(lo: [f64; 2], hi: [f64; 2]) -> Region2 {
+            let c = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]].map(|p| Vec2::new(p[0], p[1]));
+            Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }
+        }
+        /// Stock 50 x 40 up to 20.
+        struct Bar;
+        impl Remaining for Bar {
+            fn section(&self, low: f64, _: f64, _: f64) -> Result<Vec<Region2>, String> {
+                Ok(if low > 20.0 { Vec::new() } else { vec![block([-25.0, -20.0], [25.0, 20.0])] })
+            }
+            fn top(&self) -> Option<f64> {
+                Some(20.0)
+            }
+        }
+        /// A jaw against one side of it, up to `0`.
+        struct Jaw(f64);
+        impl Fixtures for Jaw {
+            fn section(&self, low: f64, _: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+                Ok(if low > self.0 { Vec::new() } else { vec![("jaw".into(), block([-10.0 - tol, 20.0 - tol], [10.0 + tol, 30.0 + tol]))] })
+            }
+            fn top(&self) -> Option<f64> {
+                Some(self.0)
+            }
+            fn unchecked(&self) -> Vec<(String, String)> {
+                Vec::new()
+            }
+            fn names(&self) -> Vec<String> {
+                vec!["jaw".into()]
+            }
+        }
+        let body = solidcraft_kernel::box_solid(Vec3::new(-14.0, -9.0, -5.0), Vec3::new(14.0, 9.0, 20.0)).unwrap();
+        let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            coolant: Coolant::Flood,
+            feed_plane: None,
+            light_cuts: 1.5,
+        };
+        let s = Rough3d {
+            top: 20.0,
+            bottom: 8.0,
+            stepdown: 4.0,
+            ae: 3.0,
+            tolerance: 0.1,
+            ramp_angle: None,
+            helix_diameter: None,
+            retract_height: 25.0,
+            clearance_height: 30.0,
+            style: FrontStyle::Sharp,
+            fine_stepdown: None,
+            flats: Vec::new(),
+            floors: Vec::new(),
+        };
+        let area = [block([-31.0, -26.0], [31.0, 26.0])];
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let made = |jaw: f64, kept: &Kept| {
+            let jaw = Jaw(jaw);
+            let outside = Outside { stock: &Bar, fixtures: Some(&jaw), past_boundary: true };
+            let stop = solidcraft_cam_surface::Stop::NEVER;
+            rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds, None, stop, None, None, Some(outside), kept).unwrap()
+        };
+        // Under every level, up to between two of them, and over them all.
+        for (jaw, sets) in [(-10.0, 1), (10.0, 2), (18.0, 1)] {
+            let kept = Kept::default();
+            let (shared, alone) = (made(jaw, &kept), made(jaw, &Kept::alone()));
+            assert!(shared.moves.len() > 60);
+            assert_eq!(shared.moves, alone.moves, "jaw up to {jaw}");
+            assert_eq!(shared.findings, alone.findings, "jaw up to {jaw}");
+            assert_eq!(kept.sets(), sets, "jaw up to {jaw}");
+        }
     }
 }
