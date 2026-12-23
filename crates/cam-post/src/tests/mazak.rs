@@ -730,7 +730,8 @@ fn a_tool_renumbered_without_its_length_offset_is_posted_with_a_red_line() {
     t[0].length_offset = 5;
     t[0].diameter_offset = 5;
     let cut = path("Contour", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, -0.1), 20.0), rapid(p(0.0, 0.0, 1.0))]);
-    let run = |t: &[Tool]| run_warned(&mill(), &setup(54), t, std::slice::from_ref(&cut), PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let run =
+        |t: &[Tool]| run_warned(&mill(), &setup(54), t, std::slice::from_ref(&cut), PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     let (text, warnings) = run(&t);
     assert_eq!(words_of(&text, 'H', "G43"), [5.0], "{text}");
     assert_eq!(warnings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["T9 (1/2 FLAT EM) runs with H5: H5 is not T9's own offset"]);

@@ -3082,7 +3082,10 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
     t[0].number = 9;
     t[0].length_offset = 5;
     t[0].diameter_offset = 5;
-    let cut = |tool: &str| path("Contour", tool, 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, -0.1), 20.0), line(p(1.0, 0.0, -0.1), 20.0), rapid(p(1.0, 0.0, 1.0))]);
+    let cut = |tool: &str| {
+        let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, -0.1), 20.0), line(p(1.0, 0.0, -0.1), 20.0), rapid(p(1.0, 0.0, 1.0))];
+        path("Contour", tool, 5000.0, moves)
+    };
     let check = probe_path(
         "Check bore",
         vec![
