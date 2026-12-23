@@ -1530,3 +1530,26 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
         assert!(whole_wall >= 5, "axis {axis} at {value}: {along:?}, {:?}", got.findings);
     }
 }
+
+#[test]
+fn faces_picked_one_inside_another_give_a_boundary_that_can_be_used() {
+    // The four walls of a block 100 square and, in the middle of it, the four of a small one.
+    use solidcraft_cam_surface::region::{check_region, holds};
+    use solidcraft_cam_surface::silhouette::{outline, outline_with_holes};
+    let block = |h: f64, z: f64| ok(solidcraft_kernel::box_solid(Vec3::new(-h, -h, z), Vec3::new(h, h, z + 10.0)));
+    let (big, small) = (block(50.0, 0.0), block(8.0, 10.0));
+    let mut walls = Part3d::read(&[big.record(), small.record()], &Frame::IDENTITY).unwrap();
+    walls.patches.retain(|p| (0..2).any(|k| p.bounds.max[k] - p.bounds.min[k] < 1e-6));
+    assert_eq!(walls.patches.len(), 8);
+    let r = 5.0;
+    let filled = outline(&walls, r, Stop::NEVER).unwrap();
+    check_region(&filled).unwrap();
+    assert_eq!(filled.len(), 1);
+    let open = outline_with_holes(&walls, r, Stop::NEVER).unwrap();
+    check_region(&open).unwrap();
+    let at = |x: f64| holds(&open, [x, 0.0], [x, 0.0], 0.0);
+    // The small block's middle is 8 from its walls, and half way out is far from every wall.
+    for (x, inside) in [(0.0, false), (8.0, true), (12.5, true), (30.0, false), (46.0, true), (50.0, true), (54.5, true), (57.0, false)] {
+        assert_eq!(at(x), inside, "at {x}: {open:?}");
+    }
+}
