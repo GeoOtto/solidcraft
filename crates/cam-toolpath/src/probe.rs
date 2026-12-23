@@ -216,7 +216,7 @@ fn positive(name: &'static str, v: f64) -> Result<(), ToolpathError> {
     if v.is_finite() && v > 0.0 { Ok(()) } else { Err(bad(name, v)) }
 }
 
-fn seg_start(s: &Seg2) -> Option<Vec2> {
+pub(crate) fn seg_start(s: &Seg2) -> Option<Vec2> {
     match *s {
         Seg2::Line { a, .. } => Some(a),
         Seg2::Arc { center, radius, start, .. } => Some(center + Vec2::from_angle(start) * radius),
