@@ -14,9 +14,10 @@
 //! below `flute_length` cuts, as flutes (a dovetail's flare that breaks the tenon's edge); a
 //! dovetail's cone ends at its neck or shoulder when either comes before the flute length. A dovetail
 //! mill with no side angle, and any other kind with a side taper, is refused, so its operation
-//! reads as not checked rather than checked with the wrong shape. Except on a dovetail mill, a
-//! reduced neck is drawn at the shank's diameter, which is never smaller, so collisions with it
-//! are found, never missed.
+//! reads as not checked rather than checked with the wrong shape. A reduced neck is drawn on every
+//! kind when the tool gives both its diameter (under the shank's) and a shoulder above the flutes;
+//! with either missing the shank's diameter goes on from the top of the flutes, which is never
+//! smaller, so a collision is found, never missed.
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Tool, ToolKind};
@@ -225,6 +226,11 @@ impl Cutter {
     }
 }
 
+/// The radius of the tool's reduced neck, when it gives one narrower than its shank (`shank_r`).
+fn reduced_neck(tool: &Tool, shank_r: f64) -> Option<f64> {
+    tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r)
+}
+
 /// Included tip angles used when a tool of a pointed kind carries none (general practice).
 fn default_tip_angle(kind: ToolKind) -> f64 {
     let degrees: f64 = match kind {
@@ -312,7 +318,7 @@ impl Cutter {
         let flute_top = flutes.last().map_or(flute, |p| p.h_range().1);
 
         let mut pieces: Vec<(ToolPart, Piece)> = flutes.into_iter().map(|p| (ToolPart::Flutes, p)).collect();
-        let cut_top = Cutter::body(tool, &mut pieces, flute_top, stick, shank_r, None)?;
+        let cut_top = Cutter::body(tool, &mut pieces, flute_top, stick, shank_r, reduced_neck(tool, shank_r))?;
         Cutter::with_holder(tool, pieces, stick.max(flute_top), cut_top)
     }
 
@@ -330,7 +336,7 @@ impl Cutter {
             None => return Err(bad("a dovetail mill without its side angle can't be drawn".into())),
         };
         let (tan, cos) = (a.tan(), a.cos());
-        let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
+        let neck = reduced_neck(tool, shank_r);
         let flute = Cutter::dovetail_cone(tool, r, flute, tan, neck);
         let top_r = r - flute * tan;
         if top_r <= 0.0 {
@@ -582,7 +588,7 @@ impl Cutter {
         // Only the cone is eroded: a neck or flare that cuts above it is left out, so less is
         // taken than the exact offset would take (the Conservative stock stays a superset).
         let shank_r = if tool.shaft_diameter.is_finite() && tool.shaft_diameter > 0.0 { tool.shaft_diameter / 2.0 } else { tool.diameter / 2.0 };
-        let neck = tool.neck_diameter.map(|d| d / 2.0).filter(|n| n.is_finite() && *n > 0.0 && *n < shank_r);
+        let neck = reduced_neck(tool, shank_r);
         let cone = Cutter::dovetail_cone(tool, tool.diameter / 2.0, full.flute_length, tan, neck);
         let length = (cone - 2.0 * delta).min(r / tan * (1.0 - 1e-6));
         if length <= 0.0 {

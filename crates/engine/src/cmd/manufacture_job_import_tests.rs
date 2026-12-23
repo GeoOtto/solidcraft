@@ -532,5 +532,22 @@ fn a_stock_body_missing_from_the_design_becomes_a_box_and_a_wrong_role_is_named(
     let made = &setups[setups.len() - 2..];
     assert!(!matches!(made[0].stock, Stock::Body { .. }), "{:?}", made[0].stock);
     assert!(made[0].stock_rule.is_some());
-    assert!(matches!(&made[1].stock, Stock::Body { body } if body == "Part"), "{:?}", made[1].stock);
+    assert!(matches!(&made[1].stock, Stock::Body { body, .. } if body == "Part"), "{:?}", made[1].stock);
+}
+
+/// An imported job's tools keep their T number, H and D as the job has them, also when the tool
+/// comes in under a new id because the program holds a different one.
+#[test]
+fn an_imported_jobs_tools_keep_their_offsets() {
+    let mut s = Session::default();
+    let dir = folder(&[("o1", "em"), ("o2", "em2")], true);
+    let offsets = |s: &Session| -> Vec<[u32; 3]> { s.doc.manufacture.tools.iter().map(|t| [t.number, t.length_offset, t.diameter_offset]).collect() };
+    run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(offsets(&s), [[1, 1, 1], [2, 2, 2]]);
+    let file = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    job["tools"][1]["length_offset"] = json!(22);
+    std::fs::write(&file, job.to_string()).unwrap();
+    run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(offsets(&s), [[1, 1, 1], [2, 2, 2], [2, 22, 2]]);
 }

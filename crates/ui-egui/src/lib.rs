@@ -186,6 +186,7 @@ mod insert_design_options;
 pub mod insert_handles;
 pub mod install;
 pub mod issue_report;
+pub(crate) mod job_save;
 pub mod joint_drag;
 pub(crate) mod joint_handles;
 pub(crate) mod joint_references;
@@ -215,8 +216,10 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
+mod manufacture_casting_form;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
 mod manufacture_fixture_view;
@@ -237,6 +240,7 @@ mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
+mod manufacture_tool_offsets;
 mod manufacture_tool_picker;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
@@ -1134,7 +1138,7 @@ pub struct SolveApp {
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
     /// The Manufacture window's last Simulate or Post answer.
     pub(crate) manufacture_actions: manufacture_actions::State,
-    /// The CAM Tools window, when open.
+    /// The docked Tools panel's state, once opened.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
@@ -3152,6 +3156,9 @@ impl SolveApp {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
                 }
+                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                    fork_options::opened(&mut self.session);
+                }
                 if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching
                     // tabs. Its feature ids must not inherit views from the old design.
@@ -4135,7 +4142,7 @@ impl SolveApp {
         }
         if matches!(
             id,
-            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.fixtures.library"
+            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.tools.library" | "cam.fixtures.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
@@ -6699,7 +6706,6 @@ impl SolveApp {
         manufacture_window::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
-        manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());

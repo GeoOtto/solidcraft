@@ -1,6 +1,6 @@
 //! Placing workholding around fixed stock: hand-made fixtures, every frame worked out by hand.
 
-use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, mount_place, place};
+use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, joints, mount_place, place};
 use solidcraft_cam_model::{
     DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels,
     PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
@@ -97,7 +97,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { id: String::new(), def, config, at: None, offset: None }
+    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
@@ -148,7 +148,7 @@ fn a_vise_turned_90_grips_the_stock_across_its_other_side() {
 #[test]
 fn a_vise_on_station_3_of_a_plate_turned_270_places_the_plate_under_it() {
     let mut c = config(QuarterTurn::R90, Some(20.0));
-    c.on = Some(Mount { fixture: "plate".into(), station: 3, turn: QuarterTurn::R270 });
+    c.on = Some(Mount { fixture: "plate".into(), station: 3, turn: QuarterTurn::R270, at: None });
     let p = place(&[uses(plate(), config(QuarterTurn::R0, None)), uses(vise(), c)], &stock(), None).unwrap();
     // The vise's mount (its frame) is at (80, 30, -100), turned 90°. Station 3, at (200, 0, 25) on
     // the plate, turned 270° there, meets it: the plate is turned 180° and its origin is
@@ -311,10 +311,21 @@ fn a_tube_is_gripped_across_its_outer_diameter() {
 
 #[test]
 fn a_body_stock_needs_its_box() {
-    let body_stock = Stock::Body { body: "Casting".into() };
+    let body_stock = Stock::Body { body: "Casting".into(), also: Vec::new() };
     assert!(place(&[uses(vise(), config(QuarterTurn::R0, None))], &body_stock, None).is_err());
     let p = place(&[uses(vise(), config(QuarterTurn::R0, None))], &body_stock, Some(([0.0, 0.0, -30.0], [80.0, 60.0, 0.0]))).unwrap();
     assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -80.0], X);
+}
+
+#[test]
+fn a_plate_picked_first_is_under_the_stock_until_a_vise_is_on_it() {
+    // Its first joint point (0, 0, 25 up on the plate) meets the middle of the stock's bottom.
+    let p = place(&[uses(plate(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    let (min, max) = solidcraft_cam_fixture::stock_bounds(&stock(), None).unwrap();
+    let joint = joints(&[uses(plate(), config(QuarterTurn::R0, None))], &p)[0].frame.origin;
+    let want = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]];
+    assert!((0..3).all(|k| (joint[k] - want[k]).abs() < 1e-9), "{joint:?}, not {want:?}");
+    assert!(p.fixtures[0].grip.is_none(), "it holds nothing");
 }
 
 #[test]
@@ -332,19 +343,22 @@ fn wrong_references_are_refused_by_name() {
     c.jaw_set = Some("hard".into());
     assert!(refused(vec![uses(vise(), c)]).contains("no jaw set `hard`"));
     let mut c = config(QuarterTurn::R0, None);
-    c.on = Some(Mount { fixture: "plate".into(), station: 5, turn: QuarterTurn::R0 });
-    assert!(refused(vec![uses(plate(), config(QuarterTurn::R0, None)), uses(vise(), c)]).contains("no station 5"));
+    c.on = Some(Mount { fixture: "plate".into(), station: 5, turn: QuarterTurn::R0, at: None });
+    assert!(refused(vec![uses(plate(), config(QuarterTurn::R0, None)), uses(vise(), c)]).contains("the joint point `vise` stands on is not on"));
     let mut c = config(QuarterTurn::R0, None);
-    c.on = Some(Mount { fixture: "vise".into(), station: 1, turn: QuarterTurn::R0 });
+    c.on = Some(Mount { fixture: "vise".into(), station: 1, turn: QuarterTurn::R0, at: None });
     assert!(refused(vec![uses(vise(), c)]).contains("itself"));
-    assert!(refused(vec![uses(plate(), config(QuarterTurn::R0, None))]).contains("no place on the table"));
+    // One that says it holds nothing has no place without one.
+    let mut idle = uses(plate(), config(QuarterTurn::R0, None));
+    idle.idle = true;
+    assert!(refused(vec![idle]).contains("no place on the table"));
     assert!(refused(vec![uses(vise(), config(QuarterTurn::R0, None)), uses(vise(), config(QuarterTurn::R0, None))]).contains("twice"));
     // Two vises on one plate that would put it in two places.
     let mut a = uses(vise(), config(QuarterTurn::R0, None));
-    a.config.on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0 });
+    a.config.on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0, at: None });
     let mut b = uses(vise(), config(QuarterTurn::R0, None));
     b.def.id = "vise2".into();
-    b.config.on = Some(Mount { fixture: "plate".into(), station: 2, turn: QuarterTurn::R0 });
+    b.config.on = Some(Mount { fixture: "plate".into(), station: 2, turn: QuarterTurn::R0, at: None });
     assert!(refused(vec![uses(plate(), config(QuarterTurn::R0, None)), a, b]).contains("two different ways"));
     let mut skew = vise();
     skew.seat = Some(Seat { frame: f([0.0, 0.0, 50.0], [1.0, 0.0, 0.1], Z), jaw_height: 40.0, jaw_width: None });
@@ -456,7 +470,7 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
 }
 
 fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
-    FixtureUse { id: id.into(), def, config, at, offset: None }
+    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None }
 }
 
 #[test]
@@ -513,7 +527,7 @@ fn what_a_fixture_stands_on_is_named_by_its_use() {
     // Two of one plate: the vise stands on the second, which follows it; the first stands where
     // its place says.
     let on_second =
-        FixtureConfig { on: Some(Mount { fixture: "plate-2".into(), station: 1, turn: QuarterTurn::R0 }), ..config(QuarterTurn::R0, Some(20.0)) };
+        FixtureConfig { on: Some(Mount { fixture: "plate-2".into(), station: 1, turn: QuarterTurn::R0, at: None }), ..config(QuarterTurn::R0, Some(20.0)) };
     let set = [
         used_as("plate", plate(), config(QuarterTurn::R0, None), Some(f([500.0, 0.0, -200.0], X, Z))),
         used_as("plate-2", plate(), config(QuarterTurn::R0, None), None),
@@ -530,7 +544,7 @@ fn what_a_fixture_stands_on_is_named_by_its_use() {
         used_as(
             "vise",
             vise(),
-            FixtureConfig { on: Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0 }), ..config(QuarterTurn::R0, None) },
+            FixtureConfig { on: Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0, at: None }), ..config(QuarterTurn::R0, None) },
             Some(f([300.0, 0.0, -100.0], X, Z)),
         ),
     ];
@@ -585,7 +599,7 @@ fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
     // Standing idle on the table at 100 mm: both jaws out 25 mm from where its place puts it.
     let mut c = config(QuarterTurn::R0, None);
     c.opening = Opening::Value { mm: 100.0 };
-    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)), offset: None };
+    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Body"), [0.0, 0.0, 0.0], X);
     assert_frame(body(&r, "Fixed"), [0.0, -25.0, 0.0], X);
@@ -737,7 +751,7 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
     // A vise standing idle on the table picks nothing.
     let mut c = config(QuarterTurn::R0, None);
     c.gripper = true;
-    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)), offset: None };
+    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None };
     let q = place(&[idle], &stock(), None).unwrap();
     assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
 }
@@ -896,7 +910,7 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
     assert!(near(q.parallels[0].min, [0.0, 0.0, -50.0]) && near(q.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", q.parallels);
     // Standing idle: the same.
     let idle =
-        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None };
+        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None, idle: false, group: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);
     assert_frame(body(&r, "Moving"), [0.0, -35.0, 0.0], X);
@@ -944,4 +958,148 @@ fn moving_the_stock_to_another_vise_leaves_the_table_as_it_stood() {
     // Already holding, or no seat, or not there.
     assert_eq!(hold_stock_in(&three, &stock(), None, "vise").unwrap(), three);
     assert!(hold_stock_in(&three, &stock(), None, "nothing").is_err());
+}
+
+/// A use standing on `station` of `plate`, holding no stock.
+fn idle_on(id: &str, station: u32) -> FixtureUse {
+    let on = Some(Mount { fixture: "plate".into(), station, turn: QuarterTurn::R0, at: None });
+    FixtureUse { idle: true, ..used_as(id, vise(), FixtureConfig { on, ..config(QuarterTurn::R0, None) }, None) }
+}
+
+/// Two vises on one plate, the first holding the stock.
+fn two_on_a_plate() -> Vec<FixtureUse> {
+    let holds = FixtureUse { idle: false, ..idle_on("vise", 1) };
+    vec![used_as("plate", plate(), config(QuarterTurn::R0, None), None), holds, idle_on("vise-2", 2)]
+}
+
+/// `b`'s origin less `a`'s.
+fn apart(p: &Placement, a: usize, b: usize) -> [f64; 3] {
+    let (a, b) = (p.fixtures[a].frame.origin, p.fixtures[b].frame.origin);
+    [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+}
+
+#[test]
+fn a_second_vise_on_a_riser_stands_on_its_own_station() {
+    let set = two_on_a_plate();
+    let p = place(&set, &stock(), None).unwrap();
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
+    let (one, two) = (plate().stations[0], plate().stations[1]);
+    let want = [two.origin[0] - one.origin[0], two.origin[1] - one.origin[1], two.origin[2] - one.origin[2]];
+    assert!(near(apart(&p, 1, 2), want), "{:?} for {want:?}", apart(&p, 1, 2));
+    // It grips nothing: its jaws stand as the model is drawn.
+    assert_eq!(p.fixtures[2].grip, None);
+    assert_eq!(p.fixtures[2].opening, vise().slide.map(|s| s.model_opening));
+    // The first is where it is without the second.
+    let alone = place(&set[..2], &stock(), None).unwrap();
+    assert_eq!(alone.fixtures[..], p.fixtures[..2]);
+}
+
+#[test]
+fn a_built_stack_holding_no_stock_stands_where_its_bottom_piece_does() {
+    let mut set = two_on_a_plate();
+    set[1].idle = true;
+    assert!(place(&set, &stock(), None).unwrap_err().0.contains("no place on the table is given"));
+    set[0].at = Some(f([500.0, 0.0, -200.0], X, Z));
+    let p = place(&set, &stock(), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [500.0, 0.0, -200.0], X);
+    let held = place(&two_on_a_plate(), &stock(), None).unwrap();
+    assert!(near(apart(&p, 0, 1), apart(&held, 0, 1)));
+    assert!(near(apart(&p, 1, 2), apart(&held, 1, 2)));
+}
+
+#[test]
+fn the_stock_moves_to_a_vise_on_another_riser_and_both_risers_stay_on_the_table() {
+    let mut set = two_on_a_plate();
+    let far = FixtureUse { id: "plate-2".into(), ..used_as("plate", plate(), config(QuarterTurn::R0, None), Some(f([700.0, 50.0, -200.0], X, Z))) };
+    let mut third = idle_on("vise-3", 1);
+    third.config.on.as_mut().unwrap().fixture = "plate-2".into();
+    set.extend([far, third]);
+    let before = place(&set, &stock(), None).unwrap();
+    let moved = hold_stock_in(&set, &stock(), None, "vise-3").unwrap();
+    let after = place(&moved, &stock(), None).unwrap();
+    // The third vise holds the stock now, on its riser, and the first stands empty on its own.
+    assert_eq!(solidcraft_cam_model::holding_use(&moved).map(|u| u.use_id()), Some("vise-3"));
+    assert!(moved[1].idle && moved[1].at.is_none() && moved[0].at.is_some() && moved[3].at.is_none());
+    // Nothing on the table moved against anything else.
+    for k in 1..5 {
+        assert!(near(apart(&before, 0, k), apart(&after, 0, k)), "{k}: {:?} {:?}", apart(&before, 0, k), apart(&after, 0, k));
+    }
+}
+
+#[test]
+fn joint_points_are_where_what_stands_on_them_is_mounted() {
+    let set = two_on_a_plate();
+    let p = place(&set, &stock(), None).unwrap();
+    let found = joints(&set, &p);
+    assert_eq!(found.len(), plate().stations.len(), "only the plate has any");
+    let held: Vec<Option<&str>> = found.iter().map(|j| j.holds.as_deref()).collect();
+    assert_eq!(held[..2], [Some("vise"), Some("vise-2")]);
+    assert!(held[2..].iter().all(Option::is_none));
+    for (j, id) in found.iter().zip(["vise", "vise-2"]) {
+        assert!(near(j.frame.origin, mount_place(&set, &p, id).unwrap().origin), "{id}");
+    }
+    // One standing free on the riser covers no joint point.
+    let mut free = set;
+    free[2].config.on.as_mut().unwrap().at = Some(f([12.0, 0.0, 5.0], X, Z));
+    assert_eq!(joints(&free, &place(&free, &stock(), None).unwrap())[1].holds, None);
+}
+
+#[test]
+fn a_clamp_stands_at_a_free_place_on_the_riser() {
+    let mut set = two_on_a_plate();
+    let on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0, at: Some(f([12.0, -34.0, 5.0], X, Z)) });
+    let clamp = FixtureDef { id: "clamp".into(), seat: None, slide: None, mounts: vec![], stations: vec![], ..plate() };
+    set.push(used_as("clamp", clamp, FixtureConfig { on, ..config(QuarterTurn::R0, None) }, None));
+    let p = place(&set, &stock(), None).unwrap();
+    assert!(near(apart(&p, 0, 3), [12.0, -34.0, 5.0]), "{:?}", apart(&p, 0, 3));
+    // A place that is not a frame is refused, not placed.
+    if let Some(m) = &mut set[3].config.on {
+        m.at = Some(f([f64::NAN, 0.0, 0.0], X, Z));
+    }
+    assert!(place(&set, &stock(), None).is_err());
+}
+
+#[test]
+fn the_stock_moves_to_the_other_vise_on_the_riser_and_the_riser_stays() {
+    let set = two_on_a_plate();
+    let before = place(&set, &stock(), None).unwrap();
+    let moved = hold_stock_in(&set, &stock(), None, "vise-2").unwrap();
+    assert_eq!((moved[1].idle, moved[1].at, moved[2].idle, moved[2].at), (true, None, false, None));
+    assert_eq!(solidcraft_cam_model::holding_use(&moved).map(FixtureUse::use_id), Some("vise-2"));
+    let after = place(&moved, &stock(), None).unwrap();
+    assert!(after.findings.is_empty(), "{:?}", after.findings);
+    assert!(near(apart(&before, 0, 1), apart(&after, 0, 1)), "the first vise is still on its station");
+    // And back again gives the setup it started as.
+    assert_eq!(hold_stock_in(&moved, &stock(), None, "vise").unwrap(), set);
+}
+
+#[test]
+fn a_vise_turned_on_the_riser_takes_the_stock_without_turning_the_riser() {
+    for turn in [QuarterTurn::R90, QuarterTurn::R180] {
+        let mut set = two_on_a_plate();
+        if let Some(m) = &mut set[2].config.on {
+            m.turn = turn;
+        }
+        let before = place(&set, &stock(), None).unwrap();
+        let moved = hold_stock_in(&set, &stock(), None, "vise-2").unwrap();
+        let after = place(&moved, &stock(), None).unwrap();
+        for (a, b) in [(before.fixtures[0].frame.x_axis, after.fixtures[0].frame.x_axis), (before.fixtures[0].frame.z_axis, after.fixtures[0].frame.z_axis)] {
+            assert!(near(a, b), "{turn:?}: {a:?} {b:?}");
+        }
+        assert!(near(apart(&before, 0, 1), apart(&after, 0, 1)) && near(apart(&before, 0, 2), apart(&after, 0, 2)), "{turn:?}");
+    }
+}
+
+#[test]
+fn vises_that_stand_on_each_other_are_refused_by_name() {
+    let on = |id: &str| Some(Mount { fixture: id.into(), station: 1, turn: QuarterTurn::R0, at: None });
+    let mut a = idle_on("a", 1);
+    let mut b = idle_on("b", 1);
+    a.config.on = on("b");
+    b.config.on = on("a");
+    assert!(place(&[a, b], &stock(), None).unwrap_err().0.contains("`a` holds no stock"));
+    let mut alone = idle_on("a", 1);
+    assert!(place(std::slice::from_ref(&alone), &stock(), None).unwrap_err().0.contains("not in the workholding"));
+    alone.config.on = on("a");
+    assert!(place(&[alone], &stock(), None).unwrap_err().0.contains("stands on itself"));
 }

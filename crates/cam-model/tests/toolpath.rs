@@ -171,6 +171,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::EngraveCharsLeftOut { cut: "A-123".into(), left_out: vec![solidcraft_cam_model::LeftOutChar { place: 5, character: '\\' }] },
         FindingKind::ZeroPicksMoved { by: 0.5, why: String::new() },
         FindingKind::ZeroPicksMoved { by: 0.0, why: "fixture vise-1 is no longer in the setup".into() },
+        FindingKind::StockChangeBroken { setup: "OP50".into(), change: "Filled 0.800 in hole".into() },
         FindingKind::LockedNotChecked,
         FindingKind::LockedModelChanged { import: "import1".into() },
         FindingKind::LockedMovesMissing,
@@ -196,6 +197,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         },
         // The line is not marked on the part.
         FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
+        // Another part body stood in the way: red (Iggy, 2026-12-22).
+        FindingKind::PartBlocked { body: "corner".into(), length: 12.0 },
         FindingKind::Other,
     ];
     for k in &holds {
