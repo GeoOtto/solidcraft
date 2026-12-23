@@ -483,7 +483,7 @@ fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
             _ => panic!("the form is open"),
         }
     };
-    crate::manufacture_toolpath_view::set_selected(&h.ctx, std::slice::from_ref(&op.id));
+    h.app.manufacture.as_mut().unwrap().pick = Some(crate::manufacture_window::Pick::Operation(op.id.clone()));
     for other in [StrategyChoice::Adaptive, StrategyChoice::Drill] {
         turn_to(&mut h, other);
         // Nothing is picked for the new type yet, so nothing can be made for it.
@@ -507,4 +507,39 @@ fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
     assert!(!saved_drawn(&mut h), "the saved Face is not drawn for a Drill");
     turn_to(&mut h, StrategyChoice::Face);
     assert!(saved_drawn(&mut h));
+}
+
+#[test]
+fn a_form_opened_on_a_finished_toolpath_and_left_alone_asks_for_the_same_one() {
+    use crate::manufacture_operation_form::OperationForm;
+    let mut h = Harness::new();
+    let (_, op) = faced(&mut h);
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    // Values finer than a box shows, as an older design or a model's own heights have them.
+    let passes = json!({"top": 21.000_012_3, "bottom": 20.000_004_7, "stepdown": 1.000_003_3, "stepover": 7.000_007_1, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.000_009_9, "retract_height": 25.000_001_1, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    h.app
+        .run("cam.operation.update", json!({"operation": op.id, "kind": kind, "spindle_rpm": 8000.4, "cutting_feed": 1000.21, "plunge_feed": 300.17}))
+        .unwrap();
+    let saved = |h: &Harness| h.app.session.doc.manufacture.setups[0].operations[0].clone();
+    let before = saved(&h);
+    let doc = h.app.session.doc.clone();
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = OperationForm::edit(&doc, &program, &op.id).unwrap();
+    // Another value shown as the same text doesn't turn this one into what the box says.
+    let _ = crate::manufacture_operation_form::shown_rpm(8000.1);
+    let _ = crate::manufacture_operation_form::mm_per_min(&doc, 1000.2);
+    assert_eq!(form.draft(&doc, &program).unwrap().1, before);
+    // Saved like that, it is still the same toolpath.
+    let (id, p) = form.save_command(&doc).unwrap();
+    let _ = h.app.run(id, p);
+    assert_eq!((saved(&h).kind, saved(&h).cutting_feed), (before.kind.clone(), before.cutting_feed));
+    // A value typed is taken, and the others stay as they were saved.
+    form.stepover = "0.25 in".into();
+    form.cutting_feed = "40".into();
+    let typed = form.draft(&doc, &program).unwrap().1;
+    let read = |o: &Operation| serde_json::to_value(o).unwrap()["kind"]["passes"].clone();
+    assert!((read(&typed)["stepover"].as_f64().unwrap() - 6.35).abs() < 1e-9 && (typed.cutting_feed - 1016.0).abs() < 1e-9);
+    assert_eq!((&read(&typed)["top"], typed.spindle_rpm), (&read(&before)["top"], before.spindle_rpm));
 }

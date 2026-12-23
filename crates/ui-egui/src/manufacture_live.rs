@@ -139,7 +139,6 @@ impl Live {
     }
 
     /// Whether the form's toolpath is being made now.
-    #[cfg(test)]
     pub(crate) fn generating(&self) -> bool {
         self.job.is_some()
     }
