@@ -4526,14 +4526,14 @@ fn nearest_below(tp: &Toolpath, a: [f64; 3], b: [f64; 3]) -> f64 {
             let t = f64::from(i) / 40.0;
             let mut p = [0, 1, 2].map(|k| from[k] + (m.to[k] - from[k]) * t);
             if let MoveKind::Arc { center, ccw, .. } = &m.kind {
-                let (r, a0) = ((from[0] - center[0]).hypot(from[1] - center[1]), (from[1] - center[1]).atan2(from[0] - center[0]));
-                let mut sweep = (m.to[1] - center[1]).atan2(m.to[0] - center[0]) - a0;
+                let (r, a0) = ((from[0] - center[0]).det_hypot(from[1] - center[1]), (from[1] - center[1]).det_atan2(from[0] - center[0]));
+                let mut sweep = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]) - a0;
                 match ccw {
                     true if sweep <= 1e-9 => sweep += TAU,
                     false if sweep >= -1e-9 => sweep -= TAU,
                     _ => {}
                 }
-                p = [center[0] + r * (a0 + sweep * t).cos(), center[1] + r * (a0 + sweep * t).sin(), p[2]];
+                p = [center[0] + r * (a0 + sweep * t).det_cos(), center[1] + r * (a0 + sweep * t).det_sin(), p[2]];
             }
             if p[2] < b[2] - 0.02 {
                 near = near.min(outside_box(p, a, b));
