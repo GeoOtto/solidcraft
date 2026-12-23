@@ -590,6 +590,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut takes_stock = false;
     let hold_note = f.hold_note.clone();
     let mut hold = None;
+    let mut joints_were = None;
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u);
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
@@ -602,6 +603,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
             let configs = std::mem::take(&mut u.def.configs);
+            joints_were = Some(std::mem::take(&mut u.def.stations));
             u.def = FixtureDef { configs, ..lib.clone() };
         }
     }
@@ -764,6 +766,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         u.config = 0;
     }
     let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
+    if let Some(were) = joints_were {
+        build::keep_on(f, &id, &were);
+    }
     if moving {
         f.build.moving = Some(id.clone());
     } else if f.build.moving.as_ref() == Some(&id) {

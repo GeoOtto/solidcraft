@@ -273,6 +273,23 @@ pub fn joint_at_hole(hole: &HoleAxis, ends: &[[f64; 3]], on: [f64; 3], seen: [f6
     joint_on_face(end, arr(z), end, toward).map(|(frame, _)| frame)
 }
 
+/// Whether a click at `on`, looking along `seen`, went down the hole about `hole` to what is at the
+/// bottom of its round face (a counterbore's floor, a drill point): inside its radius, with the
+/// round face (`ends` are its corners) between there and the person. A click on top of a round
+/// boss, or beside a stud, is neither.
+#[must_use]
+pub fn went_down_hole(hole: &HoleAxis, radius: f64, ends: &[[f64; 3]], on: [f64; 3], seen: [f64; 3]) -> bool {
+    let (Ok(a), Ok(seen), Ok(o), Ok(on)) = (unit(hole.axis, "axis"), unit(seen, "view"), point(hole.origin, "hole"), point(on, "click")) else {
+        return false;
+    };
+    let z = if a.dot(seen) > 0.0 { -a } else { a };
+    let from = on - o;
+    let up = from.dot(z);
+    let mid = |p: &[f64; 3]| (v(*p) - o).dot(z);
+    let (low, high) = ends.iter().map(mid).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), u| (l.min(u), h.max(u)));
+    from.dist(z * up) < radius && low < high && up < (low + high) / 2.0
+}
+
 /// `frame` moved `by` along its own X and Y.
 #[must_use]
 pub fn moved_on_face(frame: &Frame, by: [f64; 2]) -> Frame {

@@ -210,6 +210,13 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
     joints && held(library) == held(copy)
 }
 
+/// The last joint point of use `id` that something in the workholding stands on, counted from 1;
+/// 0 when nothing does (a free place on it is none of its joint points).
+fn stood_on(workholding: &[FixtureUse], id: &str) -> usize {
+    let on = |u: &FixtureUse| u.config.on.as_ref().filter(|m| m.fixture == id && m.at.is_none()).map(|m| m.station as usize);
+    workholding.iter().filter_map(on).max().unwrap_or(0)
+}
+
 /// What a setup's workholding is, as a key for anything worked out from it (fixture checks,
 /// toolpaths that keep out of the fixtures): SHA-256 of every fixture's whole definition and
 /// configuration, so any edit to any of them gives another key.
@@ -281,6 +288,12 @@ fn solids_where(
                 }
                 Some(now) if !same_fixture(now, &u.def) => {
                     skip(&mut out, "it was changed in the fixture library since it was added; add it again".into());
+                    continue;
+                }
+                // Its last joint points may be gone (`same_fixture`), but not one something stands on.
+                Some(now) if stood_on(workholding, id) > now.stations.len() => {
+                    let why = "a joint point something stands on was taken out in the fixture library; stand it on another, or add the fixture again";
+                    skip(&mut out, why.into());
                     continue;
                 }
                 Some(_) => {}
