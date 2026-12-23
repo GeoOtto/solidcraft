@@ -237,10 +237,10 @@ pub(crate) fn follows(tip: &str) -> ui_kit::RowMark<'_> {
 /// The line that says what that mark means.
 pub(crate) fn follows_key(ui: &mut egui::Ui) {
     let t = Tokens::get();
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         let (at, _) = ui.allocate_exact_size(vec2(t.space_16, t.space_16), egui::Sense::hover());
         solidcraft_ui_kit::tint::icon(ui.painter(), at, "link", 1.0);
-        ui_kit::text(ui, tr!("ui.cam.follows_key"), ui_kit::Text::Inline);
+        ui.vertical(|ui| ui_kit::text(ui, tr!("ui.cam.follows_key"), ui_kit::Text::Note("cam_follows_key")));
     });
 }
 

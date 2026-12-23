@@ -1967,14 +1967,21 @@ fn stock_size(p: &solidcraft_engine::cmd::manufacture_pick::Preview) -> Option<[
     Some([along(p.x)?, along(p.y)?, along(p.z)?])
 }
 
-/// The line over a setup's Save: that nothing holds the stock, what Save would stop at, or that it
+/// A length to show only: to 0.0001 in the design's unit, the shop's tenth in inches.
+fn tenths(doc: &solidcraft_engine::doc::Document, mm: f64) -> String {
+    let scale = solidcraft_engine::doc::expr::unit_info(length_input::unit(doc)).map_or(1.0, |(_, scale)| scale);
+    length_input::shown(doc, (mm / scale * 1e4).round() / 1e4 * scale)
+}
+
+/// The line over a setup's Save: what Save would stop at, that nothing holds the stock, or that it
 /// is ready.
 fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Checks {
     let mut c = Checks { line: tr!("ui.cam.setup_ready").to_string(), items: Vec::new(), bad: false, busy: false };
     c.items = crate::manufacture_workholding::missing(&f.workholding);
     // What Save would stop on comes first: the rest is only to look at.
     if let Err(why) = setup_params(doc, f) {
-        c.line = why;
+        c.line.clone_from(&why);
+        c.items.insert(0, why);
     } else if crate::manufacture_workholding::nothing_holds(&f.workholding) {
         c.line = tr!("ui.cam.fix_nothing_holds").to_string();
     } else if let Some(first) = c.items.first() {
@@ -2158,8 +2165,8 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         if f.stock.stock_type() == crate::manufacture_stock::StockType::Body {
             crate::manufacture_setup::pick_row(ui, &mut f.place, PickFor::Stock);
         }
-        if let Some([x, y, z]) = size.map(|s| s.map(|mm| length_input::shown(&app.session.doc, mm))) {
-            let words = tr!("ui.cam.stock_is", x = x.as_str(), y = y.as_str(), z = z.as_str(), unit = length_input::unit(&app.session.doc));
+        if let Some([x, y, z]) = size.map(|s| s.map(|mm| tenths(&app.session.doc, mm))) {
+            let words = tr!("ui.cam.stock_is", x = x.as_str(), y = y.as_str(), z = z.as_str());
             ui_kit::text(ui, &words, ui_kit::Text::Note("cam_stock_is"));
         }
     });
@@ -2411,7 +2418,7 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks, open: bool, open_i
             let button = ui_kit::button(ui, tr!("ui.cam.stop_generate"), ui_kit::Button::Enabled(true));
             crate::scenario::publish_target("cam:draft-stop", button.rect);
             stop = button.clicked();
-        } else if !c.items.is_empty() {
+        } else if c.items.iter().any(|item| *item != c.line) {
             let word = if open { tr!("ui.cam_op_checks_hide") } else { tr!("ui.cam_op_checks_show") };
             let button = ui_kit::button(ui, word, ui_kit::Button::Enabled(true));
             crate::scenario::publish_target("cam:checks-show", button.rect);

@@ -430,6 +430,13 @@ fn groups(f: &WorkholdingFields) -> Vec<String> {
     here.chain(gone).collect()
 }
 
+/// One piece of the list opened by a kind's picture; pressed, it goes in the setup.
+fn piece_button(ui: &mut egui::Ui, id: &str, name: &str) -> bool {
+    let button = ui_kit::icon_label_button(ui, name, "plus", true, false);
+    crate::scenario::publish_target(&format!("cam:fix-piece:{id}"), button.rect);
+    button.clicked()
+}
+
 /// Add a piece: a kind, then the piece from the shop's list.
 pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     if f.folder.is_empty() {
@@ -484,7 +491,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     let mut picked = None;
     if kind == SAVED {
         for (k, s) in f.build.saved.iter().enumerate() {
-            if ui_kit::list_picker(ui, &format!("cam_fix_saved_{}", s.id), &s.name, false).clicked() {
+            if piece_button(ui, &s.id, &s.name) {
                 picked = Some(k);
             }
         }
@@ -495,7 +502,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         let mut any = false;
         for (k, d) in f.library.iter().enumerate().filter(|(_, d)| listed(d, kind)) {
             any = true;
-            if ui_kit::list_picker(ui, &format!("cam_fix_piece_{}", d.id), &d.name, false).clicked() {
+            if piece_button(ui, &d.id, &d.name) {
                 picked = Some(k);
             }
         }

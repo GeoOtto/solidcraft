@@ -619,6 +619,22 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>) -> bool {
     let t = Tokens::get();
     let mut remove = false;
     let row = ui_kit::row_height();
+    let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
+    let name = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
+    let holds = u.holds().then(|| {
+        let words = tr!("ui.cam.fix_holds_stock").to_owned();
+        ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success)
+    });
+    let badge = |ui: &mut egui::Ui, words: std::sync::Arc<egui::Galley>| {
+        let (at, _) = ui.allocate_exact_size(words.size() + egui::vec2(t.space_12, t.space_4), egui::Sense::hover());
+        ui.painter().rect_filled(at, at.height() / 2.0, t.form_success_fill);
+        ui.painter().galley(at.center() - words.size() / 2.0, words, t.form_success);
+    };
+    // In a narrow panel the name keeps the line to itself, never cut short for the badge.
+    let long = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(t.font_label), t.form_ink).size().x;
+    let room = ui.available_width() - row * 2.3 - t.space_16 * 2.0;
+    let beside = holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
+    let mut holds = holds;
     ui.horizontal(|ui| {
         let (at, _) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
         kind_art(&u.def)(ui.painter(), at);
@@ -626,20 +642,17 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>) -> bool {
             let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
             remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();
             crate::scenario::publish_target(&format!("cam:fix-remove:{}", u.use_id()), at);
-            if u.holds() {
-                let words = tr!("ui.cam.fix_holds_stock").to_owned();
-                let words = ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success);
-                let (at, _) = ui.allocate_exact_size(words.size() + egui::vec2(t.space_12, t.space_4), egui::Sense::hover());
-                ui.painter().rect_filled(at, at.height() / 2.0, t.form_success_fill);
-                ui.painter().galley(at.center() - words.size() / 2.0, words, t.form_success);
+            if let Some(words) = holds.take_if(|_| beside) {
+                badge(ui, words);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
-                let words = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
-                ui_kit::text(ui, &words, ui_kit::Text::Cell);
+                ui_kit::text(ui, &name, ui_kit::Text::Cell);
             });
         });
     });
+    if let Some(words) = holds {
+        badge(ui, words);
+    }
     remove
 }
 

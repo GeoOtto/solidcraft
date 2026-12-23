@@ -55,7 +55,10 @@ pub(crate) fn paint_stock(p: &Painter, pic: Rect, shown: &Shown<'_>, hot: Option
     let font = FontId::proportional(t.font_small);
     let line = t.font_small + 4.0;
     // Sizes stand left of the stock and under it.
-    let side_room = (pic.width() * 0.2).max(line * 1.6);
+    // Room for the longest size standing left of the stock.
+    let wide = |d: StockDim| p.layout_no_wrap((shown.text)(d), font.clone(), t.form_dim).size().x;
+    let left = if shown.kind.relative() { wide(StockDim::Top).max(wide(StockDim::Bottom)) } else { wide(StockDim::Height).max(wide(StockDim::Top)) };
+    let side_room = (pic.width() * 0.2).max(left + 16.0).min(pic.width() * 0.45);
     let stock = Rect::from_min_max(pos2(pic.left() + side_room, pic.top() + line * 0.6), pos2(pic.right() - 6.0, pic.bottom() - line * 1.7));
     let part = Rect::from_min_max(
         stock.min + vec2(stock.width() * 0.13, stock.height() * 0.24),
