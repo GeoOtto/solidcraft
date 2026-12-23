@@ -344,6 +344,7 @@ mod manufacture_stock_check;
 pub mod manufacture_stock_view;
 pub(crate) mod manufacture_surface;
 mod manufacture_templates;
+mod manufacture_thread_name;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
