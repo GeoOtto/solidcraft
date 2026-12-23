@@ -1,0 +1,6 @@
+{
+  "en": {
+    "ui.cam.finding.deeper_than_flutes": "Each pass is {cut} deep and the tool has {flutes} of flute. Type a smaller stepdown, or use a tool with longer flutes.",
+    "ui.cam_op_flute_passes": "{count} passes, so none is deeper than the tool's {flutes} of flute."
+  }
+}

@@ -37,7 +37,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -739,6 +739,16 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String) {
     }
 }
 
+/// The flute length of the job's tool `id`, mm; `None` where it has none on record.
+fn flutes_of(doc: &Document, id: &str) -> Option<f64> {
+    doc.manufacture.tool(id).map(|t| t.flute_length).filter(|f| *f > 0.0)
+}
+
+/// `stepdown` (mm) held to the flutes of `tool`, where it has a flute length on record.
+fn within_flutes(tool: &Tool, stepdown: f64) -> f64 {
+    if tool.flute_length > 0.0 { stepdown.min(tool.flute_length) } else { stepdown }
+}
+
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
 fn stock_z(setup: &Setup) -> Option<(f64, f64)> {
     match setup.stock {
@@ -1244,7 +1254,11 @@ impl OperationForm {
                 self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
-                if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
+                // One pass at full depth is left to follow the heights. One saved deeper than the
+                // flutes stays as typed, and Generate says so in red (Verify Vera, 2026-12-23).
+                let deep = passes.top - passes.bottom;
+                let past = flutes_of(doc, &self.tool).and_then(|f| flute_passes(deep, f)).is_some_and(|(n, _)| n > 1);
+                if passes.stepdown <= 0.0 || (passes.stepdown >= deep - 1e-6 && !past) {
                     self.stepdown.clear();
                 }
             }
@@ -1537,9 +1551,9 @@ impl OperationForm {
             };
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
             self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
-                (_, Some(s)) => len(s),
+                (_, Some(s)) => len(within_flutes(tool, s)),
                 (StrategyChoice::Contour, None) => String::new(),
-                (_, None) => len(d * 0.5),
+                (_, None) => len(within_flutes(tool, d * 0.5)),
             };
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
@@ -1731,7 +1745,8 @@ impl OperationForm {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
             if let (Ok(t), Ok(b)) = (top, bottom) {
-                drive(&mut self.stepdown, &mut self.filled.stepdown, shown((t - b).max(0.0)));
+                let each = self.contour_passes(doc).map_or((t - b).max(0.0), |(_, each)| each);
+                drive(&mut self.stepdown, &mut self.filled.stepdown, shown(each));
             }
         }
         let Some(d) = diameter else { return };
@@ -1745,6 +1760,19 @@ impl OperationForm {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d));
             drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d));
         }
+    }
+
+    /// The even passes a contour left alone goes down in where its tool's flutes are shorter than
+    /// the cut: how many, and how deep each (mm). `None` where one pass does it.
+    fn contour_passes(&self, doc: &Document) -> Option<(usize, f64)> {
+        let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+        let deep = at(&self.top)? - at(&self.bottom)? - at(&self.axial_stock).unwrap_or(0.0);
+        flute_passes(deep, flutes_of(doc, &self.tool)?).filter(|(n, _)| *n > 1)
+    }
+
+    /// Whether a contour's stepdown is the form's own, not one the person typed.
+    fn stepdown_left_alone(&self) -> bool {
+        self.stepdown.trim().is_empty() || self.filled.stepdown.as_deref() == Some(self.stepdown.as_str())
     }
 
     /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
@@ -1775,9 +1803,9 @@ impl OperationForm {
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
-                (_, Some(s), _) => length_input::shown(doc, s),
+                (_, Some(s), Some(t)) => length_input::shown(doc, within_flutes(t, s)),
                 (StrategyChoice::Contour, None, _) => String::new(),
-                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, t.diameter * 0.5),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, within_flutes(t, t.diameter * 0.5)),
                 _ => self.stepdown.clone(),
             };
             ours[3] = true;
@@ -1901,13 +1929,11 @@ impl OperationForm {
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
             let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
             let bottom = len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?;
-            // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
+            // A contour's stepdown left alone is saved as 0: one pass at full depth (George,
+            // 2026-12-07), or as few even ones as the tool's flutes reach (2026-12-23).
             let stepdown = match self.strategy {
-                StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
-                StrategyChoice::Contour => match len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())? {
-                    s if s <= 0.0 => (top - bottom).max(0.0),
-                    s => s,
-                },
+                StrategyChoice::Contour if self.stepdown_left_alone() => 0.0,
+                StrategyChoice::Contour => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?.max(0.0),
                 // A bore drops by its pitch and shows no stepdown: keep what was saved (Bench Ben).
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
@@ -4953,6 +4979,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 tip(ui, tr!("ui.cam_op_tip_stepdown_contour"), |ui| {
                     shop_row(doc, ui, form, ShopField::Stepdown, tr!("ui.cam_op_stepdown"), &one_pass)
                 });
+                if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
+                    let said = tr!("ui.cam_op_flute_passes", count = count, flutes = &length_input::shown(doc, flutes));
+                    ui_kit::status_line(ui, said, ui_kit::StatusTone::Dim);
+                }
             }
             StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
                 if tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| shop_row(doc, ui, form, ShopField::Stepdown, tr!("ui.cam_op_stepdown"), "")) {

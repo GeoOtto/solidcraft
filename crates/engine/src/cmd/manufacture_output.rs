@@ -642,6 +642,11 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::HoleNotOpen { stands } => {
                     format!("{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first", length_in(*stands, units))
                 }
+                FindingKind::DeeperThanFlutes { cut, flutes } => format!(
+                    "{op}: each pass is {} deep and the tool has {} of flute: type a smaller stepdown",
+                    length_in(*cut, units),
+                    length_in(*flutes, units)
+                ),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
