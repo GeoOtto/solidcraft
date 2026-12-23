@@ -1,0 +1,251 @@
+//! The part's stock sizes from ProShop, read from a small file its tools leave on the shop's
+//! drive (`PART-STOCK.md`; proshop-project issue #49). George, 2026-12-23, on New Setup's fixed
+//! size stock: "they should fill from proshop". Millmold only reads it: nothing goes back to
+//! ProShop, and with no file, or a damaged one, a setup works as it does without.
+//!
+//! The file is found by folder, never by matching part numbers: the part at
+//! `K:\Current Projects\<customer>\<part>` has `K:\Millmold Part Stock\<customer>\<part>.json`.
+//! Reading a network drive can take seconds, so call [`read`] off the window thread.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::JobContext;
+
+/// The `format` a part stock file must carry.
+pub const PART_STOCK_FORMAT: &str = "millmold-part-stock";
+/// The newest `version` this reader knows.
+pub const PART_STOCK_VERSION: u64 = 1;
+/// The folder of part stock files, beside `Current Projects`.
+pub const PART_STOCK_FOLDER: &str = "Millmold Part Stock";
+/// The folder the shop's customers and parts are in.
+const PARTS_FOLDER: &str = "Current Projects";
+/// The largest file read, in bytes.
+const MAX_BYTES: u64 = 1024 * 1024;
+/// The most stock rows kept from each list.
+pub const MAX_ROWS: usize = 64;
+/// The most notes kept from a row.
+const MAX_NOTES: usize = 16;
+/// The longest text kept, in characters.
+const MAX_TEXT: usize = 200;
+/// The largest size believed, in mm (about 65 ft): more is a typing slip.
+const MAX_SIZE: f64 = 20_000.0;
+
+/// A part's stock as ProShop has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartStock {
+    /// ProShop's part number, for showing.
+    pub part: String,
+    /// When it was read from ProShop (ISO 8601), as the file says.
+    pub read_at: String,
+    /// The Part's own stock rows, in ProShop's order.
+    pub part_rows: Vec<StockRow>,
+    /// The Work Order the file was written for, and that Work Order's rows.
+    pub work_order: Option<(String, Vec<StockRow>)>,
+}
+
+/// The shape of a stock row, sizes in mm. A size that ProShop doesn't have, or that couldn't be
+/// read, is `None`: never 0 and never guessed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StockShape {
+    /// Plate, flat or square bar. Which way it sits on the machine isn't said.
+    Box {
+        height: Option<f64>,
+        width: Option<f64>,
+        length: Option<f64>,
+    },
+    Round {
+        diameter: Option<f64>,
+        length: Option<f64>,
+    },
+    Tube {
+        diameter: Option<f64>,
+        wall: Option<f64>,
+        length: Option<f64>,
+    },
+    /// Angle, hex, custom: [`StockRow::words`] says what the planner typed.
+    Other,
+}
+
+/// One Part Stock row: the stock as bought or sawn, for one part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StockRow {
+    pub shape: StockShape,
+    /// The sizes as the planner typed them.
+    pub typed: String,
+    /// ProShop's stock type, such as `Rectangular Bar`.
+    pub stock_type: String,
+    pub material: String,
+    pub grade: String,
+    pub spec: String,
+    /// The row's own note.
+    pub row_note: String,
+    /// False when ProShop's side wasn't sure how to read the row, or a size was left out here.
+    pub sure: bool,
+    /// Why it isn't sure.
+    pub notes: Vec<String>,
+}
+
+impl StockRow {
+    /// The row in a few words for a list or a hover: `0.75 x 5.625 x 8.0, Rectangular Bar, 1018`.
+    pub fn words(&self) -> String {
+        let material = if self.grade.is_empty() { &self.material } else { &self.grade };
+        let parts: Vec<&str> =
+            [&self.typed, &self.stock_type, material, &self.row_note].into_iter().map(String::as_str).filter(|t| !t.is_empty()).collect();
+        parts.join(", ")
+    }
+}
+
+impl PartStock {
+    /// The rows that count for a design opened for `work_order`: that Work Order's own when the
+    /// file has them, else the Part's.
+    pub fn rows_for(&self, work_order: Option<&str>) -> &[StockRow] {
+        match (&self.work_order, work_order) {
+            (Some((number, rows)), Some(asked)) if !rows.is_empty() && number.trim().eq_ignore_ascii_case(asked.trim()) => rows,
+            _ => &self.part_rows,
+        }
+    }
+}
+
+/// Where the part's stock file would be: from the job's sheet folder when the design was opened
+/// from ProShop, else from `design`, the path of the design or model that is open. `None` when
+/// neither is in a part's folder. Whether the file is there is [`read`]'s question.
+pub fn find(job: &JobContext, design: Option<&str>) -> Option<PathBuf> {
+    job.sheet_folder.as_deref().and_then(file_for).or_else(|| design.and_then(file_for)).map(PathBuf::from)
+}
+
+/// The stock file of the part whose folder `path` is inside. Split at `\` or `/`, whatever system
+/// reads it, and written with the separator `path` uses.
+fn file_for(path: &str) -> Option<String> {
+    let separators: Vec<usize> = path.match_indices(['\\', '/']).map(|(i, _)| i).collect();
+    // Each folder's name, with where it starts.
+    let starts = std::iter::once(0).chain(separators.iter().map(|i| i + 1));
+    let ends = separators.iter().copied().chain(std::iter::once(path.len()));
+    let names: Vec<(usize, &str)> = starts.zip(ends).filter_map(|(a, b)| path.get(a..b).map(|n| (a, n))).collect();
+    let at = names.iter().position(|(_, n)| n.eq_ignore_ascii_case(PARTS_FOLDER))?;
+    // Something must follow the part's name, or it is a file lying in the customer's folder.
+    let [(_, customer), (_, part), _, ..] = names.get(at + 1..)? else { return None };
+    let plain = |n: &str| !n.trim().is_empty() && n != "." && n != "..";
+    if !plain(customer) || !plain(part) {
+        return None;
+    }
+    let (start, _) = names.get(at)?;
+    let root = path.get(..*start)?;
+    let sep = path.get(separators.get(at).copied()?..)?.chars().next()?;
+    Some(format!("{root}{PART_STOCK_FOLDER}{sep}{customer}{sep}{part}.json"))
+}
+
+/// Reads a part stock file. `Ok(None)` when there is no such file, the usual case for a part never
+/// opened from ProShop. `Err` says why a file that is there can't be used.
+pub fn read(path: &Path) -> Result<Option<PartStock>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("the part's stock file could not be opened: {e}")),
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err("the part's stock file is not a file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("the part's stock file could not be read: {e}"))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("the part's stock file is too large".into());
+    }
+    parse(&bytes).map(Some)
+}
+
+/// [`read`]'s parsing. A field of the wrong kind is left out; only a file that isn't this format,
+/// or is a newer one, is refused.
+pub fn parse(bytes: &[u8]) -> Result<PartStock, String> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("the part's stock file is damaged: {e}"))?;
+    if v.get("format").and_then(Value::as_str) != Some(PART_STOCK_FORMAT) {
+        return Err("this is not a part stock file".into());
+    }
+    match v.get("version").and_then(Value::as_u64) {
+        Some(1..=PART_STOCK_VERSION) => {}
+        Some(n) if n > PART_STOCK_VERSION => return Err(format!("the part's stock file is version {n}, newer than this program reads")),
+        _ => return Err("the part's stock file has no version".into()),
+    }
+    let work_order = v.get("work_order").and_then(|w| {
+        let number = text(w, "number");
+        (!number.is_empty()).then(|| (number, rows(w.get("stock"))))
+    });
+    Ok(PartStock { part: text(&v, "part"), read_at: text(&v, "read_at"), part_rows: rows(v.get("part_stock")), work_order })
+}
+
+fn rows(list: Option<&Value>) -> Vec<StockRow> {
+    list.and_then(Value::as_array).into_iter().flatten().filter(|r| r.is_object()).take(MAX_ROWS).map(row).collect()
+}
+
+fn row(r: &Value) -> StockRow {
+    let mut notes: Vec<String> = r
+        .get("notes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(clean)
+        .filter(|n| !n.is_empty())
+        .take(MAX_NOTES)
+        .collect();
+    let mut sure = r.get("sure").and_then(Value::as_bool).unwrap_or(false);
+    // Without its unit a length means nothing: never taken as inches.
+    let unit = match r.get("unit").and_then(Value::as_str) {
+        Some("in") => Some(25.4),
+        Some("mm") => Some(1.0),
+        _ => None,
+    };
+    let mut size = |name: &str| -> Option<f64> {
+        let given = r.get(name).filter(|v| !v.is_null())?;
+        let read = given.as_f64().zip(unit).map(|(v, mm)| v * mm).filter(|v| v.is_finite() && *v > 0.0 && *v <= MAX_SIZE);
+        if read.is_none() {
+            sure = false;
+            let why = if unit.is_none() { "its unit is not given" } else { "it is not a size" };
+            notes.push(format!("The {name} was left out: {why}."));
+        }
+        read
+    };
+    let shape = match r.get("shape").and_then(Value::as_str) {
+        Some("box") => StockShape::Box { height: size("height"), width: size("width"), length: size("length") },
+        Some("round") => StockShape::Round { diameter: size("diameter"), length: size("length") },
+        Some("tube") => {
+            let (diameter, wall, length) = (size("diameter"), size("wall"), size("length"));
+            // A wall of half the diameter or more leaves no hole.
+            let hollow = |w: &f64| diameter.is_none_or(|d| 2.0 * w < d);
+            if wall.is_some_and(|w| !hollow(&w)) {
+                sure = false;
+                notes.push("The wall was left out: it is half the diameter or more.".into());
+            }
+            StockShape::Tube { diameter, wall: wall.filter(hollow), length }
+        }
+        _ => StockShape::Other,
+    };
+    StockRow {
+        shape,
+        typed: text(r, "typed"),
+        stock_type: text(r, "stock_type"),
+        material: text(r, "material"),
+        grade: text(r, "grade"),
+        spec: text(r, "spec"),
+        row_note: text(r, "row_note"),
+        sure,
+        notes,
+    }
+}
+
+fn text(v: &Value, name: &str) -> String {
+    v.get(name).and_then(Value::as_str).map(clean).unwrap_or_default()
+}
+
+/// One line of printable text, no longer than [`MAX_TEXT`].
+fn clean(t: &str) -> String {
+    let line: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    line.trim().chars().take(MAX_TEXT).collect()
+}
+
+#[cfg(test)]
+#[path = "part_stock_tests.rs"]
+mod tests;

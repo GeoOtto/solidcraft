@@ -18,6 +18,7 @@ use cad_geom::det::DetMath;
 pub mod features;
 pub mod job;
 pub mod motion;
+pub mod part_stock;
 pub mod pictures;
 
 use std::collections::BTreeMap;
