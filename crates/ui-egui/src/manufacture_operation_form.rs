@@ -22,6 +22,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
+use solidcraft_engine::doc::manufacture::model::defaults;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
@@ -545,6 +546,21 @@ pub struct Filled {
     pub clearance: Option<String>,
     pub retract: Option<String>,
     pub engrave_top: Option<String>,
+    /// A 2D contour's full-depth stepdown, which follows the heights (George, 2026-12-07 and
+    /// 2026-12-17: one full-depth pass, shown as a number, never a blank box).
+    pub stepdown: Option<String>,
+    /// A bore's pitch from its tool.
+    pub bore_pitch: Option<String>,
+    /// A thread's depth from its pitch, inside or out.
+    pub thread_depth: Option<String>,
+    /// A thread mill's teeth a step, from its tool.
+    pub teeth_per_step: Option<String>,
+}
+
+/// Whether a box holds what the form put there itself (or nothing): the operation takes the
+/// strategy's own default, the same number the box shows.
+fn auto(field: &str, last: &Option<String>) -> bool {
+    field.trim().is_empty() || last.as_deref() == Some(field)
 }
 
 /// Put `value` in `field` when the person has not typed over what the form put there last.
@@ -797,6 +813,7 @@ impl OperationForm {
             clearance: Some(form.clearance.clone()),
             retract: Some(form.retract.clone()),
             engrave_top: Some(form.engrave_top.clone()),
+            ..Filled::default()
         };
         let (suited, others) = tools_for(&p, strategy);
         if let Some(tool) = suited.first().or(others.first()) {
@@ -1169,6 +1186,72 @@ impl OperationForm {
             };
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
+            self.peck = len(defaults::peck(tool));
+        }
+        if let Some(p) = defaults::thread_pitch(tool) {
+            self.pitch = len(p);
+        }
+        // The boxes that follow the tool take its values again (unless typed over).
+        self.filled.bore_pitch.get_or_insert_with(String::new);
+        self.filled.teeth_per_step.get_or_insert_with(String::new);
+        if self.filled.bore_pitch.as_deref() == Some(self.bore_pitch.as_str()) {
+            self.bore_pitch.clear();
+            self.filled.bore_pitch = Some(String::new());
+        }
+        if self.filled.teeth_per_step.as_deref() == Some(self.teeth_per_step.as_str()) {
+            self.teeth_per_step.clear();
+            self.filled.teeth_per_step = Some(String::new());
+        }
+        self.fill_blanks_for(doc, Some(tool));
+    }
+
+    /// No box starts blank (George, 2026-12-17: "every parameter should have default values,
+    /// driven by something that makes sense"). A box the strategy would otherwise work out for
+    /// itself shows the number it would use, from `cam_model::defaults` (the same functions the
+    /// strategies cut with), and follows the tool, the heights or the pitch until typed over. Run
+    /// every frame: it only writes a box still holding what it wrote last, or nothing.
+    pub(crate) fn fill_blanks(&mut self, doc: &Document) {
+        let tool = doc.manufacture.tool(&self.tool);
+        self.fill_blanks_for(doc, tool);
+    }
+
+    /// [`Self::fill_blanks`] for `tool` (the one just taken, which may not be in the job yet).
+    fn fill_blanks_for(&mut self, doc: &Document, tool: Option<&Tool>) {
+        let len = |mm: f64| length_input::shown(doc, mm);
+        let blank = |text: &str, last: &mut Option<String>| {
+            if text.trim().is_empty() {
+                *last = Some(text.to_string());
+            }
+        };
+        match self.strategy {
+            StrategyChoice::Contour => {
+                blank(&self.stepdown, &mut self.filled.stepdown);
+                let height = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+                if let (Some(top), Some(bottom)) = (height(&self.top), height(&self.bottom)) {
+                    refill(&mut self.stepdown, &mut self.filled.stepdown, len(defaults::full_depth(top, bottom)));
+                }
+            }
+            StrategyChoice::Bore => {
+                blank(&self.bore_pitch, &mut self.filled.bore_pitch);
+                if let Some(t) = tool.filter(|t| t.diameter > 0.0) {
+                    refill(&mut self.bore_pitch, &mut self.filled.bore_pitch, len(defaults::bore_pitch(t.diameter)));
+                }
+            }
+            StrategyChoice::ThreadMill => {
+                blank(&self.teeth_per_step, &mut self.filled.teeth_per_step);
+                if let Some(t) = tool {
+                    refill(&mut self.teeth_per_step, &mut self.filled.teeth_per_step, defaults::teeth_per_step(t).to_string());
+                }
+                blank(&self.thread_depth, &mut self.filled.thread_depth);
+                let pitch = match named_thread(self.thread.trim()) {
+                    Some(t) => Some(t.pitch),
+                    None => self.eval(doc, &self.pitch, ValueKind::Length).ok(),
+                };
+                if let Some(p) = pitch.filter(|p| p.is_finite() && *p > 0.0) {
+                    refill(&mut self.thread_depth, &mut self.filled.thread_depth, len(defaults::thread_depth(p, self.internal)));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1326,7 +1409,7 @@ impl OperationForm {
             let bottom = len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?;
             // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
             let stepdown = match self.strategy {
-                StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
+                StrategyChoice::Contour if auto(&self.stepdown, &self.filled.stepdown) => (top - bottom).max(0.0),
                 StrategyChoice::Contour => match len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())? {
                     s if s <= 0.0 => (top - bottom).max(0.0),
                     s => s,
@@ -1388,8 +1471,11 @@ impl OperationForm {
                     .ok()
                     .filter(|n| *n > 0)
                     .ok_or_else(|| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
-                let pitch =
-                    if self.bore_pitch.trim().is_empty() { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
+                let pitch = if auto(&self.bore_pitch, &self.filled.bore_pitch) {
+                    None
+                } else {
+                    Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?)
+                };
                 Strategy::Bore {
                     holes: geometry,
                     internal: self.internal,
@@ -1586,8 +1672,11 @@ impl OperationForm {
                 major,
             ),
         };
-        let teeth_per_step =
-            if self.teeth_per_step.trim().is_empty() { None } else { Some(whole(&self.teeth_per_step, tr!("ui.cam_op_teeth_per_step"))?) };
+        let teeth_per_step = if auto(&self.teeth_per_step, &self.filled.teeth_per_step) {
+            None
+        } else {
+            Some(whole(&self.teeth_per_step, tr!("ui.cam_op_teeth_per_step"))?)
+        };
         Ok(Strategy::ThreadMill {
             holes,
             internal: self.internal,
@@ -1596,7 +1685,13 @@ impl OperationForm {
             hand,
             starts,
             major_diameter: major,
-            thread_depth: maybe(&self.thread_depth, tr!("ui.cam_op_thread_depth"))?,
+            // The depth shown from the pitch is the strategy's own default: left to it, so a mill
+            // of another profile angle is still refused rather than cut at a 60° depth.
+            thread_depth: if auto(&self.thread_depth, &self.filled.thread_depth) {
+                None
+            } else {
+                maybe(&self.thread_depth, tr!("ui.cam_op_thread_depth"))?
+            },
             top: maybe(&self.thread_top, tr!("ui.cam_op_thread_top"))?,
             bottom: maybe(&self.thread_bottom, tr!("ui.cam_op_thread_bottom"))?,
             teeth_per_step,
@@ -2295,6 +2390,7 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     form.name_by_default(&app.session.doc, program);
+    form.fill_blanks(&app.session.doc);
     read_library(app, form);
     holes_for_tool(app, form);
     refresh_shown(app, form);
@@ -3858,10 +3954,12 @@ fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
     tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
     tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));
-    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, auto));
+    // Major, top and bottom left empty are read from each picked hole (Fern's wording).
+    let each = tr!("ui.cam_op_each_holes_own");
+    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, &each));
     tip(ui, tr!("ui.cam_op_tip_thread_depth"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_depth"), &mut form.thread_depth, auto));
-    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, auto));
-    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, auto));
+    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, &each));
+    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, &each));
 }
 
 /// The characters in `text` the engraving cycle has no letter for, spaced, or `None`.

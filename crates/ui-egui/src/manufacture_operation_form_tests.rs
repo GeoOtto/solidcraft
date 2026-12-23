@@ -299,11 +299,11 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert_eq!(bore.tool, "em10", "an end mill suits a bore");
     bore.geometry = holes.clone();
     bore.bottom = "5 mm".into();
-    assert!(bore.bore_pitch.is_empty(), "blank: 10% of the tool");
+    assert_eq!(bore.bore_pitch, "1 mm", "10% of the tool, shown, never blank (George, 2026-12-17)");
     let (_, params) = bore.command(&app.session.doc).unwrap();
     let kind = &params["kind"];
     assert_eq!((kind["strategy"].as_str(), kind["internal"].as_bool(), kind["direction"].as_str()), (Some("bore"), Some(true), Some("climb")));
-    assert!(kind["pitch"].is_null());
+    assert!(kind["pitch"].is_null(), "the shown default is left to the strategy, which cuts the same");
     assert_eq!(kind["finishing_passes"], 1);
     // No stepdown row on a bore, so a blank one (from a new contour) never stops Save; and it
     // takes at least one finishing turn, naming the field (Bench Ben).
@@ -356,8 +356,9 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     let edges = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
     assert!(!form.ramp);
-    assert!(form.stepdown.is_empty(), "the preset gives no stepdown: one pass");
+    assert!(!form.stepdown.is_empty(), "the preset gives no stepdown: one pass, shown as the full depth");
     form.geometry = edges;
+    // Saved in the same frame the bottom was typed: still the full depth, not the old number.
     form.bottom = "12 mm".into();
     let (id, params) = form.command(&app.session.doc).unwrap();
     assert!(params["kind"]["passes"]["ramp_angle"].is_null());
@@ -366,8 +367,9 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p2 = program(&mut app);
-    let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
-    assert!(back.stepdown.is_empty() && !back.ramp, "read back as one pass, no ramp");
+    let mut back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    back.fill_blanks(&app.session.doc);
+    assert!(back.stepdown == "9 mm" && !back.ramp, "read back as one pass, no ramp: {}", back.stepdown);
 
     // Other types keep their half-diameter stepdown, also when switched to and back; no type
     // starts with a ramp (George, 2026-12-08).
@@ -376,10 +378,60 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     assert_eq!(pocket.stepdown, "5 mm");
     let tool = program_of(&p).tool("em10").cloned();
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
-    assert!(!pocket.ramp && pocket.stepdown.is_empty());
+    pocket.fill_blanks(&app.session.doc);
+    assert!(!pocket.ramp && !pocket.stepdown.is_empty(), "the full depth, shown");
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
     assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
+}
+
+/// No box starts blank (George, 2026-12-17: "every parameter should have default values, driven
+/// by something that makes sense"): a box the strategy would work out shows the number it uses,
+/// follows the tool or the pitch until typed over, and a box left as shown is the strategy's own.
+#[test]
+fn a_new_operation_shows_the_number_it_would_work_out_in_every_box() {
+    use crate::length_input::shown;
+    use solidcraft_engine::doc::manufacture::model::defaults;
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let holes = refs_from_selection(&wcs(&app, &st, &setup), &all, Geometry::Holes).refs;
+    let doc = &app.session.doc;
+    let tool = program_of(&p).tool("em10").cloned().unwrap();
+
+    // A peck is one tool diameter.
+    let mut drill = OperationForm::new(doc, &p, &setup, StrategyChoice::Drill);
+    drill.take_tool(doc, &tool);
+    assert_eq!(drill.peck, shown(doc, 10.0));
+
+    // A thread's depth follows the pitch typed or the thread named, until typed over.
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::ThreadMill);
+    form.take_tool(doc, &tool);
+    form.fill_blanks(doc);
+    assert_eq!(form.teeth_per_step, "1", "a tool that doesn't say has one tooth");
+    assert_eq!(form.thread_depth, shown(doc, defaults::thread_depth(1.0, true)));
+    form.thread = "1/2-13 UNC-2B".into();
+    form.fill_blanks(doc);
+    assert_eq!(form.thread_depth, shown(doc, defaults::thread_depth(25.4 / 13.0, true)));
+    form.geometry = holes;
+    let (_, params) = form.command(doc).unwrap();
+    assert!(params["kind"]["thread_depth"].is_null() && params["kind"]["teeth_per_step"].is_null(), "left to the strategy");
+    form.thread_depth = "0.9 mm".into();
+    form.thread = "3/4-10 UNC-2B".into();
+    form.fill_blanks(doc);
+    assert_eq!(form.thread_depth, "0.9 mm", "a typed depth is kept");
+    assert_eq!(form.command(doc).unwrap().1["kind"]["thread_depth"], 0.9);
+    form.thread_depth.clear();
+    form.fill_blanks(doc);
+    assert_eq!(form.thread_depth, shown(doc, defaults::thread_depth(2.54, true)), "an emptied box shows the default again");
+
+    // A bore's pitch follows its tool.
+    let mut bore = OperationForm::new(doc, &p, &setup, StrategyChoice::Bore);
+    let mut small = tool.clone();
+    small.diameter = 6.0;
+    bore.take_tool(doc, &small);
+    assert_eq!(bore.bore_pitch, shown(doc, defaults::bore_pitch(6.0)));
 }
 
 /// A new drilling picks every hole its drill fits, in one operation (George, 2026-12-07); a
