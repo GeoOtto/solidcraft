@@ -438,6 +438,10 @@ pub struct OperationForm {
     pub hole_chamfer: bool,
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
+    /// Drill: go the tool's point length deeper (carried as the operation has it; no control yet).
+    pub tip_through: bool,
+    /// Drill: extra depth below the hole, mm (carried as the operation has it; no control yet).
+    pub break_through: f64,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
@@ -760,6 +764,8 @@ impl OperationForm {
             hole_chamfer_size: len(0.5),
             contour_tabs: None,
             contour_entry: None,
+            tip_through: false,
+            break_through: 0.0,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             rest: false,
@@ -1026,8 +1032,10 @@ impl OperationForm {
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle, chamfer } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through } => {
                 self.geometry = holes.clone();
+                self.tip_through = *tip_through;
+                self.break_through = *break_through;
                 self.hole_chamfer = chamfer.is_some();
                 match *chamfer {
                     Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
@@ -1537,7 +1545,7 @@ impl OperationForm {
                 } else {
                     None
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer }
+                Strategy::Drill { holes: geometry, cycle, chamfer, tip_through: self.tip_through, break_through: self.break_through }
             }
         };
         let kind = match (self.orientation, self.work_plane) {

@@ -1,6 +1,6 @@
 //! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
+use solidcraft_cam_model::{Boundary3d, CutDirection, DrillCycle, OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
 
 #[test]
 fn passes_saved_before_feed_height_read_with_none() {
@@ -117,6 +117,16 @@ fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
 }
 
 #[test]
+fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip() {
+    let old = r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"peck","peck":2.0}}"#;
+    let s: Strategy = serde_json::from_str(old).unwrap();
+    assert!(matches!(s, Strategy::Drill { tip_through: false, break_through, .. } if break_through == 0.0), "{s:?}");
+    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: true, break_through: 0.5 };
+    let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+}
+
+#[test]
 fn contour_tabs_read_none_from_older_files_and_round_trip() {
     use solidcraft_cam_model::{TabPlacement, Tabs};
     let json = r#"{"strategy":"contour2d","edges":["e1"],"passes":{"top":0,"bottom":-5,"stepdown":1,"stepover":1,"radial_stock_to_leave":0,"axial_stock_to_leave":0,"clearance_height":15,"retract_height":5,"ramp_angle":null,"lead_radius":0},"side":"outside"}"#;
@@ -207,7 +217,7 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
     assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
     assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
     for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
-        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c) };
+        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0 };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }
     let w: Strategy =

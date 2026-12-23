@@ -192,6 +192,12 @@ impl<'a> Stop<'a> {
     }
 }
 
+/// Whether the setup models anything under or around the stock (design fixture bodies or
+/// library workholding).
+fn has_workholding(setup: &Setup) -> bool {
+    !setup.fixture_bodies.is_empty() || !setup.workholding.is_empty()
+}
+
 /// [`generate_until`] that never stops early.
 pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
     generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
@@ -499,7 +505,8 @@ fn made<K: Regions>(
             moves
         }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
-        Strategy::Drill { cycle, chamfer, .. } => {
+        // Not built yet (cam-plan MD995101S gap 5): refused when set, never ignored.
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, .. } => {
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
             let geometry_holes: &[drill::Hole] = match chamfer {
@@ -527,16 +534,25 @@ fn made<K: Regions>(
             let clearance =
                 geometry_holes.iter().filter(|h| h.standing.is_some()).map(|h| h.r_plane(above)).fold(top + drill::DEFAULT_CLEARANCE_ABOVE, f64::max);
             findings.extend(drill::standing_findings(geometry_holes));
+            // A chamfer's depth is the chamfer's own: going through the part is for drilling.
+            let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
+            let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            findings.extend(drill::through_findings(
+                geometry_holes,
+                extra,
+                face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2],
+                has_workholding(setup),
+            ));
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let kept = holes_clear_of(kernel, geometry_holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
-                    if kept.is_empty() && (all_left_out || !geometry_holes.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
+                    let kept = holes_clear_of(kernel, &deep, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
+                    if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
                 None if all_left_out => Vec::new(),
-                None => drill(geometry_holes, clearance)?,
+                None => drill(&deep, clearance)?,
             }
         }
         Strategy::Slot { passes, .. } => match fixtures {

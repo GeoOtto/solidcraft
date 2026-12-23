@@ -633,8 +633,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 None => Ok(()),
             }
         }
-        Strategy::Drill { holes, cycle, chamfer } => {
+        Strategy::Drill { holes, cycle, chamfer, break_through, .. } => {
             refs("holes", holes)?;
+            non_negative_length("break_through", *break_through)?;
             match chamfer {
                 Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
                 Some(HoleChamfer::TopDiameter { diameter }) => positive_length("chamfer top diameter", *diameter)?,

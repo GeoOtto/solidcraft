@@ -1204,6 +1204,54 @@ fn edge_where(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
     format_geometry_ref("Part", &names[i])
 }
 
+/// Paul's 2-10865 stand-in check (2026-12-21): a drill deeper than a hole whose wall stops above
+/// the stock's bottom said "past the floor of a blind hole" though the hole runs on into a
+/// countersink from below. Each hole now carries how deep the air runs on under its floor
+/// (Verify Vera): the note is dropped only while the extra depth stays in that air. A hole with a
+/// drill point over a narrow cross bore stays blind, so its note stays.
+#[test]
+fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_point_does_not() {
+    use solidcraft_cam_toolpath::drill;
+    use solidcraft_doc::manufacture::model::DrillCycle;
+    let (mut s, _) = plate();
+    // Ø4 from the top down to 3, then a 90° countersink from the bottom face (Ø10 at 0, Ø4 at 3).
+    run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 17, "base": [5, 35, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.cone", json!({"radius": 5, "top_radius": 2, "height": 3, "base": [5, 35, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}));
+    // Ø6.8 with a 118° drill point, floor at 12, over a Ø2 cross bore along X at z 10.5.
+    let point = 3.4 / 59f64.to_radians().det_tan();
+    run(&mut s, "solid.cylinder", json!({"radius": 3.4, "height": 8, "base": [20, 12, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 3.4, "top_radius": 0, "height": point, "base": [20, 12, 12], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.cylinder", json!({"radius": 1, "height": 60, "base": [0, 12, 10.5], "axis": [1, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    let wall_at = |x: f64, y: f64, r: f64| {
+        face_named(&s, move |f| {
+            matches!(f, FaceSurface::Cylinder { origin, radius, axis, .. }
+                if (radius - r).abs() < 1e-9 && axis.z.abs() > 0.99 && (origin.x - x).abs() < 1e-6 && (origin.y - y).abs() < 1e-6)
+        })
+    };
+    let holes = vec![hole_face(&s), wall_at(5.0, 35.0, 2.0), wall_at(20.0, 12.0, 3.4)];
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let strategy = Strategy::Drill { holes, cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 1.0 };
+    let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    let floors: Vec<f64> = g.holes.iter().map(|h| ((h.top - h.depth) * 1e9).round() / 1e9).collect();
+    assert_eq!(floors, vec![10.0, 3.0, 12.0]);
+    // The flat-floored Ø6 and the pointed Ø6.8 are blind; the countersink is air all the way out.
+    assert_eq!(g.holes[0].open_depth, 0.0, "{:?}", g.holes[0]);
+    assert!(g.holes[1].open_depth >= 3.0, "{:?}", g.holes[1]);
+    assert_eq!(g.holes[2].open_depth, 0.0, "{:?}", g.holes[2]);
+    // A 118° Ø6.8 drill's point (2.04) past each floor: only the countersunk hole goes unnamed.
+    let found = drill::through_findings(&g.holes, point, 0.0, true);
+    let at: Vec<[f64; 2]> = found.iter().map(|f| [f.at[0], f.at[1]]).collect();
+    assert_eq!(at, vec![[45.0, 20.0], [20.0, 12.0]], "{found:?}");
+    assert!(found.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("blind hole"))), "{found:?}");
+}
+
 /// Each hole a drill operation on `holes` reads: (top, depth).
 fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<Vec<(f64, f64)>, String> {
     use solidcraft_doc::manufacture::model::{DrillCycle, HoleChamfer};
@@ -1214,6 +1262,8 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         holes: holes.to_vec(),
         cycle: DrillCycle::Drill { dwell_s: 0.0 },
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
+        tip_through: false,
+        break_through: 0.0,
     };
     let (g, used, left) = geometry(&st, su, &frame, &strategy)?;
     assert!(used.iter().all(|b| b == "Part"));
@@ -1260,7 +1310,7 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     mill["thread_pitch"] = json!(1.0);
     mill["profile_angle"] = json!(std::f64::consts::PI / 3.0);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    // With the major given: no note. Without it, the major is the hole plus twice the 60° depth,
+    // With the major given: no note on the size. Without it, the major is the hole plus twice the 60° depth,
     // and the hole says so (Verify Vera on #437: a hole modelled at the thread size would be cut
     // oversize).
     let threaded = |s: &mut Session, major: Option<f64>| {
@@ -1281,7 +1331,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         (moves_of(s, &op), findings)
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
-    assert!(findings.is_empty(), "{findings:?}");
+    // Only, in red, that nothing drills the hole here.
+    assert!(matches!(findings.as_slice(), [Finding { kind: FindingKind::HoleNotOpen { .. }, .. }]), "{findings:?}");
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).det_hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
@@ -2184,7 +2235,7 @@ fn a_thread_mill_over_a_hole_not_open_yet_is_red_at_it() {
     let [Finding { at, kind: FindingKind::HoleNotOpen { stands } }] = red.as_slice() else { panic!("{red:?}") };
     assert!((at[0] - IN).det_hypot(at[1] - IN) < 1.0 && *stands > 0.2 * IN, "at {at:?}, {stands}");
     assert!(red[0].kind.holds_post() && lowest >= 1.04, "a rapid goes down to {lowest}, the stock's top is 1.04");
-    let drill = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let drill = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true, "break_through": 0.02 * IN});
     make(&mut s, "drill", drill, Some(&op));
     let (red, lowest) = made(&mut s);
     assert!(red.is_empty(), "{red:?}");
@@ -2239,7 +2290,7 @@ fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
                 s,
                 "cam.operation.create",
                 json!({"setup": setup, "tool": with, "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0,
-                   "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
+                   "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true}}),
             );
         };
         drilled(&mut s, "pilot");

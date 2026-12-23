@@ -398,7 +398,40 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
     let (lo, hi) = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)))
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
-    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius), standing: None }, 2.0 * radius))
+    let open_depth = open_below(frame, b, [at[0], at[1]], lo, radius);
+    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius), open_depth, standing: None }, 2.0 * radius))
+}
+
+/// How [`open_below`] looks for the part under a hole's floor (mm, and of the hole's radius).
+const OPEN_STEP: f64 = 0.25;
+const OPEN_STEPS: u32 = 100;
+const OPEN_RADIUS: f64 = 0.95;
+
+/// How deep the part's air runs on under the floor of the hole on axis `at` (frame XY) whose
+/// wall ends at `floor`: a countersink or counterbore from below, a bigger bore. Four points
+/// round the axis at 0.95 of the radius, every 0.25 mm down from the floor (at most 25 mm), each read exactly against the body; the depth is the last level where all
+/// four are outside the part. A flat floor, a drill point's cone (narrower than 0.95 of the
+/// radius a quarter millimetre down for any hole under about Ø16) or a cross bore narrower than
+/// the hole has the part at one of the four at once: 0, blind. A point that can't be read, or
+/// lies on the part's boundary, counts as the part (the safe side: the note stays). Verify Vera,
+/// 2026-12-21, after Paul's 2-10865 check.
+fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f64) -> f64 {
+    let r = OPEN_RADIUS * radius;
+    let air_at = |d: f64| {
+        [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().all(|[dx, dy]| {
+            let p = frame.point_out([at[0] + dx, at[1] + dy, floor - d]);
+            matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
+        })
+    };
+    let mut open = 0.0;
+    for k in 1..=OPEN_STEPS {
+        let d = f64::from(k) * OPEN_STEP;
+        if !air_at(d) {
+            break;
+        }
+        open = d;
+    }
+    open
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
