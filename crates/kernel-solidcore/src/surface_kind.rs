@@ -30,6 +30,44 @@ pub fn face_surface(b: &Body, face: usize) -> Option<FaceSurface> {
     surface_of(b.record(), face).or_else(|| torus_of_face(b, face))
 }
 
+/// [`face_surface`], and for a face held as a spline the analytic surface it follows within
+/// `tolerance` (mm) everywhere: a hole a STEP file drew as a spline is the cylinder it is meant
+/// to be. The body is not changed. `None` where the spline strays further, for a face of another
+/// kind, and for a `tolerance` that is not positive and finite.
+pub fn face_surface_within(b: &Body, face: usize, tolerance: f64) -> Option<FaceSurface> {
+    use solidcore_ops::datum::Analytic;
+    if let Some(found) = face_surface(b, face) {
+        return Some(found);
+    }
+    if b.is_mesh() {
+        return None;
+    }
+    let exact = b.face_exact(face)?;
+    let found = match solidcore_ops::datum::spline_analytic_within(&exact.surface, tolerance) {
+        Ok(found) => found?,
+        Err(e) => {
+            log::debug!("face {face} was not read as a plane, cylinder, cone, sphere or torus: {e}");
+            return None;
+        }
+    };
+    let surface = match found {
+        Analytic::Plane { point, normal } => {
+            let (point, normal) = (Vec3::from(point), Vec3::from(normal));
+            // Out of the material, as an analytic plane's.
+            let on = b.edge_faces_and_points().into_iter().find(|(fs, pts)| !pts.is_empty() && fs.iter().any(|f| *f as usize == face))?.1;
+            let out = b.face_normal_at(face, *on.first()?).ok()??;
+            FaceSurface::Plane { normal: (if out.dot(normal) < 0.0 { -normal } else { normal }).unit()?, point }
+        }
+        Analytic::Cylinder { origin, axis, radius } => FaceSurface::Cylinder { origin: Vec3::from(origin), axis: Vec3::from(axis).unit()?, radius },
+        Analytic::Cone { apex, axis, half_angle } => FaceSurface::Cone { apex: Vec3::from(apex), axis: Vec3::from(axis).unit()?, half_angle },
+        Analytic::Sphere { centre, radius } => FaceSurface::Sphere { center: Vec3::from(centre), radius },
+        Analytic::Torus { centre, axis, major, minor } => {
+            FaceSurface::Torus { center: Vec3::from(centre), axis: Vec3::from(axis).unit()?, major, minor }
+        }
+    };
+    surface.well_formed().then_some(surface)
+}
+
 /// `s` as a held body's kernel gives it ([`HeldSurface`]), for the loopback kernel.
 #[cfg(any(test, feature = "backend-loopback"))]
 pub(crate) fn to_held(s: FaceSurface) -> HeldSurface {
@@ -573,6 +611,27 @@ pub fn walls_draft_to(b: &Body, face: usize) -> Option<Option<f64>> {
 /// other curve when its points all lie on one circle (a circle held as a rational spline). `None`
 /// for other curves, mesh bodies and an index out of range.
 pub fn edge_circle(b: &Body, edge: usize) -> Option<EdgeCircle> {
+    edge_circle_read(b, edge, crate::body::round_edge_tolerance_at(b.size()), 24)
+}
+
+/// [`edge_circle`], a curve that is no circle record taken when it stays within `tolerance` (mm)
+/// of one: a hole's rim a STEP file drew as a spline. At least four points a control point are
+/// read along it.
+pub fn edge_circle_within(b: &Body, edge: usize, tolerance: f64) -> Option<EdgeCircle> {
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return None;
+    }
+    let controls = b.edge_exact(edge).map_or(0, |e| match e.parameters() {
+        Curve::Spline { points, .. } => points.len(),
+        Curve::RationalSpline { homogeneous, .. } => homogeneous.len(),
+        _ => 0,
+    });
+    edge_circle_read(b, edge, tolerance, controls.saturating_mul(4).clamp(24, 4096))
+}
+
+/// [`edge_circle`] with a curve that is no circle record read at `n` steps (a multiple of 4,
+/// whose quarters [`circle_through`] reads) and held to `tolerance`.
+fn edge_circle_read(b: &Body, edge: usize, tolerance: f64, n: usize) -> Option<EdgeCircle> {
     if b.is_mesh() {
         return None;
     }
@@ -582,9 +641,8 @@ pub fn edge_circle(b: &Body, edge: usize) -> Option<EdgeCircle> {
     if let crate::EdgeCurveKind::Circle { center, axis, radius, span } = c.kind() {
         return Some(EdgeCircle { center, axis, radius, start, end, angle: span });
     }
-    let tol = crate::body::round_edge_tolerance_at(b.size());
-    let samples: Vec<Vec3> = (0..=24).map(|i| c.point(t0 + (t1 - t0) * f64::from(i) / 24.0)).collect::<Option<_>>()?;
-    circle_through(&samples, tol)
+    let samples: Vec<Vec3> = (0..=n).map(|i| c.point(t0 + (t1 - t0) * i as f64 / n as f64)).collect::<Option<_>>()?;
+    circle_through(&samples, tolerance)
 }
 
 /// A circular edge with its axis out of the body ([`rim_circle`]): kernel-api's value.

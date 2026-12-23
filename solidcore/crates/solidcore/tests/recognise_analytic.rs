@@ -211,6 +211,77 @@ fn a_form_off_its_cylinder_is_one_only_within_a_tolerance_covering_the_move() {
     );
 }
 
+/// Half a round hole wall as STEP writers approximate it: two cubic quarter arcs (the usual
+/// 4/3 tan(22.5 deg) handles), not rational, times a straight line of `height` along the tilted
+/// axis. It bows out of the radius by 2.7e-4 of it, and is on it at the arcs' ends and middles.
+fn cubic_half_wall(origin: Vec3, r: f64, height: f64) -> BSplineSurface {
+    let (x, y, z) = tilted();
+    let h = 4.0 / 3.0 * (det::sqrt(2.0) - 1.0);
+    let arc = [
+        (1.0, 0.0),
+        (1.0, h),
+        (h, 1.0),
+        (0.0, 1.0),
+        (-h, 1.0),
+        (-1.0, h),
+        (-1.0, 0.0),
+    ];
+    let rows = arc
+        .iter()
+        .map(|&(a, b)| {
+            [0.0, height]
+                .iter()
+                .map(|&up| {
+                    let p = origin + x * (r * a) + y * (r * b) + z * up;
+                    CPoint::new(p.x, p.y, p.z, 1.0)
+                })
+                .collect()
+        })
+        .collect();
+    let nurb = solidcore::nurbs::srf_basic::Surface::new(
+        rows,
+        3,
+        1,
+        vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .unwrap();
+    BSplineSurface::from_nurb(nurb, false)
+}
+
+#[test]
+fn a_hole_wall_of_cubic_arcs_is_its_cylinder_within_their_error() {
+    let k = Kernel::default();
+    // a 5/8 in counterbore 3/8 in deep and a 0.4062 in hole, in mm; a shallow one and a far one
+    for (r, height, origin) in [
+        (7.9375, 9.525, Vec3::new(25.4, 25.4, 25.4)),
+        (5.15874, 11.43, Vec3::new(25.4, 25.4, 0.0)),
+        (7.9375, 0.5, Vec3::new(0.0, 0.0, 0.0)),
+        (7.9375, 9.525, Vec3::new(1.0e3, -2.0e3, 3.0e3)),
+    ] {
+        let form = cubic_half_wall(origin, r, height);
+        let found = analytic_of_form(&k, &form, 0.00254).unwrap().unwrap();
+        let Implicit::Cone {
+            origin: o,
+            axis,
+            radius,
+            tan_angle,
+        } = found.implicit
+        else {
+            panic!("not a cylinder: {found:?}");
+        };
+        // the arcs' error is 2.73e-4 of the radius: the numbers are no further off
+        let error = 2.8e-4 * r;
+        assert!(!found.exact && tan_angle == 0.0, "{found:?}");
+        assert!(axis_along(axis), "{found:?}");
+        assert!((radius - r).abs() <= error, "{radius} for {r}");
+        assert!(off_axis(o, origin) <= error, "{found:?}");
+        // and under the arcs' error it stays free-form
+        let tight = analytic_of_form(&k, &form, 1e-5 * r).unwrap();
+        assert!(tight.is_none(), "{tight:?}");
+    }
+}
+
 #[test]
 fn a_free_form_is_not_recognised() {
     let k = Kernel::default();

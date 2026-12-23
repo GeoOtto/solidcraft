@@ -1593,12 +1593,12 @@ fn edge_points_a_hair_off_their_loop_still_lie_on_it() {
     };
     let alone = Region2 { outer, holes: Vec::new() };
     for noise in [1e-13, -1e-13] {
-        assert!(edge_on_loop(&alone, &[v(0.0, noise), v(60.0, -noise)]), "{noise}");
-        assert!(edge_on_loop(&alone, &[v(60.0 + noise, 0.0), v(60.0 - noise, 20.0)]), "{noise}");
+        assert!(edge_on_loop(&alone, &[v(0.0, noise), v(60.0, -noise)], resolve::ON_PLANE), "{noise}");
+        assert!(edge_on_loop(&alone, &[v(60.0 + noise, 0.0), v(60.0 - noise, 20.0)], resolve::ON_PLANE), "{noise}");
     }
     // An edge off the outline (a line across the face, or a step 0.01 away) is not on it.
-    assert!(!edge_on_loop(&alone, &[v(10.0, 10.0), v(50.0, 10.0)]));
-    assert!(!edge_on_loop(&alone, &[v(10.0, 0.01), v(50.0, 0.01)]));
+    assert!(!edge_on_loop(&alone, &[v(10.0, 10.0), v(50.0, 10.0)], resolve::ON_PLANE));
+    assert!(!edge_on_loop(&alone, &[v(10.0, 0.01), v(50.0, 0.01)], resolve::ON_PLANE));
 }
 
 /// The edge of `Part` whose read points all pass `on`.
@@ -3029,4 +3029,154 @@ fn a_bore_starts_over_a_counterbore_not_cut_yet() {
     assert!(!moves.is_empty());
     let lowest_rapid = moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
     assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, the stock's top is 1.04");
+}
+
+/// The part a STEP file gives whose round holes were drawn free-form (SurfCAM row 184,
+/// 2026-12-23), made up in inches: a 4 x 3 x 1 plate, top at Z0. At (1, 1) a .40625 hole through
+/// under a .625 x .375 deep counterbore, each wall four cubic quarter arcs, up to .0000852 out of
+/// round; at (2, 1) a 1/4 hole in two halves of one cubic spline each, .0000408 out; at (3, 1)
+/// the same halves at 3/4, .000122 out, past the .0001 a hole may stray.
+fn plate_with_free_form_holes() -> (Session, String) {
+    let i = 25.4;
+    let mut s = Session::default();
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 4.0 * i, "width": 3.0 * i, "height": i, "corner": [0, 0, -i], "operation": "new", "body_name": "Part"}),
+    );
+    let handle = 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
+    let quarter = vec![[1.0, 0.0], [1.0, handle], [handle, 1.0], [0.0, 1.0]];
+    let half = vec![[1.0, 0.0], [1.0, 0.3947588], [0.547168, 1.040009], [-0.547168, 1.040009], [-1.0, 0.3947588], [-1.0, 0.0]];
+    for (x, radius, depth, piece, turns) in [
+        (1.0, 0.203125, 1.0, &quarter, vec![[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]),
+        (1.0, 0.3125, 0.375, &quarter, vec![[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]),
+        (2.0, 0.125, 1.0, &half, vec![[1.0, 0.0], [-1.0, 0.0]]),
+        (3.0, 0.375, 1.0, &half, vec![[1.0, 0.0], [-1.0, 0.0]]),
+    ] {
+        run(&mut s, "sketch.create", json!({"plane": "XY"}));
+        for [c, n] in turns {
+            let points: Vec<[f64; 2]> =
+                piece.iter().map(|[a, b]| [(x + radius * (a * c - b * n)) * i, (1.0 + radius * (a * n + b * c)) * i]).collect();
+            run(&mut s, "sketch.spline.control_point", json!({"points": points}));
+        }
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.extrude", json!({"distance": depth * i, "direction": "negative", "operation": "cut"}));
+    }
+    let text = solidcraft_kernel::step_export(&[&s.world_state().unwrap().body("Part").unwrap().body], "Part").unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let step = folder.path().join("Part.step");
+    std::fs::write(&step, text).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": step}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0},
+               "wcs": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (s, setup)
+}
+
+#[test]
+fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
+    use solidcraft_math::prelude::*;
+    let i = 25.4;
+    let (mut s, setup) = plate_with_free_form_holes();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap().clone();
+    // The design's own faces stay free-form.
+    let kept = (0..b.body.face_count()).filter(|f| solidcraft_kernel::face_surface(&b.body, *f).is_none()).count();
+    assert_eq!(kept, 12);
+    // A hole's walls, and its edges at one height, by where their own points lie.
+    let (faces, edges, all) = (solidcraft_doc::naming::face_names(&b), solidcraft_doc::naming::edge_names(&b), b.body.edge_faces_and_points());
+    let round = |pts: &[solidcraft_kernel::api::Vec3], x: f64, r: f64| pts.iter().all(|p| ((p.x / i - x).hypot(p.y / i - 1.0) - r).abs() < 0.001);
+    let rim = |x: f64, r: f64, z: f64| -> Vec<usize> {
+        (0..all.len()).filter(|e| round(&all[*e].1, x, r) && all[*e].1.iter().all(|p| (p.z / i - z).abs() < 1e-6)).collect()
+    };
+    let walls = |x: f64, r: f64, top: f64, bottom: f64| -> Vec<String> {
+        let faces_on =
+            |z: f64| -> std::collections::BTreeSet<u32> { rim(x, r, z).into_iter().flat_map(|e| all[e].0.iter().map(|f| *f as u32)).collect() };
+        faces_on(top).intersection(&faces_on(bottom)).map(|f| format_geometry_ref("Part", &faces[*f as usize])).collect()
+    };
+    let named = |es: Vec<usize>| -> Vec<String> { es.into_iter().map(|e| format_geometry_ref("Part", &edges[e])).collect() };
+    let heights = |top: f64, bottom: f64| {
+        let mut p = passes(top * i, bottom * i);
+        p["stepover"] = json!(1.0);
+        p
+    };
+    // .0001 in, the most a hole may stray and still be round.
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.00254;
+    for (x, r, top, bottom, pieces) in [(1.0, 0.3125, 0.0, -0.375, 4), (1.0, 0.203125, -0.375, -1.0, 4), (2.0, 0.125, 0.0, -1.0, 2)] {
+        let wall = walls(x, r, top, bottom);
+        assert_eq!(wall.len(), pieces);
+        for pick in [&wall[0], &named(rim(x, r, top))[0]] {
+            let op = add_op(
+                &mut s,
+                &setup,
+                json!({"kind": "three_axis", "strategy": "drill", "holes": [pick], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+            );
+            let g = geometry_of(&s, &op).unwrap();
+            let [h] = g.holes[..] else { panic!("{:?}", g.holes) };
+            assert!(near(h.at.x, x * i) && near(h.at.y, i) && near(h.top, top * i) && near(h.depth, (top - bottom) * i), "{h:?}");
+        }
+        // One hole however many of its walls are picked.
+        for picks in [vec![wall[0].clone()], wall.clone()] {
+            let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": heights(top, bottom)});
+            let op = add_op(&mut s, &setup, kind);
+            let g = geometry_of(&s, &op).unwrap();
+            assert!(g.wall_loops.is_empty());
+            let [h] = g.bores[..] else { panic!("{:?}", g.bores) };
+            assert!(h.full && near(h.at.x, x * i) && near(h.at.y, i) && near(h.diameter / 2.0, r * i), "{h:?}");
+        }
+        for z in [top, bottom] {
+            let edges = named(rim(x, r, z));
+            let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": heights(top, bottom), "side": "inside"});
+            let op = add_op(&mut s, &setup, kind);
+            let g = geometry_of(&s, &op).unwrap();
+            let segs: Vec<&Seg2> = g.regions.iter().flat_map(|q| q.outer.segs.iter().chain(q.holes.iter().flat_map(|h| h.segs.iter()))).collect();
+            assert!(!segs.is_empty());
+            for q in segs {
+                let Seg2::Arc { center, radius, .. } = q else { panic!("{q:?}") };
+                assert!(center.dist(Vec2::new(x * i, i)) <= 0.00254 && near(*radius, r * i), "{q:?}");
+            }
+        }
+        let op = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "trace", "curves": named(rim(x, r, top)), "passes": heights(top, top - 0.01)}),
+        );
+        let g = geometry_of(&s, &op).unwrap();
+        assert!(g.paths.len() == pieces && g.paths.iter().flatten().all(|q| matches!(q, Seg2::Arc { .. })), "{:?}", g.paths);
+    }
+    // The counterbore cut whole: the 3/4 hole that is not round stops nothing beside it, and the
+    // 10 mm cutter's center goes out to 5 mm from the wall and no further.
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": named(rim(1.0, 0.3125, -0.375)), "passes": heights(0.0, -0.375), "side": "inside"});
+    let op = add_op(&mut s, &setup, kind);
+    let found = findings_of(&mut s, &op);
+    assert!(!found.iter().any(|(kind, _)| kind == "not_made"), "{found:?}");
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| m.to[2] < -1e-6 && !matches!(m.kind, MoveKind::Section { .. })).collect();
+    let out = cuts.iter().map(|m| (m.to[0] - i).hypot(m.to[1] - i)).fold(0.0, f64::max);
+    assert!((out - (7.9375 - 5.0)).abs() <= 2.0 * 0.00254, "{out}");
+    // Past .0001 in it is not round, to a drill, a bore or a trace.
+    let loose = walls(3.0, 0.375, 0.0, -1.0);
+    assert_eq!(loose.len(), 2);
+    for (kind, why) in [
+        (
+            json!({"kind": "three_axis", "strategy": "drill", "holes": [loose[0]], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+            "not a cylindrical hole wall",
+        ),
+        (
+            json!({"kind": "three_axis", "strategy": "drill", "holes": [named(rim(3.0, 0.375, 0.0))[0]], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+            "not round",
+        ),
+        (json!({"kind": "three_axis", "strategy": "trace", "curves": named(rim(3.0, 0.375, 0.0)), "passes": heights(0.0, -0.01)}), "free-form curve"),
+    ] {
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        assert!(found.iter().any(|(_, w)| w.contains(why)), "{why}: {found:?}");
+    }
 }

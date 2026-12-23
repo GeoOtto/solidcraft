@@ -2,14 +2,15 @@
 //! let me select a face"). The setup form calls these with what was clicked; every direction is
 //! read from exact geometry here, never from the mesh, and the form only shows and sends it.
 
-use solidcraft_kernel::api::eval::CurveEval as _;
 use serde_json::Value;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
 
 use super::manufacture::{from_wcs, setup_preview, stock_box};
+use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
 /// Shorter than this (as a unit vector's length) is no direction.
@@ -60,7 +61,7 @@ pub fn direction(st: &ModelState, clicked: Clicked) -> Result<[f64; 3], String> 
     match clicked {
         Clicked::Face { body, index } => {
             let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
-            match solidcraft_kernel::face_surface(&b.body, index) {
+            match true_shape::face_surface(&b.body, index) {
                 Some(FaceSurface::Plane { normal, .. }) => {
                     let n = normal.vec();
                     unit([n.x, n.y, n.z]).map(tidy).ok_or_else(|| "the face has no normal".to_string())
@@ -72,7 +73,7 @@ pub fn direction(st: &ModelState, clicked: Clicked) -> Result<[f64; 3], String> 
             let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
             // The edge's own exact curve (Verify Vera, on #219): a line's own ends, anything
             // else refused, never points sampled along it.
-            let exact = b.body.edge_exact(index).ok_or_else(|| "the edge could not be read".to_string())?;
+            let exact = true_shape::edge_exact(&b.body, index).ok_or_else(|| "the edge could not be read".to_string())?;
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge: an axis is taken along a straight edge".into());
             }

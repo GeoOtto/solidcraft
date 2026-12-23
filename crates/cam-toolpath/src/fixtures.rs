@@ -35,6 +35,7 @@ use solidcraft_math::prelude::*;
 use crate::ToolpathError;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::probe::Obstacle;
+use crate::resolve;
 
 /// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
 /// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to
@@ -402,7 +403,7 @@ impl<'a> KeepOut<'a> {
             }
             let found = self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)?;
             for (name, region) in found {
-                let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
+                let grown = offset_regions(kernel, &resolve::kept_out(vec![region]), band.radius + self.margin)?;
                 if grown.is_empty() {
                     continue;
                 }
@@ -454,7 +455,7 @@ impl<'a> KeepOut<'a> {
             }
         }
         for (name, by, regions) in by_radius {
-            let grown = offset_regions(kernel, &regions, by)?;
+            let grown = offset_regions(kernel, &resolve::kept_out(regions), by)?;
             if grown.is_empty() {
                 continue;
             }
@@ -491,7 +492,7 @@ impl<'a> KeepOut<'a> {
                         }
                     }
                 }
-                let grown = offset_regions(kernel, &standing, band.radius + self.fixtures.part_stock() - PART_TOUCH)?;
+                let grown = offset_regions(kernel, &resolve::kept_out(standing), band.radius + self.fixtures.part_stock() - PART_TOUCH)?;
                 kept = match (kept.is_empty(), grown.is_empty()) {
                     (_, true) => kept,
                     (true, false) => grown,
