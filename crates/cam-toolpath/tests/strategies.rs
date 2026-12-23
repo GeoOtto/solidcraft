@@ -6790,6 +6790,47 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     }
 }
 
+/// A kernel that refuses every boolean.
+fn no_booleans() -> Refusing {
+    Refusing { asked: 0.into(), after: 0, of: usize::MAX }
+}
+
+#[test]
+fn bodies_whose_outlines_the_kernel_cannot_join_are_kept_off_all_the_same() {
+    // George's bar (2026-12-23): six touching bodies in one setup, whose slabs the kernel would not
+    // join, lost him the whole contour. Here a corner body stands as overlapping pieces and the
+    // kernel joins none of them: the contour is cut, and keeps off every piece.
+    let (a, b) = ([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]);
+    let mut corner = other_part("Corner", a, b);
+    corner.regions = vec![region(rect(80.0, 40.0, 100.0, 65.0), vec![]), region(rect(95.0, 40.0, 115.0, 65.0), vec![])];
+    let lower = Obstacle { regions: vec![region(rect(80.0, 45.0, 115.0, 60.0), vec![])], bottom: -30.0, top: -2.0, ..corner.clone() };
+    let geo = Geometry {
+        regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])],
+        other_parts: vec![corner, lower],
+        ..Default::default()
+    };
+    let r = tool().diameter / 2.0;
+    let tp = generate(&no_booleans(), &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), &geo).unwrap();
+    let near = nearest_below(&tp, a, b);
+    assert!((r - 0.02..r + 0.5).contains(&near), "{near} from the corner body");
+    let far = tp.moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9 && m.to[0] < 0.0).count();
+    assert!(far > 0, "the far side is cut");
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Corner")), "{:?}", tp.findings);
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartNotKept { .. })), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_body_whose_outline_cannot_be_grown_is_named_in_red_and_the_contour_is_cut() {
+    // An outline that crosses itself, and no booleans: nothing says where the tool must not go.
+    let tie = poly(&[(80.0, 40.0), (115.0, 65.0), (115.0, 40.0), (80.0, 65.0)]);
+    let other = Obstacle { regions: vec![region(tie, vec![])], ..other_part("Tie", [80.0, 40.0, -20.0], [115.0, 65.0, 0.0]) };
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], other_parts: vec![other], ..Default::default() };
+    let tp = generate(&no_booleans(), &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), &geo).unwrap();
+    assert!(tp.moves.iter().any(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9), "nothing cut");
+    let named: Vec<&Finding> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == "Tie")).collect();
+    assert!(named.len() == 1 && named[0].kind.holds_post(), "{:?}", tp.findings);
+}
+
 #[test]
 fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
     // Verify Vera (2026-12-22): a pocket's walls cut with Bore were left out whole when another
@@ -8652,4 +8693,35 @@ fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
     assert_eq!(fit(&[ell], Side::Outside, 5.0, 0.0, &[]), sharp(1));
     // A round hole has no corner, whatever the tool.
     assert_eq!(inside(&region(circle(v(0.0, 0.0), 10.0), vec![]), 9.0, 0.0), one);
+}
+
+#[test]
+fn an_open_contour_runs_out_past_pieces_that_overlap() {
+    // The run-outs are held off the part's prisms, whose pieces may overlap (a face's box over the
+    // section beside it): the booleans refuse those, and the whole open contour was lost with them
+    // (George's bar, 2026-12-23). One body stands in the way of the right end, in two pieces.
+    use solidcraft_cam_toolpath::open_chain::OpenChain;
+    let block = region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
+    let chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(100.0, 0.0) }];
+    let mut post = other_part("Post", [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    post.regions = vec![region(rect(104.0, -30.0, 120.0, 20.0), vec![]), region(rect(110.0, -30.0, 130.0, 20.0), vec![])];
+    let make = |obstacles: Vec<Obstacle>| {
+        let geo = Geometry {
+            open_chains: vec![OpenChain { area: block.clone(), chain: chain.clone(), outside_area: true, on: false }],
+            obstacles,
+            ..Default::default()
+        };
+        let mut s = contour_outside(passes(0.0, -5.0, 5.0, 4.0));
+        if let Strategy::Contour2d { open_chain, .. } = &mut s {
+            *open_chain = true;
+        }
+        generate(&no_booleans(), &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let r = tool().diameter / 2.0;
+    let cuts =
+        |t: &Toolpath| t.moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9).map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!(cuts(&make(Vec::new())) > 100.0 + r, "nothing in the way");
+    let held = make(vec![post]);
+    let near = nearest_below(&held, [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    assert!(near.is_finite() && near >= 4.0 - 0.02, "{near} from the post");
 }

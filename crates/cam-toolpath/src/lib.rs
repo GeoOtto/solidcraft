@@ -1970,16 +1970,18 @@ fn opened_ends<K: Regions>(
             let far = n * (beyond + reach);
             let (ia, ib) = (a + t * HAIR, b - t * HAIR);
             let probe = polygon(vec![ia + n * HAIR, ia + far, ib + far, ib + n * HAIR]);
-            let mut blocked = false;
-            for o in part {
-                let met = kernel
-                    .region_boolean(std::slice::from_ref(&probe), &o.regions, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
-                    .map_err(ToolpathError::kernel)?;
-                if !met.is_empty() {
-                    blocked = true;
-                    break;
-                }
-            }
+            // One region at a time, as a prism's may overlap one another, which the kernel refuses; one
+            // it can't read counts as in the way, the safe side.
+            let blocked = part.iter().flat_map(|o| &o.regions).any(|r| {
+                kernel
+                    .region_boolean(
+                        std::slice::from_ref(&probe),
+                        std::slice::from_ref(r),
+                        solidcraft_kernel_api::BoolOp::Intersect,
+                        offset::BOOLEAN_TOLERANCE,
+                    )
+                    .map_or(true, |met| !met.is_empty())
+            });
             let mid = a + (b - a) * 0.5;
             if blocked {
                 out.notes.push(Finding {
