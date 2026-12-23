@@ -3417,6 +3417,17 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     }
 }
 
+/// The wheel turned far enough to reach any form's end.
+fn wheel_down() -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 /// With the form scrolled to its end on a small screen, the rows slid down one when the line over
 /// Save went away after a typed value, so the next value went in the box above (2026-12-23: 1.5 in
 /// typed into Stepdown). Nothing moves while a value is typed or its toolpath is made, with More
@@ -3463,6 +3474,7 @@ fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
                 (0..4).for_each(|_| drop(frame(&mut app, false, vec![])));
             }
             let mut boxes: Vec<egui::Id> = Vec::new();
+            let mut at_end = 0;
             for _ in 0..120 {
                 frame(&mut app, true, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
                 (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
@@ -3475,6 +3487,13 @@ fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
                     // Typing in a box half out of sight brings it into view, as it should.
                     frame(&mut app, true, vec![egui::Event::Text("1".into())]);
                     (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    // Then to the form's very end, as far as the box stays in sight.
+                    frame(&mut app, true, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+                    (0..12).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    if ctx.read_response(at).is_none_or(|r| r.rect.top() < 40.0) {
+                        continue;
+                    }
+                    at_end += 1;
                 }
                 let places = || boxes.iter().filter_map(|id| Some((*id, ctx.read_response(*id)?.rect.top()))).collect::<Vec<_>>();
                 let before = places();
@@ -3491,9 +3510,55 @@ fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
                 }
             }
             assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+            assert!(height > 1000.0 || at_end > 0, "{kind:?} has boxes in sight at its end");
         }
     }
     assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
+
+/// All the forms scroll in one place: after a long one is left scrolled to its end, the next one
+/// opens at its top, where it is with nothing opened before it.
+#[test]
+fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
+    use crate::manufacture_window::{form_content, open};
+    let (mut app, _) = job();
+    open(&mut app);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 420.0));
+    // The top of the open form's highest box, after `events`.
+    let first = |app: &mut SolveApp, ctx: &egui::Context, events: Vec<egui::Event>| {
+        let mut events = Some(events);
+        let mut nodes = Vec::new();
+        for _ in 0..20 {
+            let time = Some(ctx.input(|i| i.time) + 0.5);
+            let input = egui::RawInput { screen_rect: Some(screen), time, events: events.take().unwrap_or_default(), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+        }
+        let boxes = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput);
+        boxes.filter_map(|(_, n)| n.bounds()).map(|b| b.y0).fold(f64::INFINITY, f64::min)
+    };
+    let new = || {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx
+    };
+    for command in ["cam.operation.manual_nc", "cam.setup.create", "cam.operation.probe"] {
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let alone = first(&mut app, &new(), vec![]);
+        assert!((0.0..420.0).contains(&alone), "{command}: {alone}");
+        let ctx = new();
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start("cam.operation.adaptive3d");
+        let long = first(&mut app, &ctx, vec![]);
+        let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+        assert!(end < long, "scrolled: {long} to {end}");
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let after = first(&mut app, &ctx, vec![]);
+        assert!((after - alone).abs() < 0.5, "{command} opened at {after}, not {alone}");
+    }
 }
 
 /// George's screenshot (2026-12-23): "Add tools first" stayed under a form that had its tool.
