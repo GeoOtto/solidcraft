@@ -243,12 +243,12 @@ fn operation(kind: OperationKind) -> Operation {
         compensation: Compensation::Computer,
         kind,
         suppressed: false,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         edits: Vec::new(),
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
         imported: None,
-        fixture_avoid: None,
-        fixtures_ignored: Vec::new(),
     }
 }
 
@@ -283,6 +283,7 @@ fn an_operation_becomes_a_toolpath() {
             height_refs: None,
             leads: None,
         },
+        ends: None,
     };
     assert_eq!(engrave::toolpath(&operation(OperationKind::ThreeAxis(face))), Err(EngraveError::NotEngraving("op-engrave".to_string())));
 }
