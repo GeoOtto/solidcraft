@@ -157,7 +157,7 @@ pub fn chamfer_around<K: Regions>(
         stop.check()?;
         let segs = split_full_circles(restart_loop(&lp, 0, 0.0));
         if !fence.is_empty() {
-            crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
+            crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked, stop)?;
             continue;
         }
         let Some(p) = segs.first().map(|s| s.start()) else { continue };
@@ -393,7 +393,7 @@ pub fn chamfer_stepped<K: Regions>(
             let segs = split_full_circles(restart_loop(lp, start.0, start.1));
             let Some(p) = segs.first().map(|s| s.start()) else { continue };
             if !fence.is_empty() {
-                crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
+                crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked, stop)?;
                 continue;
             }
             match path.pos() {

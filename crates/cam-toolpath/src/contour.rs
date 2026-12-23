@@ -548,8 +548,8 @@ fn pass_round<K: Regions>(
         if fence.is_some_and(|f| !f.is_empty()) || stock.is_some() {
             let f = fence.unwrap_or(&[]);
             let runs = match stock {
-                Some((reach, short)) => clip::runs_in_stock(kernel, &segs, f, reach, short)?,
-                None => clip::runs(kernel, &segs, true, f)?,
+                Some((reach, short)) => clip::runs_in_stock(kernel, &segs, f, reach, short, stop)?,
+                None => clip::runs(kernel, &segs, true, f, stop)?,
             };
             if runs.iter().any(|r| !r.kept()) {
                 let centres = tabs.as_mut().map(|(t, dropped)| (*t, t.centres(&paths.loops, k, &segs, dropped)));
@@ -557,7 +557,7 @@ fn pass_round<K: Regions>(
                 continue;
             }
             if let Some((a, b)) = lead
-                && !clip::clear_of(kernel, &[a, b], f)?
+                && !clip::clear_of(kernel, &[a, b], f, stop)?
             {
                 lead = None;
                 if passes.ramp_angle.is_none() {
@@ -743,7 +743,7 @@ fn lead_on_run<K: Regions>(
         }
         let rest = clip::from_distance(run, d);
         if let Some((arc, _)) = lead_at(kernel, &rest, keep, *place, radius)?
-            && clip::clear_of(kernel, &[arc], fence)?
+            && clip::clear_of(kernel, &[arc], fence, Stop::NEVER)?
         {
             return Ok(Some((d, arc)));
         }

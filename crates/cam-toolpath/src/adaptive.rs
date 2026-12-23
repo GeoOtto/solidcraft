@@ -495,7 +495,7 @@ fn banded<K: Regions>(
             from_walls.push(filled(lp));
         }
     }
-    let grown = crate::offset::offset_regions(kernel, &from_walls, w)?;
+    let grown = crate::offset::offset_regions_until(kernel, &from_walls, w, stop)?;
     let one = std::slice::from_ref(piece);
     let zone = kernel.region_boolean(one, &grown, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     let zone: Vec<Region2> = zone.into_iter().filter(|g| area_of(g) > AIR_MIN_AREA * r * r).collect();
@@ -503,7 +503,7 @@ fn banded<K: Regions>(
         return Ok(Err(NOT_BLENDED_NO_ROOM));
     }
     // Clear of the band by the tool's radius: where links in the open stock may run.
-    let grown_more = crate::offset::offset_regions(kernel, &from_walls, w + r)?;
+    let grown_more = crate::offset::offset_regions_until(kernel, &from_walls, w + r, stop)?;
     let clear = kernel.region_boolean(one, &grown_more, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     // And the air beside the stock, where the tool touches no stock at all.
     let clear = match seed {
@@ -535,7 +535,7 @@ fn banded<K: Regions>(
     let mut fronts = Vec::with_capacity(zp.fronts.len());
     for f in zp.fronts {
         stop.check()?;
-        let chains = out_of_air(kernel, f.chains, &band)?;
+        let chains = out_of_air(kernel, f.chains, &band, stop)?;
         if chains.is_empty() {
             continue;
         }
@@ -564,7 +564,7 @@ fn banded<K: Regions>(
             // uncut) is on its left, so it runs the other way.
             let chains: Vec<Chain> = loops.iter().map(|lp| Chain { segs: lp.reversed().segs, closed: true }).collect();
             let chains = match seed {
-                Some(sd) => out_of_air(kernel, chains, sd)?,
+                Some(sd) => out_of_air(kernel, chains, sd, stop)?,
                 None => chains,
             };
             if chains.is_empty() {
@@ -577,7 +577,7 @@ fn banded<K: Regions>(
     let whole = |lp: &Loop2| Chain { segs: lp.segs.clone(), closed: true };
     let ring: Vec<Chain> = piece.loops().map(whole).collect();
     let ring = match seed {
-        Some(sd) => out_of_air(kernel, ring, sd)?,
+        Some(sd) => out_of_air(kernel, ring, sd, stop)?,
         None => ring,
     };
     let ring = order(ring, &mut pos);
@@ -634,7 +634,7 @@ fn blended_fronts<K: Regions>(
     let as_hole = |c: Loop2| if c.is_ccw() == outer_ccw { c.reversed() } else { c };
     let rings = |loops: Vec<Chain>| -> Result<Vec<Chain>, ToolpathError> {
         match seed {
-            Some(s) => out_of_air(kernel, loops, s),
+            Some(s) => out_of_air(kernel, loops, s, stop),
             None => Ok(loops),
         }
     };
@@ -712,7 +712,7 @@ fn blended_fronts<K: Regions>(
         };
         // Nor do the stretches of a pass out in the air beside the stock (George 2026-12-16):
         // the pass starts and ends at the stock's edge.
-        let chains = out_of_air(kernel, chains, sd)?;
+        let chains = out_of_air(kernel, chains, sd, stop)?;
         if chains.is_empty() {
             continue;
         }
@@ -1178,7 +1178,7 @@ fn with_channels<K: Regions>(
     }
     let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
     let loops = match &p.seed {
-        Some(s) => out_of_air(kernel, loops, s)?,
+        Some(s) => out_of_air(kernel, loops, s, stop)?,
         None => loops,
     };
     let ring = order(loops, &mut pos);
@@ -1304,7 +1304,7 @@ fn island_rings<K: Regions>(
         cleared = region.clone();
         // Only where it cuts: a stretch on floor already cut (or in the air beside the stock)
         // is left out.
-        let chains = out_of_air(kernel, vec![Chain { segs, closed: true }], prev)?;
+        let chains = out_of_air(kernel, vec![Chain { segs, closed: true }], prev, stop)?;
         if !chains.is_empty() {
             rings.push((region, chains));
         }
@@ -1735,7 +1735,7 @@ fn piece_plan_rounding<K: Regions>(
                 None => {
                     let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
                     let loops = match &seed {
-                        Some(s) => out_of_air(kernel, loops, s)?,
+                        Some(s) => out_of_air(kernel, loops, s, stop)?,
                         None => loops,
                     };
                     order(loops, &mut pos)
@@ -2415,7 +2415,7 @@ pub fn next_front<K: Regions>(
     // thousandths of the time. It is given only when it holds every side of the last front's
     // region (so the front never shrinks). Where the kernel refuses that front, the bands build
     // it as before.
-    if let Some(grown) = crate::dilate::grow_any(prev, ae) {
+    if let Some(grown) = crate::dilate::grow_any(prev, ae, stop) {
         match front_from(kernel, &grown, prev, piece) {
             Err(ToolpathError::Kernel(_)) => {}
             other => return other,
@@ -2684,12 +2684,12 @@ const AIR_EDGE: f64 = 1e-3;
 /// (George, 2026-12-09: no wasted circles when the cut is open). What is kept runs along the
 /// part's walls and the stock's; a loop cut by the air becomes open chains, each starting and
 /// ending on floor the fronts have cleared. Unchanged when the air cannot be grown exactly.
-fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2]) -> Result<Vec<Chain>, ToolpathError> {
+fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2], stop: Stop) -> Result<Vec<Chain>, ToolpathError> {
     let Some(grown) = crate::grow::grow_exactly(air, AIR_EDGE) else { return Ok(loops) };
     let keep = [(String::new(), grown)];
     let mut out = Vec::new();
     for lp in loops {
-        let runs = crate::clip::runs(kernel, &lp.segs, lp.closed, &keep)?;
+        let runs = crate::clip::runs(kernel, &lp.segs, lp.closed, &keep, stop)?;
         if runs.len() == 1 && runs[0].dropped.is_none() {
             out.push(lp);
             continue;
