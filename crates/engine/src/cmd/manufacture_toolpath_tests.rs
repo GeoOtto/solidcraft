@@ -1605,7 +1605,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     if !whys.is_empty() {
         return Err(whys.join("; "));
     }
-    bore_starts(s, &st, setup, oi, &frame, &mut g);
+    bore_starts(s, &st, setup, oi, &frame, &mut g, Stop::NEVER);
     Ok(g)
 }
 

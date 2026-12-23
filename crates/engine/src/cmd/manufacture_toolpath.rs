@@ -1707,7 +1707,7 @@ const SAME_SIZE: f64 = 1e-6;
 /// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
 /// left stock) is bored from solid. Outside: the stock round the boss, as the circle round the
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
-fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
+fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry, stop: Stop<'_>) {
     let op = &setup.operations[oi];
     let Some(Strategy::Bore { internal, .. }) = strategy_of(op) else { return };
     let plane = match &op.kind {
@@ -1749,7 +1749,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         if full_diameter_depth(tool, 1.0e3).is_none() {
             continue;
         }
-        let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+        let Ok((toolpath, _, _)) = toolpath_with(s, st, &earlier.id, only_flag(stop)) else { continue };
         for m in &toolpath.moves {
             if let MoveKind::Cycle { depth, .. } = &m.kind
                 && let Some(full) = full_diameter_depth(tool, *depth)
@@ -3034,7 +3034,7 @@ fn strategy_toolpath(
             }
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
-                bore_starts(s, st, setup, oi, frame, &mut geometry);
+                bore_starts(s, st, setup, oi, frame, &mut geometry, stop);
                 let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
                 used.extend(others.iter().map(|o| o.name.clone()));
                 geometry.other_parts = others;
