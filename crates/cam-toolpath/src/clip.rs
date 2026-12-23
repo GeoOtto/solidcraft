@@ -98,45 +98,70 @@ pub(crate) fn runs<K: Regions>(kernel: &K, segs: &[Seg2], closed: bool, keep: &[
     Ok(out)
 }
 
-/// The closed chain `segs` as [`runs`] splits it, and also where it leaves `reach`, the tool
-/// centres that could touch stock (a superset): a stretch outside every region of `reach` is air
-/// ([`Run::air`]), whether or not a fixture stands there. An air stretch no longer than `short`,
-/// clear of every fixture, is kept: feeding across it is quicker than lifting over it. A chain
-/// with nothing left out comes back as one run from its own start.
-pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence, reach: &[Region2], short: f64) -> Result<Vec<Run>, ToolpathError> {
+/// Where a chain among stock is cut ([`runs_in_stock`]).
+#[derive(Clone, Copy)]
+pub(crate) struct InStock<'a> {
+    /// The tool centres that could touch stock (a superset): a stretch that meets none cuts air.
+    pub touch: &'a [Region2],
+    /// `touch` and a margin more: how far a stretch that does meet stock is cut past it.
+    pub reach: &'a [Region2],
+    /// The longest stretch of air fed across rather than lifted over.
+    pub short: f64,
+}
+
+/// The closed chain `segs` as [`runs`] splits it, and also where it cuts air ([`Run::air`]),
+/// whether or not a fixture stands there: outside every region of `stock.reach`, and any stretch
+/// inside them that meets none of `stock.touch` (it only passes near stock, as a pass going round
+/// a square corner does). An air stretch no longer than `stock.short`, clear of every fixture, is
+/// kept: feeding across it is quicker than lifting over it. A chain with nothing left out comes
+/// back as one run from its own start.
+pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence, stock: InStock) -> Result<Vec<Run>, ToolpathError> {
+    let InStock { touch, reach, short } = stock;
     struct Piece {
         seg: Seg2,
         from: f64,
         fixture: Option<String>,
         air: bool,
+        touches: bool,
     }
+    let within = |regions: &[Region2], p: Vec2| -> Result<bool, ToolpathError> {
+        for r in regions {
+            if kernel.region_place(r, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
     let mut pieces: Vec<Piece> = Vec::new();
     let mut at = 0.0;
     for s in segs {
         let mut points: Vec<Vec2> = Vec::new();
-        for lp in keep.iter().flat_map(|(_, rs)| rs).chain(reach).flat_map(|r| r.loops()) {
+        for lp in keep.iter().flat_map(|(_, rs)| rs).chain(reach).chain(touch).flat_map(|r| r.loops()) {
             for k in &lp.segs {
                 points.extend(seg_meets_seg(s, k));
             }
         }
         for seg in split_at_points(s, &points) {
             let mid = seg.mid();
-            let mut air = true;
-            for r in reach {
-                if kernel.region_place(r, mid).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
-                    air = false;
-                    break;
-                }
-            }
+            let touches = within(touch, mid)?;
+            let air = !touches && !within(reach, mid)?;
             let len = seg.length();
-            pieces.push(Piece { fixture: holder(kernel, keep, mid)?, seg, from: at, air });
+            pieces.push(Piece { fixture: holder(kernel, keep, mid)?, seg, from: at, air, touches });
             at += len;
         }
     }
-    // Start where stock gives way to air (or back), so no air stretch is cut in two by the
-    // chain's own start.
+    // Start where stock gives way to air (or back), so no stretch is cut in two by the chain's
+    // own start.
     let n = pieces.len();
-    if let Some(i) = (0..n).find(|&i| pieces[i].air != pieces[(i + n - 1) % n].air) {
+    let change = |pieces: &[Piece]| (0..n).find(|&i| pieces[i].air != pieces[(i + n - 1) % n].air);
+    let first = change(&pieces).unwrap_or(0);
+    pieces.rotate_left(first);
+    for group in pieces.chunk_by_mut(|a, b| a.air == b.air) {
+        if !group.iter().any(|p| p.touches) {
+            group.iter_mut().for_each(|p| p.air = true);
+        }
+    }
+    if let Some(i) = change(&pieces) {
         pieces.rotate_left(i);
         for group in pieces.chunk_by_mut(|a, b| a.air == b.air) {
             let len: f64 = group.iter().map(|p| p.seg.length()).sum();
