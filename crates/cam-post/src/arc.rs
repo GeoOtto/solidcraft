@@ -56,6 +56,17 @@ impl Arc {
         self.center + self.normal * (self.start - self.center).dot(self.normal) + self.normal * (self.rise * t) + rotated
     }
 
+    /// The lowest Z along the arc: its bottom where the sweep passes it, else the lower end.
+    pub(crate) fn lowest_z(&self) -> f64 {
+        // Height over the turn: radial.z cos(a) + side.z sin(a), least at half a turn past its peak.
+        let side = self.normal.cross(self.radial);
+        let bottom = (-side.z).atan2(-self.radial.z);
+        let tau = std::f64::consts::TAU;
+        let turned = if self.sweep >= 0.0 { bottom.rem_euclid(tau) } else { -(-bottom).rem_euclid(tau) };
+        let ends = self.start.z.min(self.point(1.0).z);
+        if turned.abs() < self.sweep.abs() { ends.min(self.point(turned / self.sweep).z) } else { ends }
+    }
+
     /// How many lines keep every chord within `tolerance` of the arc.
     pub(crate) fn segments(&self, tolerance: f64) -> Result<usize, String> {
         let tol = if tolerance.is_finite() && tolerance > 0.0 { tolerance } else { 0.002 };
