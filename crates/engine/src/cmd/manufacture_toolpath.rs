@@ -762,6 +762,9 @@ const OPEN_RADIUS: f64 = 0.95;
 /// the hole has the part at one of the four at once: 0, blind. A point that can't be read, or
 /// lies on the part's boundary, counts as the part (the safe side: the note stays). Verify Vera,
 /// 2026-12-21, after Paul's 2-10865 check.
+///
+/// Levels under the body's own box are air without asking: a through hole ends there after its
+/// first, and reading a hundred levels of each hole of a plate of 200 took minutes.
 fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f64) -> f64 {
     let r = OPEN_RADIUS * radius;
     let air_at = |d: f64| {
@@ -770,10 +773,21 @@ fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f6
             matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
         })
     };
+    let lowest = b.body.exact_bounds().map_or(f64::NEG_INFINITY, |b| {
+        let corner = |i: u32| {
+            Vec3::new(
+                if i & 1 == 0 { b.min.x } else { b.max.x },
+                if i & 2 == 0 { b.min.y } else { b.max.y },
+                if i & 4 == 0 { b.min.z } else { b.max.z },
+            )
+        };
+        (0..8).map(|i| frame.height(corner(i))).fold(f64::INFINITY, f64::min)
+    });
+    let under = lowest - 0.5 * OPEN_STEP;
     let mut open = 0.0;
     for k in 1..=OPEN_STEPS {
         let d = f64::from(k) * OPEN_STEP;
-        if !air_at(d) {
+        if floor - d >= under && !air_at(d) {
             break;
         }
         open = d;

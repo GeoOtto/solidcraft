@@ -2093,7 +2093,8 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     assert_eq!(floors, vec![10.0, 3.0, 12.0]);
     // The flat-floored Ø6 and the pointed Ø6.8 are blind; the countersink is air all the way out.
     assert_eq!(g.holes[0].open_depth, 0.0, "{:?}", g.holes[0]);
-    assert!(g.holes[1].open_depth >= 3.0, "{:?}", g.holes[1]);
+    // Its air runs on past the part's underside, as far down as is looked.
+    assert_eq!(g.holes[1].open_depth, 25.0, "{:?}", g.holes[1]);
     assert_eq!(g.holes[2].open_depth, 0.0, "{:?}", g.holes[2]);
     // A 118° Ø6.8 drill's point (2.04) past each floor: only the countersunk hole goes unnamed.
     let found = drill::through_findings(&g.holes, point, 0.0, true);
