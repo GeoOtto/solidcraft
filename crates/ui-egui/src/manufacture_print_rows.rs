@@ -393,6 +393,9 @@ fn faces(size: &Value) -> Vec<Sel> {
 
 /// Draw the card when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    // Said with the list closed too: the copy was asked for, and its worker goes on.
+    #[cfg(not(target_arch = "wasm32"))]
+    finish_tagged(app, ctx);
     let Some(mut card) = CARD.with(|c| c.borrow_mut().take()) else { return };
     if card.document != app.session.document_id {
         // Another design is open: a "Point at face" waiting here is dropped (Vera).
@@ -459,7 +462,6 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         finish_read(app, ctx);
-        finish_tagged(app, ctx);
         if let Some(answer) = finish_find(app, ctx) {
             found(app, card, answer);
         }
