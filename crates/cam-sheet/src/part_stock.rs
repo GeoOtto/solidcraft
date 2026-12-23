@@ -69,7 +69,9 @@ pub enum StockShape {
     Other,
 }
 
-/// One Part Stock row: the stock as bought or sawn, for one part.
+/// One Part Stock row: the stock as planned, as bought or sawn. Nearly always for one part, but
+/// nothing in ProShop holds it to that: a sheet for many parts reads the same, so show
+/// [`StockRow::words`] and [`StockRow::parts_per_length`] with it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StockRow {
     pub shape: StockShape,
@@ -80,6 +82,8 @@ pub struct StockRow {
     pub material: String,
     pub grade: String,
     pub spec: String,
+    /// How many parts one length makes, when the planner said; hardly ever filled.
+    pub parts_per_length: String,
     /// The row's own note.
     pub row_note: String,
     /// False when ProShop's side wasn't sure how to read the row, or a size was left out here.
@@ -99,11 +103,17 @@ impl StockRow {
 }
 
 impl PartStock {
-    /// The rows that count for a design opened for `work_order`: that Work Order's own when the
-    /// file has them, else the Part's.
-    pub fn rows_for(&self, work_order: Option<&str>) -> &[StockRow] {
-        match (&self.work_order, work_order) {
-            (Some((number, rows)), Some(asked)) if !rows.is_empty() && number.trim().eq_ignore_ascii_case(asked.trim()) => rows,
+    /// The rows that count for a design opened for `job`: its Work Order's own when the file has
+    /// them, else the Part's. None when the job names another part than the file: the file is
+    /// named after the part's folder, which alone doesn't prove the part. A design opened by hand
+    /// has no job to check, so show [`PartStock::part`] and [`PartStock::read_at`] with the rows.
+    pub fn rows_for(&self, job: &JobContext) -> &[StockRow] {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        if job.part_number.as_deref().is_some_and(|p| !same(p, &self.part)) {
+            return &[];
+        }
+        match (&self.work_order, job.work_order.as_deref()) {
+            (Some((number, rows)), Some(asked)) if !rows.is_empty() && same(number, asked) => rows,
             _ => &self.part_rows,
         }
     }
@@ -230,6 +240,7 @@ fn row(r: &Value) -> StockRow {
         material: text(r, "material"),
         grade: text(r, "grade"),
         spec: text(r, "spec"),
+        parts_per_length: text(r, "parts_per_length"),
         row_note: text(r, "row_note"),
         sure,
         notes,

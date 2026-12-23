@@ -12,7 +12,7 @@ fn parsed(v: &Value) -> PartStock {
 
 fn bar() -> Value {
     json!({"shape": "box", "unit": "in", "height": 0.75, "width": 5.625, "length": 8.0, "sure": true, "typed": "0.75 x 5.625 x 8.0",
-           "stock_type": "Rectangular Bar", "material": "Steel", "grade": "1018", "row_note": "Item A"})
+           "stock_type": "Rectangular Bar", "material": "Steel", "grade": "1018", "parts_per_length": "2", "row_note": "Item A"})
 }
 
 fn near(a: Option<f64>, b: f64) -> bool {
@@ -22,10 +22,10 @@ fn near(a: Option<f64>, b: f64) -> bool {
 #[test]
 fn a_bar_comes_in_as_millimetres_with_its_words() {
     let p = parsed(&file(json!([bar()])));
-    let r = &p.rows_for(None)[0];
+    let r = &p.rows_for(&JobContext::default())[0];
     let StockShape::Box { height, width, length } = r.shape else { panic!("{r:?}") };
     assert!(near(height, 19.05) && near(width, 142.875) && near(length, 203.2), "{r:?}");
-    assert!(r.sure && r.notes.is_empty());
+    assert!(r.sure && r.notes.is_empty() && r.parts_per_length == "2");
     assert_eq!(r.words(), "0.75 x 5.625 x 8.0, Rectangular Bar, 1018, Item A");
     assert_eq!((p.part.as_str(), p.read_at.as_str()), ("TEST-1", "2026-12-23T09:40:00-05:00"));
 }
@@ -38,7 +38,7 @@ fn round_and_tube_come_in_and_a_wall_that_leaves_no_hole_does_not() {
         {"shape": "tube", "unit": "in", "diameter": 2, "wall": 1, "length": 3, "sure": true},
         {"shape": "hex", "unit": "in", "height": 1, "sure": true}
     ])));
-    let r = p.rows_for(None);
+    let r = p.rows_for(&JobContext::default());
     assert_eq!(r[0].shape, StockShape::Round { diameter: Some(50.0), length: Some(80.0) });
     let StockShape::Tube { diameter, wall, length } = r[1].shape else { panic!("{r:?}") };
     assert!(near(diameter, 50.8) && near(wall, 6.35) && near(length, 76.2));
@@ -51,7 +51,7 @@ fn a_size_without_a_unit_or_that_is_no_size_is_left_out_and_said() {
     let mut no_unit = bar();
     no_unit.as_object_mut().unwrap().remove("unit");
     let p = parsed(&file(json!([no_unit, {"shape": "box", "unit": "in", "height": 0, "width": "2 1/2", "length": 1e9, "sure": true}])));
-    for r in p.rows_for(None) {
+    for r in p.rows_for(&JobContext::default()) {
         assert_eq!(r.shape, StockShape::Box { height: None, width: None, length: None }, "{r:?}");
         assert!(!r.sure && r.notes.len() == 3, "{r:?}");
     }
@@ -65,12 +65,21 @@ fn the_work_orders_rows_count_for_that_work_order_only() {
     let mut v = file(json!([bar()]));
     v["work_order"] = json!({"number": "26-1177", "stock": [{"shape": "round", "unit": "in", "diameter": 1, "length": 2, "sure": true}]});
     let p = parsed(&v);
-    assert!(matches!(p.rows_for(Some(" 26-1177 "))[0].shape, StockShape::Round { .. }));
-    assert!(matches!(p.rows_for(Some("26-1178"))[0].shape, StockShape::Box { .. }));
-    assert!(matches!(p.rows_for(None)[0].shape, StockShape::Box { .. }));
+    let job = |part: Option<&str>, wo: Option<&str>| JobContext {
+        part_number: part.map(str::to_string),
+        work_order: wo.map(str::to_string),
+        ..JobContext::default()
+    };
+    let round = |j: &JobContext| matches!(p.rows_for(j)[0].shape, StockShape::Round { .. });
+    assert!(round(&job(Some("test-1"), Some(" 26-1177 "))));
+    assert!(!round(&job(Some("TEST-1"), Some("26-1178"))));
+    assert!(!round(&job(Some("TEST-1"), None)));
+    assert!(!round(&job(None, None)));
+    // Another part's file never fills this one, whatever the Work Order.
+    assert!(p.rows_for(&job(Some("TEST-2"), Some("26-1177"))).is_empty());
     // A Work Order with no rows of its own says nothing about the stock.
     v["work_order"]["stock"] = json!([]);
-    assert_eq!(parsed(&v).rows_for(Some("26-1177")).len(), 1);
+    assert_eq!(parsed(&v).rows_for(&job(Some("TEST-1"), Some("26-1177"))).len(), 1);
 }
 
 #[test]

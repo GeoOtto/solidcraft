@@ -12,7 +12,8 @@ A small JSON file the shop's ProShop tools leave on the shop's drive, so that a 
   "part": "TEST-1",
   "part_stock": [
     { "shape": "box", "unit": "in", "height": 0.75, "width": 5.625, "length": 8.0, "sure": true, "notes": [],
-      "typed": "0.75 x 5.625 x 8.0", "stock_type": "Rectangular Bar", "material": "Steel", "grade": "1018", "spec": "", "row_note": "Item A" }
+      "typed": "0.75 x 5.625 x 8.0", "stock_type": "Rectangular Bar", "material": "Steel", "grade": "1018", "spec": "",
+      "parts_per_length": "", "row_note": "Item A" }
   ],
   "work_order": { "number": "26-1177", "stock": [] }
 }
@@ -20,10 +21,11 @@ A small JSON file the shop's ProShop tools leave on the shop's drive, so that a 
 
 | Field | Meaning |
 |---|---|
+| `part` | ProShop's part number, as given in `--part`. A design opened for another part gets nothing from the file |
 | `format`, `version` | As above. A newer version is refused |
 | `read_at` | When it was read from ProShop, ISO 8601 with its offset |
 | `part_stock` | The Part's rows, in ProShop's order, at most 64 |
-| `work_order` | The Work Order it was written for, and its own rows. These count for a design opened for that Work Order, else the Part's do. Left out when there is none |
+| `work_order` | The Work Order it was written for, and its own rows. These count for a design opened for that Work Order, else the Part's do. One file serves every Work Order of the part, so the last one opened is the one in it. Left out when there is none |
 
 A row:
 
@@ -31,9 +33,10 @@ A row:
 |---|---|
 | `shape` | `box` (`height`, `width`, `length`), `round` (`diameter`, `length`), `tube` (`diameter`, `wall`, `length`), or anything else, read as `other` with no sizes |
 | `unit` | `in` or `mm`, for every size in the row. Without it the sizes are left out: they are never taken as inches |
-| sizes | Numbers above 0, for **one part**, as bought or sawn. Leave out what isn't known: never 0, never a guess |
+| sizes | Numbers above 0, as planned, bought or sawn, normally for one part. Leave out what isn't known: never 0, never a guess |
 | `sure`, `notes` | False when the row could not be read for certain, and why |
 | `typed` | The sizes as the planner typed them |
+| `parts_per_length` | Text: how many parts one length makes, when the planner said |
 | `stock_type`, `material`, `grade`, `spec`, `row_note` | ProShop's own words, shown as written |
 
 A field of the wrong kind, or one not listed here, is left out and never refuses the file.
