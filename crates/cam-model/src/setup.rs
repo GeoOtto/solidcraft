@@ -75,6 +75,35 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// The setup carried along with its part when the part moves by `t` in the design (a print's
+    /// zero, George 2026-12-21): zero moves with the part, so everything stored in the WCS (the
+    /// stock box, fixtures placed on the table, every operation's heights and places, the work
+    /// offset's place on the machine) means the same place on the part as before and is left as
+    /// it is; what is stored in design coordinates (saw cuts, a contour's picked entry, picked tab
+    /// spots) moves by `t`. The bodies it names (a picked stock body, design fixture bodies) are
+    /// the caller's to move. Never refuses.
+    pub fn carry_with_part(&mut self, t: Vec3) {
+        let add = |p: &mut Vec3| {
+            for (a, d) in p.iter_mut().zip(t) {
+                *a += d;
+            }
+        };
+        add(&mut self.wcs.origin);
+        if let Stock::FromSetup { cuts, .. } = &mut self.stock {
+            cuts.iter_mut().for_each(|c| add(&mut c.point));
+        }
+        for op in &mut self.operations {
+            if let crate::OperationKind::ThreeAxis(crate::Strategy::Contour2d { entry, tabs, .. }) = &mut op.kind {
+                if let Some(e) = entry {
+                    add(e);
+                }
+                if let Some(crate::Tabs { placement: crate::TabPlacement::At { points }, .. }) = tabs {
+                    points.iter_mut().for_each(add);
+                }
+            }
+        }
+    }
+
     /// Keeps the operations where they were on the part after zero moved from `old` to this
     /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
     /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an

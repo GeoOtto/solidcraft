@@ -40,6 +40,9 @@ pub struct Manufacture {
     pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setups: Vec<Setup>,
+    /// Customer prints whose callouts were put on the model (`print.to_model`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prints: Vec<crate::manufacture_print::PrintRecord>,
     /// The short part name typed for a control that can't take the shop's whole program name (the
     /// Mazak: `11D6` in `11D6_OP50-1B`). `None`: the end of the part number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,7 +68,7 @@ fn model_version() -> u32 {
 
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.short_part.is_none()
+        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.prints.is_empty() && self.short_part.is_none()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {
@@ -198,6 +201,7 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             dropped.push(format!("machine {:?}: tool library name cleared", machine.name));
         }
     }
+    dropped.extend(crate::manufacture_print::tidy_prints(&mut m.prints));
     dropped
 }
 

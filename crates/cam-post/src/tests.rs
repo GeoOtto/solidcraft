@@ -466,6 +466,12 @@ fn g17_is_back_before_anything_that_follows_an_upright_arc() {
     let typed = manual_nc("Typed", ManualAction::PassThrough { lines: vec!["G04 P1.".into()] });
     let text = run(&vf2(), &[upright("Round A"), typed, upright("Round B")]);
     assert_order(&text, &["G18 G03", "G17", "(MANUAL NC", "G04 P1.", "G00 G17 G40", "G18 G03"]);
+    // Before the tool setter's macro, with the tool up.
+    let check = manual_nc("Check", ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.01 * 25.4 });
+    let text = run(&vf2(), &[upright("Round A"), check, upright("Round B")]);
+    assert_order(&text, &["G18 G03", "G17", "G65 P9853", "G00 G17 G40", "G18 G03"]);
+    // Once before the check, and once before the end of the program.
+    assert_eq!(g17s(&text), 2, "{text}");
 }
 
 #[test]
@@ -2660,34 +2666,185 @@ fn a_broken_manual_stop_is_left_out_and_says_the_program_does_not_stop() {
     assert!(nc.contains("(CONTOUR)") || nc.to_uppercase().contains("CONTOUR"), "{nc}");
 }
 
-#[test]
-fn the_mazak_post_leaves_out_a_manual_entry_by_name() {
-    use solidcraft_cam_model::ManualAction;
+fn mazak_job_text(paths: &[Toolpath]) -> (String, Vec<crate::PostWarning>) {
     let mut m = vf2();
     m.post = "mazak-smooth".into();
     let s0 = setup(54);
-    let paths = [cut("Face", "em"), manual_nc("Flip", ManualAction::Stop { text: String::new() })];
+    let tools = tools();
     let job = PostJob {
         program_number: 1001,
         comment: "Plate".into(),
         machine: &m,
-        tools: &tools(),
-        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        tools: &tools,
+        setups: vec![PostSetup { setup: &s0, toolpaths: paths }],
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
     };
-    // George's go-through rule: the typed lines are left out with a warning, the rest posts.
-    let (nc, warnings) = crate::mazak::post_with_warnings(&job).unwrap();
+    crate::mazak::post_with_warnings(&job).unwrap()
+}
+
+/// Plan "Manual NC finish": the Mazak writes each entry after finishing the operation before it
+/// (HA12PB0013E 3-2 M00/M01; HT14PB0100E 8-1 G04 in whole thousandths), and the next operation
+/// states its whole start again.
+#[test]
+fn the_mazak_post_writes_stops_dwells_comments_and_typed_lines() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [
+        cut("Face", "em"),
+        manual_nc("Flip", ManualAction::Stop { text: "flip part".into() }),
+        manual_nc("Look", ManualAction::OptionalStop),
+        manual_nc("Wait", ManualAction::Dwell { seconds: 1.5 }),
+        manual_nc("Note", ManualAction::Comment { text: "check jaws".into() }),
+        manual_nc("Typed", ManualAction::PassThrough { lines: vec![" M50 ".into()] }),
+        cut("Contour", "em"),
+    ];
+    let (nc, warnings) = mazak_job_text(&paths);
+    assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
+    assert_block(
+        &nc,
+        &[
+            "G01 X1. F10.",
+            "M09",
+            "M05",
+            "G00 G53 Z0.",
+            "(FLIP PART)",
+            "M00",
+            "M05",
+            "G00 G53 Z0.",
+            "M01",
+            "M05",
+            "G00 G53 Z0.",
+            "G04 P1500",
+            "(CHECK JAWS)",
+            "M05",
+            "(MANUAL NC - 1 LINES AS TYPED)",
+            "M50",
+        ],
+    );
+    // After typed lines: the safe line again, Z home, and the tool called again.
+    let after: Vec<&str> = nc.lines().skip_while(|l| *l != "M50").collect();
+    assert_block(&after.join("\n"), &["G00 G17 G40 G49 G64 G69 G80 G90 G94 G98", "G00 G53 Z0.", "T1 T0 M06", "(1/2 FLAT EM)", "(CONTOUR)"]);
+    assert!(after.iter().any(|l| l.contains("S5000 M03")), "{nc}");
+    assert!(after.iter().any(|l| l.starts_with("G43 H1")), "{nc}");
+}
+
+/// Plan "Manual NC finish": the Mazak's tool break check is not cited yet, so it is left out by
+/// name and the rest posts.
+#[test]
+fn the_mazak_post_leaves_out_a_tool_break_check_by_name() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Face", "em"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.254 }), cut("Contour", "em")];
+    let (nc, warnings) = mazak_job_text(&paths);
     let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
     assert_eq!(left.len(), 1, "{warnings:?}");
-    assert_eq!(left[0].operation.as_deref(), Some("Flip"));
-    assert!(left[0].text.contains("Manual NC"), "{}", left[0].text);
-    // A left-out Stop must say plainly the program will not stop there.
-    assert!(left[0].text.contains("does NOT stop"), "{}", left[0].text);
-    assert!(nc.contains("FLIP LEFT OUT"), "{nc}");
-    assert!(!nc.contains("M00") && !nc.contains("M0\n"), "{nc}");
-    assert!(nc.contains("M30"), "{nc}");
+    assert_eq!(left[0].operation.as_deref(), Some("Check"));
+    assert!(left[0].text.contains("tool break check"), "{}", left[0].text);
+    assert!(!nc.contains("P9853"), "{nc}");
+    assert!(nc.contains("(CONTOUR)") && nc.contains("M30"), "{nc}");
+}
+
+/// Plan "Manual NC finish": Renishaw H-2000-6223 (Haas copy) p. 6-2, `G65 P9853 B1. T H` with no
+/// `M` (alarm 1099 on a broken tool). The cycle cancels the length offset (p. 3-7), so the next
+/// operation calls its tool and `G43 H` again even on the same tool.
+#[test]
+fn a_tool_break_check_on_the_haas_measures_the_tool_and_the_next_operation_starts_afresh() {
+    use solidcraft_cam_model::ManualAction;
+    let paths =
+        [cut("Spot", "drill"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 }), cut("Spot 2", "drill")];
+    let text = run(&vf2(), &paths);
+    assert_block(&text, &["M09", "M05", "G00 G53 Z0.", "(BREAK CHECK T2)", "G65 P9853 B1. T2. H0.01"]);
+    let after: Vec<&str> = text.lines().skip_while(|l| !l.starts_with("G65 P9853")).collect();
+    assert_block(&after.join("\n"), &["G00 G53 Z0.", "(SPOT 2)", "T2 M06"]);
+    assert!(after.iter().any(|l| l.starts_with("G43 H2")), "{text}");
+}
+
+/// Plan "Manual NC finish": a break check with no tool before it (or a tool the job doesn't have)
+/// is left out with why; the rest posts.
+#[test]
+fn a_tool_break_check_with_no_tool_is_left_out_and_the_rest_posts() {
+    use solidcraft_cam_model::ManualAction;
+    for (tool, says) in [(None, "no tool before it"), (Some("gone".to_string()), "not in the job's tools")] {
+        let paths = [manual_nc("Check", ManualAction::BreakCheck { tool, tolerance: 0.254 }), cut("Face", "em")];
+        let (m, ts, s0) = (vf2(), tools(), setup(54));
+        let job = PostJob {
+            program_number: 1001,
+            comment: "Plate".into(),
+            machine: &m,
+            tools: &ts,
+            setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+            kinematics: None,
+            options: PostOptions::default(),
+            program_names: Vec::new(),
+        };
+        let (nc, warnings) = crate::haas::post_with_warnings(&job).unwrap();
+        let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+        assert_eq!(left.len(), 1, "{warnings:?}");
+        assert!(left[0].text.contains(says), "{}", left[0].text);
+        assert!(!nc.contains("P9853") && nc.contains("(FACE)"), "{nc}");
+    }
+}
+
+/// Vera on #604: a probe is never sent to the tool setter, and a hand-loaded tool can't be checked
+/// (the cycle's O9850 takes the tool from the changer): each is left out with why; the rest posts.
+#[test]
+fn a_tool_break_check_of_a_probe_or_a_hand_loaded_tool_is_left_out() {
+    use solidcraft_cam_model::ManualAction;
+    let mut ts = probe_tools();
+    if let Some(em) = ts.iter_mut().find(|t| t.id == "em") {
+        em.manual_tool_change = true;
+    }
+    for (tool, says) in [("probe", "can't check a probe (T24)"), ("em", "can't check a hand-loaded tool (T1)")] {
+        let paths = [
+            cut("Spot", "drill"),
+            manual_nc("Check", ManualAction::BreakCheck { tool: Some(tool.into()), tolerance: 0.254 }),
+            cut("Spot 2", "drill"),
+        ];
+        let (nc, warnings) = run_warned(&vf2(), &setup(54), &ts, &paths, PostOptions::default(), None).unwrap_or_default();
+        let left: Vec<_> = warnings.iter().filter(|w| w.left_out).collect();
+        assert_eq!(left.len(), 1, "{warnings:?}");
+        assert!(left[0].operation.as_deref() == Some("Check") && left[0].text.contains(says), "{}", left[0].text);
+        assert!(!nc.contains("P9853") && nc.contains("(SPOT 2)"), "{nc}");
+    }
+}
+
+/// Vera on #604: "Probe cycles cannot be used while co-ordinate rotation is in force": a break
+/// check in a setup turned by an angle probe writes `G69` before `G65 P9853`, and the next
+/// operation turns again from #520.
+#[test]
+fn a_tool_break_check_in_a_turned_setup_turns_back_first() {
+    use solidcraft_cam_model::{AngleUse, ManualAction};
+    let paths = [
+        angle_probe("Probe angle", 2.0, AngleUse::Rotate),
+        cut("Spot", "drill"),
+        manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 }),
+        face("Face B"),
+    ];
+    let (text, _) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let all = |l: &str| lines.iter().enumerate().filter(|(_, x)| x.starts_with(l)).map(|(i, _)| i).collect::<Vec<_>>();
+    let (g68, g69, check) = (all("G68 X0. Y0. R#520"), all("G69"), all("G65 P9853"));
+    assert_eq!(check.len(), 1, "{text}");
+    // Turned for the spot, turned back before the check, turned again for the face.
+    assert!(g68.len() == 2 && g68[0] < check[0] && g68[1] > check[0], "{text}");
+    assert!(g69.iter().any(|&i| g68[0] < i && i < check[0]), "{text}");
+}
+
+/// Vera on #604: O9850 homes only Z and Y, so on a UMC the table stays tilted from a 3+2
+/// operation: the break check says so (the post never moves B on its own).
+#[test]
+fn a_tool_break_check_after_a_tilted_operation_warns_that_the_table_is_tilted() {
+    use solidcraft_cam_model::ManualAction;
+    let check = || manual_nc("Check", ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.254 });
+    let mut side = cut("Side", "em");
+    side.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let tilted = |w: &crate::PostWarning| w.operation.as_deref() == Some("Check") && w.text.contains("the table is tilted");
+    let (text, warnings) = run_warned(&umc(), &setup(54), &tools(), &[side, check()], PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    assert!(text.contains("G65 P9853") && warnings.iter().any(tilted), "{warnings:?}\n{text}");
+    // Level, nothing said.
+    let (_, warnings) =
+        run_warned(&umc(), &setup(54), &tools(), &[cut("Top", "em"), check()], PostOptions::default(), Some(&TestTable)).unwrap_or_default();
+    assert!(!warnings.iter().any(tilted), "{warnings:?}");
 }
 
 /// George's go-through rule (2026-12-08): a post lists what the programmer must know beside the
