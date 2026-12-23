@@ -3458,6 +3458,62 @@ fn a_slab_hard_to_read_beside_flat_faces_is_the_part_in_it() {
     }
 }
 
+/// George's Bottom Step (2026-12-23): one height that couldn't be read lost the whole open contour.
+/// A step 20 wide at Z 10 beside a wall to Z 30, with another body standing on its far end.
+#[test]
+fn an_open_contour_takes_its_side_from_what_can_be_read() {
+    let mut s = Session::default();
+    for (name, at, size, how) in [
+        ("Part", [0.0, 0.0, 0.0], [40.0, 60.0, 10.0], "new"),
+        ("Part", [20.0, 0.0, 10.0], [20.0, 60.0, 20.0], "join"),
+        ("Clip", [0.0, 50.0, 10.0], [20.0, 10.0, 5.0], "new"),
+    ] {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": how, "body_name": name});
+        if how == "join" {
+            p["targets"] = json!([name]);
+        }
+        run(&mut s, "solid.box", p);
+    }
+    let st = s.world_state().unwrap();
+    let part = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(part);
+    let edge = |x: f64| {
+        let on = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 10.0).abs() < 1e-6 && (p.x - x).abs() < 1e-6);
+        let at = part.body.edge_faces_and_points().iter().position(|(_, pts)| on(pts)).unwrap();
+        format_geometry_ref("Part", &names[at])
+    };
+    let frame = Frame { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+    let bodies = ["Part".to_string(), "Clip".to_string()];
+    // The heights of one body that aren't read: over the step, under it, both or none.
+    let chains = |x: f64, body: &str, over: bool, under: bool| {
+        let read = |b: &ModelBody, heights: &[f64]| match b.name == body && ((over && heights[0] > 10.0) || (under && heights[0] < 10.0)) {
+            true => Err("refused".to_string()),
+            false => section_clear(&frame, b, heights),
+        };
+        edge_chains_read(&st, &bodies, &frame, &[edge(x)], Side::Outside, None, &read).unwrap()
+    };
+    let side = |c: &EdgeChains| c.chains.first().map(|o| o.outside_area);
+    // The step's outer edge: the metal is under it, so only the section under it tells.
+    let whole = side(&chains(0.0, "", false, false));
+    assert!(whole.is_some());
+    let one = chains(0.0, "Part", true, false);
+    assert_eq!((side(&one), one.left_out.len(), one.notes.len()), (whole, 0, 1));
+    let none = chains(0.0, "Part", false, true);
+    assert_eq!((side(&none), none.left_out.len()), (None, 1), "{:?}", none.left_out);
+    // The wall's foot: the section over it tells, the floor under it doesn't.
+    let whole = side(&chains(20.0, "", false, false));
+    assert!(whole.is_some());
+    let one = chains(20.0, "Part", false, true);
+    assert_eq!((side(&one), one.left_out.len(), one.notes.len()), (whole, 0, 1));
+    assert_eq!(chains(20.0, "Part", true, false).left_out.len(), 1);
+    // Neither read, the edge is left out in red; another body not read loses nothing.
+    assert_eq!(chains(20.0, "Part", true, true).left_out.len(), 1);
+    for x in [0.0, 20.0] {
+        let other = chains(x, "Clip", true, true);
+        assert_eq!((side(&other), other.left_out.len()), (side(&chains(x, "", false, false)), 0), "{:?}", other.left_out);
+    }
+}
+
 /// A weldment of six bodies in one setup, a hair into or short of one another as a STEP's welded
 /// parts are: a base, two walls, a cross bar over them, a round pin through the bar and an arm.
 fn weldment() -> (Session, String) {
@@ -3564,21 +3620,29 @@ fn a_walls_foot_on_its_base_with_a_rib_against_part_of_it_is_cut_beside_the_rib(
     let (mut s, setup) = weldment();
     run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 10, "corner": [12, 20, 12], "operation": "new", "body_name": "Rib"}));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Base", "Left", "Right", "Bar", "Pin", "Arm", "Rib"]}));
-    let edge = {
+    // The right wall's foot stands .002 mm under the base's top beside it (at Z 11.998).
+    let edge_of = |s: &Session, wall: &str, x: f64| {
         let st = s.world_state().unwrap();
-        let b = st.body("Left").unwrap();
+        let b = st.body(wall).unwrap();
         let names = solidcraft_doc::naming::edge_names(b);
-        let foot = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 12.0).abs() < 0.01 && (p.x - 12.0).abs() < 0.01);
+        let foot = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 12.0).abs() < 0.01 && (p.x - x).abs() < 0.01);
         let at = b.body.edge_faces_and_points().iter().position(|(_, pts)| foot(pts)).unwrap();
-        format_geometry_ref("Left", &names[at])
+        format_geometry_ref(wall, &names[at])
     };
-    let kind =
-        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(16.0, 12.0), "side": "outside", "open_chain": true});
+    let contour = |edge: String| json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(16.0, 12.0), "side": "outside", "open_chain": true});
+    let kind = contour(edge_of(&s, "Left", 12.0));
     let op = add_op(&mut s, &setup, kind);
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let low = cuts_at(&mut s, &op, 12.0);
     assert!(low.iter().any(|p| p[1] < 15.02) && low.iter().any(|p| p[1] > 44.98), "{low:?}");
     assert!(low.iter().all(|p| (p[0] - 17.0).abs() < 0.02 && (p[1] < 15.02 || p[1] > 44.98)), "{low:?}");
+
+    let kind = contour(edge_of(&s, "Right", 108.0));
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let low = cuts_at(&mut s, &op, 12.0);
+    assert!(low.iter().any(|p| p[1] < 1.0) && low.iter().any(|p| p[1] > 59.0), "{low:?}");
+    assert!(low.iter().all(|p| (p[0] - 103.0).abs() < 0.02), "{low:?}");
 }
 
 #[test]
@@ -5508,6 +5572,51 @@ fn toolpaths_out_of_date_have_their_key_worked_out_once_per_revision_not_every_r
     s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
     let _ = (shown_toolpaths(&s), shown_toolpaths(&s));
     assert_eq!(worked_out() - before, 1);
+}
+
+/// Low on memory, only what is quick to do without goes: an open form's older tries. The design's
+/// toolpaths and the form's newest stay, and are taken again, not made again.
+#[test]
+fn letting_go_of_what_is_kept_leaves_every_toolpath_in_use() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = |feed: f64| Operation { id: NEW_OPERATION.into(), cutting_feed: feed, ..saved.clone() };
+    for feed in [1100.0, 1150.0] {
+        assert!(begin_generate_draft(&s, &setup, &draft(feed)).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_some());
+    let_go_of_kept(Some(s.uid), true);
+    assert_eq!(shown_toolpaths(&s).len(), 1, "the design's own");
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_none(), "an older try");
+    assert!(shown_draft(&s, &setup, &draft(1150.0)).is_some(), "the form's newest");
+}
+
+/// Short of memory, a design's newest in-process stock stays: every value typed in a form reads it
+/// again, and cutting it again would take more memory than keeping it. Nearly out, it goes too.
+#[test]
+fn low_on_memory_the_newest_stock_stays_until_there_is_nearly_none_left() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let mut shallow = boss_rough(false);
+    shallow["passes"]["bottom"] = json!(14.0);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": shallow}));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let kept = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(|e| Arc::as_ptr(&e.ends) as usize).collect::<Vec<_>>();
+    let two = kept(&s);
+    assert_eq!(two.len(), 2);
+    let_go_of_kept(Some(s.uid), false);
+    assert_eq!(kept(&s), two[1..], "the newest stays");
+    // The next value tried is made on it: kept, nothing simulated.
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "cutting_feed": 900.0}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": rest}))["generated"][0]["reused"], json!(false));
+    assert_eq!(kept(&s), two[1..]);
+    let_go_of_kept(Some(s.uid), true);
+    assert!(kept(&s).is_empty(), "nearly out of memory, none");
 }
 
 /// A new operation's form cancelled over other operations finds none it was saved as without
