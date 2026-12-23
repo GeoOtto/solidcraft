@@ -241,9 +241,7 @@ fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) 
 
 /// [`chain_toolpaths`] from the toolpaths kept, making none.
 fn kept_chain(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
-    chain_with(s, setup, op, |o| {
-        super::manufacture_toolpath::kept_toolpath(s, st, o).ok_or_else(|| "it has no current toolpath".to_string())
-    })
+    chain_with(s, setup, op, |o| super::manufacture_toolpath::kept_toolpath(s, st, o).ok_or_else(|| "it has no current toolpath".to_string()))
 }
 
 /// [`chain_toolpaths`], each operation's toolpath as `made` answers it.
@@ -519,7 +517,8 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
         (Err(why), _) => result.air_not_known = Some(format!("the stock before it could not be worked out ({why})")),
         (Ok(_), Err(_)) => {}
     }
-    result.key = key(&setup, &op, &tool, &original_tool, &rebuilt).ok_or_else(|| bad(CMD, "its original imported toolpath is no longer in the setup"))?;
+    result.key =
+        key(&setup, &op, &tool, &original_tool, &rebuilt).ok_or_else(|| bad(CMD, "its original imported toolpath is no longer in the setup"))?;
     let tol = ImportedFrom::COMPARE_TOLERANCE;
     let out = ImportCompared {
         operation: op.id.clone(),
