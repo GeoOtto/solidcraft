@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use solidcraft_cam_toolpath::{FloorSides, Region2, Seg2, Vec2};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Side, Strategy, Tool, rough_leaves};
-use solidcraft_geom::Seg2Geom as _;
+use solidcraft_geom::{Loop2Geom as _, Seg2Geom as _, Vec2Geom as _};
 use solidcraft_kernel::Solidcore;
 use solidcraft_kernel_api::regions::Regions as _;
 
