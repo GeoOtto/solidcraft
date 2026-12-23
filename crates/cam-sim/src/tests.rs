@@ -5094,6 +5094,19 @@ fn a_stock_s_picture_is_the_same_on_any_core_count_and_moves_with_its_frame() {
     assert_eq!((one.triangles.len(), one.normals.len()), (mesh.triangles.len(), mesh.triangles.len()));
     assert!(one.positions.iter().zip(&mesh.positions).all(|(a, b)| a.iter().zip(b).all(|(a, b)| near(*a, *b, s.cell() + 1e-9))));
     assert!(one.normals.iter().flatten().all(|n| near(f64::from(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1.0, 1e-5)));
+    // Nothing is drawn outside the material's own box, not even beside a shallow scratch along the
+    // edge of the top (Priya, 2026-12-23: a blank read .003 in taller than it is).
+    let scratch = Cutter::from_tool(&tool(ToolKind::BallEndMill, 3.0, 1.5, 20.0, 30.0, 3.0)).unwrap();
+    for k in 0..40 {
+        s.cut_pose(&scratch, Vec3::new(f64::from(k) * 0.7, f64::from(k) * 0.3, 19.6), Vec3::Z);
+        s.cut_pose(&scratch, Vec3::new(100.6, f64::from(k), 8.0), Vec3::Z);
+    }
+    let (lo, hi) = s.bounds().unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+    for q in p.positions.iter().chain(p.lines.iter().flatten()) {
+        assert!((0..3).all(|k| q[k] >= lo[k] - 1e-9 && q[k] <= hi[k] + 1e-9), "{q:?} is outside {lo:?} {hi:?}");
+    }
     // Stood on its side, corners, lines and shading go with it.
     let side = Rigid3::frame(Vec3::new(5.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 0.0, 1.0)).unwrap();
     let moved = one.clone().moved(&side);
