@@ -2491,6 +2491,27 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
         let said = warnings.iter().filter(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(named)).count();
         assert_eq!(said, usize::from(left_off), "{warnings:?}");
     }
+    // Many without G41 are one line with their count, each place once and the first six named.
+    let many = |places: &[f64]| {
+        let mut some = tp(square(0.25));
+        for x in places {
+            let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+            some.findings.push(solidcraft_cam_model::Finding { at: [x * 25.4, 0.0, 0.0], kind });
+        }
+        let mut s = setup(54);
+        s.operations = vec![operation("Contour", Compensation::Wear)];
+        let (_, warnings) = run_warned(&vf2(), &s, &tools(), &[some], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        let said: Vec<String> = warnings.into_iter().map(|w| w.text).filter(|t| t.contains("cut without G41")).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        said.concat()
+    };
+    let two = many(&[0.0, 2.0, 0.0]);
+    assert!(two.starts_with("the 2 at X0. Y0., X2. Y0. are cut without G41"), "{two}");
+    let nine = many(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    assert!(nine.starts_with("9 holes or loops, at X0. Y0.,") && !nine.contains("X6."), "{nine}");
+    assert!(nine.contains("X5. Y0. and 3 more places, are cut"), "{nine}");
+    let turned: Vec<String> = ["X0. Y0.", "X1. Y0."].map(String::from).to_vec();
+    assert!(crate::haas::without_g41(&turned, true).starts_with("2 of its holes or loops are cut without G41"));
     // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
     let mut short = square(0.25);
     short[1] = rapid(p(0.5, -0.3, -0.1));
