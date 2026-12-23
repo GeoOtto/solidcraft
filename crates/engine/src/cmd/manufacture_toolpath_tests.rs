@@ -3412,12 +3412,14 @@ fn step_stating(b: &Body, uncertainty: f64) -> String {
 
 /// A contour whose open sides can't be read is still made, and says so (Fusion comparison parts 7
 /// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10, with ledges round it
-/// .002 above each of the three heights the read is tried at, in a part whose STEP states .01.
+/// .00015 above each of the three heights the read is tried at, in a part whose STEP states .01:
+/// too near a flat face for the ends to be joined either (`section_joins`). The kernel reads the
+/// topmost ledge at any height, so one more stands over them.
 #[test]
 fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
     use solidcraft_kernel_api::{BoolOp, Vec3};
     let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
-    for (out, from) in [(0.0, 10.0), (1.0, 10.022), (2.0, 10.062), (3.0, 10.202)] {
+    for (out, from) in [(0.0, 10.0), (1.0, 10.02015), (2.0, 10.06015), (3.0, 10.20015), (4.0, 12.0)] {
         let hole = solidcraft_kernel::box_solid(Vec3::new(10.0 - out, 10.0 - out, from), Vec3::new(30.0 + out, 30.0 + out, 25.0)).unwrap();
         b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
     }
