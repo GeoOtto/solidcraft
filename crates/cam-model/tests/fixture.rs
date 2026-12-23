@@ -59,6 +59,7 @@ fn vise() -> FixtureDef {
             turn: QuarterTurn::R90,
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
+            cut: None,
         }],
         datums: vec![],
     }
@@ -114,6 +115,7 @@ fn workholding_and_a_tenon_round_trip() {
                     turn: QuarterTurn::R0,
                     on: None,
                     parallels: None,
+                    cut: None,
                 },
                 at: Some(Frame::IDENTITY),
                 offset: None,
@@ -143,7 +145,8 @@ fn a_config_with_only_a_name_takes_the_defaults() {
             grip: None,
             turn: QuarterTurn::R0,
             on: None,
-            parallels: None
+            parallels: None,
+            cut: None,
         }
     );
 }

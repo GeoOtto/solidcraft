@@ -522,9 +522,10 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
-    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
+    // With what its pre-op link says (`Setup::made_by`), and whether its soft jaws were cut to the
+    // part as it was, for the sheet and the red warnings.
     let m = &s.doc.manufacture;
-    m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    m.setup(id).map(|x| super::manufacture_soft_jaws::with_findings(x.with_pre_op_findings(&m.setups), s)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
@@ -557,6 +558,8 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::FixtureUnchecked { fixture, .. } if fixture == solidcraft_cam_toolpath::fixtures::NO_WORKHOLDING && setup.workholding.is_empty() && setup.fixture_bodies.is_empty() => {
                     format!("{op} comes down beside the stock to cut in from the side, and the setup has no vise or fixture to check those entries against: make sure those sides are clear")
                 }
+                // The setup's own line says it once, for every operation.
+                FindingKind::FixtureUnchecked { reason, .. } if reason == super::manufacture_fixture_keepout::PLACE_GUESSED => continue,
                 FindingKind::FixtureUnchecked { fixture, reason } => {
                     format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
                 }
@@ -1206,7 +1209,10 @@ pub fn begin_output(s: &Session, command: &str, params: &Value) -> Result<Output
         "cam.post" => ("cam.post", crate::schema::read::<PostParams>("cam.post", params)?.setup),
         other => return Err(bad(other, "only cam.simulate and cam.post run as a job")),
     };
-    the_setup(command, s, &setup)?;
+    // Only whether it is there: what the_setup adds is worked out on the worker.
+    if s.doc.manufacture.setup(&setup).is_none() {
+        return Err(bad(command, format!("no setup {setup:?}")));
+    }
     Ok(OutputJob { session: s.scratch(), command, params: params.clone() })
 }
 

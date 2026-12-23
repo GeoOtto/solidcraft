@@ -213,7 +213,11 @@ fn expand(_s: &mut Session, p: &Value) -> Result<Value> {
     }
     let library = read_library(CMD, &r.folder, true)?.imported.library;
     let found = built::expand(&r.id, &shelf(CMD, &r.folder)?.fixtures, &library, &r.group).map_err(|e| bad(CMD, e))?;
-    Ok(json!({"uses": found.uses, "notes": found.notes}))
+    let mut notes = found.notes;
+    for u in found.uses.iter().filter(|u| u.config.cut.is_some()) {
+        notes.push(format!("{}: its soft jaws are cut to this job's part", u.def.name));
+    }
+    Ok(json!({"uses": found.uses, "notes": notes}))
 }
 
 #[cfg(test)]

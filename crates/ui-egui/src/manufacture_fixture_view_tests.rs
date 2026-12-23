@@ -64,7 +64,7 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     let ctx = egui::Context::default();
     let mut got = None;
     for _ in 0..600 {
-        got = answer(&ctx, drawn.clone(), library_folder(&h.app, false));
+        got = answer(&h.app, &ctx, drawn.clone(), library_folder(&h.app, false));
         if got.is_some() {
             break;
         }
@@ -95,20 +95,20 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
     HIDDEN.store(false, Ordering::Release);
     // Asked again for the same setup, the kept answer comes straight back.
-    assert!(answer(&ctx, drawn, library_folder(&h.app, false)).is_some());
+    assert!(answer(&h.app, &ctx, drawn, library_folder(&h.app, false)).is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn what_is_not_drawn_is_said_in_words() {
     use solidcraft_engine::cmd::manufacture_fixture_solids::Unchecked;
-    assert!(notes(&ShownFixtures::default()).is_empty(), "all drawn: nothing to say");
+    assert!(notes(&ShownFixtures::default(), &Document::default()).is_empty(), "all drawn: nothing to say");
     let shown = ShownFixtures {
         unchecked: vec![Unchecked { fixture: "kurt-dx6".into(), reason: "its model is missing".into() }],
         cut_short: true,
         ..ShownFixtures::default()
     };
-    let said = notes(&shown);
+    let said = notes(&shown, &Document::default());
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("kurt-dx6") && said[0].contains("its model is missing"), "{said:?}");
     assert_eq!(said[1], tr!("ui.cam.fix_view_part").to_string(), "{said:?}");

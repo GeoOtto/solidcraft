@@ -2042,6 +2042,7 @@ mod tests {
             turn: Default::default(),
             on: None,
             parallels: None,
+            cut: None,
         };
         let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };

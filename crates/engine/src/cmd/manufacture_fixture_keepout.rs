@@ -19,11 +19,14 @@ use std::path::Path;
 
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, Setup};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, Setup, SetupFinding};
 use solidcraft_kernel::Body;
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex};
+
+/// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
+pub(crate) const PLACE_GUESSED: &str = "nothing on it holds the stock yet, so where it stands is a guess";
 
 /// One fixture body's box in the operation's frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +118,10 @@ pub fn fixture_keepout(
     match fixture_solids(setup, folder, stock_box, cancel) {
         Ok(solids) => {
             out.unchecked.extend(solids.unchecked.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
+            out.unchecked.extend(solids.findings.iter().filter_map(|f| match f {
+                SetupFinding::PlaceGuessed { fixture } => Some((fixture.clone(), PLACE_GUESSED.to_string())),
+                _ => None,
+            }));
             let mut failed: Vec<String> = Vec::new();
             for s in &solids.solids {
                 if failed.contains(&s.fixture) {

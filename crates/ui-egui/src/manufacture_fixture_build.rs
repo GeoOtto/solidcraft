@@ -11,12 +11,14 @@ use egui::{Pos2, Stroke};
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_pick::ShownJoint;
 use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{FixtureDef, FixtureKind, FixtureUse};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
+use crate::length_input;
 use crate::manufacture_window::Form;
-use crate::manufacture_workholding::{UseFields, WorkholdingFields, fields_of, fresh_use, seated, taken_ids};
+use crate::manufacture_workholding::{UseFields, WorkholdingFields, fields_of, fresh_use, read_library, seated, taken_ids};
 use crate::ui_kit;
 use crate::viewport::Proj;
 
@@ -52,6 +54,8 @@ pub struct Build {
     pub name: String,
     /// Save was pressed: done once the setup the form makes is worked out.
     pub save: bool,
+    /// The New plate form, once opened.
+    pub plate: Option<NewPlate>,
     pub said: Option<Result<String, String>>,
 }
 
@@ -59,7 +63,68 @@ pub struct Build {
 const GROUP: &str = "fx";
 
 /// What Add a piece offers, by its label.
-const KINDS: [&str; 4] = ["ui.cam.fix_kind_vise", "ui.cam.fix_kind_riser", "ui.cam.fix_kind_other", "ui.cam.fix_kind_saved"];
+const KINDS: [&str; 5] =
+    ["ui.cam.fix_kind_vise", "ui.cam.fix_kind_riser", "ui.cam.fix_kind_other", "ui.cam.fix_kind_new_plate", "ui.cam.fix_kind_saved"];
+/// The one of [`KINDS`] that makes a plate, and the one that lists saved fixtures.
+const NEW_PLATE: usize = 3;
+const SAVED: usize = 4;
+
+/// The New plate form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewPlate {
+    pub name: String,
+    pub length: String,
+    pub width: String,
+    pub thickness: String,
+    /// How many pull studs along the length and the width, less 2 (its row's choice).
+    pub along: usize,
+    pub across: usize,
+}
+
+impl NewPlate {
+    pub(crate) fn new(doc: &Document) -> Self {
+        let shown = |mm| length_input::shown(doc, mm);
+        // 8 x 8 x 1.5 in: the least round size round four studs.
+        Self { name: String::new(), length: shown(203.2), width: shown(203.2), thickness: shown(38.1), along: 0, across: 0 }
+    }
+
+    /// The length, width and thickness typed, mm.
+    fn sizes(&self, doc: &Document) -> Result<[f64; 3], String> {
+        let mm = |text: &str, label: &str| {
+            length_input::no_definition(text, label)?;
+            length_input::eval(doc, text, Kind::Length).map_err(|e| format!("{label}: {e}"))
+        };
+        Ok([
+            mm(&self.length, tr!("ui.cam.fix_plate_length"))?,
+            mm(&self.width, tr!("ui.cam.fix_plate_width"))?,
+            mm(&self.thickness, tr!("ui.cam.fix_plate_thickness"))?,
+        ])
+    }
+
+    /// The name a plate left without one gets: its sizes, numbered when the library has that one.
+    pub(crate) fn auto_name(&self, doc: &Document, library: &[FixtureDef]) -> Option<String> {
+        let [length, width, thickness] = self.sizes(doc).ok()?.map(|mm| length_input::shown(doc, mm));
+        let name = tr!("ui.cam.fix_plate_auto", length = length.as_str(), width = width.as_str(), thickness = thickness.as_str()).to_string();
+        let free = |n: &String| !library.iter().any(|d| d.name.trim().eq_ignore_ascii_case(n));
+        std::iter::once(name.clone()).chain((2..=library.len() + 2).map(|k| format!("{name} ({k})"))).find(free)
+    }
+
+    /// The parameters of `cam.fixtures.new_plate`.
+    fn params(&self, doc: &Document, folder: &str, library: &[FixtureDef]) -> Result<Value, String> {
+        let [length, width, thickness] = self.sizes(doc)?;
+        let typed = self.name.trim();
+        let name = if typed.is_empty() { self.auto_name(doc, library).unwrap_or_default() } else { typed.to_string() };
+        Ok(json!({
+            "folder": folder,
+            "name": name,
+            "length": length,
+            "width": width,
+            "thickness": thickness,
+            "studs_along": self.along + 2,
+            "studs_across": self.across + 2,
+        }))
+    }
+}
 
 /// Whether `def` is listed under kind `k` of [`KINDS`].
 pub(crate) fn listed(def: &FixtureDef, k: usize) -> bool {
@@ -133,6 +198,14 @@ pub(crate) fn waiting(f: &WorkholdingFields) -> Vec<&str> {
     }
     let waits = |id: &String| find(f, id).is_some_and(|u| u.place_beside.is_some());
     f.uses.iter().map(UseFields::use_id).filter(|id| under(f, id).iter().any(waits)).collect()
+}
+
+/// The plate or riser drawn under the stock only as a guess (`cam_fixture::place`, step 3b): no
+/// place typed, on nothing, nothing on it. Its name, for the line that says so.
+pub(crate) fn guessed(f: &WorkholdingFields) -> Option<&str> {
+    let carries = |id: &str| f.uses.iter().any(|o| o.on.as_deref() == Some(id));
+    let guess = f.uses.iter().find(|u| u.on.is_none() && !u.table && !u.idle && !seated(&u.def) && !carries(u.use_id()))?;
+    Some(&guess.def.name)
 }
 
 /// What use `id` can stand on, id and name: any other with joint points that does not stand on it.
@@ -373,12 +446,23 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         }
         None => {}
     }
+    // Not over a list being picked from: the vise that ends the guess is the next press there.
+    if f.build.kind == 0
+        && let Some(name) = guessed(f)
+    {
+        ui_kit::status_line(ui, &tr!("ui.cam.fix_place_guessed", name = name), ui_kit::StatusTone::Warning);
+    }
     let Some(kind) = f.build.kind.checked_sub(1) else {
         show_notes(ui, f);
         return;
     };
+    if kind == NEW_PLATE {
+        show_new_plate(app, ui, f);
+        show_notes(ui, f);
+        return;
+    }
     let mut picked = None;
-    if kind + 1 == KINDS.len() {
+    if kind == SAVED {
         for (k, s) in f.build.saved.iter().enumerate() {
             if ui_kit::list_picker(ui, &format!("cam_fix_saved_{}", s.id), &s.name, false).clicked() {
                 picked = Some(k);
@@ -403,13 +487,51 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         // The list folds once a piece is in: what was built shows, and the next one is a press away.
         f.build.kind = 0;
         f.build.notes.clear();
-        if kind + 1 == KINDS.len() {
+        if kind == SAVED {
             pick_saved(app, f, k);
         } else if let Some(def) = f.library.get(k).cloned() {
             add(&app.session.doc, f, &def);
         }
     }
     show_notes(ui, f);
+}
+
+/// A plate with the shop's pull stud holes in its bottom, by its sizes: made into the library and
+/// put in the setup like one picked from it.
+fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
+    let form = f.build.plate.get_or_insert_with(|| NewPlate::new(&app.session.doc));
+    let auto = form.auto_name(&app.session.doc, &f.library).unwrap_or_default();
+    ui_kit::text_row(ui, tr!("ui.cam.fix_plate_name"), &mut form.name, &auto);
+    ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_length"), &mut form.length);
+    ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_width"), &mut form.width);
+    ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_thickness"), &mut form.thickness);
+    let counts = ["2", "3", "4", "5", "6"];
+    ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_along"), "cam_fix_plate_along", &mut form.along, &counts);
+    ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_across"), "cam_fix_plate_across", &mut form.across, &counts);
+    ui_kit::text(ui, tr!("ui.cam.fix_plate_tip"), ui_kit::Text::Note("cam_fix_plate_tip"));
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).clicked() {
+        make_plate(app, f);
+    }
+}
+
+fn make_plate(app: &mut SolveApp, f: &mut WorkholdingFields) {
+    f.build.notes.clear();
+    let Some(form) = &f.build.plate else { return };
+    let made = form
+        .params(&app.session.doc, &f.folder, &f.library)
+        .and_then(|p| {
+            app.session.execute("cam.fixtures.new_plate", &p).map_err(|e| crate::manufacture_window::shop_error(&e.to_string()).to_string())
+        })
+        .and_then(|a| serde_json::from_value::<FixtureDef>(a["fixture"].clone()).map_err(|e| e.to_string()));
+    match made {
+        Ok(def) => {
+            let folder = f.folder.clone();
+            read_library(app, f, &folder);
+            (f.build.kind, f.build.plate) = (0, None);
+            add(&app.session.doc, f, &def);
+        }
+        Err(e) => f.build.notes.push(e),
+    }
 }
 
 fn show_notes(ui: &mut egui::Ui, f: &WorkholdingFields) {
