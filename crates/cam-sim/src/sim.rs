@@ -2,7 +2,7 @@
 //! part and the fixtures ([`check_part`]).
 
 use cad_geom::det::DetMath;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Move, MoveKind, Tool, Toolpath};
@@ -241,6 +241,29 @@ pub(crate) fn simulate_eroded_from(
     erode: Erosion,
     origin: Option<&DexelStock>,
 ) -> Result<SimReport, SimError> {
+    simulate_asked(toolpath, tool, stock, options, erode, origin, None)
+}
+
+/// Which moves [`simulate_asked`] checks, and how far inside the tool a hit must reach.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asked<'a> {
+    /// Only these moves (by index) are checked; every move still cuts.
+    pub moves: &'a BTreeSet<usize>,
+    /// The whole tool (holder too) is checked this much smaller all round, mm.
+    pub inside: f64,
+}
+
+/// [`simulate_eroded_from`]; with `asked`, only the moves it names are checked, with the tool
+/// drawn in by its `inside` (the cuts are not).
+pub(crate) fn simulate_asked(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    stock: &mut DexelStock,
+    options: &SimOptions,
+    erode: Erosion,
+    origin: Option<&DexelStock>,
+    asked: Option<Asked<'_>>,
+) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
     let shrunk = if erode.all_round > 0.0 {
@@ -251,6 +274,10 @@ pub(crate) fn simulate_eroded_from(
         Some(cutter.clone())
     };
     let erode = erode_by;
+    let cutter = match asked {
+        Some(a) => cutter.shrunk(a.inside, |_| true)?,
+        None => cutter,
+    };
     // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
     let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
@@ -314,6 +341,9 @@ pub(crate) fn simulate_eroded_from(
                 && let Some(c) = &shrunk
             {
                 removed += strip.cut_span(c, span);
+            }
+            if asked.is_some_and(|a| !a.moves.contains(&span.move_index)) {
+                continue;
             }
             if let Some(Some(column)) = columns.get(k) {
                 let top = span.from + span.axis_from * cutter.length();

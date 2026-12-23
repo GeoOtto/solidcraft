@@ -15,6 +15,7 @@
 //!
 //! Its tests are in `manufacture_output_tests.rs`, beside the post's.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use solidcraft_cam_sim as cam_sim;
@@ -68,6 +69,34 @@ pub(crate) fn margin(cell: f64) -> f64 {
 
 /// A stock's solid as the simulation reads it, on several cores at once.
 pub(super) type StockSolid = Box<dyn Obstacle + Send + Sync>;
+
+/// How far inside the tool a point of the stock must be for a hit to be certain, mm (0.001 in):
+/// more than the chords, the toolpaths and the bodies are ever drawn off by, far less than any
+/// hit that matters.
+const SURE_INSIDE: f64 = 0.025;
+
+/// Whether a stock event can't be told from the stock check's own extra material: the tool less
+/// the skin cleared it, or it is within the margin of the cells.
+fn in_doubt(e: &cam_sim::SimEvent, edge: f64) -> bool {
+    matches!(e.kind, cam_sim::EventKind::RapidIntoStock { .. } | cam_sim::EventKind::StockCollision { .. })
+        && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge))
+}
+
+/// The moves of a setup's operations with an event [`in_doubt`], to look at again on the stock's
+/// real centre lines ([`cam_sim::sure_hits`]): a cutter .03 in into the edge of an uncut plate
+/// read only "may touch" (SurfCAM rows 236 and 188, 2026-12-22).
+fn doubtful_moves(done: &cam_sim::SetupEnd) -> BTreeMap<String, BTreeSet<usize>> {
+    let edge = margin(done.end.dexels.cell());
+    let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for o in &done.operations {
+        let Ok(report) = &o.report else { continue };
+        let moves: BTreeSet<usize> = report.events.iter().filter(|e| in_doubt(e, edge)).map(|e| e.move_index).collect();
+        if !moves.is_empty() {
+            out.insert(o.operation.clone(), moves);
+        }
+    }
+    out
+}
 
 /// The shapes of a stock's bodies by name, for telling whether a kept stock still holds.
 pub(super) fn stock_shapes(st: &ModelState, stock: &Stock) -> Vec<(String, solidcraft_kernel::Body)> {
@@ -251,6 +280,21 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     }
     let own_not_run = stock.not_run.iter().any(|n| n.setup == setup.id);
     let done = stock.setups.iter().find(|x| x.setup == setup.id);
+    let doubtful = done.map(doubtful_moves).unwrap_or_default();
+    let sure = match (runs.last(), done) {
+        (Some(run), Some(d)) if !doubtful.is_empty() => {
+            let proud = solids.iter().map(|r| r.proud).fold(0.0, f64::max);
+            let cell = d.end.dexels.cell();
+            // A body stock's columns end within a hundredth of a cell of its solid.
+            let inside = SURE_INSIDE + proud + if solids.is_empty() { 0.0 } else { cell / 100.0 };
+            match cam_sim::sure_hits(run, &bodies, cell, inside, &doubtful, cancel) {
+                Ok(Some(hits)) => hits,
+                // Stopped or not made: the lines stay "may touch", the safe side.
+                Ok(None) | Err(_) => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
     for (op, _) in own {
         let name = name_of(setup, op);
         let Some(record) = done.and_then(|d| d.operations.iter().find(|o| o.operation == *op)) else {
@@ -279,7 +323,16 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
         let mut thin: Vec<(usize, f64)> = Vec::new();
         let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
+        let sure = sure.iter().find(|(o, _)| o == op).map(|(_, events)| events.as_slice()).unwrap_or_default();
         for e in &report.events {
+            // One the second look is certain of is a plain hit, at the depth that look found.
+            if let Some(hit) = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind)
+                && doubtful.get(op).is_some_and(|m| m.contains(&e.move_index))
+                && in_doubt(e, edge)
+            {
+                out.issues.push(super::manufacture_output::issue_of(op, &name, hit, units));
+                continue;
+            }
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion && e.in_cut_skin {
                 thin.push((e.move_index, e.depth));
