@@ -48,8 +48,8 @@
 
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
-    ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind,
+    ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -104,7 +104,10 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
     }
-    post_one(job, None, &Carry::default())
+    let (corrections, held) = tool_corrections(job);
+    let (text, mut warnings) = with_checks_only(job, &held, |job| post_one(job, None, &Carry::default()))?;
+    warnings.extend(corrections);
+    Ok((text, warnings))
 }
 
 /// Post `job` for a Haas NGC mill as one or more programs. A tool marked
@@ -118,11 +121,12 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
 /// program runs, so a hand-loaded program says at its start which tool to put away and at its
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
-    let mut programs = post_programs_with(job, post_one)?;
+    let (corrections, held) = tool_corrections(job);
+    let mut programs = with_checks_only(job, &held, |job| post_programs_with(job, post_one))?;
     // Over the whole job: the cut before the probe and the finish after it may be in different
     // programs. Each lands on the program its probe is in, the first when that isn't told apart.
     // Haas only: the Mazak post leaves every probing operation out.
-    for w in tool_correction_warnings(job) {
+    for w in corrections {
         let shown = w.operation.as_deref().map(|id| format!("({})", crate::op_name(&job.setups, id)));
         let at = programs.iter().position(|p| shown.as_deref().is_some_and(|s| p.text.contains(s))).unwrap_or(0);
         if let Some(p) = programs.get_mut(at) {
@@ -156,6 +160,172 @@ pub(crate) struct Carry {
     pub next_run_probe: Option<u32>,
     pub split: bool,
 }
+
+/// Whether a cut follows the D a probe corrects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FollowsD {
+    Yes,
+    /// Inverse wear: more in D moves the tool toward the wall, against the probe's correction.
+    Backwards,
+    /// Its compensation is Computer.
+    Computer,
+    /// Compensation is asked for, but no cut of it got G41/G42 (no room for the leads, or a
+    /// strategy that places none).
+    NotPlaced,
+}
+
+/// What to know before a probe corrects a tool: the first run, and every way the correction
+/// would be wrong or do nothing. A size measured off a cut the control didn't offset by the
+/// tool's D holds the whole tool error, wear already in D included, so adding it corrects twice;
+/// a finish that doesn't use D never sees it. With it, the probe operations whose correction no
+/// later cut would use: they check the size and write nothing to the tool (Vera, 2026-12-23), or
+/// D would carry it into the next job.
+fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>) {
+    let all: Vec<(&crate::PostSetup<'_>, &Toolpath)> =
+        job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp))).filter(|(_, tp)| !has_no_moves(tp)).collect();
+    let corrects = |tp: &Toolpath| {
+        tp.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => Some(tool.clone()),
+            _ => None,
+        })
+    };
+    let operation = |s: &crate::PostSetup<'_>, tp: &Toolpath| s.setup.operations.iter().find(|o| o.id == tp.operation).cloned();
+    let strategy = |s: &crate::PostSetup<'_>, tp: &Toolpath| operation(s, tp).and_then(|o| o.kind.strategy().cloned());
+    let cuts_walls = |s: &crate::PostSetup<'_>, tp: &Toolpath| strategy(s, tp).is_some_and(|k| k.wall_cut().is_some());
+    let follows_d = |s: &crate::PostSetup<'_>, tp: &Toolpath| match operation(s, tp).map(|o| o.compensation) {
+        None | Some(Compensation::Computer) => FollowsD::Computer,
+        Some(_) if !solidcraft_cam_model::compensation_spans(&tp.moves).is_ok_and(|spans| !spans.is_empty()) => FollowsD::NotPlaced,
+        Some(Compensation::InverseWear) => FollowsD::Backwards,
+        Some(Compensation::Wear | Compensation::Control) => FollowsD::Yes,
+    };
+    let length = |mm: f64| match job.options.units {
+        Units::Inch => format!("{} in", num(mm / MM_PER_INCH, 4)),
+        Units::Millimetre => format!("{} mm", num(mm, 3)),
+    };
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    for (i, (probe_setup, tp)) in all.iter().enumerate() {
+        let Some(id) = corrects(tp) else { continue };
+        let Some(tool) = job.tools.iter().find(|t| t.id == id) else { continue };
+        let (t, d) = (format!("T{}", tool.number), tool.diameter_offset);
+        let mut warn = |text: String| out.push(crate::PostWarning::about(&tp.operation, text));
+        // The cuts the correction is for: the walls the tool cuts after the probe, or any cut of
+        // it when none is known to be a wall.
+        let later = |walls: bool| -> Vec<(FollowsD, &str)> {
+            let cuts = all.iter().skip(i + 1).filter(|(s, a)| a.tool == id && (!walls || cuts_walls(s, a)));
+            cuts.map(|(s, a)| (follows_d(s, a), crate::op_name(&job.setups, &a.operation))).collect()
+        };
+        let after = Some(later(true)).filter(|v| !v.is_empty()).unwrap_or_else(|| later(false));
+        let ignores_d = |f: FollowsD| matches!(f, FollowsD::Computer | FollowsD::NotPlaced);
+        let names = |cuts: &[(FollowsD, &str)]| cuts.iter().map(|(_, n)| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+        let ignoring: Vec<(FollowsD, &str)> = after.iter().copied().filter(|(f, _)| ignores_d(*f)).collect();
+        if !after.is_empty() && ignoring.len() == after.len() {
+            let placed = ignoring.iter().any(|(f, _)| *f == FollowsD::NotPlaced);
+            let how = if placed { "it got no G41/G42 (its own note says why)" } else { "set its compensation to Wear" };
+            warn(format!(
+                "doesn't correct {t}: no cut by {t} after it uses cutter comp at the control ({}: {how}), so the correction would do nothing now and stay in D{d} for the next job. The size is only checked",
+                names(&ignoring)
+            ));
+            held.push(tp.operation.clone());
+            continue;
+        }
+        warn(format!(
+            "corrects {t}'s diameter offset D{d} at the machine: single-block the first run and check that D{d} moves the right way and by the right amount. The probe's own setup decides whether it writes a radius or a diameter, in wear or geometry, and that isn't confirmed for this machine"
+        ));
+        // The cut that made the size: the last wall the tool cut, or its last cut of any kind.
+        let by_tool = |walls: bool| all.iter().take(i).rposition(|(s, b)| b.tool == id && (!walls || cuts_walls(s, b)));
+        let before = by_tool(true).or_else(|| by_tool(false));
+        let inverse = |name: &str| {
+            format!(
+                "corrects {t}, but `{name}` runs in Inverse wear: the correction goes the wrong way there (more in D{d} moves the tool toward the wall). Set that operation's compensation to Wear"
+            )
+        };
+        match before.and_then(|b| all.get(b)) {
+            None => warn(format!("corrects {t}, but {t} cuts nothing before this probe: the size it measures is another tool's")),
+            Some((s, b)) => {
+                let name = crate::op_name(&job.setups, &b.operation);
+                match follows_d(s, b) {
+                    FollowsD::Yes => {}
+                    FollowsD::Backwards => warn(inverse(name)),
+                    FollowsD::Computer => warn(format!(
+                        "corrects {t} from a size cut by `{name}`, which doesn't use cutter comp at the control: wear already in D{d} would be corrected twice. Set that operation's compensation to Wear"
+                    )),
+                    FollowsD::NotPlaced => warn(format!(
+                        "corrects {t} from a size cut by `{name}`, which got no G41/G42 (its own note says why): wear already in D{d} would be corrected twice"
+                    )),
+                }
+                // The size expected is the finished one plus the stock that cut was to leave.
+                let expected = match strategy(probe_setup, tp) {
+                    Some(Strategy::Probe(p)) => Some(p.stock_left),
+                    _ => None,
+                };
+                let left = strategy(s, b).and_then(|k| k.wall_cut().map(|(left, _)| left));
+                if let (Some(expected), Some(left)) = (expected, left)
+                    && (expected - left).abs() > STOCK_LEFT_SAME
+                {
+                    warn(format!(
+                        "expects {} left on each wall, but `{name}` leaves {}: {t} would be corrected by twice the difference. Set the probe's Stock left to match",
+                        length(expected),
+                        length(left)
+                    ));
+                }
+            }
+        }
+        if all.iter().take(i).skip(before.map_or(0, |b| b + 1)).any(|(_, b)| corrects(b).as_deref() == Some(id.as_str())) {
+            warn(format!("corrects {t} a second time with no cut by {t} between: the same error would be added twice"));
+        }
+        if after.is_empty() {
+            warn(format!("corrects {t}, but {t} cuts nothing after this probe: only the next part gets the correction"));
+        }
+        if !ignoring.is_empty() {
+            warn(format!("corrects {t}, but not for {}: no G41/G42 there, so the correction doesn't change its size", names(&ignoring)));
+        }
+        for (_, name) in after.iter().filter(|(f, _)| *f == FollowsD::Backwards) {
+            warn(inverse(name));
+        }
+    }
+    (out, held)
+}
+
+/// Posts `job` with the corrections of the probe operations named in `held` turned into checks of
+/// the size, to the correction's own limit.
+fn with_checks_only<T>(job: &PostJob<'_>, held: &[String], post: impl FnOnce(&PostJob<'_>) -> T) -> T {
+    if held.is_empty() {
+        return post(job);
+    }
+    let toolpaths: Vec<Vec<Toolpath>> = job
+        .setups
+        .iter()
+        .map(|s| {
+            let mut paths = s.toolpaths.to_vec();
+            for tp in paths.iter_mut().filter(|tp| held.contains(&tp.operation)) {
+                for m in &mut tp.moves {
+                    if let MoveKind::Probe { update, .. } = &mut m.kind
+                        && let ProbeUpdate::ToolOffset { limit, .. } = update
+                    {
+                        *update = ProbeUpdate::CheckSize { tolerance: *limit };
+                    }
+                }
+            }
+            paths
+        })
+        .collect();
+    let setups = job.setups.iter().zip(&toolpaths).map(|(s, toolpaths)| crate::PostSetup { setup: s.setup, toolpaths }).collect();
+    post(&PostJob {
+        program_number: job.program_number,
+        comment: job.comment.clone(),
+        machine: job.machine,
+        tools: job.tools,
+        setups,
+        kinematics: job.kinematics,
+        options: job.options.clone(),
+        program_names: job.program_names.clone(),
+    })
+}
+
+/// Two stock amounts closer than this (mm) are the same: a value typed in inches comes back a
+/// rounding away.
+const STOCK_LEFT_SAME: f64 = 1.0e-3;
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.

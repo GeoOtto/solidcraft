@@ -1290,26 +1290,40 @@ fn a_size_check_writes_h_and_no_offset_and_stops_the_operator_past_it() {
 #[test]
 fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
     use solidcraft_cam_model::{Compensation, Operation, ProbeCycle, ProbeUpdate, Strategy};
-    // Semi-finish, probe, finish, all with T1. The warnings come from the operations' comp.
-    let texts = |ops: &[(&str, &str, Compensation)]| -> Vec<String> {
+    // Contours with T1 round a bore probe that expects .005 in left on the wall. An operation is
+    // its name, tool, comp, whether its toolpath got G41/G42, and the stock it leaves (in).
+    type Op<'a> = (&'a str, &'a str, Compensation, bool, f64);
+    let post = |ops: &[Op<'_>]| -> (Vec<String>, String) {
         let mut s = setup(54);
         let mut paths = Vec::new();
-        for (id, tool, comp) in ops {
+        for (id, tool, comp, placed, left) in ops {
+            let probes = *tool == "probe";
+            let kind = if probes {
+                serde_json::json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": ["part::hole"], "stock_left": left * IN})
+            } else {
+                serde_json::json!({"kind": "three_axis", "strategy": "contour2d", "edges": ["part::hole|top"], "side": "inside", "passes": {
+                    "top": 0.0, "bottom": -2.0, "stepdown": 2.0, "stepover": 2.0, "radial_stock_to_leave": left * IN, "axial_stock_to_leave": 0.0,
+                    "ramp_angle": null, "lead_radius": 0.0, "clearance_height": 25.4, "retract_height": 5.0
+                }})
+            };
             let mut op: Operation = serde_json::from_value(serde_json::json!({
                 "id": id, "name": id, "tool": tool, "preset": null, "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0,
-                "coolant": "off", "suppressed": false,
-                "kind": {"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": ["part::hole"]}
+                "coolant": "off", "suppressed": false, "kind": kind
             }))
             .unwrap();
-            assert!(matches!(op.kind, solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Probe(_))));
+            assert_eq!(matches!(op.kind.strategy(), Some(Strategy::Probe(_))), probes);
             op.compensation = *comp;
             s.operations.push(op);
-            paths.push(if *tool == "probe" {
+            paths.push(if probes {
                 let at = p(2.0, 1.0, -0.25);
                 let update = ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.127 };
                 probe_path(id, vec![rapid(p(2.0, 1.0, 1.0)), guarded(at), probe_updating(at, ProbeCycle::Bore { diameter: 0.75 * IN }, update)])
             } else {
-                path(id, tool, 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, 0.0), 10.0 * IN)])
+                let mut moves = square(0.25);
+                if !placed {
+                    moves.retain(|m| !m.kind.is_marker());
+                }
+                path(id, tool, 5000.0, moves)
             });
         }
         let (machine, tools) = (vf2(), probe_tools());
@@ -1323,26 +1337,57 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
             kinematics: None,
             options: PostOptions::default(),
         };
-        crate::haas::post_programs(&job)
-            .unwrap()
+        let programs = crate::haas::post_programs(&job).unwrap();
+        assert!(programs.iter().flat_map(|p| p.warnings.iter()).all(|w| !w.left_out), "nothing left out");
+        let warnings = programs
             .iter()
             .flat_map(|p| p.warnings.iter())
-            .filter(|w| w.text.starts_with("corrects T1"))
+            .filter(|w| ops.iter().any(|o| o.1 == "probe" && w.operation.as_deref() == Some(o.0)))
             .map(|w| w.text.clone())
-            .collect()
+            .collect();
+        (warnings, programs.iter().map(|p| p.text.as_str()).collect())
     };
-    let (computer, wear) = (Compensation::Computer, Compensation::Wear);
-    // Both cuts in wear comp: only the first-run note.
-    let t = texts(&[("SFN", "em", wear), ("CHECK", "probe", computer), ("FN", "em", wear)]);
+    let texts = |ops: &[Op<'_>]| post(ops).0;
+    let (computer, wear, inverse) = (Compensation::Computer, Compensation::Wear, Compensation::InverseWear);
+    let probe = ("CHECK", "probe", computer, false, 0.005);
+    // Both cuts in wear comp: only the first-run note, and G41 with T1's own D in both cuts.
+    let (t, program) = post(&[("SFN", "em", wear, true, 0.005), probe, ("FN", "em", wear, true, 0.0)]);
     assert!(t.len() == 1 && t[0].contains("single-block"), "{t:?}");
-    // Neither: the semi-finish and the finish are each named.
-    let t = texts(&[("SFN", "em", computer), ("CHECK", "probe", computer), ("FN", "em", computer)]);
-    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[1].contains("twice") && t[2].contains("`FN`") && t[2].contains("does nothing"), "{t:?}");
+    let at = program.find("P9814").unwrap();
+    assert!(program[..at].contains("G41 D1 ") && program[at..].contains("G41 D1 "), "{program}");
+    assert!(program[at..].lines().next().unwrap().contains("T1. "), "{program}");
+    // Neither in comp: the finish wouldn't see the correction, so none is written; the size is
+    // checked to the same limit.
+    let (t, program) = post(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", computer, false, 0.0)]);
+    assert!(t.len() == 1 && t[0].contains("doesn't correct T1") && t[0].contains("`FN`") && t[0].contains("to Wear"), "{t:?}");
+    let checked = |program: &str| {
+        let line = program.lines().find(|l| l.contains("P9814")).unwrap_or_default().to_string();
+        assert!(line.contains("H0.005") && !line.contains(" T1.") && !line.contains(" U0"), "{line}");
+        assert!(!program.contains("TOOL CORRECTION"), "{program}");
+    };
+    checked(&program);
+    // Asked for on the finish, but no cut got it (no room for the leads): as bad as Computer,
+    // with no advice to set what is already set.
+    let (t, program) = post(&[("SFN", "em", wear, true, 0.005), probe, ("FN", "em", wear, false, 0.0)]);
+    assert!(t.len() == 1 && t[0].contains("got no G41/G42") && !t[0].contains("to Wear"), "{t:?}");
+    checked(&program);
+    // One of the two finishes follows D: corrected, and the other is named. The semi-finish cut
+    // without comp is named too.
+    let fn2 = ("FN2", "em", wear, false, 0.0);
+    let (t, program) = post(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", wear, true, 0.0), fn2]);
+    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[1].contains("twice") && t[2].contains("not for `FN2`:"), "{t:?}");
+    assert!(program.contains("T1. V0. U0.005"), "{program}");
+    // Inverse wear corrects the wrong way, before the probe and after it.
+    let t = texts(&[("SFN", "em", inverse, true, 0.005), probe, ("FN", "em", inverse, true, 0.0)]);
+    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[2].contains("`FN`") && t[1..].iter().all(|w| w.contains("wrong way")), "{t:?}");
+    // The semi-finish leaves .010 now, the probe still expects .005.
+    let t = texts(&[("SFN", "em", wear, true, 0.01), probe, ("FN", "em", wear, true, 0.0)]);
+    assert!(t.len() == 2 && t[1].contains(".005 in left on each wall") && t[1].contains("`SFN` leaves ") && t[1].contains(".01 in"), "{t:?}");
     // Nothing cut before or after.
-    let t = texts(&[("CHECK", "probe", computer)]);
+    let t = texts(&[probe]);
     assert!(t.len() == 3 && t[1].contains("cuts nothing before") && t[2].contains("cuts nothing after"), "{t:?}");
     // Two corrections in a row off one cut.
-    let t = texts(&[("SFN", "em", wear), ("CHECK", "probe", computer), ("AGAIN", "probe", computer), ("FN", "em", wear)]);
+    let t = texts(&[("SFN", "em", wear, true, 0.005), probe, ("AGAIN", "probe", computer, false, 0.005), ("FN", "em", wear, true, 0.0)]);
     assert!(t.iter().filter(|w| w.contains("a second time")).count() == 1, "{t:?}");
 }
 
