@@ -855,11 +855,10 @@ pub fn settle_holder(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
     }
 }
 
-/// Hands the engine the fixture library folder preference before each command, so Generate keeps
-/// the tool clear of the setups' library fixtures (blank: none, and they are named unchecked).
+/// Hands the engine the fixture library folder the forms read before each command, so Generate
+/// keeps the tool clear of the setups' library fixtures (none: they are named unchecked).
 pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, prefs: &crate::prefs::Prefs) {
-    let folder = prefs.cam_fixture_library.trim();
-    let folder = (!folder.is_empty()).then(|| folder.to_string());
+    let folder = Some(crate::manufacture_fixture_view::folder_of(prefs, false)).filter(|f| !f.is_empty());
     if session.cam_fixture_folder != folder {
         session.cam_fixture_folder = folder;
     }

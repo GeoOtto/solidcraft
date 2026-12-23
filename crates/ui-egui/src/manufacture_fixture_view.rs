@@ -64,11 +64,27 @@ const SHOP_LIBRARY_RECHECK: Duration = Duration::from_secs(30);
 /// answer is old (the setup form, once when it opens); without it the drawing, every frame, takes
 /// the last answer and has the drive asked again on a thread of its own.
 pub(crate) fn library_folder(app: &SolveApp, wait: bool) -> String {
-    let set = app.preferences.cam_fixture_library.trim();
+    folder_of(&app.preferences, wait)
+}
+
+/// [`library_folder`] from the preferences alone: the one reader of the preference, so the form,
+/// the view, Generate and the templates never look in different places.
+pub(crate) fn folder_of(prefs: &crate::prefs::Prefs, wait: bool) -> String {
+    let set = prefs.cam_fixture_library.trim();
     if !set.is_empty() {
         return set.to_string();
     }
+    #[cfg(test)]
+    if let Some(shop) = TEST_SHOP.with(|s| s.borrow().clone()) {
+        return shop;
+    }
     if cfg!(all(windows, feature = "shop-build")) && shop_library_there(wait) { SHOP_LIBRARY.to_string() } else { String::new() }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The shop's own library folder in a test, as K: is on the shop's computers.
+    pub(crate) static TEST_SHOP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The drive's last answer to "is the shop folder there?" and when it was given.
