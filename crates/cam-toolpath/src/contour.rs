@@ -128,11 +128,12 @@ pub fn contour_passes<K: Regions>(
 /// [`FindingKind::FixtureBlocked`] with its length, per fixture and place.
 ///
 /// With `remaining`, the stock before the operation (a superset of what is there), each roughing
-/// pass is cut only where the tool could touch it at that depth, and a pass that touches none is
-/// left out ([`stock_reach`]). A pass is cut wherever a full lap of it would cut anything, so
-/// nothing is left that full laps would take. A stretch starts and ends off the stock: the tool
-/// goes straight down there, never on a ramp, which would leave a wedge under it. A gap so short
-/// that feeding across it is quicker than lifting and feeding down again is fed across. The passes
+/// pass is cut only where the tool could touch it at that depth and [`STOCK_MARGIN`] past there,
+/// and a pass that touches none, however near it goes, is left out ([`stock_reach`]). A pass is
+/// cut wherever a full lap of it would cut anything, so nothing is left that full laps would
+/// take. A stretch starts and ends off the stock: the tool goes straight down there, never on a
+/// ramp, which would leave a wedge under it. A gap so short that feeding across it is quicker
+/// than lifting and feeding down again is fed across. The passes
 /// that make the wall stay whole: every finishing pass, or with none the last roughing pass. Stock
 /// that can't be read leaves full laps, and a note says so.
 #[allow(clippy::too_many_arguments)]
@@ -277,7 +278,7 @@ pub fn contour_passes_around<K: Regions>(
         // The stock from this depth up to the one above: what stood higher went at the depths
         // above, whose passes are the same.
         let band_top = if i == 0 { remaining.and_then(|r| r.top()).map_or(z_above, |t| t.max(z_above)) } else { z_above };
-        let reach = match remaining.map(|r| stock_reach(kernel, r, z, band_top.max(z), cutter.radius)).transpose() {
+        let reach = match remaining.map(|r| stock_reach(kernel, r, z, band_top.max(z), cutter.radius, stop)).transpose() {
             Ok(reach) => reach,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             Err(why) => {
@@ -301,7 +302,7 @@ pub fn contour_passes_around<K: Regions>(
                 let Some(paths) = paths else { continue };
                 let wall = finish.is_empty() && k + 1 == rough.len();
                 let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-                let stock = reach.as_deref().filter(|_| !wall).map(|r| (r, short));
+                let stock = reach.as_ref().filter(|_| !wall).map(|(touch, reach)| clip::InStock { touch, reach, short });
                 let round = Round {
                     lead_radius: passes.lead_radius,
                     z_above,
@@ -520,11 +521,23 @@ const STOCK_TOL: f64 = 0.1;
 /// depth is not stock: a tenth of what a machine can hold.
 const FLOOR_CUT: f64 = 1e-3;
 
-/// The tool centres that could touch `remaining` in the band `low..=high`, and
-/// [`STOCK_MARGIN`] more: outside them a tool of radius `radius` cuts air.
-fn stock_reach<K: Regions>(kernel: &K, remaining: &dyn Remaining, low: f64, high: f64, radius: f64) -> Result<Vec<Region2>, ToolpathError> {
+/// The tool centres where a tool of radius `radius` could touch `remaining` in the band
+/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more.
+fn stock_reach<K: Regions>(
+    kernel: &K,
+    remaining: &dyn Remaining,
+    low: f64,
+    high: f64,
+    radius: f64,
+    stop: Stop,
+) -> Result<(Vec<Region2>, Vec<Region2>), ToolpathError> {
     let section = section_of(remaining, (low + FLOOR_CUT).min(high), high, STOCK_TOL)?;
-    if section.is_empty() { Ok(section) } else { grown(kernel, &section, radius + STOCK_MARGIN) }
+    if section.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let touch = grown(kernel, &section, radius)?;
+    stop.check()?;
+    Ok((touch, grown(kernel, &section, radius + STOCK_MARGIN)?))
 }
 
 /// Most roughing (or finishing) passes a contour takes (as `doc` caps them).
@@ -568,9 +581,8 @@ struct Round<'a> {
     z: f64,
     lead_first: bool,
     fence: Option<&'a Fence>,
-    /// The tool centres that could touch stock, and the longest stretch of air fed across rather
-    /// than lifted over; `None` cuts full laps.
-    stock: Option<(&'a [Region2], f64)>,
+    /// Where the stock is; `None` cuts full laps.
+    stock: Option<clip::InStock<'a>>,
     /// The one loop to go round, stepping in from the pass before it ([`step_in`]) where that
     /// fits. `None` goes round every loop, each entered from above.
     only: Option<usize>,
@@ -610,7 +622,7 @@ fn pass_round<K: Regions>(
         if fence.is_some_and(|f| !f.is_empty()) || stock.is_some() {
             let f = fence.unwrap_or(&[]);
             let runs = match stock {
-                Some((reach, short)) => clip::runs_in_stock(kernel, &segs, f, reach, short, stop)?,
+                Some(stock) => clip::runs_in_stock(kernel, &segs, f, stock, stop)?,
                 None => clip::runs(kernel, &segs, true, f, stop)?,
             };
             if runs.iter().any(|r| !r.kept()) {
