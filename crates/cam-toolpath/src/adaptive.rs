@@ -375,11 +375,26 @@ fn plan_centres<K: Regions>(
     if l0.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
-    let corridors = match air.filter(|a| style == FrontStyle::Sharp && !a.is_empty()) {
-        Some(air) => by_corridor(kernel, l0, r, ae, air, stop)?,
-        None => l0.into_iter().map(|p| (p, None)).collect(),
-    };
-    let (l0, cut_before): (Vec<Region2>, Vec<Option<Vec<Region2>>>) = corridors.into_iter().unzip();
+    let whole_pieces = l0;
+    // What each piece is planned in: itself, or its corridors and what is cut before them.
+    let mut l0: Vec<Region2> = Vec::with_capacity(whole_pieces.len());
+    let mut cut_before: Vec<Option<Vec<Region2>>> = Vec::with_capacity(whole_pieces.len());
+    let mut parts: Vec<std::ops::Range<usize>> = Vec::with_capacity(whole_pieces.len());
+    for piece in &whole_pieces {
+        let split = match air.filter(|a| style == FrontStyle::Sharp && !a.is_empty()) {
+            Some(air) => match by_corridor(kernel, piece, r, ae, air, stop) {
+                Err(ToolpathError::Kernel(_)) => None,
+                found => found?,
+            },
+            None => None,
+        };
+        let from = l0.len();
+        for (p, before) in split.unwrap_or_else(|| vec![(piece.clone(), None)]) {
+            l0.push(p);
+            cut_before.push(before);
+        }
+        parts.push(from..l0.len());
+    }
     // Progress: the share of the pieces' area the fronts have reached. Each piece keeps its own
     // reach, so pieces worked out at the same time add up; the report never goes backwards.
     let own: Vec<f64> = l0.iter().map(area_of).collect();
@@ -405,10 +420,28 @@ fn plan_centres<K: Regions>(
         tell(i, f64::INFINITY);
         p
     });
+    // A corridor is planned with the floor cut before it as air. Where any of that is not cut (no
+    // way in, floor not reached, a post left), that floor holds stock yet: the piece is planned
+    // whole instead (Verify Vera, 2026-12-23).
+    let mut made: Vec<Option<Result<Piece, ToolpathError>>> = made.into_iter().map(Some).collect();
+    let mut kept = Vec::with_capacity(whole_pieces.len());
+    for (piece, range) in whole_pieces.into_iter().zip(parts) {
+        let of: Vec<_> = made.get_mut(range).into_iter().flatten().filter_map(Option::take).collect();
+        let all_cut = |m: &Result<Piece, ToolpathError>| match m {
+            Ok(p) => p.unreached.is_none() && p.fronts.iter().all(|f| f.post.is_none()),
+            Err(ToolpathError::Cancelled) => true,
+            Err(_) => false,
+        };
+        if of.len() > 1 && !of.iter().all(all_cut) {
+            kept.push(piece_plan(kernel, piece, r, ae, radii, style, stop, &|_| {}, air));
+        } else {
+            kept.extend(of);
+        }
+    }
     // In the pieces' order, as one after another would give it.
     let mut plan = Plan { pieces: Vec::new(), no_entry: Vec::new(), asked_helix: None };
     let mut first_refusal = None;
-    for m in made {
+    for m in kept {
         match m {
             Ok(p) => plan.pieces.push(p),
             Err(e @ ToolpathError::NoEntry { x, y, helix_diameter }) => {
@@ -1218,62 +1251,69 @@ const LANE_WALLED: f64 = 0.8;
 /// it (its two sides are at least this far apart for the tool's centre).
 const MOUTH: f64 = 2.0;
 
-/// `pieces`, one whose stock has corridors for a lane ([`with_lane`]) joined by the stock standing
-/// out round the part, or by one another, split: first all but the corridors, then each of those
-/// by itself, with the air it meets once the first is cut. A kernel refusal, and a piece that is
-/// one corridor or has none, keep the piece whole, with no air of its own.
+/// `piece`, its stock having corridors for a lane ([`with_lane`]) joined by the stock standing out
+/// round the part, or by one another, in parts: first all but the corridors, then each of those by
+/// itself, with the floor it opens to as its air. That floor is only air once the first parts are
+/// cut: the caller sees to it. `None` for a piece that is one corridor already or has none, and
+/// where the parts don't add up to the piece.
 #[allow(clippy::type_complexity)]
 fn by_corridor<K: Regions>(
     kernel: &K,
-    pieces: Vec<Region2>,
+    piece: &Region2,
     r: f64,
     ae: f64,
     air: &[Region2],
     stop: Stop,
-) -> Result<Vec<(Region2, Option<Vec<Region2>>)>, ToolpathError> {
-    let split = |piece: &Region2| -> Result<Option<Vec<(Region2, Option<Vec<Region2>>)>>, ToolpathError> {
-        stop.check()?;
-        let one = std::slice::from_ref(piece);
-        let seed = kernel.region_boolean(air, one, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        if seed.is_empty() {
-            return Ok(None);
-        }
-        let stock = cut(kernel, one, &seed)?;
-        if let [s] = stock.as_slice()
-            && s.holes.is_empty()
-            && lane(piece, s, &seed, r, ae).is_some()
-        {
-            return Ok(None);
-        }
-        let mouths = offset_regions_until(kernel, &seed, MOUTH * r, stop)?;
-        let deep = cut(kernel, &stock, &mouths)?;
-        let opened = kernel.region_boolean(&mouths, one, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        let corridors: Vec<Region2> = deep.into_iter().filter(|s| s.holes.is_empty() && lane(piece, s, &opened, r, ae).is_some()).collect();
-        if corridors.is_empty() {
-            return Ok(None);
-        }
-        stop.check()?;
-        let first = cut(kernel, one, &corridors)?;
-        let mut out: Vec<_> = first.iter().map(|p| (p.clone(), None)).collect();
-        for c in &corridors {
-            // The corridor, and the floor cut by then that it opens to.
-            let near = offset_regions_until(kernel, std::slice::from_ref(c), MOUTH * r, stop)?;
-            let before = kernel.region_boolean(&near, &first, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-            let own = kernel.region_boolean(&before, std::slice::from_ref(c), BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-            let Some(own) = own.into_iter().max_by(|a, b| area_of(a).total_cmp(&area_of(b))) else { return Ok(None) };
-            out.push((own, Some(before)));
-        }
-        Ok(Some(out))
-    };
-    let mut out = Vec::with_capacity(pieces.len());
-    for piece in pieces {
-        match split(&piece) {
-            Ok(Some(parts)) => out.extend(parts),
-            Ok(None) | Err(ToolpathError::Kernel(_)) => out.push((piece, None)),
-            Err(e) => return Err(e),
-        }
+) -> Result<Option<Vec<(Region2, Option<Vec<Region2>>)>>, ToolpathError> {
+    stop.check()?;
+    let one = std::slice::from_ref(piece);
+    let both = |a: &[Region2], b: &[Region2], op: BoolOp| kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+    let area = |of: &[Region2]| of.iter().map(area_of).sum::<f64>();
+    let lost = AIR_MIN_AREA * r * r;
+    let seed = both(air, one, BoolOp::Intersect)?;
+    if seed.is_empty() {
+        return Ok(None);
     }
-    Ok(out)
+    let stock = cut(kernel, one, &seed)?;
+    // Too little stock for the smallest corridor there is.
+    if area(&stock) < LANE_LONG * (2.0 * (r + ae)).powi(2) {
+        return Ok(None);
+    }
+    if let [s] = stock.as_slice()
+        && s.holes.is_empty()
+        && lane(piece, s, &seed, r, ae).is_some()
+    {
+        return Ok(None);
+    }
+    let mouths = offset_regions_until(kernel, &seed, MOUTH * r, stop)?;
+    let opened = both(&mouths, one, BoolOp::Intersect)?;
+    let corridors: Vec<Region2> =
+        cut(kernel, &stock, &mouths)?.into_iter().filter(|s| s.holes.is_empty() && lane(piece, s, &opened, r, ae).is_some()).collect();
+    if corridors.is_empty() {
+        return Ok(None);
+    }
+    stop.check()?;
+    let first = cut(kernel, one, &corridors)?;
+    if (area(&first) + area(&corridors) - area_of(piece)).abs() > lost {
+        return Ok(None);
+    }
+    let mut out: Vec<_> = first.iter().map(|p| (p.clone(), None)).collect();
+    for c in &corridors {
+        // The corridor, and the floor cut by then that it opens to.
+        let only = std::slice::from_ref(c);
+        let before = both(&offset_regions_until(kernel, only, MOUTH * r, stop)?, &first, BoolOp::Intersect)?;
+        let mut own = None;
+        for part in both(&before, only, BoolOp::Union)? {
+            let held = both(std::slice::from_ref(&part), only, BoolOp::Intersect)?;
+            if (area(&held) - area_of(c)).abs() <= lost {
+                own = Some(part);
+                break;
+            }
+        }
+        let Some(own) = own else { return Ok(None) };
+        out.push((own, Some(before)));
+    }
+    Ok(Some(out))
 }
 
 /// `piece` cut along its length where it is a corridor: stock much longer than it is wide, walled
@@ -1494,9 +1534,6 @@ fn island_rings<K: Regions>(
     }
     let left = cut(kernel, std::slice::from_ref(piece), prev)?;
     let [stock] = left.as_slice() else { return Ok(None) };
-    if !stock.holes.is_empty() {
-        return Ok(None);
-    }
     let edge: Vec<Seg2> = stock.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
     let near = |p: Vec2| edge.iter().map(|t| t.distance_to(p)).fold(f64::INFINITY, f64::min);
     // The piece's island the stock wraps most of.
@@ -3338,7 +3375,7 @@ struct Step {
 /// still meets only the stock its front was planned for. A kernel refusal, a piece that never
 /// splits, or one blended ([`FrontStyle::Blend`], whose band's links have their own area), keeps
 /// the plain front-by-front order.
-fn pass_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<(Vec<Step>, Vec<Vec<Region2>>), ToolpathError> {
+fn pass_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Result<(Vec<Step>, Vec<Vec<Region2>>), ToolpathError> {
     let plain = || {
         let mut areas = vec![piece.first_swept()];
         areas.extend(piece.fronts.iter().map(|f| f.link_area().to_vec()));
@@ -3349,7 +3386,7 @@ fn pass_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<(Vec<
     if piece.blended || piece.fronts.len() < 2 || piece.fronts.iter().any(|f| f.links.is_some()) {
         return Ok(plain());
     }
-    match split_order(kernel, piece, stop) {
+    match split_order(kernel, piece, r, stop) {
         Ok(Some(found)) => Ok(found),
         Ok(None) => Ok(plain()),
         Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
@@ -3362,7 +3399,7 @@ fn pass_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<(Vec<
 /// so one side of an island runs ahead of the other instead of the tool crossing between them
 /// every pass, and an area the stock splits into is cut to the end before the next. The next
 /// band is the nearest ready one. `None` where it changes nothing or a pass can't be placed.
-fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Option<(Vec<Step>, Vec<Vec<Region2>>)>, ToolpathError> {
+fn split_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Result<Option<(Vec<Step>, Vec<Vec<Region2>>)>, ToolpathError> {
     let swept = |k: usize| -> Vec<Region2> { if k == 0 { piece.first_swept() } else { piece.fronts[k - 1].region.clone() } };
     let inside = |region: &Region2, p: Vec2| -> Result<bool, ToolpathError> {
         Ok(kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside)
@@ -3437,7 +3474,20 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
                             .flatten()
                             .any(|p| inside(&bands[k - 1][i], p).unwrap_or(true))
                     });
-                if touch || ends {
+                // And one within a tool of that part: where the passes from two sides meet, the
+                // stock the other side takes stands in front of the tool until it is cut (a bite
+                // four loads wide at the feed of a light cut, 2026-12-23).
+                let beside = || {
+                    let edge = boundary_segs(&bands[k - 1][i..=i]);
+                    piece.fronts[k].chains.iter().zip(&member[k]).filter(|(_, m)| **m == j).flat_map(|(ch, _)| &ch.segs).any(|s| {
+                        let n = (s.length() / r).ceil().clamp(1.0, 256.0) as usize;
+                        (0..=n).any(|q| {
+                            let p = s.point_at(q as f64 / n as f64);
+                            edge.iter().any(|e| e.distance_to(p) < 2.0 * r)
+                        })
+                    })
+                };
+                if touch || ends || (bands[k - 1].len() > 1 && beside()) {
                     of[j].push(i);
                 }
             }
@@ -3603,7 +3653,7 @@ fn cut_plan_spread<K: Regions>(
             // Where the last chain ended at this level, and its direction there.
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
-            let (steps, areas) = pass_order(kernel, piece, stop)?;
+            let (steps, areas) = pass_order(kernel, piece, cutter.radius, stop)?;
             {
                 // The stock as the passes written so far leave it, for what a link takes of it. The
                 // floor cut before a front holds every pass before it, but not a blended piece's,
