@@ -1635,10 +1635,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // once it had .02 in to leave, and was cleared in short arcs from a helix in one corner
             // (George's part 6, 2026-12-23: 1,309 in for 232).
             let flutes = self.stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
-            // (The skin whole, also one too thick to be allowed for: a stock boundary then ends the
-            // area at the stock's true edge.)
-            let skin = (r.wall_skin() + r.section_spread(self.s.tolerance)).min(0.5 * self.cutter.radius);
-            let gap = wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance)).max(skin)
+            let gap = wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance))
                 + (flutes - self.cutter.radius).max(0.0)
                 + TOL_LINK
                 + self.s.tolerance

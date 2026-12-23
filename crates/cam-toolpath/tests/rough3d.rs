@@ -223,6 +223,49 @@ fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
 }
 
 #[test]
+fn a_level_round_a_dome_is_cut_all_the_way_round_close_to_it() {
+    // The finish lap leaves out wall the passes ran along. Whatever is left out, some cut comes
+    // within half a millimetre of the closest the tool may stand, looked at every half degree.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let s = settings();
+    let run = |spread| rough_spread(&K, &part, &stack, Cutter::of(&tool).unwrap(), &[square(30.0)], &s, &feeds(), None, Stop::NEVER, spread, None);
+    let got = run(None).unwrap();
+    assert_eq!(got, run(Some(&on_threads)).unwrap());
+    let mut last = [0.0, 0.0, 25.0];
+    let mut cuts: Vec<(f64, Seg2)> = Vec::new();
+    for m in &got.moves {
+        let (a, b) = (Vec2::new(last[0], last[1]), Vec2::new(m.to[0], m.to[1]));
+        if (m.to[2] - last[2]).abs() < 1e-9 && a.dist(b) > 0.0 {
+            match &m.kind {
+                MoveKind::Linear => cuts.push((m.to[2], Seg2::Line { a, b })),
+                MoveKind::Arc { center, normal, ccw } => {
+                    let c = Vec2::new(center[0], center[1]);
+                    let (from, to) = ((a.y - c.y).atan2(a.x - c.x), (b.y - c.y).atan2(b.x - c.x));
+                    let turn = std::f64::consts::TAU;
+                    let sweep = if *ccw == (normal[2] > 0.0) { (to - from).rem_euclid(turn) } else { -(from - to).rem_euclid(turn) };
+                    cuts.push((m.to[2], Seg2::Arc { center: c, radius: a.dist(c), start: from, sweep }));
+                }
+                _ => {}
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            last = m.to;
+        }
+    }
+    for z in [12.0, 8.0, 4.0] {
+        let need = 5.0 + (SPHERE * SPHERE - z * z).sqrt();
+        for i in 0..720 {
+            let a = f64::from(i) * 0.5f64.to_radians();
+            let p = Vec2::new(need * a.cos(), need * a.sin());
+            let off = cuts.iter().filter(|c| (c.0 - z).abs() < 1e-9).map(|c| c.1.distance_to(p)).fold(f64::INFINITY, f64::min);
+            assert!(off <= 0.5, "at {z} the wall at {p:?} is {off} off the nearest cut");
+        }
+    }
+}
+
+#[test]
 fn a_stop_ends_the_roughing_and_bad_values_are_refused() {
     let part = dome_on_plate();
     let tool = flat_tool(10.0);
@@ -1719,7 +1762,10 @@ fn a_faced_stock_is_roughed_from_outside_with_rest_as_without() {
             cuts.map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1])).sum::<f64>()
         };
         let (off, on) = (feed(&run(None)), feed(&run(Some(&stock))));
-        assert!(on < 1.1 * off, "{leave} to leave, skin {skin}: {on:.0} mm with rest, {off:.0} without");
+        // A skin over the most allowed counts as none, so its strip stays narrower: some more
+        // inches (1.29 times), still from outside.
+        let most = if skin > MAX_WALL_SKIN { 1.35 } else { 1.1 };
+        assert!(on < most * off, "{leave} to leave, skin {skin}: {on:.0} mm with rest, {off:.0} without");
     }
 }
 
@@ -1834,8 +1880,14 @@ fn roughing_comes_down_a_drilled_hole_the_tool_fits_in() {
         )
         .unwrap();
         let mut at = [0.0, 0.0, f64::INFINITY];
+        // The straight cuts so far: the finish ring may come down again where one of them ran.
+        let mut ran: Vec<Seg2> = Vec::new();
         for m in &got.moves {
-            if m.to[2] < at[2] - 1.0 && m.to[2] < 15.0 {
+            let (a, b) = (Vec2::new(at[0], at[1]), Vec2::new(m.to[0], m.to[1]));
+            if (at[2] - m.to[2]).abs() < 1e-9 && m.to[2] < 15.0 && matches!(m.kind, MoveKind::Linear) && a.dist(b) > 0.0 {
+                ran.push(Seg2::Line { a, b });
+            }
+            if m.to[2] < at[2] - 1.0 && m.to[2] < 15.0 && ran.iter().all(|s| s.distance_to(b) > 1e-6) {
                 let off = [-22.0, 22.0].map(|x| Vec2::new(x, 0.0).dist(Vec2::new(m.to[0], m.to[1]))).into_iter().fold(f64::INFINITY, f64::min);
                 assert!(off <= hole - dia / 2.0, "a {dia} tool comes down at {:?}, {off:.2} from a hole's middle", m.to);
             }
