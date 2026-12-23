@@ -1362,18 +1362,16 @@ impl<'a> Haas<'a> {
             let text = "cut without G41: changing the wear offset won't change its size".to_string();
             self.warnings.push(crate::PostWarning::about(&tp.operation, text));
         } else if comp != Compensation::Computer && solidcraft_cam_model::comp_left_off(&tp.findings) {
-            // Some of its holes or loops have G41 and some don't: which ones, by place.
-            for f in &tp.findings {
-                if solidcraft_cam_model::comp_left_off(std::slice::from_ref(f)) {
-                    // On a tilted plane the program's X and Y are turned, so the place isn't given.
-                    let one = match tp.work_plane {
-                        None => format!("the one at X{} Y{}", self.len(f.at[0]), self.len(f.at[1])),
-                        Some(_) => "one of its holes or loops".to_string(),
-                    };
-                    let text = format!("{one} is cut without G41: changing the wear offset won't change its size");
-                    self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+            // Some of its holes or loops have G41 and some don't: which ones, by place, in one line.
+            let mut places: Vec<String> = Vec::new();
+            for f in tp.findings.iter().filter(|f| solidcraft_cam_model::comp_left_off(std::slice::from_ref(*f))) {
+                let place = format!("X{} Y{}", self.len(f.at[0]), self.len(f.at[1]));
+                if !places.contains(&place) {
+                    places.push(place);
                 }
             }
+            let text = without_g41(&places, tp.work_plane.is_some());
+            self.warnings.push(crate::PostWarning::about(&tp.operation, text));
         }
         self.rpm = rpm.round();
         self.clamp_noted = false;
@@ -3433,4 +3431,26 @@ fn validate_moves(moves: &[Move]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The most places named in one warning.
+const PLACES_NAMED: usize = 6;
+
+/// The warning for the holes or loops cut without G41 while others of the same toolpath have it,
+/// by `places` (each once). On a tilted plane the program's X and Y are turned, so only how many.
+pub(crate) fn without_g41(places: &[String], tilted: bool) -> String {
+    let which = match places {
+        [_] if tilted => "one of its holes or loops is".to_string(),
+        many if tilted => format!("{} of its holes or loops are", many.len()),
+        [one] => format!("the one at {one} is"),
+        many => {
+            let named = many.iter().take(PLACES_NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+            match many.len().saturating_sub(PLACES_NAMED) {
+                0 => format!("the {} at {named} are", many.len()),
+                more => format!("{} holes or loops, at {named} and {more} more places, are", many.len()),
+            }
+        }
+    };
+    let size = if places.len() == 1 { "its size" } else { "their size" };
+    format!("{which} cut without G41: changing the wear offset won't change {size}")
 }
