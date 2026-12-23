@@ -27,9 +27,9 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
-    EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
-    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer,
-    WorkOffset,
+    EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind,
+    Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool,
+    ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -1542,6 +1542,10 @@ impl OperationForm {
         self.axial_stock = len(p.axial_stock_to_leave);
         self.clearance = len(p.clearance_height);
         self.retract = len(p.retract_height);
+        // Heights nobody typed go on following what stands highest.
+        let follows = |of: fn(&HeightRefs) -> &HeightRef| p.height_refs.as_deref().is_some_and(|r| of(r).follows);
+        self.filled.clearance = follows(|r| &r.clearance).then(|| self.clearance.clone());
+        self.filled.retract = follows(|r| &r.retract).then(|| self.retract.clone());
         self.ramp = p.ramp_angle.is_some();
         if let Some(a) = p.ramp_angle {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
@@ -1783,6 +1787,7 @@ impl OperationForm {
             drive(&mut self.radial_stock, &mut self.filled.radial_stock, shown(leaves), typing);
             drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
         }
+        self.take_clear(doc, typing);
         if self.strategy == StrategyChoice::Contour {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
@@ -1944,7 +1949,7 @@ impl OperationForm {
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
-            if !self.take_clear(doc) {
+            if !self.take_clear(doc, true) && self.editing.is_none() {
                 let (clearance, retract) = above_for(doc, self.shop.as_ref());
                 refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
                 refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
@@ -1955,16 +1960,19 @@ impl OperationForm {
         }
     }
 
-    /// The clearance and retract over what the engine says stands highest, where nobody typed one.
-    /// Returns whether it said.
-    pub(crate) fn take_clear(&mut self, doc: &Document) -> bool {
+    /// The clearance and retract over what the engine says stands highest, where nobody typed one
+    /// (a box left blank counts, once nobody is `typing`). Returns whether it said.
+    pub(crate) fn take_clear(&mut self, doc: &Document, typing: bool) -> bool {
         use crate::manufacture_clear_heights::height;
+        if !self.strategy.has_passes() {
+            return false;
+        }
         let Some(over) = self.clear.answer().and_then(|c| Some((c.clearance.as_ref()?, c.retract.as_ref()?))) else { return false };
         let (clearance, retract) = above_for(doc, self.shop.as_ref());
         let retract = height(over.1, retract);
         let clearance = height(over.0, clearance).max(retract);
-        refill(&mut self.clearance, &mut self.filled.clearance, length_input::shown(doc, clearance));
-        refill(&mut self.retract, &mut self.filled.retract, length_input::shown(doc, retract));
+        drive(&mut self.clearance, &mut self.filled.clearance, length_input::shown(doc, clearance), typing);
+        drive(&mut self.retract, &mut self.filled.retract, length_input::shown(doc, retract), typing);
         true
     }
 
@@ -2035,15 +2043,20 @@ impl OperationForm {
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
             };
+            let clearance_height = len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?;
+            let retract_height = len(&self.retract, tr!("ui.cam_op_retract").to_string())?;
+            let ours = |text: &String, filled: &Option<String>| self.clear.answer().is_some() && filled.as_ref() == Some(text);
+            let follows = [ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
             Ok(Passes {
+                height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], follows),
                 top,
                 bottom,
                 stepdown,
                 stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
                 radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
                 axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
-                clearance_height: len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?,
-                retract_height: len(&self.retract, tr!("ui.cam_op_retract").to_string())?,
+                clearance_height,
+                retract_height,
                 ramp_angle,
                 lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
                 ..base
@@ -2725,6 +2738,23 @@ impl OperationForm {
     }
 }
 
+/// The height references saved with `[top, bottom, clearance, retract]`: which of the last two
+/// `follows` what stands highest, and the levels `base` was saved with where its number wasn't
+/// changed on the form. `None` when there is neither: plain heights.
+fn height_refs(base: &Passes, now: [f64; 4], follows: [bool; 2]) -> Option<Box<HeightRefs>> {
+    let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
+    let refs = base.height_refs.as_deref();
+    let saved = refs.map_or([None; 4], |r| [Some(&r.top), Some(&r.bottom), Some(&r.clearance), Some(&r.retract)]);
+    let follows = [false, false, follows[0], follows[1]];
+    let one = |i: usize| match saved[i] {
+        Some(r) if r.from != HeightFrom::Absolute && !follows[i] && (now[i] - was[i]).abs() < 1e-3 => HeightRef { follows: false, ..r.clone() },
+        _ => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: follows[i] },
+    };
+    let made = HeightRefs { top: one(0), bottom: one(1), clearance: one(2), retract: one(3) };
+    let plain = [&made.top, &made.bottom, &made.clearance, &made.retract].iter().all(|r| r.from == HeightFrom::Absolute && !r.follows);
+    (!plain).then(|| Box::new(made))
+}
+
 /// Passes with nothing set, under the form's values for a new operation. Every field is named, so
 /// a field added to the model is a compile error here, never a value silently dropped.
 fn blank_passes() -> Passes {
@@ -3224,7 +3254,7 @@ pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut
         fixtures_ignored: saved.map(|o| o.fixtures_ignored.clone()).unwrap_or_default(),
     };
     if form.clear.read_once(app, ctx, ask) {
-        form.take_clear(&app.session.doc);
+        form.take_clear(&app.session.doc, true);
     }
 }
 
