@@ -142,14 +142,14 @@ impl Mesh {
                 continue;
             }
             let mut c = [0u32; 3];
-            for k in 0..3 {
+            for (k, corner) in c.iter_mut().enumerate() {
                 // Faces that meet share their edges' points exactly (`+ 0.0`: no minus nought).
                 let place = f.p[k].map(|v| (v + 0.0).to_bits());
                 let g = *places.entry(place).or_insert_with(|| {
                     m.p.push(f.p[k]);
                     m.p.len() as u32 - 1
                 });
-                c[k] = *seen.entry((g, f.face)).or_insert_with(|| {
+                *corner = *seen.entry((g, f.face)).or_insert_with(|| {
                     m.g.push(g);
                     m.n.push(unit(f.n[k]).unwrap_or([0.0, 0.0, 1.0]));
                     m.g.len() as u32 - 1
@@ -992,7 +992,7 @@ fn extended(outline: &[(Vec<OnFace>, bool)], near: &Near, out: f64, sag: f64) ->
             let ok = near.to(p).is_none_or(|d| d >= 0.999 * out - 1e-9);
             pts.push((OnFace { p, ..at }, ok));
         };
-        for i in 0..n {
+        for (i, at) in l.iter().enumerate() {
             let before = if i > 0 {
                 ways.get(i - 1).copied().flatten()
             } else if *closed {
@@ -1008,11 +1008,11 @@ fn extended(outline: &[(Vec<OnFace>, bool)], near: &Near, out: f64, sag: f64) ->
                         let t = k as f64 / steps as f64;
                         // Evenly enough round the corner: halves of a chord, brought out to the arc.
                         if let Some(w) = unit(add([a[0] * (1.0 - t), a[1] * (1.0 - t), a[2] * (1.0 - t)], b, t)) {
-                            put(l[i], w);
+                            put(*at, w);
                         }
                     }
                 }
-                (Some(w), None) | (None, Some(w)) => put(l[i], w),
+                (Some(w), None) | (None, Some(w)) => put(*at, w),
                 (None, None) => {}
             }
         }
