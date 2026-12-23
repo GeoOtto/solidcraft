@@ -42,7 +42,7 @@ pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DrillCycle, Engrave, EngraveContent, FeedsSource, HeavyBite, HeightFrom, HeightLevels, HeightRef,
     HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_TABS, MultiAxisStrategy, Operation,
-    OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadHand, TraceChamfer,
+    OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer,
     UnresolvedHeight,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};

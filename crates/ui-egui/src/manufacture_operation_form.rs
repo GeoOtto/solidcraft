@@ -26,7 +26,7 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
-    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind,
+    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
     TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -483,6 +483,8 @@ pub struct OperationForm {
     pub radial_passes: String,
     pub spring_pass: bool,
     pub direction: usize,
+    /// Where a thread mill's cutting feed is measured, kept as it was read until it has a row.
+    pub thread_feed_at: ThreadFeed,
     /// 3D: how far the path may stand from the exact one, the finishing direction (index into
     /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (George's 30° from
     /// flat for a new operation).
@@ -765,6 +767,7 @@ impl OperationForm {
             radial_passes: "1".into(),
             spring_pass: false,
             direction: 0,
+            thread_feed_at: ThreadFeed::default(),
             tolerance: len(strategy.tolerance()),
             cut_direction: 0,
             parallel_angle: "45 deg".into(),
@@ -968,7 +971,9 @@ impl OperationForm {
                 radial_passes,
                 spring_pass,
                 direction,
+                feed_at,
             } => {
+                self.thread_feed_at = *feed_at;
                 let some = |v: &Option<f64>| v.map(len).unwrap_or_default();
                 self.geometry = holes.clone();
                 self.internal = *internal;
@@ -1603,6 +1608,7 @@ impl OperationForm {
             radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
             spring_pass: self.spring_pass,
             direction: DIRECTIONS.get(self.direction).copied().unwrap_or_default(),
+            feed_at: self.thread_feed_at,
         })
     }
 

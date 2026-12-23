@@ -332,6 +332,7 @@ mod manufacture_stock_body;
 mod manufacture_stock_check;
 pub mod manufacture_stock_view;
 mod manufacture_templates;
+mod manufacture_thread_name;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
