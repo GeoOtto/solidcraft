@@ -851,6 +851,8 @@ fn one_edge_picked_at_each_end_of_a_block_cuts_only_the_two_ends() {
     let setup = inch_setup(&mut s);
     let ends = [0.0, 3.0 * INCH].map(|x| edge_where(&s, |p| p.z.abs() < 1e-9 && (p.x - x).abs() < 1e-9));
     let op = open_contour(&mut s, &setup, &ends, 0.5, 0.0);
+    let notes = findings_of(&mut s, &op);
+    assert!(!notes.iter().any(|(k, _)| k == "pick_left_out"), "{notes:?}");
     let c = cuts_at(&mut s, &op, 0.0);
     let r = 5.0;
     assert!(c.iter().any(|p| (p[0] + r).abs() < 1e-6) && c.iter().any(|p| (p[0] - 3.0 * INCH - r).abs() < 1e-6), "{c:?}");
