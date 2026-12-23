@@ -123,6 +123,9 @@ pub struct Geometry {
     /// tool out of them as it does out of the fixtures, cuts the rest, and names each one it
     /// left cutting out for ([`FindingKind::PartBlocked`]).
     pub other_parts: Vec<probe::Obstacle>,
+    /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
+    /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
+    pub own_part: Vec<fixtures::OwnSection>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -506,8 +509,14 @@ fn made<K: Regions>(
         | Strategy::Trace { passes, .. } => passes.radial_stock_to_leave,
         _ => 0.0,
     };
-    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, stock };
-    let fixtures: Option<&dyn fixtures::Fixtures> = if other_parts.is_empty() { workholding } else { Some(&surroundings) };
+    let own: &[fixtures::OwnSection] = match strategy {
+        Strategy::Contour2d { side: Side::Inside | Side::Outside, .. } | Strategy::Chamfer2d { .. } => &geometry.own_part,
+        _ => &[],
+    };
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock };
+    let alone = other_parts.is_empty() && own.is_empty();
+    let fixtures: Option<&dyn fixtures::Fixtures> = if alone { workholding } else { Some(&surroundings) };
+    let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
         Strategy::Face { passes } => {
             let area = if !geometry.regions.is_empty() {
@@ -1063,16 +1072,16 @@ fn made<K: Regions>(
         coolant: feeds.coolant,
         work_plane,
         moves,
-        findings: fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, other_parts)).collect(),
+        findings: fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, &parts)).collect(),
         control_profile: None,
     })
 }
 
-/// `f` as it is said: cutting left out for one of `parts` (the setup's other part bodies) names
-/// the body as a part, in red, not as a fixture.
-fn in_the_way_of(f: Finding, parts: &[probe::Obstacle]) -> Finding {
+/// `f` as it is said: cutting left out for one of `parts` (part bodies of the setup, by name)
+/// names the body as a part, in red, not as a fixture.
+fn in_the_way_of(f: Finding, parts: &[&str]) -> Finding {
     match f.kind {
-        FindingKind::FixtureBlocked { fixture, length } if parts.iter().any(|o| o.name == fixture) => {
+        FindingKind::FixtureBlocked { fixture, length } if parts.contains(&fixture.as_str()) => {
             Finding { at: f.at, kind: FindingKind::PartBlocked { body: fixture, length } }
         }
         kind => Finding { at: f.at, kind },

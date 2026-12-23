@@ -73,10 +73,72 @@ pub trait Fixtures {
     fn parts(&self) -> &[Obstacle] {
         &[]
     }
+    /// The part body a 2D contour's or chamfer's own picks are on, where it stands over the picked edges
+    /// ([`OwnSection`]).
+    fn own_part(&self) -> &[OwnSection] {
+        &[]
+    }
     /// The radial stock the operation leaves, left on the other part bodies too (mm).
     fn part_stock(&self) -> f64 {
         0.0
     }
+}
+
+/// The picked part body itself over a slab of heights, for a 2D contour or chamfer: following a
+/// picked loop all the way round can lead through the part (George's comparison parts 8 and 10,
+/// 2026-12-22: two floors either side of a round bar, each one's outline running under the bar
+/// between them; a chamfer on a pocket floor's open side, carried on round into the walls).
+/// Unlike an [`Obstacle`] this is never larger than the body: a wall that slopes or curves is
+/// given as sections at single heights (`bottom` = `top`), so a bull nose is not kept out of the
+/// fillet it is there to cut.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnSection {
+    pub name: String,
+    pub regions: Vec<Region2>,
+    pub bottom: f64,
+    pub top: f64,
+    /// The height of the edges a chamfer was picked on that this stands over, for a cut along
+    /// those edges alone: picks at several heights have sections for each. None for a contour,
+    /// kept out at every depth.
+    pub over: Option<f64>,
+}
+
+/// The heights over a floor (mm) where a cutter of `corner_radius` is worth checking against a
+/// sloped or curved wall: just over the floor, then up the corner in even steps out from its centre.
+pub fn corner_heights(corner_radius: f64) -> Vec<f64> {
+    let mut heights = vec![1.5 * PART_TOUCH];
+    if corner_radius.is_finite() && corner_radius > 0.0 {
+        let up = (1..=8).map(|k| f64::from(k) / 8.0).map(|x| corner_radius * (1.0 - (1.0 - x * x).max(0.0).sqrt()));
+        heights.extend(up.filter(|h| *h > 2.0 * PART_TOUCH));
+    }
+    heights
+}
+
+/// The cutter's own radius `h` over its tip: its corner or its cone, then its flutes. None over
+/// the flutes: the shank and holder are left to Simulate. None too for a cutter whose outline
+/// this does not draw (a dovetail under its overhang).
+fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
+    use ToolKind::{BallEndMill, BullNoseEndMill, ChamferMill, CounterSink, FlatEndMill, SlotMill, SpotDrill};
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    if !ok(tool.diameter) || (ok(tool.flute_length) && h > tool.flute_length) {
+        return None;
+    }
+    let r = tool.diameter / 2.0;
+    match tool.kind {
+        FlatEndMill | BallEndMill | BullNoseEndMill | SlotMill => {}
+        ChamferMill | CounterSink | SpotDrill => {
+            let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3)?;
+            let flat = tool.tip_diameter.filter(|d| ok(*d)).unwrap_or(0.0) / 2.0;
+            return Some((flat + h.max(0.0) * half.tan()).min(r));
+        }
+        _ => return None,
+    }
+    let corner = if tool.kind == BallEndMill { r } else { tool.corner_radius.clamp(0.0, r) };
+    if h < corner {
+        let up = corner - h.max(0.0);
+        return Some(r - corner + (corner * corner - up * up).max(0.0).sqrt());
+    }
+    Some(r)
 }
 
 /// How far a cut may touch an other part body before it counts as in the way (mm): a wall flush
@@ -93,6 +155,7 @@ pub const PART_CLEAR_OVER: f64 = 1.0;
 pub(crate) struct Surroundings<'a> {
     pub fixtures: Option<&'a dyn Fixtures>,
     pub parts: &'a [Obstacle],
+    pub own: &'a [OwnSection],
     pub stock: f64,
 }
 
@@ -114,6 +177,9 @@ impl Fixtures for Surroundings<'_> {
     }
     fn parts(&self) -> &[Obstacle] {
         self.parts
+    }
+    fn own_part(&self) -> &[OwnSection] {
+        self.own
     }
     fn part_stock(&self) -> f64 {
         if self.stock.is_finite() { self.stock.max(0.0) } else { 0.0 }
@@ -220,6 +286,7 @@ pub struct KeepOut<'a> {
     column: Column,
     /// The column as the other part bodies are kept out of ([`Column::beside_a_part`]).
     part_column: Column,
+    tool: Tool,
     retract: f64,
     /// How far past each band's radius the keep-out reaches: the radial avoid distance, or the
     /// radial stock where that is more ([`KeepOut::with_stock`]).
@@ -239,6 +306,7 @@ impl<'a> KeepOut<'a> {
             fixtures,
             column: Column::of(tool),
             part_column: Column::beside_a_part(tool),
+            tool: tool.clone(),
             retract: lifted.retract_height,
             margin: avoid.radial,
             axial: avoid.axial,
@@ -257,6 +325,7 @@ impl<'a> KeepOut<'a> {
             fixtures,
             column: Column::of(tool),
             part_column: Column::beside_a_part(tool),
+            tool: tool.clone(),
             retract,
             margin: avoid.radial,
             axial: avoid.axial,
@@ -347,7 +416,54 @@ impl<'a> KeepOut<'a> {
             }
         }
         self.parts_at(kernel, z, &mut out)?;
+        self.own_at(kernel, z, &mut out)?;
         Ok(out)
+    }
+
+    /// The picked part body's own share of `K(z)`, added to `out`: at each height it was read,
+    /// its material grown by the tool's radius at that height over the tip, a touch not counted,
+    /// so a bull nose still runs in the fillet it is there to cut.
+    fn own_at<K: Regions>(&self, kernel: &K, z: f64, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
+        // The material by how far it is grown, so alike radii are grown once.
+        let mut by_radius: Vec<(&str, f64, Vec<Region2>)> = Vec::new();
+        // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
+        let past = self.fixtures.part_stock().min(0.0);
+        // The edges a chamfer's cut is at: the lowest at or over its tip.
+        let own = self.fixtures.own_part();
+        let at = own.iter().filter_map(|s| s.over).filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min);
+        for s in own {
+            if s.top <= z + PART_TOUCH || s.over.is_some_and(|o| o != at) {
+                continue;
+            }
+            // The widest the cutter is beside this slab: at its top, or as far up as the flutes go.
+            let low = (s.bottom - z).max(0.0);
+            let flutes = if self.tool.flute_length > 0.0 { self.tool.flute_length } else { f64::INFINITY };
+            let Some(r) = cutter_radius_at(&self.tool, (s.top - z).min(flutes).max(low)) else { continue };
+            let by = r + past - PART_TOUCH;
+            if by <= 0.0 {
+                continue;
+            }
+            match by_radius.iter_mut().find(|(n, g, _)| *n == s.name && (*g - by).abs() < 1e-9) {
+                Some((_, _, all)) => {
+                    let new: Vec<Region2> = s.regions.iter().filter(|r| !all.contains(r)).cloned().collect();
+                    if !new.is_empty() {
+                        *all = kernel.region_boolean(all, &new, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                    }
+                }
+                None => by_radius.push((&s.name, by, s.regions.clone())),
+            }
+        }
+        for (name, by, regions) in by_radius {
+            let grown = offset_regions(kernel, &regions, by)?;
+            if grown.is_empty() {
+                continue;
+            }
+            match out.iter_mut().find(|(n, _)| n == name) {
+                Some((_, k)) => *k = kernel.region_boolean(k, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?,
+                None => out.push((name.to_string(), grown)),
+            }
+        }
+        Ok(())
     }
 
     /// The other part bodies' share of `K(z)`, added to `out`: each body's prisms standing in a
