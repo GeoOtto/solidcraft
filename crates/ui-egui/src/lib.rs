@@ -186,6 +186,7 @@ mod insert_design_options;
 pub mod insert_handles;
 pub mod install;
 pub mod issue_report;
+pub(crate) mod job_save;
 pub mod joint_drag;
 pub(crate) mod joint_handles;
 pub(crate) mod joint_references;

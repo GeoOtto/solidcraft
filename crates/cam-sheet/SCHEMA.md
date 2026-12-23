@@ -1,8 +1,9 @@
 # SolidCraft setup sheet file, version 1
 
-`cam.post` writes this file beside the posted program, named like
-`OP50 ACME-1234 26-1177.sheet.json`. It is data, not a layout: a shop's own tooling turns it into
-the sheet it prints or files. This page is for readers outside Rust; the types in `src/lib.rs`
+`cam.post` writes this file into a `Setup sheet` folder beside the posted program, named like the
+program: `102936-1007-0010_OP50-1A.sheet.json` (the shop's program name, proshop-project #14),
+or `OP50 26-1177.sheet.json` when the part is not known. It is data, not a layout: a shop's own
+tooling turns it into the sheet it prints or files. This page is for readers outside Rust; the types in `src/lib.rs`
 are the definition.
 
 ## Rules for readers
@@ -37,7 +38,7 @@ are the definition.
 | `job` | object | The job the design was opened for (below); fields `null` when opened by hand |
 | `created` | string or null | When it was written, ISO 8601 UTC (`2026-12-05T16:00:00Z`) |
 | `design` | string or null | The design file's name, no folder |
-| `program` | object or null | `number` (O number), `file` (program file name beside this one), `post` (such as `"haas-ngc"`), `comment` (the program's comment) |
+| `program` | object or null | `number` (O number), `file` (the program file's name; it is in the folder above this one, the `OP<n>` folder), `post` (such as `"haas-ngc"`), `comment` (the program's comment) |
 | `setups` | array | One entry per setup, in order (below) |
 | `warnings` | array of strings | Things to show the programmer: an operation with no toolpath, a missing tool, no cycle time |
 
@@ -130,8 +131,21 @@ app's start and into `cam.post` comes with the Manufacture workspace's commands.
 solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --machine OP50=VF-2SS --machine OP60=UMC-750 --sheet-folder "<folder>" "<part.step or design.sc>"
 ```
 
-`cam.post` writes each op's program, this file and its pictures into `OP<n>` inside
-`--sheet-folder` (the part's G-Code folder).
+`cam.post` writes each op's program into `OP<n>` inside `--sheet-folder` (the part's G-Code
+folder), on its own, and this file and its pictures into `OP<n>\Setup sheet\` (George,
+2026-12-22).
+
+Names (shop standard, CNC program names rev F): the program is `<name>.nc` (`.eia` for the
+Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `7501-201.a_OP50-2B`: the part
+is the name of the folder above G-Code, and the stage and revision are the setup name's own, else
+`-1A` (`-0A` for a setup that only probes); this
+file is `<name>.sheet.json`, and its pictures `<name> setup.png`, `<name> top.png`,
+`<name> T5.png`. The program number is O + op x 100 + stage (`O05002`), and for ops 90 to 99,
+which would land among the control's macros, 8000 + op x 10 + stage (`OP98-1` is `O08981`). No two
+programs of a job share a number: a later one takes the next free number and the post says so. Posting over a file of the
+same name moves the old one into the G-Code folder's `Archive G-code` as
+`OP<n> <old name> (replaced YYYY-MM-DD HHMM).<ext>` first, as ProShop's own G-code filer does.
+Only when there is no program name does the sheet fall back to `<OPn> <part> <WO>.sheet.json`.
 
 `--machine` may be given once per op (`OP50=VF-2SS` or `50=VF-2SS`) and once for every op (a
 plain name, used for any op with no entry of its own); the name is ProShop's resource or work
