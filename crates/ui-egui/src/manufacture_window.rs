@@ -1334,7 +1334,7 @@ pub(crate) fn several_menu(picked: &[String], setup: &str, first: &str, suppress
     let suppress = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
     vec![
         (
-            ui_kit::Item::action("cam:generate", counted(tr!("ui.cam.generate")), "cam_generate"),
+            ui_kit::Item::action("cam:generate", &counted(tr!("ui.cam.generate")), "cam_generate"),
             run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": one, "also": also, "dependents": true })),
         ),
         // One playback runs through the setup, so it starts at the first of them.
@@ -1342,13 +1342,13 @@ pub(crate) fn several_menu(picked: &[String], setup: &str, first: &str, suppress
             ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
             SeveralAction::Row(RowAction::Simulate { setup: setup.into(), operation: Some(first.into()) }),
         ),
-        (ui_kit::Item::action("cam:eyes", counted(eye), eye_icon), SeveralAction::Eyes(!shown)),
+        (ui_kit::Item::action("cam:eyes", &counted(eye), eye_icon), SeveralAction::Eyes(!shown)),
         (
-            ui_kit::Item::action("cam:suppress", counted(suppress), "suppress"),
+            ui_kit::Item::action("cam:suppress", &counted(suppress), "suppress"),
             run("cam.operation.update", json!({ "operation": one, "also": also, "suppressed": !suppressed })),
         ),
         (
-            ui_kit::Item::action("cam:delete", counted(tr!("ui.cam.delete")), "delete"),
+            ui_kit::Item::action("cam:delete", &counted(tr!("ui.cam.delete")), "delete"),
             run("cam.operation.delete", json!({ "operation": one, "also": also })),
         ),
     ]
@@ -1461,6 +1461,9 @@ fn program_view(
     let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
     // Picks of operations that are gone (deleted, undone) are let go.
     w.also.retain(|o| order.contains(&o.as_str()));
+    if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
+        w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
+    }
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
@@ -1624,6 +1627,12 @@ fn program_view(
                 });
             }
         }
+    }
+    // The space under the last row, where a drag up over the rows can start.
+    if !rows.is_empty() {
+        let (under, space) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ui_kit::row_height()), egui::Sense::drag());
+        solidcraft_ui_registry::publish_handle("cam:under", under.center());
+        sweep_from |= space.drag_started_by(egui::PointerButton::Primary);
     }
     drag_operations(ui, &setups, &drops, w, run);
     let top = drops.first().map(|d| d.0.left_top());
@@ -1855,7 +1864,9 @@ fn sweep_operations(ui: &mut egui::Ui, top: Option<egui::Pos2>, rows: &[(String,
             ui.scroll_to_rect(egui::Rect::from_min_size(egui::pos2(from.x, to.y), egui::Vec2::splat(1.0)), None);
         }
     }
-    if ui.input(|i| i.pointer.any_released()) {
+    // Ended by the button being up, so a release that never came (another window took the pointer)
+    // ends it too.
+    if !ui.input(|i| i.pointer.primary_down()) {
         w.sweep = None;
     } else {
         ui.ctx().request_repaint();

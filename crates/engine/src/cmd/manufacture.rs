@@ -1404,6 +1404,14 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "operation": id }))
 }
 
+/// `also` of a command that acts on several operations at once, no more than a setup can hold.
+pub(super) fn check_also(cmd: &str, also: &[String]) -> Result<()> {
+    if also.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(cmd, "`also`: too many operations"));
+    }
+    Ok(())
+}
+
 /// `cam.operation.update` with `also`: every one named suppressed, or not, in one step. Nothing
 /// else can be given: one operation's tool or cut is not another's.
 fn suppress_several(s: &mut Session, p: &Value, r: &OperationUpdateParams) -> Result<Value> {
@@ -1412,6 +1420,7 @@ fn suppress_several(s: &mut Session, p: &Value, r: &OperationUpdateParams) -> Re
     let (Some(suppressed), true) = (r.suppressed, only) else {
         return Err(bad(CMD, "`also` goes with `suppressed` alone"));
     };
+    check_also(CMD, &r.also)?;
     let at = std::iter::once(&r.operation).chain(&r.also).map(|id| find_operation(CMD, s, id)).collect::<Result<Vec<_>>>()?;
     if at.iter().all(|&(si, oi)| s.doc.manufacture.setups[si].operations[oi].suppressed == suppressed) {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
@@ -1426,6 +1435,7 @@ fn suppress_several(s: &mut Session, p: &Value, r: &OperationUpdateParams) -> Re
 fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.delete";
     let r: OperationDeleteParams = crate::schema::read(CMD, p)?;
+    check_also(CMD, &r.also)?;
     // Every one is found before any goes, so a wrong id deletes nothing.
     let mut going: Vec<&String> = std::iter::once(&r.operation).chain(&r.also).collect();
     for id in &going {
@@ -1450,9 +1460,7 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => setup_index(CMD, s, id)?,
         None => si,
     };
-    if r.also.len() >= mfg::MAX_OPERATIONS {
-        return Err(bad(CMD, "`also`: too many operations"));
-    }
+    check_also(CMD, &r.also)?;
     let mut moving: Vec<&str> = std::iter::once(r.operation.as_str()).chain(r.also.iter().map(String::as_str)).collect();
     for id in &moving {
         find_operation(CMD, s, id)?;

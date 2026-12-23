@@ -594,8 +594,30 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     h.frame_with(vec![button(on, false, none)]);
     h.frames(2);
     assert_eq!(order(&h), ops[..1], "all three deleted");
+    assert!(picks(&h).is_empty(), "nothing gone stays picked");
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(order(&h), ops, "in one undo step");
+    // One picked is deleted some other way: only those still there are picked, and a drag with
+    // Ctrl adds to them.
+    h.frames(2);
+    drag(&mut h, second, last, none, true);
+    h.app.run("cam.operation.delete", json!({"operation": ops[1]})).unwrap();
+    h.frames(2);
+    assert_eq!(picks(&h), ops[2..]);
+    let (a, b) = (at(&mut h, format!("cam:{}", ops[0])), at(&mut h, format!("cam:{}:beside", ops[0])));
+    drag(&mut h, a, b, egui::Modifiers::COMMAND | egui::Modifiers::CTRL, true);
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    // From the space under the last row, up.
+    let under = at(&mut h, "cam:under".into());
+    drag(&mut h, under, name, none, false);
+    assert_eq!(picks(&h), ops[2..]);
+    // The button comes up unseen (another window took the pointer): the drag is over.
+    h.frame_with(vec![egui::Event::PointerGone]);
+    h.frame_with(vec![button(second, false, none)]);
+    h.frame_with(vec![egui::Event::PointerMoved(second)]);
+    assert!(h.app.manufacture.as_ref().unwrap().sweep.is_none());
 
     let menu = several_menu(&ops[1..], &setup, &ops[1], false, false);
     let also = json!([ops[2], ops[3]]);

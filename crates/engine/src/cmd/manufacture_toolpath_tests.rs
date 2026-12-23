@@ -1608,6 +1608,8 @@ fn the_rest_roughing_after_an_operation_depends_on_it_and_is_made_with_it() {
     assert_eq!(ops, expected);
     let e = s.execute("cam.operation.generate", &json!({"operation": first, "also": ["nope"]})).unwrap_err().to_string();
     assert!(e.contains("nope"), "{e}");
+    let e = s.execute("cam.operation.generate", &json!({"setup": setup, "also": [first]})).unwrap_err().to_string();
+    assert!(e.contains("not `setup`"), "{e}");
 }
 
 #[test]

@@ -218,6 +218,15 @@ fn an_operation_moves_to_another_setup() {
     let e = s.execute("cam.operation.delete", &json!({"operation": ops[0], "also": [op, "nope"]})).unwrap_err().to_string();
     assert!(e.contains("nope"), "{e}");
     assert_eq!(ids(&mut s, 0), ops, "nothing deleted");
+    let many = vec![op.clone(); solidcraft_doc::manufacture::MAX_OPERATIONS];
+    for cmd in ["cam.operation.delete", "cam.operation.generate", "cam.operation.move", "cam.operation.update"] {
+        let mut p = json!({"operation": ops[0], "also": many});
+        if cmd == "cam.operation.update" {
+            p["suppressed"] = json!(true);
+        }
+        let e = s.execute(cmd, &p).unwrap_err().to_string();
+        assert!(e.contains("too many"), "{cmd}: {e}");
+    }
     run(&mut s, "cam.operation.delete", json!({"operation": ops[2], "also": [op, ops[0], ops[2]]}));
     assert_eq!(ids(&mut s, 0), std::slice::from_ref(&ops[1]));
     assert!(ids(&mut s, 1).is_empty());
