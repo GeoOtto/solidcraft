@@ -244,6 +244,28 @@ pub(super) fn face_corners(body: &solidcraft_kernel::Body, face: usize) -> Vec<[
     corners
 }
 
+/// The round face the click at `on`, looking along `seen`, went down to reach `face`
+/// ([`edit::went_down_hole`]), of those that share an edge with it.
+pub(super) fn hole_down_to(body: &solidcraft_kernel::Body, face: usize, on: [f64; 3], seen: [f64; 3]) -> Option<usize> {
+    let topo = body.topology();
+    let edges = |f: usize| -> Vec<u32> {
+        let loops = topo.face_loops(f).unwrap_or_default().into_iter();
+        loops
+            .flat_map(|l| match l {
+                solidcraft_kernel::topology::TopoLoop::Edges(edges) => edges.iter().map(|(e, _)| *e).collect(),
+                solidcraft_kernel::topology::TopoLoop::Vertex(_) => Vec::new(),
+            })
+            .collect()
+    };
+    let rim = edges(face);
+    (0..body.face_count()).filter(|f| *f != face && edges(*f).iter().any(|e| rim.contains(e))).find(|f| match solidcraft_kernel::face_surface(body, *f) {
+        Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => {
+            edit::went_down_hole(&HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius, &face_corners(body, *f), on, seen)
+        }
+        _ => false,
+    })
+}
+
 /// A picked hole or stud: a round face's axis.
 pub(super) fn hole_axis(imported: &solidcraft_kernel::StepImport, r: &FaceRef, n: usize) -> std::result::Result<HoleAxis, String> {
     let body = body_named(imported, &r.body)?;

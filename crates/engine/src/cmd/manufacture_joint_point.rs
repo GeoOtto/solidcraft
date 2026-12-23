@@ -11,7 +11,7 @@ use solidcraft_doc::manufacture::model::{Frame, Setup, Vec3 as Point, Wcs};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::manufacture::from_wcs;
-use super::manufacture_fixture_edit::{Picked, face_corners, flat_face, hole_axis, pick_on};
+use super::manufacture_fixture_edit::{Picked, face_corners, flat_face, hole_axis, hole_down_to, pick_on};
 use super::manufacture_fixture_solids::{design_to_wcs, read_model_for_picture};
 use crate::schema::manufacture_fixtures::FaceRef;
 
@@ -81,10 +81,18 @@ pub fn joint_from_click(setup: &Setup, stock_box: Option<StockBox>, folder: &Pat
     let Some(f) = placed.fixtures.iter().find(|f| f.id == u.use_id()) else { return Ok(None) };
     let import = read_model_for_picture(folder, &u.def.model).ok_or("its model can't be read")?;
     let Some(body) = import.bodies.iter().find(|b| b.name == hit.body).map(|b| &b.body) else { return Ok(None) };
-    let face = FaceRef { body: hit.body.clone(), face: hit.face };
     let back = rigid(&f.frame, "place").map_err(|e| e.to_string())?.inverse();
     let toward = frame_of(&back);
+    let seen = back.vector(along);
+    let seen = [seen.x, seen.y, seen.z];
+    // A click down a hole means the hole, whatever is at its bottom.
+    let down = if hit.surface == "round" { Some(hit.face) } else { hole_down_to(body, hit.face, hit.point, seen) };
+    let face = FaceRef { body: hit.body.clone(), face: down.unwrap_or(hit.face) };
     let (middle, off) = match hit.surface {
+        _ if down.is_some() => {
+            let axis = hole_axis(&import, &face, 1)?;
+            (joint_at_hole(&axis, &face_corners(body, face.face), hit.point, seen, &toward)?, [0.0; 2])
+        }
         "plane" => {
             let flat = flat_face(&import, &face, "face")?;
             let middle = body.face_boxes().and_then(|b| b.get(hit.face).copied()).map_or(hit.point, |b| {
@@ -93,14 +101,9 @@ pub fn joint_from_click(setup: &Setup, stock_box: Option<StockBox>, folder: &Pat
             });
             joint_on_face(hit.point, flat.normal, middle, &toward)?
         }
-        "round" => {
-            let axis = hole_axis(&import, &face, 1)?;
-            let d = back.vector(along);
-            (joint_at_hole(&axis, &face_corners(body, hit.face), hit.point, [d.x, d.y, d.z], &toward)?, [0.0; 2])
-        }
         _ => return Err("pick a flat face, or a round hole".into()),
     };
-    Ok(Some(NewJoint { on: u.use_id().to_string(), middle, off, hole: hit.surface == "round", place: f.frame, wcs: setup.wcs.clone() }))
+    Ok(Some(NewJoint { on: u.use_id().to_string(), middle, off, hole: down.is_some(), place: f.frame, wcs: setup.wcs.clone() }))
 }
 
 /// Row `i` of the matrix's turn (by columns) times `d`.

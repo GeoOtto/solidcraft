@@ -50,6 +50,36 @@ fn a_click_on_a_plate_makes_a_joint_point_on_its_face_or_at_its_hole() {
     assert!(near(hole.shown([0.0; 2]).unwrap(), design([78.0, 73.0, bottom])), "{:?}", hole.shown([0.0; 2]));
     assert!(near(hole.frame([0.0; 2]).z_axis, [0.0, 0.0, -1.0]));
 
+    // Straight down it, onto the counterbore's floor beside the smaller hole: the same hole.
+    let floor = click([78.0 + 6.0, 73.0, bottom - 100.0], [0.0, 0.0, 1.0]).unwrap().unwrap();
+    assert!(floor.hole, "{floor:?}");
+    assert!(near(floor.shown([0.0; 2]).unwrap(), design([78.0, 73.0, bottom])), "{:?}", floor.shown([0.0; 2]));
+
     // Past the plate: nothing.
     assert_eq!(click([300.0, 25.0, 100.0], [0.0, 0.0, -1.0]).unwrap(), None);
+}
+
+#[test]
+fn a_joint_point_taken_out_of_the_library_is_said_in_red_while_something_stands_on_it() {
+    let dir = tempfile::Builder::new().prefix("solidcraft-joint-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let mut s = Session::default();
+    let mut plate = |name: &str| -> FixtureDef {
+        let p = json!({"folder": dir.path().to_string_lossy(), "name": name, "length": 6.0 * IN, "width": 6.0 * IN, "thickness": IN});
+        serde_json::from_value(s.execute("cam.fixtures.new_plate", &p).unwrap()["fixture"].clone()).unwrap()
+    };
+    let (mut low, top) = (plate("Low"), plate("Top"));
+    // The setup's copy has one more joint point than the library's.
+    low.stations.push(Frame { origin: [50.0, 0.0, IN], ..low.stations[0] });
+    let last = low.stations.len();
+    let solids = |station: usize| {
+        let p = json!({
+            "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]},
+            "workholding": [{"def": low, "config": {}}, {"def": top, "config": {"on": {"fixture": low.id, "station": station}}}],
+        });
+        let made = super::super::manufacture_pick::preview(&s, &p).unwrap().made.unwrap();
+        super::super::manufacture_fixture_solids::fixture_solids(&made.0, Some(dir.path()), made.1, &|| false).unwrap().unchecked
+    };
+    assert!(solids(1).iter().all(|u| !u.reason.contains("taken out")), "{:?}", solids(1));
+    let red = solids(last);
+    assert!(red.iter().any(|u| u.fixture == low.id && u.reason.contains("taken out")), "{red:?}");
 }

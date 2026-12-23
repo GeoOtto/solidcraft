@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_pick::ShownJoint;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureDef, FixtureKind, FixtureUse};
+use solidcraft_engine::doc::manufacture::model::{FixtureDef, FixtureKind, FixtureUse, Frame};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
@@ -205,10 +205,13 @@ pub(crate) fn waiting(f: &WorkholdingFields) -> Vec<&str> {
 }
 
 /// The plate or riser drawn under the stock only as a guess (`cam_fixture::place`, step 3b): no
-/// place typed, on nothing, nothing on it. Its name, for the line that says so.
+/// place typed, on nothing, and nothing on it holds the stock. Its name, for the line that says so.
 pub(crate) fn guessed(f: &WorkholdingFields) -> Option<&str> {
-    let carries = |id: &str| f.uses.iter().any(|o| o.on.as_deref() == Some(id));
-    let guess = f.uses.iter().find(|u| u.on.is_none() && !u.table && !u.idle && !seated(&u.def) && !carries(u.use_id()))?;
+    // Only what stands on it can give it a real place: the vise holding the stock, or one with a
+    // place of its own on the table.
+    let gives = |o: &UseFields| o.holds() || o.table || o.place_beside.is_some();
+    let held = |id: &str| f.uses.iter().any(|o| gives(o) && under(f, o.use_id()).iter().any(|u| u == id));
+    let guess = f.uses.iter().find(|u| u.on.is_none() && !u.table && !u.idle && !seated(&u.def) && !held(u.use_id()))?;
     Some(&guess.def.name)
 }
 
@@ -217,6 +220,18 @@ pub(crate) fn parents(f: &WorkholdingFields, id: &str) -> Vec<(String, String)> 
     let me = id.to_string();
     let others = f.uses.iter().filter(|o| !o.def.stations.is_empty() && !under(f, o.use_id()).contains(&me));
     others.map(|o| (o.use_id().to_string(), o.def.name.clone())).collect()
+}
+
+/// `parent` was changed for the library's copy: what stands on a joint point the copy does not have
+/// stays where it was, at the place that joint point had (`were`, the ones before).
+pub(crate) fn keep_on(f: &mut WorkholdingFields, parent: &str, were: &[Frame]) {
+    let Some(now) = find(f, parent).map(|p| p.def.stations.len()) else { return };
+    for u in f.uses.iter_mut().filter(|u| u.on.as_deref() == Some(parent) && u.on_at.is_none()) {
+        let joint = (u.station as usize).checked_sub(1);
+        if let Some(was) = joint.filter(|k| *k >= now).and_then(|k| were.get(k)) {
+            u.on_at = Some(*was);
+        }
+    }
 }
 
 /// The first joint point of `parent` nothing but `id` stands on.
