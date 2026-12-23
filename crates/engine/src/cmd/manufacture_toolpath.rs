@@ -251,7 +251,7 @@ impl Frame {
 
     /// A design point as read from this frame's zero: [`Frame::point_in`] with what is only
     /// rounding taken as 0, so a point at zero never reads "-0.000".
-    pub(crate) fn from_zero(&self, p: Vec3) -> [f64; 3] {
+    pub(crate) fn seen_from_zero(&self, p: Vec3) -> [f64; 3] {
         self.point_in([p.x, p.y, p.z]).map(|v| if v.abs() < 1e-9 { 0.0 } else { v })
     }
 
@@ -6114,7 +6114,7 @@ pub(crate) fn operation_setup_frame(s: &Session, operation: &str) -> Option<(Str
 /// Z. `None` as [`operation_setup_frame`] gives it.
 pub fn design_to_operation_setup(s: &Session, operation: &str, p: Vec3) -> Option<(String, [f64; 3])> {
     let (name, frame) = operation_setup_frame(s, operation)?;
-    Some((name, frame.from_zero(p)))
+    Some((name, frame.seen_from_zero(p)))
 }
 
 /// Where a design ray (`origin`, `direction`, as the viewport's pick ray gives it) meets the plane
