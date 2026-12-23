@@ -17,9 +17,7 @@ fn block(height: f64, width: f64, length: f64) -> serde_json::Value {
 }
 
 fn inch_doc() -> solidcraft_engine::doc::Document {
-    let mut s = solidcraft_engine::Session::new();
-    s.execute("document.units", &json!({"units": "in"})).unwrap();
-    s.doc.as_ref().clone()
+    solidcraft_engine::doc::Document { units: "in".into(), ..Default::default() }
 }
 
 /// The box around a part `size` inches with `top` on top.

@@ -9,7 +9,6 @@ use solidcraft_engine::cmd::manufacture_output::JobContext;
 use solidcraft_engine::cmd::manufacture_output::part_stock::{self, PartStock, RowsFrom, StockRow, StockShape};
 
 use crate::SolveApp;
-use crate::i18n::tr;
 use crate::manufacture_stock::StockType;
 
 /// How many times, 2 seconds apart, a file that isn't there is looked for again.
