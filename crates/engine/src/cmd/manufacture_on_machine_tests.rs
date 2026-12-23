@@ -103,7 +103,7 @@ fn the_tables_edge_is_drawn_from_where_the_work_offset_is() {
     assert_eq!((edge.len(), edge.last()), (5, edge.first()));
     (table.round, table.size) = (true, [500.0, 500.0]);
     let edge = super::table_edge(&setup, &table).unwrap();
-    assert!(edge.iter().all(|p| ((p[0] - 30.0).hypot(p[1] - 25.0) - 250.0).abs() < 1e-9 && (p[2] + 80.0).abs() < 1e-9));
+    assert!(edge.iter().all(|p| (((p[0] - 30.0).powi(2) + (p[1] - 25.0).powi(2)).sqrt() - 250.0).abs() < 1e-9 && (p[2] + 80.0).abs() < 1e-9));
 }
 
 #[test]
