@@ -65,7 +65,13 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     };
     let three_d = matches!(
         st,
-        Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::Scallop3d { .. } | Strategy::Pencil3d { .. } | Strategy::Contour3d { .. }
+        Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
     );
     three_d && !op.edits.iter().any(|e| e.on)
 }
@@ -153,6 +159,8 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Slot { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
+            | Strategy::Blend3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }
@@ -195,6 +203,8 @@ fn surface_groups(op: &Operation) -> &[solidcraft_doc::manufacture::model::Surfa
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
             Strategy::Adaptive3d { surfaces, .. }
             | Strategy::Parallel3d { surfaces, .. }
+            | Strategy::Flow3d { surfaces, .. }
+            | Strategy::Blend3d { surfaces, .. }
             | Strategy::Scallop3d { surfaces, .. }
             | Strategy::Pencil3d { surfaces, .. }
             | Strategy::Contour3d { surfaces, .. }

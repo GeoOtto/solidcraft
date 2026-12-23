@@ -18,9 +18,11 @@
 use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::band::EdgeBand;
+use solidcraft_cam_surface::blend::{self, Blend};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::facets::{Facets, Mixed};
+use solidcraft_cam_surface::flow::{self, Cutters, Flow, FlowAlong, FlowFace};
 use solidcraft_cam_surface::search::Surface;
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
 use solidcraft_cam_toolpath::outline::fit_band;
@@ -29,7 +31,8 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole,
+    Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -80,12 +83,24 @@ pub(crate) fn generate_3d(
         Strategy::Adaptive3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        Strategy::Flow3d { faces, passes, tolerance, surfaces, .. } | Strategy::Blend3d { faces, passes, tolerance, surfaces, .. } => {
+            (faces, passes, *tolerance, &Boundary3d::Part, surfaces)
+        }
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
         Strategy::Contour3d { .. } => return Err("3D contour finishing is not built yet".into()),
         _ => return Ok(None),
     };
-    if !faces.is_empty() {
+    // Flow and Blend run on the picked faces and nowhere else.
+    let is_flow = matches!(strategy, Strategy::Flow3d { .. } | Strategy::Blend3d { .. });
+    if is_flow && faces.is_empty() {
+        return Err(match strategy {
+            Strategy::Blend3d { .. } => "pick the faces for Blend to follow",
+            _ => "pick the faces for Flow to follow",
+        }
+        .into());
+    }
+    if !is_flow && !faces.is_empty() {
         return Err("choosing faces to machine is not built yet: leave the face list empty to machine the whole part, and use surface groups to keep the tool off faces".into());
     }
     if !(tolerance.is_finite() && tolerance > 0.0) {
@@ -101,6 +116,11 @@ pub(crate) fn generate_3d(
     let (part, facets, mut used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
+    // The faces Flow or Blend follows, whichever surface groups they are in, and the passes' band
+    // narrowed to their heights.
+    let follow = if is_flow { flow_faces(st, setup, &used, faces, &exact)? } else { Vec::new() };
+    let narrowed = if is_flow { band_of(&exact, &follow, passes, surfaces, tool, tolerance) } else { None };
+    let passes = narrowed.as_ref().unwrap_or(passes);
     let part: &dyn Surface = match &facets {
         Ok((mixed, bare, named, gap)) => {
             // Faces that meet apart (a loose import): said, as the facets keep that much further off.
@@ -126,6 +146,8 @@ pub(crate) fn generate_3d(
     };
     let stack = tool_stack(tool, passes, surfaces)?;
     let region = match boundary {
+        // Flow's passes run on the picked faces and nowhere else: no outline is needed.
+        _ if is_flow => Vec::new(),
         Boundary3d::Part => {
             // The tool's centre may go a tool width (and the radial stock) outside the part's
             // outline: the outside walls are finished, and roughing has room to clear round
@@ -197,6 +219,81 @@ pub(crate) fn generate_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
+        Strategy::Blend3d { extension, curves, order, cusp, direction, .. } => {
+            if follow.is_empty() {
+                return Err("none of the faces picked for Blend could be read".into());
+            }
+            let cutters = cutters_for(&stack, &follow, &exact)?;
+            let frame_in = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
+            let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
+            let between = match curves {
+                Some(c) => Some([
+                    guide_curve(st, setup, &c.start, "start", &frame_in, FACET_SHARE * tolerance)?,
+                    guide_curve(st, setup, &c.end, "end", &frame_in, FACET_SHARE * tolerance)?,
+                ]),
+                None => None,
+            };
+            let smoothing = 0.5 * tolerance;
+            let s = Blend {
+                stepover: passes.stepover,
+                cusp: *cusp,
+                between,
+                extension: *extension,
+                order: match order {
+                    BlendOrder::OutsideIn => blend::BlendOrder::OutsideIn,
+                    BlendOrder::InsideOut => blend::BlendOrder::InsideOut,
+                },
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = blend::blend(part, &guide, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
+            if follow.len() < faces.len() {
+                asked.push(format!("{} of the faces picked for Blend could not be read and were left out", faces.len() - follow.len()));
+            }
+            if cusp.is_some() && !cutters.round() {
+                asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
+            }
+            (got.moves, got.findings)
+        }
+        Strategy::Flow3d { along, cusp, direction, .. } => {
+            if follow.is_empty() {
+                return Err("none of the faces picked for Flow could be read".into());
+            }
+            let cutters = cutters_for(&stack, &follow, &exact)?;
+            // Smoothed at half the tolerance as Parallel is.
+            let smoothing = 0.5 * tolerance;
+            let s = Flow {
+                along: match along {
+                    FlowLines::Longer => FlowAlong::Longer,
+                    FlowLines::U => FlowAlong::U,
+                    FlowLines::V => FlowAlong::V,
+                },
+                stepover: passes.stepover,
+                cusp: *cusp,
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = flow::flow(part, &exact, &follow, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
+            if follow.len() < faces.len() {
+                asked.push(format!("{} of the faces picked for Flow could not be read and were left out", faces.len() - follow.len()));
+            }
+            if cusp.is_some() && !cutters.round() {
+                asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
+            }
+            (got.moves, got.findings)
+        }
         Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, .. } => {
             // Smoothed at half the tolerance as parallel is. A scallop height spaces the passes
             // for a round-ended tool; a flat end mill keeps the typed spacing and says so.
@@ -252,6 +349,111 @@ pub(crate) fn generate_3d(
         findings,
     };
     Ok(Some((toolpath, used)))
+}
+
+/// The faces named by `faces` as Flow follows them: numbered as [`read_part`] numbers them (the
+/// bodies `used` in order, each one's faces in order), with the side the material is not on.
+/// A face `part` could not read is left out.
+fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String], part: &Part3d) -> Result<Vec<FlowFace>, String> {
+    let mut starts = Vec::with_capacity(used.len());
+    let mut records = Vec::with_capacity(used.len());
+    let mut count = 0;
+    for name in used {
+        let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
+        starts.push((name.as_str(), count));
+        count += b.body.record().faces.len();
+        records.push(b.body.record());
+    }
+    let outward = flow::outward_faces(&records);
+    let mut out: Vec<FlowFace> = Vec::with_capacity(faces.len());
+    for reference in faces {
+        let (b, own) = locate(st, &setup.part_bodies, reference, RefKind::Face)?;
+        let Some(face) = starts.iter().find(|(n, _)| *n == b.name).map(|(_, start)| start + own) else { continue };
+        if part.patches.iter().any(|p| p.face == face) && !out.iter().any(|f| f.face == face) {
+            out.push(FlowFace { face, outward: outward.get(face).copied().unwrap_or(true) });
+        }
+    }
+    Ok(out)
+}
+
+/// The tool's round end as it meets each face of `follow`: a face in a surface group of its own
+/// keeps that group's stock.
+fn cutters_for(stack: &Stack, follow: &[FlowFace], part: &Part3d) -> Result<Cutters, String> {
+    let group = |face: usize| part.patches.iter().find(|p| p.face == face).map_or(0, |p| p.group);
+    Cutters::of_groups(stack, follow.iter().map(|f| (f.face, group(f.face))))
+        .ok_or_else(|| "the tool has no cutting edges to follow the faces with".to_string())
+}
+
+/// The facets of the faces `follow` names (numbered as [`flow_faces`] does), for Blend: each corner
+/// with its face's outward normal, no further than `bound` off the true faces.
+fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &SurfaceFrame, bound: f64) -> Result<Vec<blend::GuideFacet>, String> {
+    let mut out = Vec::new();
+    let mut base = 0;
+    for name in used {
+        let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
+        let faces = b.body.record().faces.len();
+        if follow.iter().any(|f| f.face >= base && f.face < base + faces) {
+            // The same facets the tool is dropped on, so where faces meet they share their points.
+            let mesh = b.body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+            let at = |i: u32| {
+                let (p, n) = (mesh.positions.get(i as usize)?, mesh.normals.get(i as usize)?);
+                let (p, n) = (frame.map([p.x, p.y, p.z, 1.0]), frame.map([n.x, n.y, n.z, 0.0]));
+                Some(([p[0], p[1], p[2]], [n[0], n[1], n[2]]))
+            };
+            for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+                let face = base + *face as usize;
+                if !follow.iter().any(|f| f.face == face) {
+                    continue;
+                }
+                let (Some(a), Some(b), Some(c)) = (at(t[0]), at(t[1]), at(t[2])) else {
+                    return Err("the mesher gave a triangle that names no corner".into());
+                };
+                out.push(blend::GuideFacet { face, p: [a.0, b.0, c.0], n: [a.1, b.1, c.1] });
+            }
+        }
+        base += faces;
+    }
+    Ok(out)
+}
+
+/// The edges `edges` names, as places along each in the toolpath's frame, no further than `sag`
+/// off it: Blend's `which` curve.
+fn guide_curve(st: &ModelState, setup: &Setup, edges: &[String], which: &str, frame: &SurfaceFrame, sag: f64) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    if edges.is_empty() {
+        return Err(format!("pick the {which} curve for Blend: edges of the picked faces"));
+    }
+    edges
+        .iter()
+        .map(|reference| {
+            let (b, i) = locate(st, &setup.part_bodies, reference, RefKind::Edge)?;
+            let points = solidcraft_kernel::query::Query::of(&b.body).edge_points(i, sag).filter(|p| p.len() >= 2);
+            let points = points.ok_or_else(|| format!("an edge of Blend's {which} curve could not be read"))?;
+            Ok(points
+                .iter()
+                .map(|(_, p)| {
+                    let p = frame.map([p.x, p.y, p.z, 1.0]);
+                    [p[0], p[1], p[2]]
+                })
+                .collect())
+        })
+        .collect()
+}
+
+/// `passes` between the heights of the faces `follow` names, as Flow and Blend need them: the
+/// tool's tip stands no higher than the faces' top and the stock left on it, and no more than a
+/// tool width under their lowest point (a round or pointed end touches above its tip). `None`
+/// when none of the faces has a height to read.
+fn band_of(part: &Part3d, follow: &[FlowFace], passes: &Passes, surfaces: &[SurfaceGroup], tool: &Tool, tolerance: f64) -> Option<Passes> {
+    let picked = || part.patches.iter().filter(|q| follow.iter().any(|f| f.face == q.face));
+    let b = picked().map(|q| q.bounds).reduce(|a, b| a.union(&b))?;
+    // A face in a surface group keeps that group's stock.
+    let on_top =
+        picked().filter_map(|q| surfaces.get(q.group.checked_sub(1)?)).fold(passes.axial_stock_to_leave.max(0.0), |most, g| match g.role {
+            SurfaceRole::Cut { axial_stock_to_leave, .. } => most.max(axial_stock_to_leave),
+            SurfaceRole::Avoid { clearance: up } | SurfaceRole::Ride { offset: up } => most.max(up),
+        });
+    let reach = tool.diameter + on_top + tolerance;
+    Some(Passes { top: passes.top.min(b.max[2] + on_top + tolerance), bottom: passes.bottom.max(b.min[2] - reach), ..passes.clone() })
 }
 
 /// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`

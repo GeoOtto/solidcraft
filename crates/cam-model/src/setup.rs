@@ -506,7 +506,9 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Adaptive2d { passes: p, .. }
         | S::Slot { passes: p, .. }
         | S::Bore { passes: p, .. }
-        | S::Trace { passes: p, .. } => passes(p),
+        | S::Trace { passes: p, .. }
+        | S::Flow3d { passes: p, .. }
+        | S::Blend3d { passes: p, .. } => passes(p),
         // A region boundary is drawn in the WCS's XY, so it moves with the zero.
         S::Adaptive3d { passes: p, boundary: b, .. }
         | S::Parallel3d { passes: p, boundary: b, .. }
