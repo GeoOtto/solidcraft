@@ -1149,11 +1149,22 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
-    // The whole panel scrolls, so nothing in it can push the rest out of reach (George,
-    // 2026-12-23: "i still cant scroll when all of these errors pile up").
-    egui::ScrollArea::vertical().id_salt("cam_panel").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
-        side_room(ui, |ui| in_shop_unit(app, |app| panel_content_in_unit(app, ui)));
-    });
+    in_shop_unit(app, |app| panel_content_in_unit(app, ui));
+}
+
+/// Simulate, Post and the In-process stock box, above the part of the panel that scrolls: always
+/// in sight and always in one place, however many toolpaths and red lines there are (George's
+/// laptop, 2026-12-23).
+fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow) {
+    let setups = program["setups"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
+    // setup and nothing picked, on that one. With several setups and none picked the buttons
+    // still show, greyed with the reason.
+    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+        let target = target_setup(w, setups);
+        crate::manufacture_actions::buttons(app, ui, target.as_deref());
+        stock_box(ui);
+    }
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1165,18 +1176,26 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
     let mut import = false;
-    if w.form.is_none()
-        && let Some(e) = &w.error
-    {
-        ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
-    }
-    if w.form.is_none()
-        && let Some(note) = &w.note
-    {
-        ui_kit::text(ui, note, ui_kit::Text::Note("cam_note"));
-    }
     // The panel's section headings and check boxes carry their pictures, as the forms' do.
-    ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| program_view(app, ui, &program, &mut w, &mut run, &mut import));
+    let icons = crate::manufacture_label_icons::for_label;
+    side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| pinned(app, ui, &program, &w)));
+    // The rest scrolls, so nothing in it can push the other lines out of reach (George,
+    // 2026-12-23: "i still cant scroll when all of these errors pile up").
+    egui::ScrollArea::vertical().id_salt("cam_panel").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+        side_room(ui, |ui| {
+            if w.form.is_none()
+                && let Some(e) = &w.error
+            {
+                ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
+            }
+            if w.form.is_none()
+                && let Some(note) = &w.note
+            {
+                ui_kit::text(ui, note, ui_kit::Text::Note("cam_note"));
+            }
+            ui_kit::with_label_icons(ui, icons, |ui| program_view(app, ui, &program, &mut w, &mut run, &mut import));
+        });
+    });
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run);
     app.manufacture = Some(w);
@@ -1306,6 +1325,19 @@ fn name_part(ui: &egui::Ui, label: &str, row: egui::Rect, indent: f32) -> egui::
     let left = row.left() + indent;
     let right = left + ui_kit::row_height() * 0.8 + ui.spacing().item_spacing.x + text;
     egui::Rect::from_x_y_ranges(left..=right.min(row.right()).max(left), row.y_range())
+}
+
+/// The In-process stock box, right under Simulate and Post ([`pinned`]).
+fn stock_box(ui: &mut egui::Ui) {
+    let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
+    let tick = ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock"));
+    crate::scenario::publish_target("cam:show-stock", tick.rect);
+    if tick.changed() {
+        crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
+    }
+    if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
+        ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
+    }
 }
 
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
@@ -1822,18 +1854,12 @@ fn program_view(
         Some(a) => row_action(app, program, w, a, run),
         None => {}
     }
-    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
-    // setup and nothing picked, on that one.
+    generate_lines(app, ui, program, w, picked_operation.as_deref());
+    // What goes with the buttons at the top ([`pinned`]), for the setup they act on. With several
+    // setups and none picked a running Simulate or Post keeps its line and Stop.
     let target = target_setup(w, &setups);
-    // With several setups and none picked the buttons still show, greyed with the reason, and a
-    // running Simulate or Post keeps its line and Stop.
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
-        crate::manufacture_actions::buttons(app, ui, target.as_deref());
-        // Under the buttons, so they stay where they are as a Generate starts and ends.
-        generate_lines(app, ui, program, w, picked_operation.as_deref());
         crate::manufacture_actions::show(app, ui, target.as_deref());
-    } else {
-        generate_lines(app, ui, program, w, picked_operation.as_deref());
     }
     // The simulation plays the same setup Simulate and Post act on.
     crate::manufacture_playback_view::panel(app, ui, w.generating.is_some());
@@ -1842,13 +1868,6 @@ fn program_view(
         crate::manufacture_toolpath_view::colour_key(app, ui);
         if ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths")).changed() {
             app.preferences.cam_live_toolpaths = w.live_on;
-        }
-        let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
-        if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
-            crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
-        }
-        if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
-            ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
         }
     });
     crate::manufacture_print_rows::panel_section(app, ui);
