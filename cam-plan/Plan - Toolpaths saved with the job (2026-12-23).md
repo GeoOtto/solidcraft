@@ -125,6 +125,18 @@ written again as it is. Autosave and recovery files leave them all out *(Vera)*.
 3. Later, only if the numbers ask for it: the part check's kept answers (`CHECKS`) the same way,
    since the check is the next wait at Post.
 
+### Step 1, measured so far (2026-12-23, cloud, made-up inch parts)
+
+| Question | Answer |
+|---|---|
+| Are a body's bytes the same after saving and opening? | Yes, all of them: a 10 x 6 x 1 plate with 24 cylinders, a plate with a round bar joined on and a slanted hole through it, and an imported STEP. With the kept model and made again from the history, saved and opened twice, and opened by a separate run of the program |
+| How long do the bytes take? | 1 to 2 ms for the plate (165 KB), in an unoptimized build |
+| How big is a real toolpath? | A roughing toolpath of 28,770 moves: 4.5 MB as text, 0.53 MB compressed. One of 9,747 moves: 1.8 MB and 0.18 MB. Both 18 bytes a move |
+| How long does compressing take? | 0.08 s for the 28,770 moves |
+
+Still to measure, on the PCs: the same bytes on another machine, the time for the die block's
+bodies, the whole part check there, and the size of a real 3D finishing toolpath.
+
 ## 5. Tests
 
 - Save, open, Post: nothing is made again, and the program is the same byte for byte as one posted
