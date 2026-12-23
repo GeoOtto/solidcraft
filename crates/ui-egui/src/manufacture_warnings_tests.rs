@@ -89,6 +89,45 @@ fn a_places_line_shows_it_and_a_folded_one_opens() {
 }
 
 #[test]
+fn a_forms_list_opens_beside_it() {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 900.0));
+    let form = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 100.0), egui::vec2(400.0, 700.0));
+    let (pivot, at) = beside(form(1050.0), window);
+    assert!(pivot == egui::Align2::RIGHT_TOP && at.x < 1050.0, "{pivot:?} {at:?}");
+    let (pivot, at) = beside(form(10.0), window);
+    assert!(pivot == egui::Align2::LEFT_TOP && at.x > 410.0, "{pivot:?} {at:?}");
+}
+
+/// Where a list was before does not matter: a form's list never opens over that form.
+#[test]
+fn a_forms_list_stays_off_the_form_wherever_a_list_was_before() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 1000.0));
+    for x in [1090.0, 10.0, 1090.0, 1240.0] {
+        let form = egui::Rect::from_min_max(egui::pos2(x, 160.0), egui::pos2(if x > 100.0 { 1490.0 } else { 410.0 }, 900.0));
+        let frame = |app: &mut SolveApp| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                offer_draft(ui.ctx(), "Pocket 1", Arc::new(finding_lines(&[corner(94.0, 1.0)], "in")), form);
+                show(app, ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut h.app);
+        open(&h.app, &ctx, Of::Draft);
+        for _ in 0..4 {
+            frame(&mut h.app);
+        }
+        let card = ctx.data(|d| d.get_temp::<Popup>(popup_id())).expect("the list is open").card;
+        let at = ctx.memory(|m| m.area_rect(card)).expect("its card");
+        assert!(at.width() > 100.0 && !at.intersects(form), "{at:?} over {form:?}");
+        close(&ctx);
+    }
+}
+
+#[test]
 fn the_list_opens_over_a_form_not_saved_yet_and_esc_closes_only_the_list() {
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
@@ -99,7 +138,7 @@ fn the_list_opens_over_a_form_not_saved_yet_and_esc_closes_only_the_list() {
         let mut left = false;
         let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
             if offered {
-                offer_draft(ui.ctx(), "Pocket 1", Arc::new(vec![corner(94.0, 1.0)]));
+                offer_draft(ui.ctx(), "Pocket 1", Arc::new(finding_lines(&[corner(94.0, 1.0)], "in")), egui::Rect::ZERO);
             }
             show(app, ui.ctx());
             left = ui.input(|i| i.key_pressed(egui::Key::Escape));
