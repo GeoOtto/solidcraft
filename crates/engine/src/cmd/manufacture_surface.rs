@@ -1648,13 +1648,13 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             };
             if over[2] < whole.min(p[2])
                 && from.is_some()
-                && let Some((p, (q, back))) = column(p).or_else(from_higher)
+                && let Some((cross, (q, back))) = column(p).or_else(from_higher)
             {
                 fed.changed += 1;
-                if out.last().is_some_and(|l| l.to[2] < p[2]) {
-                    out.push(Move { to: p, ..m.clone() });
+                if cross[2] > p[2] {
+                    out.push(Move { to: cross, ..m.clone() });
                 }
-                out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
+                out.push(Move { to: [q[0], q[1], cross[2]], ..m.clone() });
                 out.push(Move { to: [q[0], q[1], over[2]], ..m.clone() });
                 out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed, role: MoveRole::LeadIn, ..m.clone() }));
                 if over[2] > to[2] {
