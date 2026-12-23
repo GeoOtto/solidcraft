@@ -3552,11 +3552,15 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
         vec![
             rapid(p(2.0, 1.0, 1.0)),
             guarded(p(2.0, 1.0, -0.25)),
-            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.254 }),
             guarded(p(2.0, 1.0, 1.0)),
         ],
     );
-    let run = |t: &[Tool], paths: &[Toolpath]| run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    // The program's own warnings: the probe's about the correction itself are another test's.
+    let run = |t: &[Tool], paths: &[Toolpath]| {
+        let (text, warnings) = run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+        (text, warnings.into_iter().filter(|w| w.operation.is_none()).collect::<Vec<_>>())
+    };
     let (text, warnings) = run(&t, &[cut("em"), check.clone(), cut("drill")]);
     assert_eq!(words_of(&text, 'H', "G43"), [5.0, 24.0, 2.0], "{text}");
     assert_eq!(words_of(&text, 'T', "P9814"), [5.0], "{text}");

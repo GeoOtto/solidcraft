@@ -895,10 +895,6 @@ impl<'a> Mazak<'a> {
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
             }
-            // Control-side compensation is refused per operation above; a marker never posts here.
-            MoveKind::Compensation { .. } => {
-                return Err(err("this post does not write control-side cutter compensation (G41/G42)".into()));
-            }
             // Refused by `post_one` before any line is written.
             MoveKind::Manual { .. } => return Err(err("a Manual NC entry must be its toolpath's only move".into())),
             MoveKind::Section { name, finishing } => {

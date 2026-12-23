@@ -355,57 +355,6 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
     split_programs(job, post_one)
 }
 
-/// What to know before a probe corrects a tool: the first run, and every way the correction
-/// would be wrong or do nothing. A size measured off a cut the control didn't offset by the
-/// tool's D holds the whole tool error, wear already in D included, so adding it corrects twice;
-/// a finish that doesn't use D never sees it.
-fn tool_correction_warnings(job: &PostJob<'_>) -> Vec<crate::PostWarning> {
-    let all: Vec<(&crate::PostSetup<'_>, &Toolpath)> =
-        job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp))).filter(|(_, tp)| !has_no_moves(tp)).collect();
-    let corrects = |tp: &Toolpath| {
-        tp.moves.iter().find_map(|m| match &m.kind {
-            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => Some(tool.clone()),
-            _ => None,
-        })
-    };
-    let uses_d = |s: &crate::PostSetup<'_>, tp: &Toolpath| {
-        s.setup.operations.iter().find(|o| o.id == tp.operation).is_some_and(|o| o.compensation != Compensation::Computer)
-    };
-    let mut out = Vec::new();
-    for (i, (_, tp)) in all.iter().enumerate() {
-        let Some(id) = corrects(tp) else { continue };
-        let Some(tool) = job.tools.iter().find(|t| t.id == id) else { continue };
-        let t = format!("T{}", tool.number);
-        let mut warn = |text: String| out.push(crate::PostWarning::about(&tp.operation, text));
-        warn(format!(
-            "corrects {t}'s diameter offset D{} at the machine: single-block the first run and check that D{} moves the right way and by the right amount. The probe's own setup decides whether it writes a radius or a diameter, in wear or geometry, and that isn't confirmed for this machine",
-            tool.diameter_offset, tool.diameter_offset
-        ));
-        let before = all.iter().take(i).rposition(|(_, b)| b.tool == id);
-        match before.and_then(|b| all.get(b)) {
-            None => warn(format!("corrects {t}, but {t} cuts nothing before this probe: the size it measures is another tool's")),
-            Some((s, b)) if !uses_d(s, b) => warn(format!(
-                "corrects {t} from a size cut by `{}`, which doesn't use cutter comp at the control: wear already in D{} would be corrected twice. Set that operation's compensation to Wear",
-                crate::op_name(&job.setups, &b.operation),
-                tool.diameter_offset
-            )),
-            Some(_) => {}
-        }
-        if all.iter().take(i).skip(before.map_or(0, |b| b + 1)).any(|(_, b)| corrects(b).as_deref() == Some(id.as_str())) {
-            warn(format!("corrects {t} a second time with no cut by {t} between: the same error would be added twice"));
-        }
-        match all.iter().skip(i + 1).find(|(_, a)| a.tool == id) {
-            None => warn(format!("corrects {t}, but {t} cuts nothing after this probe: only the next part gets the correction")),
-            Some((s, a)) if !uses_d(s, a) => warn(format!(
-                "corrects {t}, but `{}` after it doesn't use cutter comp at the control, so the correction does nothing there. Set that operation's compensation to Wear",
-                crate::op_name(&job.setups, &a.operation)
-            )),
-            Some(_) => {}
-        }
-    }
-    out
-}
-
 fn split_programs(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
     let runs = runs(job)?;
     if runs.len() <= 1 && job.program_names.is_empty() {
