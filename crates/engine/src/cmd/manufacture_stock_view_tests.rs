@@ -394,7 +394,8 @@ fn a_probe_or_a_manual_line_out_of_date_leaves_the_stock_up() {
         .as_str()
         .unwrap()
         .to_string();
-    let line = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the part"}));
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the part"});
+    let line = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}))["operation"].as_str().unwrap().to_string();
     let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
     run(&mut s, "cam.operation.generate", json!({"operation": face}));
     let before = stock_toolpaths(&s, &face);

@@ -1,7 +1,9 @@
 //! Building a fixture in the setup: pieces go on the joint point clicked or the next free one,
 //! one vise holds the stock, what it stands on follows the stock, and the rest stand beside it.
 
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureGroup, FixturePart, Frame, ModelRef, Mount, PartRole, QuarterTurn, Seat, Slide};
+use solidcraft_engine::doc::manufacture::model::{
+    FixtureConfig, FixtureGroup, FixturePart, Frame, ModelRef, Mount, PartRole, QuarterTurn, Seat, Slide,
+};
 
 use super::*;
 
@@ -30,7 +32,7 @@ fn def(id: &str, kind: FixtureKind, seat: bool, joints: u32) -> FixtureDef {
     }
 }
 
-fn vise() -> FixtureDef {
+pub(crate) fn vise() -> FixtureDef {
     let mut d = def("vise", FixtureKind::Vise, true, 0);
     // A setup refuses a vise with no moving jaw.
     d.parts.push(FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw });

@@ -902,7 +902,7 @@ impl<'a> Mazak<'a> {
             // Refused for the whole toolpath before any move is written (`toolpath`).
             MoveKind::Compensation { .. } => {
                 return Err(err(
-                    "cutter compensation (G41/G42) is not written for this machine yet; set the operation's compensation to Computer".into()
+                    "cutter compensation (G41/G42) is not written for this machine yet; set its compensation to Computer".into()
                 ));
             }
             // Refused by `validate` before any line is written: the Mazak post does not write probing.

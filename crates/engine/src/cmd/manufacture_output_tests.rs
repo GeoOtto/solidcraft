@@ -571,7 +571,7 @@ fn a_setup_with_nothing_to_cut_is_not_posted() {
     run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
     let dir = scratch("suppressed");
     let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
-    assert!(e.contains("no operations"), "{e}");
+    assert!(e.contains("no toolpaths"), "{e}");
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1058,7 +1058,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     // A program of nothing but LEFT OUT comments is not filed as the proven one.
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+    assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
     let there = files_in(&op);
     assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
     // The same with an operation whose toolpath can't be made.
@@ -1066,7 +1066,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+    assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
     assert_eq!(files_in(&op), there);
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
@@ -2086,7 +2086,7 @@ fn stretches_not_checked_on_the_machine_fold_into_one_line_for_each_operation() 
     assert!(out.is_empty());
     not_checked_lines("O1: ", &[gap(900, 901, why), gap(950, 950, why)], &[], &mut out);
     assert_eq!(out.len(), 1, "{out:?}");
-    assert!(out[0].starts_with("O1: Before the first operation: lines 900-901 and 1 more"), "{out:?}");
+    assert!(out[0].starts_with("O1: Before the first toolpath: lines 900-901 and 1 more"), "{out:?}");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 {
   "en": {
     "cmd.cam.operation.manual_nc": "Manual NC",
-    "help.cam.operation.manual_nc": "Adds a line the program runs between two operations: an optional stop, a stop with a note, a wait, a note, G-code typed by hand, or a tool break check. It goes right after the picked operation.",
+    "help.cam.operation.manual_nc": "Adds a line the program runs between two toolpaths: an optional stop, a stop with a note, a wait, a note, G-code typed by hand, or a tool break check. It goes right after the picked toolpath.",
     "ui.cam.manual.after_this": "Manual NC after this",
     "ui.cam.manual.break_check": "Tool break check",
     "ui.cam.manual.break_check_tip": "Measures the tool on the machine's tool setter. If it reads shorter than its length offset by more than the amount below, the machine alarms BROKEN TOOL and stops. The first program with one runs single block.",
@@ -19,7 +19,7 @@
     "ui.cam.manual.name_stop": "Stop: {note}",
     "ui.cam.manual.name_tip": "The name in the program tree. It follows what the entry does until you type your own.",
     "ui.cam.manual.name_typed": "Typed lines ({lines})",
-    "ui.cam.manual.no_tool_before": "No operation with a tool comes before this one, so there is nothing to check. Pick a tool, or move the entry after an operation.",
+    "ui.cam.manual.no_tool_before": "No toolpath with a tool comes before this one, so there is nothing to check. Pick a tool, or move the entry after a toolpath.",
     "ui.cam.manual.no_tool_setter": "This machine has no tool setter on its table: Post leaves this check out.",
     "ui.cam.manual.note": "Note",
     "ui.cam.manual.note_tip": "Shown to the operator in the program, at most 60 letters, digits and simple marks.",
@@ -35,31 +35,31 @@
     "ui.cam.manual.tool_before": "The tool before it",
     "ui.cam.manual.tool_hand_loaded": "A hand-loaded tool can't be checked (the check takes the tool from the tool changer): Post leaves this check out. Pick another tool.",
     "ui.cam.manual.tool_probe": "A probe is never sent to the tool setter: Post leaves this check out. Pick another tool.",
-    "ui.cam.manual.tool_tip": "Usually the tool of the operation just before this entry, so moving the entry follows it. Or pick a tool.",
+    "ui.cam.manual.tool_tip": "Usually the tool of the toolpath just before this entry, so moving the entry follows it. Or pick a tool.",
     "ui.cam.manual.typed": "Typed G-code",
-    "ui.cam.manual.typed_tip": "Lines of G-code typed by hand, posted as typed. The next operation starts again from Z home.",
+    "ui.cam.manual.typed_tip": "Lines of G-code typed by hand, posted as typed. The next toolpath starts again from Z home.",
     "ui.cam.manual.what": "What it does",
     "ui.cam.operation_line_manual": "{name} · Manual NC"
   },
   "ar": {
-    "help.cam.operation.manual_nc": "يبدأ عملية «NC يدوي». يُفتح نموذجها بهذا النوع، ويمكن تغييره هناك."
+    "help.cam.operation.manual_nc": "يضيف سطر «NC يدوي» بين مساري أداة. يُفتح نموذجه بهذا النوع، ويمكن تغييره هناك."
   },
   "de": {
-    "help.cam.operation.manual_nc": "Beginnt eine Bearbeitung „Manuelles NC“. Das Formular öffnet sich mit dieser Art; dort lässt sie sich noch ändern."
+    "help.cam.operation.manual_nc": "Beginnt einen Eintrag „Manuelles NC“ zwischen zwei Werkzeugwegen. Das Formular öffnet sich mit dieser Art; dort lässt sie sich noch ändern."
   },
   "he": {
-    "help.cam.operation.manual_nc": "מתחיל פעולת „NC ידני”. הטופס נפתח עם סוג זה, ואפשר לשנות אותו שם."
+    "help.cam.operation.manual_nc": "מוסיף שורת „NC ידני” בין שני מסלולי כלי. הטופס נפתח עם סוג זה, ואפשר לשנות אותו שם."
   },
   "ja": {
-    "help.cam.operation.manual_nc": "「手動 NC」加工を開始します。この種類でフォームが開き、そこで変更もできます。"
+    "help.cam.operation.manual_nc": "2 つのツールパスの間に「手動 NC」を追加します。この種類でフォームが開き、そこで変更もできます。"
   },
   "ko": {
-    "help.cam.operation.manual_nc": "\"수동 NC\" 가공을 시작합니다. 이 종류로 양식이 열리며, 그곳에서 바꿀 수도 있습니다."
+    "help.cam.operation.manual_nc": "두 공구 경로 사이에 \"수동 NC\" 항목을 추가합니다. 이 종류로 양식이 열리며, 그곳에서 바꿀 수도 있습니다."
   },
   "vi": {
-    "help.cam.operation.manual_nc": "Bắt đầu nguyên công \"NC thủ công\". Biểu mẫu mở với kiểu này và vẫn có thể đổi tại đó."
+    "help.cam.operation.manual_nc": "Thêm một mục \"NC thủ công\" giữa hai đường chạy dao. Biểu mẫu mở với kiểu này và vẫn có thể đổi tại đó."
   },
   "zh": {
-    "help.cam.operation.manual_nc": "开始“手动 NC”加工。表单以此类型打开，仍可在其中更改。"
+    "help.cam.operation.manual_nc": "在两条刀具路径之间添加“手动 NC”条目。表单以此类型打开，仍可在其中更改。"
   }
 }

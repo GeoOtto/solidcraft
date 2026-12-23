@@ -581,6 +581,8 @@ struct SharedSide {
     settle: bool,
     /// The tab the form was opened over, shown again when the form closes.
     behind_form: Option<Product>,
+    /// The ones that were tabs of one spot: seen apart after that, the user pulled them apart.
+    together: Vec<Product>,
 }
 struct ProductionSnapshot {
     shared_side: SharedSide,
@@ -876,8 +878,11 @@ pub(super) fn shows_history_workspace(workspace: &str) -> bool {
 
 pub(crate) fn after_layout_replace(app: &mut crate::SolveApp, reset: bool) -> PanelResult<()> {
     let Some(integration) = app.panel_runtime.as_ref() else { return Ok(()) };
-    if integration.production.is_none() {
-        return Ok(());
+    let Some(state) = integration.production.as_ref() else { return Ok(()) };
+    // Panels another layout has apart were not pulled apart by hand.
+    state.0.try_borrow_mut().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?.shared_side.together.clear();
+    if reset {
+        app.preferences.cam_panels_apart = false;
     }
     let layout = integration.runtime().layout().layout();
     if reset && shows_history_workspace(&layout.workspace.0) {
@@ -1269,6 +1274,7 @@ pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResu
         app.render_workspace.view.inspector_visibility_request = None;
     }
     sync_sketch_options(app)?;
+    note_pulled_apart(app)?;
     sync_shared_side(app)?;
     sync_bom(app)
 }
@@ -1293,6 +1299,30 @@ pub(crate) fn bring_to_front(app: &crate::SolveApp, id: &str) -> bool {
         snapshot.shared_side.bring = true;
     }
     behind
+}
+
+/// Two of the shared panels that were tabs of one spot and now stand apart, both still open: the user
+/// pulled them apart, and they are left that way.
+fn note_pulled_apart(app: &mut crate::SolveApp) -> PanelResult<()> {
+    let Some(integration) = app.panel_runtime.as_ref() else { return Ok(()) };
+    let Some(state) = integration.production.as_ref() else { return Ok(()) };
+    let mut snapshot = state.0.try_borrow_mut().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?;
+    let sections = &integration.runtime().layout().layout().sections;
+    let spots: Vec<_> = SHARED_SIDE
+        .into_iter()
+        .filter(|product| product.visible(app))
+        .filter_map(|product| sections.iter().position(|section| section.tabs.iter().any(|tab| tab.0 == product.id())).map(|at| (product, at)))
+        .collect();
+    let shares = |one: &(Product, usize)| spots.iter().any(|two| two.0 != one.0 && two.1 == one.1);
+    let together: Vec<Product> = spots.iter().filter(|one| shares(one)).map(|one| one.0).collect();
+    let before = std::mem::replace(&mut snapshot.shared_side.together, together);
+    let mut still = spots.iter().filter(|one| before.contains(&one.0)).map(|one| one.1);
+    let apart = still.next().is_some_and(|first| still.any(|other| other != first));
+    drop(snapshot);
+    if apart {
+        app.preferences.cam_panels_apart = true;
+    }
+    Ok(())
 }
 
 /// On a laptop's screen the form, the Tools and the Print Callouts side by side left a strip of the
@@ -1335,6 +1365,7 @@ fn sync_shared_side(app: &mut crate::SolveApp) -> PanelResult<()> {
         }
         mutations.push(Mutation::Activate { instance: InstanceId::new(lead.id())? });
     } else if side.settle
+        && !app.preferences.cam_panels_apart
         && let Some(frame) = app.universal_panel_frame()
     {
         // Judged on what is on screen, once it shows the layout as it now is.
@@ -1389,6 +1420,8 @@ fn sync_shared_side(app: &mut crate::SolveApp) -> PanelResult<()> {
                 side.behind_form = [stays.0, joins.0].into_iter().find(|product| *product != lead);
             }
             side.bring = true;
+            // This move is not the user's.
+            side.together.clear();
         } else {
             side.settle = false;
         }
@@ -1398,8 +1431,13 @@ fn sync_shared_side(app: &mut crate::SolveApp) -> PanelResult<()> {
         return Ok(());
     }
     if let Err(reason) = app.dispatch_panel_layout(LayoutAction::Apply { expected_revision: Some(revision), mutations }) {
-        log::warn!("the Manufacture panels could not share the side ({:?}: {})", reason.rule, reason.detail);
-        if let Ok(mut snapshot) = state.0.try_borrow_mut() {
+        let Ok(mut snapshot) = state.0.try_borrow_mut() else { return Ok(()) };
+        if reason.rule == Rule::Revision {
+            // A panel that just became available (a form the layout was saved with open) moved the
+            // layout on in between: the next sync, on the layout as it now is, does it.
+            snapshot.shared_side.bring = true;
+        } else {
+            log::warn!("the Manufacture panels could not share the side ({:?}: {})", reason.rule, reason.detail);
             snapshot.shared_side.settle = false;
         }
     }

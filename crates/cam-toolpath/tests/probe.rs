@@ -801,7 +801,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     assert_eq!(
         tp.findings[0].kind,
-        FindingKind::FixtureUnchecked { fixture: "vise-6".into(), reason: "its model could not be read for the probe's moves".into() }
+        FindingKind::FixtureUnchecked { fixture: "vise-6".into(), reason: solidcraft_cam_toolpath::probe::WORKHOLDING_NOT_PASSED.into() }
     );
     assert!(tp.findings[0].kind.holds_post());
     close(tp.findings[0].at, [50.0, 25.0, 5.08]);

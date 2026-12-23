@@ -94,6 +94,27 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert!(hidden.tris.is_empty() && hidden.glass.is_empty(), "the eye hides it");
     assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
     HIDDEN.store(false, Ordering::Release);
+    // The eye on its card in the open setup form hides that piece alone.
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = crate::manufacture_window::edit_setup_form(&h.app, &program, &program["setups"][0]);
+    h.app.manufacture.as_mut().unwrap().form = Some(Form::Setup(Box::new(form)));
+    let edited = shown_setup(&h.app).unwrap();
+    for _ in 0..600 {
+        let _ = answer(&h.app, &ctx, edited.clone(), library_folder(&h.app, false));
+        if !BUSY.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for (pieces, seen) in [(vec!["another".to_string()], true), (vec!["vise".to_string()], false)] {
+        if let Some(Form::Setup(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+            f.workholding.hidden = pieces;
+        }
+        let mut sc = GpuScene::default();
+        add_to_scene(&h.app, &mut sc);
+        assert_eq!(!sc.glass.is_empty(), seen);
+    }
+    h.app.manufacture.as_mut().unwrap().form = None;
     // Asked again for the same setup, the kept answer comes straight back.
     assert!(answer(&h.app, &ctx, drawn, library_folder(&h.app, false)).is_some());
     let _ = std::fs::remove_dir_all(&root);

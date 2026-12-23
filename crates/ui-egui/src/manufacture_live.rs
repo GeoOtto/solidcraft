@@ -33,10 +33,14 @@ pub(crate) struct Live {
     /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
     /// until the form or the design changes.
     failed: Option<(String, String)>,
-    /// The `seen` text a toolpath made already was last looked for, how many had been made then
-    /// and whether a Generate was running: looked for again only when one of those changes, since
-    /// each look reads the vises' model files.
-    looked: Option<(String, u64, bool)>,
+    /// The `seen` text a toolpath made already was last looked for, how many had been made then,
+    /// whether a Generate was running, and how often the fixture files had changed: looked for again
+    /// only when one of those does.
+    looked: Option<(String, u64, bool, u64)>,
+    /// How often the fixture files had changed as last seen.
+    files: u64,
+    /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
+    away: Option<String>,
     /// The operation this form stopped a Generate's work on: closed without saving, or with live
     /// updates switched off, that toolpath is due again.
     pub(crate) took_over: Option<String>,
@@ -91,6 +95,11 @@ impl Live {
             } else {
                 Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), then: Then::Show, tone: ui_kit::StatusTone::Error }
             });
+        }
+        if let Some(line) = &self.away
+            && !self.shown.as_ref().is_some_and(|(_, current)| *current)
+        {
+            return Some(Checks { line: line.clone(), then: Then::Nothing, tone: ui_kit::StatusTone::Warning });
         }
         let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
         let red = lines.iter().filter(|l| l.red).count();
@@ -204,6 +213,13 @@ pub(crate) fn tick(
             live.job = None;
         }
     }
+    // A vise's model file changed: the toolpath shown was made round the old one.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    if std::mem::replace(&mut live.files, files) != files
+        && let Some((_, current)) = &mut live.shown
+    {
+        *current = false;
+    }
     let Some((seen, setup, op, since)) = live.seen.clone() else { return };
     if live.shown.as_ref().is_some_and(|(_, current)| *current) || live.job.is_some() {
         return;
@@ -221,7 +237,7 @@ pub(crate) fn tick(
     // Made already (or saved unchanged): shown without making it again. Looked for once, and
     // again when another toolpath has been made: a form open on the operation a Generate is at
     // waits here for minutes, on every repaint.
-    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), generating.is_some());
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), generating.is_some(), files);
     if live.looked.as_ref() != Some(&look) {
         #[cfg(test)]
         LOOKS.with(|n| n.set(n.get() + 1));
@@ -231,6 +247,11 @@ pub(crate) fn tick(
             live.failed = None;
             return;
         }
+    }
+    // With the fixture folder out of reach, or not read yet, it would be made round no vise.
+    live.away = crate::manufacture_fixture_read::away_line(&app.session);
+    if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
+        return;
     }
     // The toolpath being edited never waits for the others a Generate is making (George,
     // 2026-12-23): it is made beside them, and the Generate's own work on it, from its values

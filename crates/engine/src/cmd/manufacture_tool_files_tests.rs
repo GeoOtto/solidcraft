@@ -51,6 +51,13 @@ fn the_last_copy_shows_at_once_and_only_changed_files_are_read_again() {
     assert_eq!(files.look(), Ok(false));
     assert_eq!(shown(&files), [one("500", &["kept"]), one("750", &["b"])]);
 
+    // Refresh reads that one too, though its date and size are as they were.
+    let mut all = files.clone();
+    all.read_all_again();
+    assert_eq!(all.look(), Ok(true));
+    assert_eq!(shown(&all), [one("500", &["a"]), one("750", &["b"])]);
+    assert_eq!(all.look(), Ok(false), "once only");
+
     // One file changed, one gone and one new.
     write("750.json", &library_text(&["b", "c"]));
     write("VF9.json", &library_text(&["d"]));

@@ -217,7 +217,7 @@ impl ProbeUpdate {
             ProbeUpdate::ToolOffset { tool, null_band, limit } => {
                 if !probe.corrects_tool() {
                     return Err(if probe.measures_size() {
-                        "two sizes measured in one operation would correct the tool twice: probe the X or the Y width".into()
+                        "two sizes measured in one toolpath would correct the tool twice: probe the X or the Y width".into()
                     } else {
                         "a probe corrects a tool only from a size: a bore, a boss, a web or a pocket".into()
                     });

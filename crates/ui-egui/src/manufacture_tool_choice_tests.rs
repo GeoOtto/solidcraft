@@ -107,11 +107,13 @@ fn an_open_tool_list_grows_when_the_shops_tools_come_in() {
     h.call("ui.resize", json!({"width": 1366, "height": 768}));
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     h.app.run("cam.setup.create", json!({})).unwrap();
-    h.app.start("cam.operation.create");
+    h.app.start("cam.operation.contour");
     h.frames(20);
-    let at = solidcraft_ui_registry::rect_of("cam:op-tool").unwrap().center();
-    h.step(&json!({"click": [at.x, at.y]})).unwrap();
-    h.frames(10);
+    for target in ["cam:op-type:cam_pocket", "cam:op-tool"] {
+        let at = solidcraft_ui_registry::rect_of(target).unwrap_or_else(|| panic!("{target} is not on screen")).center();
+        h.step(&json!({"click": [at.x, at.y]})).unwrap();
+        h.frames(10);
+    }
     let tools: Vec<Value> = (1..=30).map(|n| tool(&format!("t{n}"), n, "flat_end_mill")).collect();
     match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
         Some(crate::manufacture_window::Form::Operation(f)) => f.library.tools = Shelf::of("500", &tools).tools,
