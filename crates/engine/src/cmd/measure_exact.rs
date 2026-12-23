@@ -283,10 +283,15 @@ pub(crate) fn cylinder_length(body: &Body, mesh: &Mesh, patch: &[usize], origin:
         low = low.min(level);
         high = high.max(level);
     };
+    let mut query = None;
     for edge in border_edges(mesh, patch) {
         match solidcraft_kernel::edge_circle(body, edge) {
             Some(circle) if circle.axis.vec().dot(axis.vec()).abs() >= 1.0 - 1e-12 => reach(circle.center),
-            _ => body.edge_points(edge, LENGTH_SAG)?.into_iter().for_each(|(_, p)| reach(p)),
+            _ => query
+                .get_or_insert_with(|| solidcraft_kernel::query::Query::of(body))
+                .edge_points(edge, LENGTH_SAG)?
+                .into_iter()
+                .for_each(|(_, p)| reach(p)),
         }
     }
     let length = high - low;
