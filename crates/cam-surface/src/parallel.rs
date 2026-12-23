@@ -195,6 +195,12 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     if part.picked().is_some() {
         let passes = followed.iter_mut().map(|(f, _)| std::mem::take(&mut f.points)).collect();
         let runs = crate::picked::only_picked(part, stack, passes, s.tolerance, stop)?;
+        // A pass held up off the picked faces the whole way has no stretch left: said all the same.
+        for ((_, held), runs) in followed.iter_mut().zip(&runs) {
+            if runs.is_empty() {
+                out.findings.extend(held.take());
+            }
+        }
         followed = followed
             .into_iter()
             .zip(runs)
@@ -304,7 +310,7 @@ fn link(
     }
     // Just over what lies between where that is clear, else over everything.
     let low = match last {
-        Some(end) => crate::steep::low_hop(part, stack, end, to, link_z, s.tolerance, stop)?,
+        Some(end) => crate::steep::low_hop(part, stack, end, to, link_z, s.feed, s.tolerance, stop)?,
         None => None,
     };
     let (link_z, role) = low.map_or((link_z, MoveRole::default()), |h| (h, MoveRole::Link));
@@ -328,7 +334,11 @@ pub(crate) fn held(part: &dyn Surface, flutes: &Stack, points: &[[f64; 3]], s: &
     for &p in points {
         let d = part.drop(flutes, p[0], p[1], 0.5 * s.tolerance, stop)?;
         let lift = p[2] - d.z.map_or(s.floor, |z| z.max(s.floor));
-        if lift > s.tolerance && worst.is_none_or(|w| lift > w.1) {
+        // With faces picked, only what keeps the flutes off one of them is theirs to name.
+        if lift > s.tolerance
+            && worst.is_none_or(|w| lift > w.1)
+            && crate::picked::on_picked(part, flutes, [p[0], p[1], p[2] - lift], s.tolerance, stop)?
+        {
             worst = Some((p, lift));
         }
     }

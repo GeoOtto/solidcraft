@@ -9,6 +9,7 @@ use solidcraft_kernel_api::record::brep::{Brep, Curve2, Face, Loop, Shell, Surfa
 use crate::bezier::{self, H, Patch};
 use crate::trim::TrimPiece;
 use crate::{Box3, SurfaceError};
+use solidcraft_math::prelude::*;
 
 /// The toolpath's frame in the body's coordinates: its origin and unit X, Y and Z axes (a setup's
 /// WCS, or a 3+2 work plane). A point's frame coordinates are its offsets from the origin along the
@@ -139,7 +140,7 @@ impl Part3d {
                 if across.max(n[2].abs()) <= 1e-12 {
                     continue;
                 }
-                let angle = across.atan2(n[2].abs());
+                let angle = across.det_atan2(n[2].abs());
                 most = Some(most.map_or(angle, |m| m.max(angle)));
             }
         }
