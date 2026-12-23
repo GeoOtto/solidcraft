@@ -1775,20 +1775,27 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     Ok(out)
 }
 
+/// The lowest of the picked edges' `heights`, when they are not all at one height.
+fn lowest_of_several(heights: &[f64]) -> Option<f64> {
+    span(heights.iter().copied()).filter(|(lo, hi)| hi - lo >= THIN_SLAB).map(|(lo, _)| lo)
+}
+
 /// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
 /// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
 /// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
 /// finding, never a refusal.
 ///
-/// A contour takes every pick to one depth, so it is kept out of what stands over them all; a
-/// chamfer (`each`) cuts each pick at its own height, kept out of what stands over that one.
+/// A contour takes every pick to one depth, so it is kept out of all that stands over the lowest
+/// of them (Verify Vera, 2026-12-23: over the highest, the pass round a lower pick ran through the
+/// part beside it); a chamfer (`each`) cuts each pick at its own height, kept out of what stands
+/// over that one.
 fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], levels: &[f64], each: bool) -> (Vec<OwnSection>, Vec<Finding>) {
     let (mut own, mut findings) = (Vec::new(), Vec::new());
     let mut levels = levels.to_vec();
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
     if !each {
-        levels.drain(..levels.len().saturating_sub(1));
+        levels.truncate(1);
     }
     let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
         let sections = standing_over(frame, b, z, corner)?;
@@ -1943,6 +1950,7 @@ fn geometry(
             if *side != Side::On {
                 let (own, not_kept) = own_part(st, frame, tool, &read.used, &read.heights, false);
                 g.own_part = own;
+                g.lowest_pick = lowest_of_several(&read.heights);
                 read_notes.extend(not_kept);
             }
             g.open_chains = read.chains;
@@ -1978,6 +1986,7 @@ fn geometry(
             }
             let (own, not_kept) = own_part(st, frame, tool, &found.used, &g.region_tops, false);
             g.own_part = own;
+            g.lowest_pick = lowest_of_several(&g.region_tops);
             findings.extend(not_kept);
             g.regions = regions;
             g.top = z;
@@ -2060,6 +2069,7 @@ fn geometry(
                 let tops: Vec<f64> = found.loops.iter().map(|(_, _, z)| *z).chain(g.chain_levels.iter().map(|l| l.0)).collect();
                 let (own, not_kept) = own_part(st, frame, tool, &found.used, &tops, matches!(strategy, Strategy::Chamfer2d { .. }));
                 g.own_part = own;
+                g.lowest_pick = lowest_of_several(&tops);
                 findings.extend(not_kept);
             }
             // A chamfer cuts a picked hole's loop from inside (an opening: material outside
