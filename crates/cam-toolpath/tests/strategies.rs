@@ -4519,17 +4519,8 @@ fn pocket_rings_with_radial_stock_never_close_over_a_thin_finger() {
 fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
     let geo = Geometry::default();
     let fx = Boxes(vec![("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0])], vec![]);
-    let tp = generate_with(
-        &K,
-        &setup(),
-        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }),
-        &tool(),
-        &geo,
-        None,
-        Some(&fx),
-        Stop::NEVER,
-    )
-    .unwrap();
+    let tp =
+        generate_with(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("face mill can't"))), "{:?}", tp.findings);
 }
 
@@ -6356,16 +6347,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole {
-        at: v(x, 25.0),
-        diameter: 20.0,
-        start_diameter: None,
-        start_bottom: None,
-        start_top: None,
-        floor: false,
-        full: true,
-        cone: None,
-    };
+    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
@@ -7868,20 +7850,62 @@ fn an_adaptive_goes_round_a_wall_its_passes_ran_along_no_second_time() {
             .sum();
         let most = passes_taken * half_turns(100.0, 50.0) + 0.6 * wall;
         assert!(cut <= most, "margin {margin}: {cut} over {most}");
-        // The wall at the tool's middle, looked at every .5 mm.
-        for (a, b, out) in [
-            (v(margin, margin), v(100.0 - margin, margin), v(0.0, -r)),
-            (v(100.0 - margin, margin), v(100.0 - margin, 50.0 - margin), v(r, 0.0)),
-            (v(100.0 - margin, 50.0 - margin), v(margin, 50.0 - margin), v(0.0, r)),
-            (v(margin, 50.0 - margin), v(margin, margin), v(-r, 0.0)),
-        ] {
-            let n = (a.dist(b) / 0.5) as usize;
-            for i in 0..=n {
-                let p = a + (b - a) * (i as f64 / n as f64) + out;
-                let off = cuts.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
-                assert!(off < 1e-6, "margin {margin}: the wall at {p:?} is {off} off the nearest cut");
+        assert_eq!(wall_missed(&cuts, &picked, true, r), None, "margin {margin}");
+    }
+}
+
+/// A point of the way round `picked`'s walls, for the middle of a tool of radius `r`, that no cut
+/// runs along, looked for every .5 mm: on the picked side of the walls, or outside when `outside`.
+fn wall_missed(cuts: &[Seg2], picked: &Region2, outside: bool, r: f64) -> Option<Vec2> {
+    let edge: Vec<Seg2> = picked.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let mut looked = 0;
+    for s in &edge {
+        let n = (s.length() / 0.5).ceil() as usize;
+        for i in 0..=n {
+            let t = i as f64 / n as f64;
+            let (p, along) = match *s {
+                Seg2::Line { a, b } => (a + (b - a) * t, b - a),
+                Seg2::Arc { center, radius, start, sweep } => {
+                    let a = start + sweep * t;
+                    (center + v(a.cos(), a.sin()) * radius, v(-a.sin(), a.cos()))
+                }
+                _ => panic!("a wall of lines and arcs"),
+            };
+            let off = v(-along.y, along.x) * (1.0 / along.dist(v(0.0, 0.0)));
+            // The tool's side of the wall, where another wall leaves it room.
+            for c in [p + off * r, p - off * r] {
+                if picked.contains(c) == outside || edge.iter().any(|e| e.distance_to(c) < r - 1e-9) {
+                    continue;
+                }
+                looked += 1;
+                if cuts.iter().all(|q| q.distance_to(c) >= 1e-6) {
+                    return Some(c);
+                }
             }
         }
+    }
+    assert!(looked > 100, "only {looked} points of the wall looked at");
+    None
+}
+
+#[test]
+fn an_adaptive_finishes_the_whole_wall_of_a_round_boss_and_of_a_pocket_with_an_island() {
+    // The finish lap leaves out only wall a pass ran along: what is left of it and the passes
+    // together still go all the way round, whatever the stock.
+    let r = tool().diameter / 2.0;
+    for radius in [23.0, 21.0, 19.5, 16.0] {
+        let picked = region(circle(v(50.0, 25.0), radius), vec![]);
+        let o = outside_op(passes(0.0, -3.0, 3.0, 0.0));
+        let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
+        assert_eq!(wall_missed(&level_cuts(&tp.moves, -3.0), &picked, true, r), None, "a boss of radius {radius}");
+    }
+    for island in [circle(v(50.0, 25.0), 6.0), rect(44.0, 21.0, 56.0, 29.0), circle(v(38.0, 25.0), 5.0)] {
+        let picked = region(rect(15.0, 5.0, 85.0, 45.0), vec![island]);
+        let passes = passes(0.0, -3.0, 3.0, 0.0);
+        let o =
+            op(Strategy::Adaptive2d { faces: vec![], passes, optimal_load: 2.0, from_outside: false, heavy_bite: Default::default(), rest: false });
+        let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
+        assert_eq!(wall_missed(&level_cuts(&tp.moves, -3.0), &picked, false, r), None, "{:?}", picked.holes);
     }
 }
 
