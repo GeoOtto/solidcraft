@@ -1816,7 +1816,6 @@ fn a_face_that_comes_down_over_the_stock_says_so() {
     assert_eq!([said(None), said(Some(1.0)), said(Some(0.99)), said(Some(0.0))], [0, 0, 1, 1]);
 }
 
-/// One core or all of them, in rows or in rings round a clamp: the same Face.
 /// A width of a whole number of stepovers: the last row still hangs over the far edge, so stock
 /// a hair over size keeps no fin there, and no row is added. As wide as one stepover, one row.
 #[test]
@@ -1835,6 +1834,7 @@ fn the_last_face_row_hangs_over_the_far_edge() {
     assert!(lo[1] == hi[1] && (lo[1] - 25.4).abs() < 1e-9, "{lo:?} {hi:?}");
 }
 
+/// One core or all of them, in rows or in rings round a clamp: the same Face.
 #[test]
 fn a_face_is_the_same_on_one_core_and_on_all() {
     const IN: f64 = 25.4;

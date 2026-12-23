@@ -1050,6 +1050,29 @@ impl FaceEnds {
         let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
         Self { extension: 0.5 * d + run_out, arc_radius: arc_of_diameter * d }
     }
+
+    /// The same run past the stock and the same share of an arc with a tool of diameter `new`
+    /// in place of `old`: kept as lengths, a bigger cutter would come down with its edge over
+    /// the stock. Unchanged unless both diameters are finite and above 0.
+    #[must_use]
+    pub fn for_another_tool(self, old: f64, new: f64) -> Self {
+        let sized = |d: f64| d.is_finite() && d > 0.0;
+        if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
+            return self;
+        }
+        Self { extension: (self.extension + 0.5 * (new - old)).max(0.0), arc_radius: self.arc_radius / old * new }
+    }
+}
+
+impl OperationKind {
+    /// What is saved as lengths worked out from the tool follows a tool of diameter `new` in
+    /// place of `old`: a facing's [`FaceEnds::for_another_tool`].
+    pub fn tool_diameter_changed(&mut self, old: f64, new: f64) {
+        let (Self::ThreeAxis(strategy) | Self::Positional { strategy, .. }) = self else { return };
+        if let Strategy::Face { ends: Some(ends), .. } = strategy {
+            *ends = ends.for_another_tool(old, new);
+        }
+    }
 }
 
 /// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured

@@ -2023,9 +2023,41 @@ fn a_new_face_takes_the_shops_run_out_and_arc() {
     let mut form = new().seeded(doc, &p, Some(shop));
     // The job's 10 mm tool: half of it and .1 in past the stock, on an arc a fifth of it.
     let saved = ends(&form);
-    assert!((saved["extension"].as_f64().unwrap() - (5.0 + 0.1 * IN)).abs() < 1e-9 && (saved["arc_radius"].as_f64().unwrap() - 2.0).abs() < 1e-9, "{saved}");
+    let (extension, arc) = (saved["extension"].as_f64().unwrap(), saved["arc_radius"].as_f64().unwrap());
+    assert!((extension - (5.0 + 0.1 * IN)).abs() < 1e-9 && (arc - 2.0).abs() < 1e-9, "{saved}");
     form.editing = Some("op-1".to_string());
     assert!(ends(&form).is_null(), "a saved operation is left as it is");
+}
+
+/// Another tool on a saved Face keeps its run past the stock, not the old tool's distance
+/// (Verify Vera): a bigger cutter would come down with its edge over the stock.
+#[test]
+fn a_saved_face_keeps_its_run_out_when_the_tool_changes() {
+    let (mut app, setup) = job();
+    let mut big = end_mill();
+    (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
+    app.run("cam.tools.add", json!({"tools": [big]}));
+    let p = program(&mut app);
+    let mut kind = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).kind(&app.session.doc).unwrap();
+    // The job's 10 mm tool, 2 mm past the stock on an arc of a fifth of it.
+    kind["ends"] = json!({"extension": 7.0, "arc_radius": 2.0});
+    let tool = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).tool;
+    let new = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    app.run("cam.operation.create", new).unwrap();
+    let p = program(&mut app);
+    let op = p["setups"][0]["operations"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let doc = &app.session.doc;
+    let mut form = OperationForm::edit(doc, &p, &op).unwrap();
+    let ends = |form: &OperationForm| {
+        let ends = form.kind(doc).unwrap()["ends"].clone();
+        (ends["extension"].as_f64().unwrap(), ends["arc_radius"].as_f64().unwrap())
+    };
+    assert_eq!(ends(&form), (7.0, 2.0));
+    form.tool = "em50".to_string();
+    let (extension, arc) = ends(&form);
+    assert!((extension - 27.0).abs() < 1e-9 && (arc - 10.0).abs() < 1e-9, "{extension} {arc}");
+    form.tool = tool;
+    assert_eq!(ends(&form), (7.0, 2.0), "and back");
 }
 
 /// Lean forms (plan #398, Verify Vera): the tool orientation waits in the More fold on a 3-axis

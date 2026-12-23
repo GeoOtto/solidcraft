@@ -111,9 +111,15 @@ mod tests {
     #[test]
     fn an_upright_arc_is_a_straight_line_from_above() {
         // A quarter turn up off a face, in the XZ plane, and one lying flat.
-        let up = Move { kind: MoveKind::Arc { center: [10.0, 5.0, 3.0], normal: [0.0, 1.0, 0.0], ccw: false }, ..Move::linear([13.0, 5.0, 3.0], 100.0, MoveRole::Auto) };
+        let up = Move {
+            kind: MoveKind::Arc { center: [10.0, 5.0, 3.0], normal: [0.0, 1.0, 0.0], ccw: false },
+            ..Move::linear([13.0, 5.0, 3.0], 100.0, MoveRole::Auto)
+        };
         assert_eq!(from_above([10.0, 5.0, 0.0], &up), Some(Seg2::Line { a: Vec2::new(10.0, 5.0), b: Vec2::new(13.0, 5.0) }));
-        let flat = Move { kind: MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw: true }, ..Move::linear([0.0, 3.0, 0.0], 100.0, MoveRole::Auto) };
+        let flat = Move {
+            kind: MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw: true },
+            ..Move::linear([0.0, 3.0, 0.0], 100.0, MoveRole::Auto)
+        };
         assert!(matches!(from_above([3.0, 0.0, 0.0], &flat), Some(Seg2::Arc { sweep, .. }) if (sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-9));
     }
 }
