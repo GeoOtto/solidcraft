@@ -99,6 +99,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_form(ui, labels, |ui| {
                 folder_row(ui, app, "prefs.manufacture.tool_library", "cam_tool_library", |p| &mut p.cam_tool_library);
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
+                folder_row(ui, app, "prefs.manufacture.customers_folder", "cam_customers_folder", |p| &mut p.cam_customers_folder);
             });
         });
         ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {

@@ -197,6 +197,13 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
                 .unwrap_or_default()
         })
     };
+    // A row's picture shows under its line once it is opened.
+    assert!(pictures().is_empty(), "nothing is drawn for a closed row");
+    let plane = CARD.with(|c| c.borrow().as_ref().and_then(|k| k.reply.as_ref().ok()?["prints"][0]["plane"].as_u64())).unwrap();
+    for row in &scanned {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, row["number"].as_u64().unwrap())));
+        h.frames(2);
+    }
     let shown = pictures();
     assert_eq!(shown.len(), scanned.len(), "{shown:?}");
     assert!(shown.iter().all(|p| p.as_ref().is_ok_and(|[w, hh]| *w > 0 && *w < 400 && *hh > 0 && *hh < 200)), "{shown:?}");
@@ -229,4 +236,341 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
     let why = tr!("ui.print_rows.no_fingerprint").to_string();
     assert!(!shown.is_empty() && shown.iter().all(|p| p.as_ref().is_err_and(|e| *e == why)), "{shown:?}");
     close(&mut h.app);
+}
+
+/// "Point at face" waiting for a face gives up on Esc, on a second press, or when another design
+/// is open (Vera): a face picked after that moves nothing.
+#[test]
+fn point_at_face_is_given_up_by_esc_and_a_face_picked_after_does_nothing() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let plane = block_with_print(&mut h);
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let pointing = || CARD.with(|c| c.borrow().as_ref().and_then(|k| k.pointing));
+    let ask = |h: &mut crate::scenario::Harness, ask: Ask| {
+        let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+        run_ask(&mut h.app, &mut card, ask);
+        CARD.with(|c| *c.borrow_mut() = Some(card));
+    };
+    h.app.session.selection.clear();
+    ask(&mut h, Ask::PointAt { plane, number: 2 });
+    assert_eq!(pointing(), Some((plane, 2)));
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![esc]);
+    assert!(open(&h.app), "Esc gives up pointing, not the card");
+    assert_eq!(pointing(), None);
+    let note = h.app.session.doc.manufacture.prints[0].rows.iter().find(|r| r.number == 2).and_then(|r| r.note).unwrap();
+    let anchor = |h: &crate::scenario::Harness| h.app.session.doc.notes.iter().find(|n| n.id == note).map(|n| n.anchor);
+    let before = anchor(&h);
+    let body = h.app.session.model.state().bodies[0].name.clone();
+    h.app.session.selection = vec![Sel::Face { body: body.clone(), index: 0, point: Vec3::new(0.0, 0.0, 0.0) }];
+    h.frames(2);
+    assert_eq!(anchor(&h), before, "a face picked after Esc moves nothing");
+    assert!(h.app.session.doc.manufacture.prints[0].rows.iter().all(|r| r.pointed.is_none()));
+
+    // Pressed again, it gives up too.
+    h.app.session.selection.clear();
+    ask(&mut h, Ask::PointAt { plane, number: 2 });
+    ask(&mut h, Ask::PointCancel);
+    assert_eq!(pointing(), None);
+
+    // Pointed, the status line names the face.
+    h.app.session.selection = vec![Sel::Face { body: body.clone(), index: 0, point: Vec3::new(0.0, 0.0, 0.0) }];
+    ask(&mut h, Ask::PointAt { plane, number: 2 });
+    let status = h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
+    assert_eq!(status, format!("F2's note is on face 0 of {body}."));
+    close(&mut h.app);
+}
+
+/// A one-sheet 17 x 11 print with a text layer, each `(x pt, y pt, text)` in 10 pt Helvetica.
+#[cfg(not(target_arch = "wasm32"))]
+fn tiny_print(lines: &[(f32, f32, &str)]) -> Vec<u8> {
+    let text: String = lines.iter().map(|(x, y, t)| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET\n")).collect();
+    let widths = vec!["500"; 224].join(" ");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1224 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths [{widths}] >>"),
+        format!("<< /Length {} >>\nstream\n{text}endstream", text.len()),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (n, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", n + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for at in offsets {
+        pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    for x in [15.0, 45.0] {
+        h.app.run("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"})).unwrap();
+    }
+    let folder = std::env::temp_dir().join(format!("print-view-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let pdf = folder.join("2-99996_Rev_A.pdf");
+    std::fs::write(&pdf, tiny_print(&[(300.0, 500.0, "2X \\330.394 THRU"), (600.0, 300.0, "2.362")])).unwrap();
+    let path = pdf.to_string_lossy().into_owned();
+    let plane = h.app.run("print.read", json!({"path": path})).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    PDFS.with(|c| c.borrow_mut().insert((h.app.session.document_id.clone(), plane), path.clone()));
+    let ask = |h: &mut crate::scenario::Harness, ask: Ask| {
+        let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+        run_ask(&mut h.app, &mut card, ask);
+        CARD.with(|c| *c.borrow_mut() = Some(card));
+    };
+    ask(&mut h, Ask::ViewPrint { plane });
+    let mut drawn = None;
+    for _ in 0..500 {
+        h.frames(1);
+        if let Some((rect, true)) = crate::manufacture_print_view::shown() {
+            drawn = Some(rect);
+            break;
+        }
+        assert_eq!(crate::manufacture_print_view::error(), None);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let image = drawn.expect("the page is drawn");
+    let frame = h.app.universal_panel_frame().expect("panels");
+    let list = frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts").expect("the list is docked");
+    let list = crate::panel_runtime::egui_rect(list.outer);
+    assert!(image.right() <= list.left(), "the print is beside its list, not over it: {image:?} {list:?}");
+    let (pages, bytes) = crate::manufacture_print_view::kept_pages();
+    assert!(pages == 1 && bytes > 0, "the drawn page is kept while the view is open");
+
+    // The pointer on a row's tag lights that row in the list and its faces on the model.
+    let row = rows().into_iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".394"))).expect("the hole row");
+    let number = row["number"].as_u64().unwrap();
+    let area: Vec<f32> = row["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let (tag, _) = crate::manufacture_print_view::tag_place(image, [area[0], area[1], area[2], area[3]]);
+    h.frame_with(vec![egui::Event::PointerMoved(tag)]);
+    h.frames(1);
+    assert_eq!(CARD.with(|c| c.borrow().as_ref().and_then(|k| k.linked)), Some((plane, number)));
+    // The list lights them the next time it is drawn.
+    let lit = (0..3).any(|_| {
+        h.frames(1);
+        !highlighted(&h.app).is_empty()
+    });
+    assert!(lit, "its faces are lit: {:?}", rows());
+    let lit: Vec<usize> = highlighted(&h.app).iter().filter_map(|s| if let Sel::Face { index, .. } = s { Some(*index) } else { None }).collect();
+    let round: Vec<usize> = row["sizes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["what"] == "diameter")
+        .flat_map(|s| s["faces"].as_array().unwrap())
+        .map(|f| f["index"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(lit, round, "both holes' own faces, and no others");
+    let selection = h.app.session.selection.clone();
+    let press = |pressed| egui::Event::PointerButton { pos: tag, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![press(true), press(false)]);
+    assert_eq!(h.app.session.selection, selection, "a tag clicked picks nothing on the model");
+
+    // Pressed again, the print goes; another PDF is never shown under these tags.
+    ask(&mut h, Ask::ViewPrint { plane });
+    assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
+    assert_eq!(crate::manufacture_print_view::kept_pages().0, 0, "closed, nothing is kept");
+    std::fs::write(&pdf, tiny_print(&[(600.0, 300.0, "2.362")])).unwrap();
+    ask(&mut h, Ask::ViewPrint { plane });
+    let mut refused = None;
+    for _ in 0..500 {
+        h.frames(1);
+        refused = crate::manufacture_print_view::error();
+        if refused.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(refused, Some(tr!("ui.print_rows.other_pdf").to_string()));
+    close(&mut h.app);
+    assert_eq!(crate::manufacture_print_view::viewing(&h.app), None);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The panel docks right of the view like the Browser and History, so its edge drags (George,
+/// 2026-12-22: "it cant be resized"), and closing it closes the list.
+#[test]
+fn the_callouts_dock_in_a_panel_that_resizes() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let _ = block_with_print(&mut h);
+    let placed = |h: &crate::scenario::Harness| {
+        let frame = h.app.universal_panel_frame()?;
+        let section = frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts")?;
+        Some((section.zone, crate::panel_runtime::egui_rect(section.outer)))
+    };
+    assert!(placed(&h).is_none());
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(30);
+    let (zone, before) = placed(&h).expect("the panel is docked");
+    assert_eq!(zone, solidcraft_engine::panels::Zone::Right);
+    assert!(before.width() >= 380.0, "wide enough for a callout, its size and its buttons: {before:?}");
+    for width in [560.0, 340.0] {
+        let size = json!({"target": {"type": "instance", "id": "print-callouts"}, "size": {"width": width, "height": 400}, "thickness_only": true});
+        h.app.run_panel_command("panel.resize", &size).unwrap();
+        h.frames(30);
+        let (_, now) = placed(&h).expect("still docked");
+        assert!((now.width() - width as f32).abs() < 2.0, "asked {width}, got {now:?}");
+        let content = CONTENT.with(std::cell::Cell::get);
+        assert!(content.right() <= now.right() + 0.5, "every row ends inside the panel at {width}: {content:?} in {now:?}");
+    }
+    close(&mut h.app);
+    h.frames(30);
+    assert!(placed(&h).is_none() && !open(&h.app));
+}
+
+/// The list opens on the rows still to check, one line a row; the rows that need a look open
+/// before they can be accepted, and a tag clicked on the print opens its row whatever is showing.
+#[test]
+fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let plane = block_with_print(&mut h);
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(3);
+    let len = |mm: f64| format!("{mm:.4}");
+    let checks: Vec<_> = rows().iter().map(|r| list::check_of(r, false, &len)).collect();
+    assert_eq!(checks, [list::Check::Accept(None), list::Check::Look, list::Check::Accept(None)]);
+    let shown = |filter: list::Filter| rows().iter().filter(|r| filter.has(r)).filter_map(|r| r["number"].as_u64()).collect::<Vec<_>>();
+    assert_eq!(shown(list::Filter::ToCheck), [1, 2, 3]);
+
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    run_ask(&mut h.app, &mut card, Ask::AcceptAll { plane });
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+    h.frames(2);
+    assert_eq!((shown(list::Filter::ToCheck), shown(list::Filter::Accepted)), (vec![2], vec![1, 3]));
+
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, 1)));
+    h.frames(2);
+    let (filter, opened) = CARD.with(|c| c.borrow().as_ref().map(|k| (k.filter, k.open)).unwrap());
+    assert_eq!((filter, opened), (list::Filter::All, Some((plane, 1))));
+    close(&mut h.app);
+}
+
+/// Several model sizes: each shown once, the ones outside the print's limits apart; one left
+/// inside is accepted by the check with its own place in the list.
+#[test]
+fn sizes_outside_the_limits_are_kept_apart_and_a_repeated_size_shows_once() {
+    let len = |mm: f64| format!("{mm:.3}");
+    let sizes = |all: &[f64]| all.iter().map(|mm| json!({"model_mm": mm, "faces": []})).collect::<Vec<_>>();
+    let row = |all: &[f64]| {
+        json!({"state": "waiting", "status": "several", "kind": "linear", "print_mm": 34.29, "upper_mm": 0.13, "lower_mm": -0.13,
+               "tolerance_from": "title_block", "sizes": sizes(all)})
+    };
+    let two = row(&[34.5, 34.295, 34.295, 34.2, 34.02]);
+    let (fits, outside) = list::sizes_of(&two, &len);
+    assert_eq!(fits, [(1, 34.295), (3, 34.2)]);
+    assert_eq!(outside, [(0, 34.5), (4, 34.02)]);
+    assert_eq!(list::check_of(&two, false, &len), list::Check::Look);
+    // What a line lights on the model is what it shows and accepts, not whichever size is first.
+    assert_eq!(list::sizes_shown(&two, &len), [1, 3]);
+    assert_eq!(list::sizes_shown(&row(&[34.5, 34.295, 34.295]), &len), [1]);
+    assert_eq!(list::sizes_shown(&row(&[34.5, 34.02]), &len), [0, 1], "none fits: the ones it says are outside");
+    let limits = |lower: Value, upper: Value| {
+        let mut row = row(&[34.295]);
+        (row["lower_mm"], row["upper_mm"]) = (lower, upper);
+        list::limits_text(&row, &len)
+    };
+    assert_eq!(limits(Value::Null, json!(0.13)).as_deref(), Some("At most 34.420"));
+    assert_eq!(limits(json!(-0.13), Value::Null).as_deref(), Some("At least 34.160"));
+    assert_eq!(limits(Value::Null, Value::Null), None);
+    assert_eq!(list::check_of(&row(&[34.5, 34.295, 34.295]), false, &len), list::Check::Accept(Some(1)));
+    let mut bare = row(&[34.295]);
+    bare["tolerance_from"] = Value::Null;
+    assert_eq!(list::check_of(&bare, false, &len), list::Check::Look, "no tolerance: a person types one or accepts it as a note");
+    assert_eq!(list::check_of(&bare, true, &len), list::Check::Accept(Some(0)));
+}
+
+/// A drilled block with its two-callout print read onto it, the list open and its PDF known.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_print_on_a_block(folder: &std::path::Path) -> (crate::scenario::Harness, u64, String) {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    let path = folder.join("2-99995_Rev_A.pdf").to_string_lossy().into_owned();
+    std::fs::write(&path, tiny_print(&[(300.0, 500.0, "1.575"), (600.0, 300.0, "2.362")])).unwrap();
+    let plane = h.app.run("print.read", json!({"path": path})).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    PDFS.with(|c| c.borrow_mut().insert((h.app.session.document_id.clone(), plane), path.clone()));
+    (h, plane, path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn press(h: &mut crate::scenario::Harness, ask: Ask) {
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    run_ask(&mut h.app, &mut card, ask);
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_page_waits_for_other_drawings_and_then_appears() {
+    use solidcraft_engine::io::print_render::{MAX_RUNNING, Running};
+    let folder = std::env::temp_dir().join(format!("print-view-busy-{}", std::process::id()));
+    let (mut h, plane, _) = read_print_on_a_block(&folder);
+    // Every place for a drawing taken, as when pages are turned quickly.
+    let mut held = Vec::new();
+    while held.len() < MAX_RUNNING {
+        match Running::start() {
+            Some(place) => held.push(place),
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    press(&mut h, Ask::ViewPrint { plane });
+    for _ in 0..40 {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(crate::manufacture_print_view::error(), None, "waiting is not a failure");
+        assert!(crate::manufacture_print_view::shown().is_none(), "nothing to show yet");
+    }
+    drop(held);
+    let drawn = (0..1000).any(|_| {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        matches!(crate::manufacture_print_view::shown(), Some((_, true)))
+    });
+    assert!(drawn, "the page appears once the others are done: {:?}", crate::manufacture_print_view::error());
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker() {
+    let part = std::env::temp_dir().join(format!("print-tagged-{}", std::process::id()));
+    let approved = part.join("Approved_Prints");
+    let name = |pdf: std::path::PathBuf| std::path::PathBuf::from(tagged_name(&pdf.to_string_lossy()));
+    assert_eq!(name(approved.join("a.pdf")), part.join("a_Tagged.pdf"), "the part's folder, not the approved prints");
+    assert_eq!(name(part.join("a.pdf")), part.join("a_Tagged.pdf"));
+
+    let (mut h, plane, path) = read_print_on_a_block(&approved);
+    let out = tagged_name(&path);
+    write_tagged(&mut h.app, plane, &path, &out);
+    // The list closed early: how the copy went is still said.
+    close(&mut h.app);
+    let done = (0..1000).any(|_| {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        TAGGING.with(|t| t.borrow().is_none())
+    });
+    assert!(done, "the worker's answer is taken");
+    assert!(std::path::Path::new(&out).is_file(), "written: {out}");
+    let _ = std::fs::remove_dir_all(&part);
 }

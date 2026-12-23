@@ -9,8 +9,13 @@
 //! or `{"kind": "final_inspection"}`), and the row as the feature list wrote it when the print was
 //! read (`listed`, a `solidcraft-feature-list` v1 feature, in the print's `units`, saved on the
 //! print as `"in"` or `"mm"`); an accepted row's annotation may be its own note reworded as OK'd
-//! (`{"kind": "note", "id": ...}`), and a note on the print sits on the print's top view plane; a face a person pointed a row's
+//! (`{"kind": "note", "id": ...}`; a kind this build does not know is read as nothing on the
+//! model, so the row asks to be accepted again: never a failed open), and a note on the print sits on the print's top view plane; a face a person pointed a row's
 //! note at (`pointed`: body, index, name); plus any planes made for
 //! accepted sizes seen from the top or right. An older design has none and opens
 //! unchanged. The last release does not know the key: it warns about the newer format, opens the
-//! design, and keeps `manufacture` as it was read when it saves.
+//! design, and keeps `manufacture` as it was read when it saves. A Preview build from before
+//! `{"kind": "note"}` knows `prints` but not that kind: the kinds are an internally tagged enum,
+//! so reading that row fails the design's `manufacture` data as a whole (worked out from how the
+//! enum is read, not opened in such a build). From this build on an unknown kind reads as
+//! `unknown` instead.
