@@ -3171,7 +3171,7 @@ fn step_edge(s: &Session, x: Option<f64>, z: f64, at: f64) -> String {
     let near = |a: f64, b: f64| (a - b * IN).abs() < 1e-6;
     let edges = b.body.edge_faces_and_points();
     let i = edges.iter().position(|(_, pts)| {
-        let along = |p: &solidcraft_doc::Vec3| if x.is_some() { p.y } else { p.x };
+        let along = |p: &solidcraft_kernel_api::Vec3| if x.is_some() { p.y } else { p.x };
         let (lo, hi) = pts.iter().map(along).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
         pts.len() >= 2 && pts.iter().all(|p| near(p.z, z) && x.map_or(near(p.y, 0.0), |x| near(p.x, x))) && lo < at * IN && hi > at * IN
     });
@@ -3240,29 +3240,29 @@ fn a_contour_of_edges_at_two_heights_keeps_out_of_the_step_beside_the_lower_one(
 
 #[test]
 fn an_open_contour_at_two_heights_keeps_out_of_the_far_wall_of_a_slot() {
-    // A slot .3 wide with its floor at .25, its walls .5 tall: a 3/8 end mill along one foot cuts
-    // .075 into the other wall. Picked alone it was kept out; with an edge at .75 picked too it
-    // was not, as neither wall stands over that one.
+    // A slot .3 wide down to .25, one side .5 tall and the other .6: a 3/8 end mill along the
+    // lower side's top edge cuts .075 into the other. Picked alone it was kept out; with an edge
+    // at .75 picked too it was not, as the .6 side does not stand over that one.
     let (mut s, setup) = plate();
-    stepped(&mut s, &setup, &[(0.0, 1.0, 0.5), (1.0, 1.3, 0.25), (1.3, 2.25, 0.5), (2.25, 4.0, 0.75)]);
-    let foot = step_edge(&s, Some(1.0), 0.25, 1.0);
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.5), (1.0, 1.3, 0.25), (1.3, 2.25, 0.6), (2.25, 4.0, 0.75)]);
+    let low = step_edge(&s, Some(1.0), 0.5, 1.0);
     let high = step_edge(&s, None, 0.75, 3.0);
-    for edges in [vec![foot.clone()], vec![foot, high]] {
+    for edges in [vec![low.clone()], vec![low, high]] {
         let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0, true);
-        let into = into_steps(&cuts, &[(0.0, 1.0, 0.5), (1.3, 2.25, 0.5), (2.25, 4.0, 0.75)]);
+        let into = into_steps(&cuts, &[(0.0, 1.0, 0.5), (1.3, 2.25, 0.6), (2.25, 4.0, 0.75)]);
         assert!(into < 1e-3, "{into} in into the part, {} picked", edges.len());
-        assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Steps")), "{found:?}");
+        assert!(steps_blocked(&found), "{found:?}");
         assert_eq!(cuts.iter().any(|m| m.to[0] > 2.0 * 25.4), edges.len() == 2, "the higher edge is still cut");
     }
 }
 
 #[test]
 fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
-    // Verify Vera, 2026-12-23: two steps side by side, .25 and .75, both front edges picked. All
-    // the way round the higher one, down its wall to the lower one's top, is cut: with no stock
-    // left, and with .01 cut past the wall on purpose.
+    // Verify Vera, 2026-12-23: steps at .25 and .75 with a floor at .1 between them, both front
+    // edges picked. All the way round the higher one, down its wall to the lower one's top, is
+    // cut: with no stock left, and with .01 cut past the wall on purpose.
     let (mut s, setup) = plate();
-    stepped(&mut s, &setup, &[(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)]);
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)]);
     let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
     for stock in [0.0, -0.01] {
         let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, stock, false);
@@ -3278,14 +3278,14 @@ fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
 }
 
 #[test]
-fn a_contour_of_two_top_edges_cut_below_both_is_a_gouge_simulate_names() {
-    // Verify Vera, 2026-12-23: nothing stands over the lower edge there, so the pass round the
-    // higher one still cuts the lower step's top down to .1. The part check has to say it.
+fn a_contour_cut_below_both_picks_into_a_shelf_is_a_gouge_simulate_names() {
+    // Verify Vera, 2026-12-23: a shelf at .2 beside the higher pick stands over neither, so the
+    // pass round that pick still cuts it down to .1. The part check has to say it.
     let (mut s, setup) = plate();
-    stepped(&mut s, &setup, &[(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)]);
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.2), (2.0, 4.0, 0.75)]);
     let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
     let (_, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.1, 0.0, false);
-    assert!(into_steps(&cuts, &[(0.0, 2.0, 0.25)]) > 0.1, "the lower step is cut into");
+    assert!(into_steps(&cuts, &[(1.0, 2.0, 0.2)]) > 0.1, "the shelf is cut into");
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert!(r["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "gouge"), "{r}");
 }
