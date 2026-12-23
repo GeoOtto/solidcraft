@@ -354,12 +354,35 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
     }
 }
 
-/// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
-/// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
-/// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-/// The loops' regions, the bodies they came from, the height of each edge, and points along the
-/// edges, each with which of the regions it is on and its height.
-type EdgeLoops = (Vec<Region2>, Vec<String>, Vec<f64>, Vec<(usize, Vec2, f64)>);
+/// What [`edge_loops`] read.
+#[derive(Default)]
+pub(crate) struct EdgeLoops {
+    /// The areas the picked loops enclose.
+    pub(crate) regions: Vec<Region2>,
+    /// The whole area of the face each of `regions` goes round, its holes left out of it, with the
+    /// face's body and height. `None` for a hole's loop.
+    faces: Vec<Option<(String, Region2, f64)>>,
+    /// The bodies they came from.
+    used: Vec<String>,
+    /// The height of each edge.
+    heights: Vec<f64>,
+    /// Points along the picked edges, each with which of `regions` it is on and its height.
+    picked_at: Vec<(usize, Vec2, f64)>,
+}
+
+/// The faces a picked outline stands inside, down to `bottom`: a pass round an island in a moat
+/// is kept out of the moat's far wall, which is the face round it, picked too (Verify Vera,
+/// 2026-12-23: nothing stands over the picks there, so nothing else kept it out).
+fn round_the_picks(found: &EdgeLoops, bottom: f64) -> Vec<OwnSection> {
+    let mut out = Vec::new();
+    for (i, (name, face, top)) in found.faces.iter().enumerate().filter_map(|(i, f)| f.as_ref().map(|f| (i, f))) {
+        let holds = |r: &Region2| solidcraft_cam_toolpath::contour::stands_inside(&Solidcore, r, face).unwrap_or(false);
+        if top - bottom >= THIN_SLAB && found.regions.iter().enumerate().any(|(j, r)| i != j && holds(r)) {
+            out.push(OwnSection { name: name.clone(), regions: vec![face.clone()], bottom, top: *top, over: None });
+        }
+    }
+    out
+}
 
 /// The note for an outside contour whose picked edge the tool never gets to, `reach` off it (the
 /// tool's radius and the stock left), because another picked outline touches it or stands closer
@@ -390,12 +413,12 @@ fn joined_outlines_note(regions: &[Region2], picked_at: &[(usize, Vec2, f64)], r
     })
 }
 
+/// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
+/// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
+/// holding the edge is kept, a hole's loop turned round so it encloses the hole.
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
-    let mut heights = Vec::new();
+    let mut found = EdgeLoops::default();
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
-    let mut out = Vec::new();
-    let mut used = Vec::new();
-    let mut picked_at = Vec::new();
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
         let all = b.body.edge_faces_and_points();
@@ -411,7 +434,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
             return Err(format!("`{reference}` borders no flat face at right angles to the tool axis"));
         };
         let plane = frame.plane_at((lo + hi) / 2.0)?;
-        heights.push((lo + hi) / 2.0);
+        found.heights.push((lo + hi) / 2.0);
         let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
         let local: Vec<Vec2> = pts
             .iter()
@@ -442,10 +465,12 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                     hit = true;
                     let key = (b.name.clone(), face, ri, li);
                     let which = picked.iter().position(|k| *k == key).unwrap_or(picked.len());
-                    picked_at.extend(local.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|t| (which, w[0] + (w[1] - w[0]) * t, (lo + hi) / 2.0))));
+                    let z = (lo + hi) / 2.0;
+                    found.picked_at.extend(local.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|t| (which, w[0] + (w[1] - w[0]) * t, z))));
                     if !picked.contains(&key) {
                         picked.push(key);
-                        out.push(alone);
+                        found.faces.push((li == 0).then(|| (b.name.clone(), region.clone(), z)));
+                        found.regions.push(alone);
                     }
                 }
             }
@@ -453,9 +478,9 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         if !hit {
             return Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"));
         }
-        used.push(b.name.clone());
+        found.used.push(b.name.clone());
     }
-    Ok((out, used, heights, picked_at))
+    Ok(found)
 }
 
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
@@ -1036,10 +1061,13 @@ fn geometry(
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
-                let (regions, from, heights, picked_at) = edge_loops(st, bodies, frame, edges)?;
+                let found = edge_loops(st, bodies, frame, edges)?;
+                let mut round = Vec::new();
                 if let (Strategy::Contour2d { side: Side::Outside, passes, .. }, Some(tool)) = (strategy, tool) {
-                    read_notes.extend(joined_outlines_note(&regions, &picked_at, tool.diameter / 2.0 + passes.radial_stock_to_leave));
+                    read_notes.extend(joined_outlines_note(&found.regions, &found.picked_at, tool.diameter / 2.0 + passes.radial_stock_to_leave));
+                    round = round_the_picks(&found, passes.bottom);
                 }
+                let EdgeLoops { regions, used: from, heights, .. } = found;
                 g.regions = regions;
                 // A chamfer is cut at the height of the face its first edge is on.
                 g.top = heights.first().copied();
@@ -1049,6 +1077,7 @@ fn geometry(
                     let levels = if each { g.top.as_slice() } else { heights.as_slice() };
                     let (own, not_kept) = own_part(st, frame, tool, &from, levels, each);
                     g.own_part = own;
+                    g.own_part.extend(round);
                     g.lowest_pick = lowest_of_several(levels);
                     read_notes.extend(not_kept);
                 }
