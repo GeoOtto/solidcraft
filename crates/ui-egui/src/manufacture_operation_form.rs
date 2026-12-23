@@ -2956,10 +2956,12 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     }
 }
 
-/// Whether a contour's picks leave open ends: a chain of edges that doesn't close. An edge picked
-/// alone keeps its whole-loop meaning, as loops do (Verify Vera on #586).
+/// Whether a contour's picks leave open ends: a chain of edges that doesn't close, or an edge
+/// picked alone. One click takes a whole loop or chain, so a lone edge was picked as one on
+/// purpose and only it is cut (Fusion comparison part 7, 2026-12-22: one edge at each end of a
+/// block; it used to mean its whole loop).
 pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
-    rows.iter().any(|r| matches!(r.kind, RowKind::Chain))
+    rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))
 }
 
 /// Ticks or unticks Open chain, keeping the closed-chain side the person had and putting it back

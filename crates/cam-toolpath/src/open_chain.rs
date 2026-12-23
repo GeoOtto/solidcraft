@@ -12,15 +12,16 @@
 //! round on arcs, inside corners are trimmed, as round a closed loop. Past each free end the
 //! path runs straight on, along its own end direction, until it clears the stock by the tool's
 //! radius and [`OPEN_RUN_OUT`], where the tool goes down and comes up in air; a lead arc on the
-//! air side starts and ends each pass when a lead radius is set. Where the part stands in the
-//! way of a run-out, that end stops at the chain and says so.
+//! air side starts and ends each pass when a lead radius is set. Where that is long (one short
+//! edge picked on a long part) or the part stands in its way, the path curves off toward the air
+//! and goes straight out from there; where the part stands in the way of both, that end stops at
+//! the chain and says so.
 //!
 //! **Passes.** Each depth from the top down, the passes from the farthest out in to the last
 //! (stepovers, then finishing passes), every one in the climb direction (the metal on the
 //! tool's right with M03): the tool lifts at each pass's end and comes back to the next start.
 //! Among fixtures each pass is cut where it is clear of `K(z)` and named where it is not.
 
-use cad_geom::profile::Seg2Geom;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Passes};
 use solidcraft_kernel_api::regions::Regions;
@@ -116,19 +117,18 @@ pub fn chain_path<K: Regions>(
     let (Some(d0), Some(d1)) = (segs[0].start_tangent().normalized(), segs[segs.len() - 1].end_tangent().normalized()) else {
         return Err(ToolpathError::NoGeometry);
     };
-    let before = run_out(kernel, p0, -d0, tool_radius, run, notes)?;
-    let after = run_out(kernel, p1, d1, tool_radius, run, notes)?;
-    if let Some(q) = before {
-        segs.insert(0, Seg2::Line { a: q, b: p0 });
+    let away = |t: Vec2| if oc.on { None } else { Some(side(t)) };
+    let before = run_out(kernel, p0, -d0, away(d0), tool_radius, run, notes)?;
+    let after = run_out(kernel, p1, d1, away(d1), tool_radius, run, notes)?;
+    let mut stopped = [before.is_none(), after.is_none()];
+    if let Some(out) = before {
+        segs.splice(0..0, out.iter().rev().map(|s| s.reversed()));
     }
-    if let Some(q) = after {
-        segs.push(Seg2::Line { a: p1, b: q });
-    }
+    segs.extend(after.into_iter().flatten());
     // Climb: the metal on the right of the way the tool goes. The tool's side is air, so it must
     // be on the left: the side normal at the start is the left of travel for the chain's
     // direction when the area is the metal (outside_area), so turn the path round then.
     let metal_on_left = if oc.on { false } else { oc.outside_area };
-    let mut stopped = [before.is_none(), after.is_none()];
     if metal_on_left {
         segs = segs.iter().rev().map(|s| s.reversed()).collect();
         stopped.reverse();
@@ -222,44 +222,83 @@ fn after(segs: &[Seg2], len: f64) -> Vec<Seg2> {
     out
 }
 
-/// Where a run-out from `p` along `t` ends: clear of the stock by the tool radius and
-/// [`OPEN_RUN_OUT`], or `None` with a note where the part stands in the way.
+/// How far from `p` along the unit direction `t` the tool centre goes until the tool is clear of
+/// the stock's box by [`OPEN_RUN_OUT`]: at least that much.
+fn clear_after(p: Vec2, t: Vec2, tool_radius: f64, stock: Option<crate::face::Rect>) -> f64 {
+    let out = tool_radius + OPEN_RUN_OUT;
+    let Some(([x0, y0], [x1, y1])) = stock else { return out };
+    let mut reach = f64::INFINITY;
+    for (at, along, lo, hi) in [(p.x, t.x, x0 - out, x1 + out), (p.y, t.y, y0 - out, y1 + out)] {
+        if at <= lo || at >= hi {
+            return OPEN_RUN_OUT;
+        }
+        if along.abs() > 1e-9 {
+            reach = reach.min(((if along > 0.0 { hi } else { lo }) - at) / along);
+        }
+    }
+    if reach.is_finite() { reach.max(OPEN_RUN_OUT) } else { out }
+}
+
+/// The way out from an end `p` of the pass, whose direction there is `t`: straight on until clear
+/// of the stock by the tool radius and [`OPEN_RUN_OUT`]. Where that is more than twice as long as
+/// curving off a tool radius (and [`OPEN_RUN_OUT`]) toward the air (`away`, square to `t`) and going straight out from
+/// there (one short edge picked in the middle of a long part), or the part stands in its way,
+/// that shorter way is taken. `None` with a note where the part stands in the way of both.
 fn run_out<K: Regions>(
     kernel: &K,
     p: Vec2,
     t: Vec2,
+    away: Option<Vec2>,
     tool_radius: f64,
     run: &RunOut<'_>,
     notes: &mut Vec<Finding>,
-) -> Result<Option<Vec2>, ToolpathError> {
-    let beyond = run
-        .stock
-        .map(|([x0, y0], [x1, y1])| {
-            [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)].iter().map(|c| (*c - p).dot(t)).fold(0.0, f64::max)
-        })
-        .unwrap_or(0.0);
-    let reach = beyond + tool_radius + OPEN_RUN_OUT;
-    let q = p + t * reach;
-    // The tool's sweep along the run-out, kept a hair off its start (where the pass meets the
-    // part's edge it follows).
-    let start = p + t * (10.0 * offset::BOOLEAN_TOLERANCE);
-    let band = offset::segment_band(&Seg2::Line { a: start, b: q }, (tool_radius - 10.0 * offset::BOOLEAN_TOLERANCE).max(TOL))?;
-    for o in run.part.iter().filter(|o| o.top > run.floor + TOL) {
-        let met = kernel
-            .region_boolean(&band, &o.regions, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
-            .map_err(ToolpathError::kernel)?;
-        if !met.is_empty() {
-            notes.push(Finding {
-                at: [p.x, p.y, run.floor],
-                kind: FindingKind::note(
-                    "The part stands past this end of the open contour, so the pass starts or ends here instead of running out past the stock",
-                    &[],
-                ),
-            });
-            return Ok(None);
+) -> Result<Option<Vec<Seg2>>, ToolpathError> {
+    let hair = 10.0 * offset::BOOLEAN_TOLERANCE;
+    // The tool's sweep, kept a hair off its start (where the pass meets the part's edge it
+    // follows).
+    let clear = |way: &[Seg2]| -> Result<bool, ToolpathError> {
+        for (i, s) in way.iter().enumerate() {
+            let l = s.length();
+            let s = if i == 0 && l > 2.0 * hair { s.part(hair / l, 1.0) } else { *s };
+            if !clear_of_part(kernel, &s, tool_radius, run)? {
+                return Ok(false);
+            }
         }
+        Ok(true)
+    };
+    let reach = clear_after(p, t, tool_radius, run.stock);
+    let straight = vec![Seg2::Line { a: p, b: p + t * reach }];
+    let curved = away.filter(|_| run.stock.is_some() && tool_radius > TOL).map(|n| {
+        // A little more than the tool's radius, so the tool's inner side sweeps an arc of its own.
+        let r = tool_radius + OPEN_RUN_OUT;
+        let turn = if t.x * n.y - t.y * n.x > 0.0 { 1.0 } else { -1.0 };
+        let arc = Seg2::Arc { center: p + n * r, radius: r, start: (-n).angle(), sweep: turn * std::f64::consts::FRAC_PI_2 };
+        let q = arc.end();
+        let on = clear_after(q, n, tool_radius, run.stock);
+        (vec![arc, Seg2::Line { a: q, b: q + n * on }], r * std::f64::consts::FRAC_PI_2 + on)
+    });
+    if let Some((way, length)) = &curved
+        && 2.0 * length < reach
+        && clear(way)?
+    {
+        return Ok(Some(way.clone()));
     }
-    Ok(Some(q))
+    if clear(&straight)? {
+        return Ok(Some(straight));
+    }
+    if let Some((way, _)) = curved
+        && clear(&way)?
+    {
+        return Ok(Some(way));
+    }
+    notes.push(Finding {
+        at: [p.x, p.y, run.floor],
+        kind: FindingKind::note(
+            "The part stands past this end of the open contour, so the pass starts or ends here instead of running out past the stock",
+            &[],
+        ),
+    });
+    Ok(None)
 }
 
 /// Whether the tool sweeping along `seg` stays off every part prism above the floor.
