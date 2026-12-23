@@ -137,6 +137,15 @@ pub fn super_mini_mill_2() -> Machine {
     vertical("haas-smm2", "Haas Super Mini Mill 2", "VM-06", [20.0, 16.0, 14.0], 10_000.0, 1200.0, 833.0, true)
 }
 
+/// Whether `machine` has a tool setter on its table: what it says itself, else what the shop's own
+/// machine of the same id says, since a job saved before the field carries a copy with nothing in
+/// it (Verify Vera on #693). `None`: nobody has said.
+#[must_use]
+pub fn tool_setter(machine: &Machine) -> Option<bool> {
+    let shop = || haas_verticals().into_iter().chain([crate::umc_750(), crate::umc_500(), crate::mazak_vc_ez_16x()]);
+    machine.tool_setter.or_else(|| shop().find(|m| m.id == machine.id)?.tool_setter)
+}
+
 /// The six verticals, the VF-2SS first.
 #[must_use]
 pub fn haas_verticals() -> Vec<Machine> {

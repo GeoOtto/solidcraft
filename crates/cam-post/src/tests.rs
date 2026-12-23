@@ -2799,6 +2799,20 @@ fn a_tool_break_check_needs_a_tool_setter_on_the_machine() {
     }
 }
 
+/// A job saved before machines said so carries a copy of the VF-9 with nothing in the field: the
+/// shop's own VF-9 answers for it (Verify Vera on #693).
+#[test]
+fn an_older_copy_of_a_shop_machine_with_no_tool_setter_leaves_the_break_check_out() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Spot", "drill"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 })];
+    for (mut m, posted) in [(solidcraft_cam_kinematics::vf_9(), false), (solidcraft_cam_kinematics::vm_6(), true)] {
+        m.tool_setter = None;
+        let (nc, warnings) = run_warned(&m, &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap();
+        assert_eq!(nc.contains("P9853"), posted, "{}\n{nc}", m.id);
+        assert_eq!(warnings.iter().any(|w| w.text.contains("tool setter")), !posted, "{warnings:?}");
+    }
+}
+
 /// Vera on #604: a probe is never sent to the tool setter, and a hand-loaded tool can't be checked
 /// (the cycle's O9850 takes the tool from the changer): each is left out with why; the rest posts.
 #[test]

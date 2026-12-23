@@ -1353,7 +1353,7 @@ impl<'a> Haas<'a> {
                 // "Probe cycles cannot be used while co-ordinate rotation is in force"
                 // (H-2000-6222, as for P9843): the next operation turns again from #520.
                 self.rotation_off();
-                if self.job.machine.tool_setter.is_none() {
+                if solidcraft_cam_kinematics::tool_setter(self.job.machine).is_none() {
                     let text = format!(
                         "nothing says whether {} has a tool setter on its table: without one, take the tool break check out",
                         self.job.machine.name
@@ -2664,7 +2664,7 @@ const COMP_NOT_YET: &str = "this toolpath asks the control for cutter compensati
 pub(crate) fn break_check_tool(machine: &Machine, tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
     for m in &tp.moves {
         if let MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } = &m.kind {
-            if machine.tool_setter == Some(false) {
+            if solidcraft_cam_kinematics::tool_setter(machine) == Some(false) {
                 return Err(format!("the tool break check needs a tool setter on the table, and {} has none", machine.name));
             }
             match tool {
