@@ -2250,7 +2250,7 @@ fn an_open_chain_chamfer_takes_a_hole_rim_and_one_side_of_a_modelled_chamfer() {
     mill["kind"] = json!("chamfer_mill");
     mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    let rim = edge_where(&s, |p| (p.z - 20.0).abs() < 1e-9 && ((p.x - 45.0).hypot(p.y - 20.0) - 3.0).abs() < 1e-6);
+    let rim = edge_where(&s, |p| (p.z - 20.0).abs() < 1e-9 && ((p.x - 45.0).det_hypot(p.y - 20.0) - 3.0).abs() < 1e-6);
     let front = edge_where(&s, |p| p.y.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9);
     let wall = edge_where(&s, |p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9);
     let (width, tip) = (0.03 * INCH, 0.02 * INCH);
@@ -2260,7 +2260,7 @@ fn an_open_chain_chamfer_takes_a_hole_rim_and_one_side_of_a_modelled_chamfer() {
     let notes = findings_of(&mut s, &op);
     assert_eq!(notes.iter().filter(|(k, _)| k == "pick_left_out").count(), 1, "{notes:?}");
     let hole = cuts_at(&mut s, &op, 20.0 - width - tip);
-    assert!(!hole.is_empty() && hole.iter().all(|p| (p[0] - 45.0).hypot(p[1] - 20.0) < 3.0), "{hole:?}");
+    assert!(!hole.is_empty() && hole.iter().all(|p| (p[0] - 45.0).det_hypot(p[1] - 20.0) < 3.0), "{hole:?}");
     // The modelled 1 mm chamfer and the operation's width past it.
     let side = cuts_at(&mut s, &op, 20.0 - 1.0 - width - tip);
     assert!(!side.is_empty() && side.iter().all(|p| (p[1] + tip).abs() < 1e-6), "{side:?}");
