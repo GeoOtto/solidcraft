@@ -671,6 +671,8 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     let inch = |v: f64| length_input::shown(&doc, v * 25.4);
     f.stock.side = "0.1".into();
     f.stock.kind = index_of(StockType::FixedBox);
+    // The form's own 0, in the shop's unit.
+    let no_top = f.stock.fixed_top.clone();
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
     // A typed size stays; only the blank ones are filled.
@@ -687,7 +689,7 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.size[2], inch(0.58));
     // Extra on top around the part stays on top, and the bottom's stays at the bottom.
-    assert_eq!(f.stock.fixed_top, inch(0.0));
+    assert_eq!(f.stock.fixed_top, no_top);
     (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
     f.stock.size[2].clear();
     fill_stock_blanks(&h.app, &mut f);
@@ -782,8 +784,8 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
     let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
     h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock})).unwrap();
     h.app.run("timeline.delete", json!({"feature": last.to_string()})).unwrap();
-    let program = h.app.run("cam.program", json!({})).unwrap();
-    let setup = &program["setups"][0];
+    let answer = h.app.run("cam.program", json!({})).unwrap();
+    let setup = &answer["program"]["setups"][0];
     let bodies: Vec<String> = ["Part", "Blank"].map(String::from).to_vec();
     let mut f = crate::manufacture_stock::edit_fields(&h.app.session.doc, setup, bodies, vec![]);
     let rows = [("Part", false), ("Blank", false), ("Tab", true)].map(|(b, gone)| (b.to_string(), gone));
@@ -795,7 +797,7 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
     let (key, stock) = crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap().unwrap();
     h.app.run("cam.setup.update", json!({"setup": setup["id"], key: stock})).unwrap();
     let saved = h.app.run("cam.program", json!({})).unwrap();
-    assert_eq!(saved["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
+    assert_eq!(saved["program"]["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
 }
 
 /// Why Save was refused shows right over Save and Cancel, in view however long the form is and
