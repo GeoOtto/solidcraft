@@ -643,7 +643,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     format!("{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first", length_in(*stands, units))
                 }
                 FindingKind::StockNotRoughed { depth, length } => {
-                    format!("{op}: cuts stock no roughing operation took, {} deep for {}: rough there first", length_in(*depth, units), length_in(*length, units))
+                    format!("{op}: cuts stock no roughing operation took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
                 }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::PartBlocked { body, length } => {

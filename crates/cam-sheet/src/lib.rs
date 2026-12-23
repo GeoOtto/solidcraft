@@ -895,7 +895,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::StockNotRoughed { depth, length: run } => (
             "stock_not_roughed",
             format!(
-                "Cuts stock no roughing operation took {place}: {} deep for {}. Rough here first",
+                "Cuts stock no roughing operation took {place}: {} deep, over {} of cut. Rough here first",
                 length(*depth, units, true),
                 length(*run, units, true)
             ),
