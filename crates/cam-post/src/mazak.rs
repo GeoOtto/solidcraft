@@ -572,6 +572,7 @@ impl<'a> Mazak<'a> {
             ManualAction::OptionalStop => self.w.block(&["M01"]),
             ManualAction::Dwell { .. } => self.w.block(&["G04".to_string(), format!("P{dwell_ms:.0}")]),
             ManualAction::PassThrough { lines } => {
+                self.flat_plane();
                 self.w.comment(&format!("MANUAL NC - {} LINES AS TYPED", lines.len()));
                 for line in lines {
                     self.w.typed(line.trim());
@@ -583,6 +584,8 @@ impl<'a> Mazak<'a> {
             ManualAction::Comment { .. } | ManualAction::BreakCheck { .. } => {}
         }
         if typed {
+            // The typed lines may have changed the plane; this puts it back.
+            self.plane_code = "G17";
             self.w.block(&["G00", "G17", "G40", "G49", "G64", "G69", "G80", "G90", "G94", "G98"]);
             self.inclined = false;
         }
@@ -605,6 +608,15 @@ impl<'a> Mazak<'a> {
         let w = PostWarning { operation: operation.map(str::to_string), text: text.to_string(), left_out: false };
         if !self.warnings.contains(&w) {
             self.warnings.push(w);
+        }
+    }
+
+    /// Back to `G17` when an upright arc left `G18` or `G19` on. Every operation starts in it, and
+    /// canned cycles, `G68.2` and typed lines are never run in another plane.
+    fn flat_plane(&mut self) {
+        if self.plane_code != "G17" {
+            self.w.block(&["G17"]);
+            self.plane_code = "G17";
         }
     }
 
@@ -668,6 +680,7 @@ impl<'a> Mazak<'a> {
         }
         self.w.comment(crate::op_name(&self.job.setups, &tp.operation));
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.flat_plane();
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
         if let Some(MoveKind::Section { finishing, .. }) = tp.moves.iter().take(first).map(|m| &m.kind).next_back() {
@@ -1006,6 +1019,7 @@ impl<'a> Mazak<'a> {
                         ),
                     );
                 }
+                self.flat_plane();
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
                 let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));
