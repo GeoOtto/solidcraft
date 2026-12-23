@@ -7316,6 +7316,7 @@ dependencies = [
  "cad-values",
  "log",
  "solidcraft-cam-model",
+ "solidcraft-cam-par",
  "solidcraft-cam-surface",
  "solidcraft-kernel",
  "solidcraft-kernel-api",

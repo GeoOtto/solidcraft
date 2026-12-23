@@ -43,6 +43,19 @@ fn a_changed_model_file_is_found_beside_the_window() {
     app.session.execute("solid.box", &json!({"length": 5, "width": 5, "height": 5, "body_name": "Other"})).unwrap();
     assert!(begin_read(&app.session).is_some(), "due after a change to the design");
     assert!(settle(&mut app, &mut files), "found changed");
+    // The shop's folder gone, then back with no change to the design: looked for again by itself.
+    let gone = dir.with_extension("gone");
+    std::fs::rename(&dir, &gone).unwrap();
+    app.session.execute("solid.box", &json!({"length": 4, "width": 4, "height": 4, "body_name": "Fourth"})).unwrap();
+    settle(&mut app, &mut files);
+    assert!(fixture_folder_away(&app.session));
+    std::fs::rename(&gone, &dir).unwrap();
+    files.tick(&mut app, &ctx);
+    assert!(files.reading.is_none(), "not on every frame");
+    ctx.begin_pass(egui::RawInput { time: Some(LOOK_AGAIN_S * 2.0), ..Default::default() });
+    let _ = ctx.end_pass();
+    files.tick(&mut app, &ctx);
+    assert!(settle(&mut app, &mut files) && !fixture_folder_away(&app.session), "found back");
     // A folder that never answers: the window goes on, the design is changed as usual, and no
     // second read piles up behind the first.
     let (_never, reading) = mpsc::channel();

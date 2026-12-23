@@ -19,11 +19,11 @@ use std::path::Path;
 
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, Setup, SetupFinding};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, FixtureUse, Operation, Setup, SetupFinding};
 use solidcraft_kernel::Body;
 use solidcraft_math::Vec3;
 
-use super::manufacture_fixture_files::Stamps;
+use super::manufacture_fixture_files::{Stamps, model_paths};
 use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex};
 
 /// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
@@ -96,7 +96,7 @@ pub fn wcs_to_work_plane(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Option<[[f64;
 /// No change.
 pub const SAME_FRAME: [[f64; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
-fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]), String> {
+pub(crate) fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]), String> {
     let moved = solidcraft_kernel::transform_matrix(body, *to_frame).map_err(|e| e.to_string())?;
     let b = moved.exact_bounds().map_err(|e| e.to_string())?;
     Ok(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
@@ -285,13 +285,13 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 
 /// A key for everything [`fixture_keepout`] reads apart from the design's bodies: the setup's
 /// workholding, fixture body names and zero (WCS), the stock box the library fixtures are placed
-/// on, the operation's frame, the library file as it is now, and each model file's content (its
-/// size and time when it is a big one, see [`Stamps`]). A design body's change is the caller's (the toolpath
+/// on, the operation's frame, the library file as it is now, and the content of each model file, a
+/// fitted jaw set's own included (its size and time when it is a big one, see [`Stamps`]). A design body's change is the caller's (the toolpath
 /// key covers the design). It changes whenever the answer could (and sometimes when it would
 /// not): an edited or removed library entry, a model swapped on disk, a folder set or cleared. A
 /// toolpath made under another key is out of date.
 pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, wcs_to_frame: &[[f64; 4]; 4]) -> String {
-    let models = setup.workholding.iter().map(|u| u.def.model.path.as_str());
+    let models = setup.workholding.iter().flat_map(model_paths);
     let files = folder.filter(|_| !setup.workholding.is_empty()).map(|f| (f, Stamps::read(f, models)));
     fixture_keepout_key_from(setup, files.as_ref().map(|(f, stamps)| (*f, stamps)), stock_box, wcs_to_frame)
 }
@@ -314,8 +314,19 @@ pub(crate) fn fixture_keepout_key_from(
     if let Some((folder, stamps)) = files.filter(|_| !setup.workholding.is_empty()) {
         text.extend(folder.to_string_lossy().as_bytes());
         text.extend(stamps.library.as_bytes());
+        // A fitted jaw set can have a file of its own (Verify Vera, 2026-12-23). Which set is fitted
+        // is the placement's to say; when it can't, every set the fixture has counts.
+        let own_file = |u: &FixtureUse| u.def.jaw_sets.iter().any(|j| j.model.is_some());
+        let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok());
+        let placed = placed.flatten();
         for u in &setup.workholding {
             text.extend(stamps.model(&u.def.model.path).as_bytes());
+            for m in u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref()) {
+                let fitted = |p: &solidcraft_cam_fixture::Placement| p.bodies.iter().any(|b| b.fixture == u.use_id() && b.model.as_ref() == Some(m));
+                if placed.as_ref().is_none_or(fitted) {
+                    text.extend(stamps.model(&m.path).as_bytes());
+                }
+            }
         }
     }
     sha256_hex(&text)

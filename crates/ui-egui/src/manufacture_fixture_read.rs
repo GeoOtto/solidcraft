@@ -5,7 +5,9 @@
 
 use std::sync::mpsc;
 
-use solidcraft_engine::cmd::manufacture_fixture_files::{FixtureReadDone, begin_read, fixture_files_changed, take_read};
+use solidcraft_engine::cmd::manufacture_fixture_files::{
+    FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_files_changed, fixture_folder_away, take_read,
+};
 
 use crate::SolveApp;
 
@@ -14,7 +16,12 @@ use crate::SolveApp;
 pub(crate) struct FixtureFiles {
     reading: Option<mpsc::Receiver<FixtureReadDone>>,
     changed: u64,
+    /// While the folder can't be reached: when to look for it again (egui's clock, s).
+    look_again: Option<f64>,
 }
+
+/// How often a folder that can't be reached is looked for, s.
+const LOOK_AGAIN_S: f64 = 10.0;
 
 impl FixtureFiles {
     /// Once a frame: starts the read that is due, one at a time. Whether a file was found changed
@@ -32,7 +39,7 @@ impl FixtureFiles {
         app.session.cam_fixture_files_beside = cfg!(not(target_arch = "wasm32"));
         if app.session.cam_fixture_files_beside
             && self.reading.is_none()
-            && let Some(read) = begin_read(&app.session)
+            && let Some(read) = begin_read(&app.session).or_else(|| self.due_again(app, ctx))
         {
             let (tx, rx) = mpsc::channel();
             let wake = ctx.clone();
@@ -47,6 +54,23 @@ impl FixtureFiles {
         }
         let changed = fixture_files_changed();
         std::mem::replace(&mut self.changed, changed) != changed
+    }
+
+    /// The read that looks for a folder out of reach again, every [`LOOK_AGAIN_S`]: it coming back
+    /// changes nothing in the design.
+    fn due_again(&mut self, app: &SolveApp, ctx: &egui::Context) -> Option<FixtureRead> {
+        if !fixture_folder_away(&app.session) {
+            self.look_again = None;
+            return None;
+        }
+        let now = ctx.input(|i| i.time);
+        let at = *self.look_again.get_or_insert(now + LOOK_AGAIN_S);
+        if now < at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+            return None;
+        }
+        self.look_again = None;
+        begin_read_again(&app.session)
     }
 }
 

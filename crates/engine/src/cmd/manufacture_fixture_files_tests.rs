@@ -4,8 +4,8 @@ use serde_json::json;
 use solidcraft_doc::manufacture::model::FixtureUse;
 
 use super::*;
-use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
-use crate::cmd::manufacture_toolpath::{current_toolpath, out_of_date_toolpaths, shown_toolpaths};
+use crate::cmd::manufacture_fixture_solids::tests::{plain, soft, vise, vise_with_soft_jaws};
+use crate::cmd::manufacture_toolpath::{KEYS_WORKED_OUT, current_toolpath, out_of_date_toolpaths, shown_toolpaths};
 
 /// A design with a setup holding a vise from a folder whose model file holds "one".
 fn held_in_a_vise(name: &str) -> (Session, std::path::PathBuf) {
@@ -148,6 +148,72 @@ fn a_job_of_twenty_toolpaths_reads_the_files_once() {
     edit(&mut s, "Other");
     let _ = (shown_toolpaths(&s), shown_toolpaths(&s));
     assert_eq!(reads(&dir) - before, 2, "once for the next revision");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A soft jaw set's own file is read with the vise's: swapped, the view and Post both follow.
+#[test]
+fn a_jaw_sets_own_file_swapped_puts_the_toolpath_out_of_date() {
+    let (mut s, dir) = held_in_a_vise("jaws");
+    std::fs::write(dir.join("jaws.step"), b"jaws").unwrap();
+    {
+        let held = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding[0];
+        held.def = vise_with_soft_jaws("0", "0", 50.0, &[]);
+        held.config = soft();
+    }
+    let op = faces(&mut s, 1).remove(0);
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    s.cam_fixture_files_beside = true;
+    assert_eq!(shown_toolpaths(&s).len(), 1);
+    std::fs::write(dir.join("jaws.step"), b"other jaws").unwrap();
+    edit(&mut s, "Other");
+    take_read(&s, read_beside(&s));
+    assert!(shown_toolpaths(&s).is_empty());
+    assert_eq!(out_of_date_toolpaths(&s).len(), 1);
+    assert!(current_toolpath(&s, &op).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The shop's folder out of reach: the toolpaths are out of date and nothing is to be made by
+/// itself; back with what it held, they are current again without being made.
+#[test]
+fn a_folder_out_of_reach_holds_live_updates_until_it_is_back() {
+    let (mut s, dir) = held_in_a_vise("away");
+    let op = faces(&mut s, 1).remove(0);
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    let made = current_toolpath(&s, &op).unwrap();
+    s.cam_fixture_files_beside = true;
+    assert!(fixture_files_ready(&s) && !fixture_folder_away(&s));
+    let gone = dir.with_extension("gone");
+    std::fs::rename(&dir, &gone).unwrap();
+    edit(&mut s, "Other");
+    assert!(!fixture_files_ready(&s), "not before the files are read for the change");
+    take_read(&s, read_beside(&s));
+    assert!(fixture_folder_away(&s) && !fixture_files_ready(&s));
+    assert!(shown_toolpaths(&s).is_empty() && out_of_date_toolpaths(&s).len() == 1);
+    std::fs::rename(&gone, &dir).unwrap();
+    assert!(begin_read(&s).is_none(), "read for this revision already");
+    take_read(&s, begin_read_again(&s).unwrap().run());
+    assert!(fixture_files_ready(&s) && !fixture_folder_away(&s));
+    assert!(Arc::ptr_eq(&current_toolpath(&s, &op).unwrap(), &made), "current again, not made again");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Before the first read is in (never, if the folder hangs) the keys are still worked out once.
+#[test]
+fn with_no_read_in_yet_the_keys_are_worked_out_once() {
+    let (mut s, dir) = held_in_a_vise("none-yet");
+    let op = faces(&mut s, 1).remove(0);
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    s.cam_fixture_files_beside = true;
+    held().retain(|h| h.session != s.uid);
+    let worked_out = || KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    let before = worked_out();
+    for _ in 0..10 {
+        assert!(shown_toolpaths(&s).is_empty(), "not said to be current");
+        assert_eq!(out_of_date_toolpaths(&s).len(), 1);
+    }
+    assert_eq!(worked_out() - before, 1);
     let _ = std::fs::remove_dir_all(dir);
 }
 

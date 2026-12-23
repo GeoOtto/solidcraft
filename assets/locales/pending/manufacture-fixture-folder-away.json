@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.fixture_folder_away": "The fixture folder can't be reached. Toolpaths stay as they are until it's back."
+  },
+  "ar": {
+    "ui.cam.fixture_folder_away": "تعذّر الوصول إلى مجلد المثبّتات. تبقى مسارات الأدوات كما هي حتى يعود."
+  },
+  "de": {
+    "ui.cam.fixture_folder_away": "Der Spannmittelordner ist nicht erreichbar. Die Werkzeugwege bleiben bis dahin, wie sie sind."
+  },
+  "he": {
+    "ui.cam.fixture_folder_away": "אין גישה לתיקיית המתקנים. מסלולי הכלי נשארים כפי שהם עד שהיא תחזור."
+  },
+  "ja": {
+    "ui.cam.fixture_folder_away": "治具フォルダーに接続できません。復帰するまでツールパスはそのまま残ります。"
+  },
+  "ko": {
+    "ui.cam.fixture_folder_away": "고정구 폴더에 연결할 수 없습니다. 다시 연결될 때까지 툴패스는 그대로 유지됩니다."
+  },
+  "vi": {
+    "ui.cam.fixture_folder_away": "Không truy cập được thư mục đồ gá. Đường chạy dao giữ nguyên cho đến khi truy cập lại được."
+  },
+  "zh": {
+    "ui.cam.fixture_folder_away": "无法访问夹具文件夹。在恢复之前，刀具路径保持不变。"
+  }
+}

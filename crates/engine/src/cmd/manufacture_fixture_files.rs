@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use solidcraft_doc::manufacture::model::FixtureUse;
+
 use super::manufacture_fixture_solids::sha256_hex;
 use crate::Session;
 
@@ -49,9 +51,21 @@ impl Stamps {
     }
 }
 
+/// The model files fixture `u` can put on the table: its own, and each jaw set's that has one (which
+/// set is fitted depends on where it is placed; the key takes the fitted ones).
+pub(crate) fn model_paths(u: &FixtureUse) -> impl Iterator<Item = &str> {
+    let jaws = u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref());
+    std::iter::once(u.def.model.path.as_str()).chain(jaws.map(|m| m.path.as_str()))
+}
+
 /// The stamps of a file that isn't there, and of one that is but can't be read: no content's.
 const MISSING: &str = "missing";
 const UNREADABLE: &str = "can't be read";
+
+/// Whether `stamp` names a file nothing could be read from.
+fn is_blank(stamp: &str) -> bool {
+    [MISSING, UNREADABLE].contains(&stamp)
+}
 
 /// A file up to `whole` bytes is known by what it holds (a copy tool can keep the time: Verify
 /// Vera, 2026-12-19); a bigger one by its size and time.
@@ -73,6 +87,37 @@ struct Held {
     read_for: Vec<u64>,
     /// When the read they come from began ([`begins`]).
     began: u64,
+    /// The model files that held something at any read, and the library if it did: blank since,
+    /// they are out of reach ([`fixture_folder_away`]).
+    had: BTreeSet<String>,
+    had_library: bool,
+}
+
+impl Held {
+    fn new(session: u64, folder: &str, revision: u64, began: u64, read: Stamps) -> Held {
+        let mut h = Held {
+            session,
+            folder: folder.to_string(),
+            stamps: Arc::new(read),
+            read_for: vec![revision],
+            began,
+            had: BTreeSet::new(),
+            had_library: false,
+        };
+        h.note_had();
+        h
+    }
+
+    fn note_had(&mut self) {
+        self.had_library |= !is_blank(&self.stamps.library);
+        self.had.extend(self.stamps.models.iter().filter(|(_, stamp)| !is_blank(stamp)).map(|(m, _)| m.clone()));
+    }
+
+    /// Whether the library or one of `models` can't be read now and could before.
+    fn away(&self, models: &BTreeSet<&str>) -> bool {
+        let gone = |m: &&str| self.had.contains(*m) && is_blank(self.stamps.model(m));
+        self.had_library && is_blank(&self.stamps.library) || models.iter().any(gone)
+    }
 }
 
 /// The order reads began in: one that began before the read held ended late (a slow drive), and
@@ -104,7 +149,7 @@ static READS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 /// `None` when no folder is set or no setup holds a library fixture.
 fn wanted(s: &Session) -> Option<(&str, BTreeSet<&str>)> {
     let folder = s.cam_fixture_folder.as_deref()?;
-    let models: BTreeSet<&str> = s.doc.manufacture.setups.iter().flat_map(|su| &su.workholding).map(|u| u.def.model.path.as_str()).collect();
+    let models: BTreeSet<&str> = s.doc.manufacture.setups.iter().flat_map(|su| &su.workholding).flat_map(model_paths).collect();
     (!models.is_empty()).then_some((folder, models))
 }
 
@@ -123,6 +168,7 @@ fn keep(session: u64, folder: &str, revision: u64, began: u64, read: Stamps) -> 
         merged.models.extend(read.models);
         if *h.stamps != merged {
             h.stamps = Arc::new(merged);
+            h.note_had();
             CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         h.read_for.retain(|r| *r != revision);
@@ -136,10 +182,25 @@ fn keep(session: u64, folder: &str, revision: u64, began: u64, read: Stamps) -> 
     if held.len() >= MAX_HELD {
         held.remove(0);
     }
-    let stamps = Arc::new(read);
-    held.push(Held { session, folder: folder.to_string(), stamps: stamps.clone(), read_for: vec![revision], began });
+    let new = Held::new(session, folder, revision, began, read);
+    let stamps = new.stamps.clone();
+    held.push(new);
     CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     stamps
+}
+
+/// Whether a fixture file the design of `s` uses can't be read now and could before: the shop's
+/// folder can't be reached (on Windows a drive that is gone reads as a missing file). Live updates
+/// then make nothing: it would keep clear of no vise and replace a toolpath that does (Verify Vera).
+pub fn fixture_folder_away(s: &Session) -> bool {
+    let Some((folder, models)) = wanted(s) else { return false };
+    held().iter().find(|h| h.session == s.uid && h.folder == folder).is_some_and(|h| h.away(&models))
+}
+
+/// Whether live updates can start on the design of `s` as it is now: its files are within reach,
+/// and what the window reads beside itself is in.
+pub fn fixture_files_ready(s: &Session) -> bool {
+    !fixture_folder_away(s) && (!s.cam_fixture_files_beside || begin_read(s).is_none())
 }
 
 /// The stamps held for `s`, and whether they were read for its design as it is now.
@@ -172,14 +233,18 @@ pub(crate) fn read_again(s: &Session) {
     }
 }
 
+static NONE_YET: std::sync::OnceLock<Arc<Stamps>> = std::sync::OnceLock::new();
+
 /// The files for drawing, and whether they were read for the design as it is now: those held,
-/// without a look at the disk, when the window reads them beside itself; else [`stamps_now`].
+/// without a look at the disk, when the window reads them beside itself; else [`stamps_now`]. With
+/// none held yet, always the same empty ones: the toolpaths' keys are kept by the stamps they were
+/// worked out from.
 pub(crate) fn stamps_held(s: &Session) -> (Option<Arc<Stamps>>, bool) {
     if !s.cam_fixture_files_beside {
         return (stamps_now(s), true);
     }
     let Some((folder, models)) = wanted(s) else { return (None, true) };
-    look(s, folder, &models).map_or_else(|| (Some(Arc::default()), false), |(stamps, read)| (Some(stamps), read))
+    look(s, folder, &models).map_or_else(|| (Some(NONE_YET.get_or_init(Arc::default).clone()), false), |(stamps, read)| (Some(stamps), read))
 }
 
 /// Another number whenever a fixture file was found to hold something else: what the view worked
@@ -204,16 +269,23 @@ pub struct FixtureReadDone(FixtureRead, Stamps);
 /// or it has none.
 pub fn begin_read(s: &Session) -> Option<FixtureRead> {
     let (folder, models) = wanted(s)?;
-    if look(s, folder, &models).is_some_and(|(_, read)| read) {
-        return None;
-    }
-    Some(FixtureRead {
+    (!look(s, folder, &models).is_some_and(|(_, read)| read)).then(|| read_of(s, folder, models))
+}
+
+/// Another read of the files of `s`, due or not: to find a folder that was away back.
+pub fn begin_read_again(s: &Session) -> Option<FixtureRead> {
+    let (folder, models) = wanted(s)?;
+    Some(read_of(s, folder, models))
+}
+
+fn read_of(s: &Session, folder: &str, models: BTreeSet<&str>) -> FixtureRead {
+    FixtureRead {
         session: s.uid,
         revision: s.doc_revision(),
         folder: folder.to_string(),
         models: models.into_iter().map(str::to_string).collect(),
         began: begins(),
-    })
+    }
 }
 
 impl FixtureRead {

@@ -10,10 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use solidcraft_engine::cmd::manufacture_toolpath::{GenerateDone, ShownToolpath};
+use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
 use crate::manufacture_generate::Generating;
+use crate::manufacture_warnings::Line;
+use crate::manufacture_window::{Checks, Then};
+use crate::ui_kit;
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
 /// one, not three.
@@ -38,6 +42,8 @@ pub(crate) struct Live {
     looked: Option<(String, u64, bool, u64)>,
     /// How often the fixture files had changed as last seen.
     files: u64,
+    /// The fixture folder can't be reached: nothing is made until it can.
+    away: bool,
     /// The operation this form stopped a Generate's work on: closed without saving, or with live
     /// updates switched off, that toolpath is due again.
     pub(crate) took_over: Option<String>,
@@ -65,19 +71,60 @@ impl Live {
         self.shown.as_ref().map(|(t, current)| (t, *current))
     }
 
-    /// The line under the form: how far its toolpath has got while it is made, or why it could
-    /// not be. `None` while there is nothing to say.
-    pub(crate) fn status(&self, ctx: &egui::Context) -> Option<(String, bool)> {
+    /// What to check on the form's toolpath, for the pop-up: why the form as it is now could not be
+    /// made, or the warnings of the toolpath last drawn, which stay listed while a new one is made.
+    pub(crate) fn lines(&self, doc: &Document) -> Vec<Line> {
+        if let Some(why) = self.why_not() {
+            return if self.stopped() { Vec::new() } else { vec![Line::words(why, true)] };
+        }
+        let findings = self.shown.as_ref().map_or(&[][..], |(path, _)| &path.findings[..]);
+        crate::manufacture_warnings::finding_lines(findings, crate::length_input::unit(doc))
+    }
+
+    /// Why the form as it is now could not be made.
+    fn why_not(&self) -> Option<&str> {
+        self.failed.as_ref().filter(|(seen, _)| self.seen.as_ref().map(|s| &s.0) == Some(seen)).map(|(_, why)| why.as_str())
+    }
+
+    /// Stop was pressed on the form as it is now.
+    fn stopped(&self) -> bool {
+        self.why_not() == Some(tr!("ui.cam.draft_stopped"))
+    }
+
+    /// The line over the form's buttons, with `lines` as [`Self::lines`] gives them: how far the
+    /// toolpath has got while it is made, why it could not be, how many things to check on it, or
+    /// how long it took. `None` while there is nothing to say.
+    pub(crate) fn checks(&self, ctx: &egui::Context, lines: &[Line]) -> Option<Checks> {
         if let Some(job) = &self.job {
             let f = job.at.lock().map(|f| *f).unwrap_or(0.0);
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string();
-            return Some((crate::manufacture_generate::with_seconds(ctx, &line, Some(job.began.elapsed().as_secs_f64())), false));
+            let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.began.elapsed().as_secs_f64()));
+            return Some(Checks { line, then: Then::Stop, tone: ui_kit::StatusTone::Dim });
         }
-        let (seen, why) = self.failed.as_ref()?;
-        (self.seen.as_ref().map(|s| &s.0) == Some(seen)).then(|| (tr!("ui.cam.draft_not_generated", why = why).to_string(), true))
+        if let Some(why) = self.why_not() {
+            return Some(if self.stopped() {
+                Checks { line: why.to_string(), then: Then::Nothing, tone: ui_kit::StatusTone::Dim }
+            } else {
+                Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), then: Then::Show, tone: ui_kit::StatusTone::Error }
+            });
+        }
+        if self.away && !self.shown.as_ref().is_some_and(|(_, current)| *current) {
+            return Some(Checks { line: tr!("ui.cam.fixture_folder_away").to_string(), then: Then::Nothing, tone: ui_kit::StatusTone::Warning });
+        }
+        let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
+        let red = lines.iter().filter(|l| l.red).count();
+        Some(match crate::manufacture_warnings::summary(crate::manufacture_warnings::Counts { red, other: lines.len() - red }) {
+            Some((line, red)) => Checks { line, then: Then::Show, tone: if red { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning } },
+            None => Checks {
+                line: tr!("ui.cam.generated_in", time = &crate::manufacture_toolpath_view::time_text(path.generate_time_s)).to_string(),
+                then: Then::Nothing,
+                tone: ui_kit::StatusTone::Dim,
+            },
+        })
     }
 
-    /// Whether the form's toolpath is being made now (Stop is shown beside it).
+    /// Whether the form's toolpath is being made now.
+    #[cfg(test)]
     pub(crate) fn generating(&self) -> bool {
         self.job.is_some()
     }
@@ -199,6 +246,11 @@ pub(crate) fn tick(
             live.failed = None;
             return;
         }
+    }
+    // With the fixture folder out of reach, or not read yet, it would be made round no vise.
+    live.away = solidcraft_engine::cmd::manufacture_fixture_files::fixture_folder_away(&app.session);
+    if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
+        return;
     }
     // The toolpath being edited never waits for the others a Generate is making (George,
     // 2026-12-23): it is made beside them, and the Generate's own work on it, from its values
