@@ -351,7 +351,7 @@ const SAME_SIDE: f64 = 1e-5;
 /// stands, so only the sides about `b` are looked at however large `a` is.
 ///
 /// `None`, and the caller asks the kernel, wherever that is not sure: sides that cross, a place
-/// where the two only touch at a point, one lying inside the other, or areas that do not add up.
+/// where the two only touch at a point, one lying inside the other, or ends that do not join.
 pub(crate) fn beside(a: &[Region2], b: &[Region2]) -> Option<Vec<Region2>> {
     if a.is_empty() || b.is_empty() {
         return Some(if a.is_empty() { b.to_vec() } else { a.to_vec() });
@@ -413,12 +413,16 @@ pub(crate) fn beside(a: &[Region2], b: &[Region2]) -> Option<Vec<Region2>> {
             }
         }
     }
-    // With nothing crossing, neither may hold the other: one place on each loop tells.
+    // With nothing crossing, neither may hold the other: on each loop one place off the other's
+    // boundary tells for all of it.
     let held = |loops_of: &[Region2], by: &[Region2]| {
-        loops_of.iter().flat_map(|r| r.loops()).filter_map(|l| l.segs.first()).any(|s| {
-            let m = s.mid();
-            by.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).all(|s| s.distance_to(m) > SAME_SIDE)
-                && by.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, m)).sum::<i64>() != 0
+        loops_of.iter().flat_map(|r| r.loops()).any(|l| {
+            let off = l
+                .segs
+                .iter()
+                .map(|s| s.mid())
+                .find(|m| by.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).all(|s| s.distance_to(*m) > SAME_SIDE));
+            off.is_some_and(|m| by.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, m)).sum::<i64>() != 0)
         })
     };
     if held(b, a) || held(a, b) {
@@ -429,6 +433,8 @@ pub(crate) fn beside(a: &[Region2], b: &[Region2]) -> Option<Vec<Region2>> {
     // Whole sides again where the cut stretches run on in one line or arc, as the kernel gives.
     let whole = |l: Loop2| Loop2 { segs: crate::adaptive::merge_runs(&l.segs, true) };
     let one = regions_of(join(kept)?.into_iter().map(whole).collect())?;
+    // Tells that no stretch was lost or joined wrongly; an overlap it cannot tell (the crossings,
+    // `held` and the one way to join do).
     let slack = 1e-5 * (1.0 + along);
     ((area_of(&one) - area_of(a) - area_of(b)).abs() <= slack).then_some(one)
 }
@@ -796,10 +802,17 @@ mod tests {
     fn a_band_that_is_not_beside_the_floor_is_left_to_the_kernel() {
         let plate = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Region2 { outer: rect(x0, y0, x1, y1), holes: vec![] }];
         let a = plate(0.0, 0.0, 10.0, 10.0);
+        // A plate whose loop starts with its right-hand side.
+        let first_side = |right: f64, y0: f64, left: f64, y1: f64| {
+            let v = Vec2::new;
+            vec![Region2 { outer: Loop2::polygon(&[v(right, y0), v(right, y1), v(left, y1), v(left, y0)]), holes: vec![] }]
+        };
         for (what, b) in [
             ("crossing", plate(5.0, 5.0, 20.0, 8.0)),
             ("inside", plate(2.0, 2.0, 4.0, 4.0)),
             ("inside along a side", plate(6.0, 2.0, 10.0, 4.0)),
+            ("inside along a side, that side first", first_side(10.0, 2.0, 6.0, 4.0)),
+            ("inside with two sides along, one of them first", first_side(10.0, 0.0, 6.0, 4.0)),
             ("the same", a.clone()),
             ("round it", plate(-5.0, -5.0, 20.0, 20.0)),
             ("a hair over the side", plate(9.999, 2.0, 12.0, 8.0)),
