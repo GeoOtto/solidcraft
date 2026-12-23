@@ -11,7 +11,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_sim::machine::{MachineAt, machine_at, nominal_offset, tool_lengths};
+pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
+use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
 use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
 use solidcraft_doc::manufacture::model::{Machine, Vec3};
