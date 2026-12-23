@@ -1489,7 +1489,6 @@ impl OperationForm {
         }
         let Some(rpm) = self.typed_rpm(doc) else { return };
         let mut base = self.speed_base.take().unwrap_or(SpeedBase { rpm, feeds: [None, None] });
-        let moved = (rpm - base.rpm).abs() > 1e-9;
         for (slot, field) in base.feeds.iter_mut().zip(FEEDS) {
             let at = ShopField::ALL.iter().position(|f| *f == field);
             let last = at.and_then(|i| self.shop_filled.get(i)).and_then(Option::as_ref);
@@ -1500,14 +1499,13 @@ impl OperationForm {
             }
             match slot {
                 Some((feed, shown)) if *shown == text => {
-                    if moved {
-                        let to = mm_per_min(doc, *feed * rpm / base.rpm);
-                        self.shop_text_mut(field).clone_from(&to);
-                        if let Some(last) = at.and_then(|i| self.shop_filled.get_mut(i)) {
-                            *last = Some(to.clone());
-                        }
-                        *shown = to;
+                    // Also when the speed is back where it started: the box is at the last one's.
+                    let to = mm_per_min(doc, *feed * rpm / base.rpm);
+                    self.shop_text_mut(field).clone_from(&to);
+                    if let Some(last) = at.and_then(|i| self.shop_filled.get_mut(i)) {
+                        *last = Some(to.clone());
                     }
+                    *shown = to;
                 }
                 // Filled since: it goes with the speed there now.
                 _ => *slot = eval_feed(doc, &text).ok().map(|feed| (feed * base.rpm / rpm, text)),
