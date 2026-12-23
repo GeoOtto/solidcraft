@@ -242,6 +242,24 @@ fn left_on_floors(zs: &[f64], s: &Rough3d) -> Option<(f64, f64)> {
     worst
 }
 
+/// What stands between the passes on a flat floor `moves` cut, where the side load is wider than
+/// the flat of the tool's end (its corner radius `corner`, the radius for a ball): 2D Adaptive's
+/// own note ([`crate::adaptive::FLOOR_RIDGE_NOTE`]). Not said for a floor asked to keep stock: a
+/// finishing pass takes the ridges with it.
+#[must_use]
+pub fn floor_ridges(moves: &[Move], s: &Rough3d, radius: f64, corner: f64) -> Option<Finding> {
+    use crate::adaptive::{FLOOR_RIDGE_LEAST, FLOOR_RIDGE_NOTE, floor_ridge};
+    let ridge = floor_ridge(radius, corner, s.ae);
+    if ridge <= FLOOR_RIDGE_LEAST {
+        return None;
+    }
+    // A level over a floor stands just off it.
+    let off = (FLAT_ABOVE + 0.5) * s.tolerance;
+    let on_floor = |z: f64| s.floors.iter().any(|[floor, left]| left - floor < FLOOR_RIDGE_LEAST && z >= floor - 1e-6 && z <= left + off);
+    let cut = moves.iter().find(|m| !m.kind.is_marker() && !matches!(m.kind, MoveKind::Rapid) && on_floor(m.to[2]))?;
+    Some(Finding { at: cut.to, kind: FindingKind::note(FLOOR_RIDGE_NOTE, &[ridge]) })
+}
+
 /// The step-up heights between a level at `low` and the one above at `high`, from the bottom up:
 /// evenly spaced, at most `fine` apart, neither end included.
 fn step_heights(low: f64, high: f64, fine: f64) -> Vec<f64> {

@@ -1041,6 +1041,29 @@ fn a_pocket_floor_too_tight_to_enter_is_named_at_the_pocket() {
     }
 }
 
+#[test]
+fn a_heavy_load_s_ridges_on_a_flat_floor_are_said() {
+    // A .75 in tool with a .12 in corner is flat .51 in across. Passes .6 in apart meet .045 in up
+    // each corner: .12 - sqrt(.12^2 - .045^2) = .00876 in stays between them.
+    let i = 25.4;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-60.0, -60.0, -5.0), Vec3::new(60.0, 60.0, 4.0)));
+    let part = Part3d::read(&[plate.record()], &Frame::IDENTITY).unwrap();
+    let mut tool = flat_tool(0.75 * i);
+    tool.corner_radius = 0.12 * i;
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let ridge = |ae: f64, left: f64| {
+        let s = Rough3d { ae: ae * i, floors: vec![[4.0, 4.0 + left]], style: FrontStyle::Sharp, ..settings() };
+        let got = rough(&K, &part, &stack, cutter, &[square(40.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        solidcraft_cam_toolpath::rough3d::floor_ridges(&got.moves, &s, cutter.radius, tool.corner_radius)
+    };
+    let said = ridge(0.6, 0.0).expect("the ridges are said");
+    let FindingKind::Note { lengths, .. } = &said.kind else { panic!("{said:?}") };
+    assert!((lengths[0] / i - 0.00876).abs() < 1e-5 && said.at[2] < 4.3, "{said:?}");
+    // Within the flat, or with stock left for a finishing pass, nothing is said.
+    assert_eq!(ridge(0.4, 0.0), None);
+    assert_eq!(ridge(0.6, 0.3), None);
+}
+
 /// A level that falls right on a flat face is cut just above it, not dropped for want of room
 /// (Finn's pocket, 2026-12-22: a whole stepdown stood on its floor), whether or not flats have
 /// levels of their own; one in the stock to leave on the face stands on that stock.
