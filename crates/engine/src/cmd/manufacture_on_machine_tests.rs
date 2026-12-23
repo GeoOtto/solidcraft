@@ -53,3 +53,41 @@ fn a_fixture_set_on_the_table_gives_the_work_offsets_place_through_every_change(
     near(update(json!({"offset_place": on([-400.0, -200.0, -500.0])})).unwrap(), [-430.0, -225.0, -420.0]);
     assert_eq!(update(json!({"workholding": []})).unwrap(), None);
 }
+
+#[test]
+fn the_table_comes_from_the_program_or_the_shops_machine_and_a_bad_one_is_not_known() {
+    use solidcraft_doc::manufacture::Manufacture;
+    let shop = super::super::manufacture_machines::shop_machines();
+    let vertical = shop.iter().find(|m| m.id == "haas-vf-2ss").unwrap().clone();
+    let mut m = Manufacture::default();
+    assert_eq!(super::table(&m, "haas-vf-2ss"), vertical.table);
+    // A program made before machines had tables.
+    m.machines = vec![solidcraft_doc::manufacture::model::Machine { table: None, ..vertical.clone() }];
+    assert_eq!(super::table(&m, "haas-vf-2ss"), vertical.table);
+    let mut own = vertical.table.clone().unwrap();
+    own.middle[0] = -100.0;
+    m.machines[0].table = Some(own.clone());
+    assert_eq!(super::table(&m, "haas-vf-2ss"), Some(own.clone()));
+    own.size[0] = f64::NAN;
+    m.machines[0].table = Some(own);
+    assert_eq!(super::table(&m, "haas-vf-2ss"), vertical.table);
+    assert_eq!(super::table(&m, "mazak-vc-ez-16x"), None);
+}
+
+#[test]
+fn the_tables_edge_is_drawn_from_where_the_work_offset_is() {
+    use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace, TableTop};
+    let mut table = TableTop { middle: [-400.0, -200.0, -500.0], size: [900.0, 350.0], round: false, measured: false, source: String::new() };
+    let mut s = Session::default();
+    s.execute("cam.setup.create", &json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]}})).unwrap();
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    assert_eq!(super::table_edge(&setup, &table), None);
+    setup.offset_place = Some(OffsetPlace { at: [-430.0, -225.0, -420.0], from: OffsetFrom::Typed });
+    let edge = super::table_edge(&setup, &table).unwrap();
+    // The middle is 30, 25 from zero and 80 under it.
+    assert_eq!(edge.first(), Some(&[-420.0, -150.0, -80.0]));
+    assert_eq!((edge.len(), edge.last()), (5, edge.first()));
+    (table.round, table.size) = (true, [500.0, 500.0]);
+    let edge = super::table_edge(&setup, &table).unwrap();
+    assert!(edge.iter().all(|p| ((p[0] - 30.0).hypot(p[1] - 25.0) - 250.0).abs() < 1e-9 && (p[2] + 80.0).abs() < 1e-9));
+}
