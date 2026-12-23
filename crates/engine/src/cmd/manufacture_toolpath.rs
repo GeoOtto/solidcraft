@@ -734,14 +734,10 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
-                                Err(why)
-                            }
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
-                            Err(other) => {
-                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
-                            }
+                            Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
                         Err(why) => Err(why),
                     }
@@ -1050,7 +1046,7 @@ fn round_wall(frame: &Frame, b: &ModelBody, face: usize, reference: &str, at: Ve
     let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
         (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
         _ => false,
-    });
+    }) || pieces_go_round(frame, b, face, at);
     Ok((n[0] * out[0] + n[1] * out[1] < 0.0, full))
 }
 
@@ -1088,7 +1084,14 @@ const CLEAR_WITHIN: f64 = 1e-4;
 /// rest of it (the ball or corner, the flat, the side of the flutes) in the part. Read at 16 places
 /// round the hole; the part check looks at every move after. A part that can't be measured is left
 /// to that check, which says so.
-fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, passes: &solidcraft_doc::manufacture::model::Passes, g: &mut Geometry) {
+fn cone_reaches(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: &Tool,
+    passes: &solidcraft_doc::manufacture::model::Passes,
+    g: &mut Geometry,
+) {
     use solidcraft_cam_sim::Obstacle;
     if g.bores.iter().all(|h| h.cone.is_none()) {
         return;
@@ -1176,9 +1179,62 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
         let ends = (end(low, hint.map(|h| h.0)), end(high, hint.map(|h| h.1)));
         before = Some((alike, ends));
         // Off what is in the way by all the measure may have missed.
-        let back = |ok: f64, bad: f64| if ok == bad { ok } else if good > ok { (ok + under).min(good) } else { (ok - under).max(good) };
+        let back = |ok: f64, bad: f64| {
+            if ok == bad {
+                ok
+            } else if good > ok {
+                (ok + under).min(good)
+            } else {
+                (ok - under).max(good)
+            }
+        };
         cone.reach = Some((back(ends.0, low), back(ends.1, high)));
     }
+}
+
+/// Whether the wall `face` goes all the way round the axis at `at`: some closed run of the edges it
+/// shares with other faces winds once round it, however many edges its rim is in (a countersink in
+/// a counterbore's floor has both its rims in pieces). A half hole's or a slot end's edges come
+/// back the way they went.
+fn pieces_go_round(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> bool {
+    // Each rim edge as its ends and the angle it turns round the axis, read off its exact curve.
+    let mut rims: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
+    for (i, (fs, _)) in b.body.edge_faces_and_points().into_iter().enumerate() {
+        let on = |f: &u32| *f as usize == face;
+        if !fs.iter().any(on) || fs.iter().all(on) {
+            continue;
+        }
+        let Some(pts) = exact_points(b, i, 16) else { return false };
+        let round: Vec<Vec2> = pts
+            .iter()
+            .map(|p| {
+                let q = frame.point_in(*p);
+                Vec2::new(q[0] - at.x, q[1] - at.y)
+            })
+            .collect();
+        let turn = round.windows(2).map(|w| (w[0].x * w[1].y - w[0].y * w[1].x).det_atan2(w[0].x * w[1].x + w[0].y * w[1].y)).sum();
+        let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return false };
+        rims.push((*first, *last, turn));
+    }
+    // Two edges meet where their ends are one point to the body's own tolerance (a file's may be
+    // as loose as 0.01 mm).
+    let one_point = solidcraft_cam_toolpath::resolve::ON_PLANE.max(2.0 * b.body.tolerance());
+    let meet = |a: [f64; 3], c: [f64; 3]| len(sub(a, c)) <= one_point;
+    while let Some((start, mut end, mut turned)) = rims.pop() {
+        while !meet(start, end) {
+            let Some(k) = rims.iter().position(|(a, e, _)| meet(*a, end) || meet(*e, end)) else { break };
+            let (a, e, turn) = rims.swap_remove(k);
+            if meet(a, end) {
+                (end, turned) = (e, turned + turn);
+            } else {
+                (end, turned) = (a, turned - turn);
+            }
+        }
+        if meet(start, end) && turned.abs() > std::f64::consts::PI {
+            return true;
+        }
+    }
+    false
 }
 
 /// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,

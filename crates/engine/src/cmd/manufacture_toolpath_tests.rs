@@ -652,11 +652,7 @@ fn a_bore_starts_from_a_hole_an_earlier_setup_drilled_from_the_other_side() {
     );
     let mut point = tool_of("T4", 4, "drill", 6.0);
     point["tip_angle"] = json!(118.0_f64.to_radians());
-    run(
-        &mut s,
-        "cam.tools.add",
-        json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "flat_end_mill", 6.0), point]}),
-    );
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "flat_end_mill", 6.0), point]}));
     let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 4.0).abs() < 1e-9));
     let drill = |s: &mut Session, tool: &str| {
         add_op_with(s, &first, tool, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}))
@@ -767,8 +763,50 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["findings"].to_string().contains("under this cone"), "{made}");
     let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    // On it or a hair over: up by all the measure may have missed, never into it.
-    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 6e-3, "{low}");
+    // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
+    // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
+    // the floor, then backs off by it.
+    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 0.011, "{low}");
+
+    // A countersink for a floor: a .5 in counterbore whose floor is a cone from .5 in down to the
+    // .266 in hole. Its rims come in pieces, and it still goes all the way round.
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    // Sizes are in the document's inches; places are millimetres.
+    run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    for (radius, height) in [(0.133, 1.0), (0.25, 0.296)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": radius, "height": height, "base": [IN, IN, IN], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"radius": 0.25, "top_radius": 0.133, "height": 0.117, "base": [IN, IN, 0.704 * IN], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut ball = tool_of("T4", 4, "ball_end_mill", 0.1875 * IN);
+    ball["corner_radius"] = json!(0.09375 * IN);
+    run(&mut s, "cam.tools.add", json!({"tools": [ball]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cone = face_named(&s, |f| matches!(f, FaceSurface::Cone { .. }));
+    let op = add_op_with(
+        &mut s,
+        &setup,
+        "T4",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [cone], "passes": passes(0.704 * IN, 0.587 * IN)}),
+    );
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    let c = b.cone.unwrap();
+    assert!(b.full, "{b:?}");
+    for (got, want) in [(c.top_diameter, 0.5), (c.bottom_diameter, 0.266), (c.top - c.bottom, 0.117)] {
+        assert!((got / IN - want).abs() < 1e-6, "{got} not {want}: {b:?}");
+    }
 }
 
 #[test]
