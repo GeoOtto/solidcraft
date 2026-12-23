@@ -2317,7 +2317,7 @@ fn wear_comp_on_a_3_plus_2_side_face_posts_g41_in_the_turned_frame() {
 }
 
 #[test]
-fn compensation_markers_are_refused_until_the_post_writes_g41() {
+fn compensation_markers_are_refused_on_a_computer_operation_and_out_of_place() {
     let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0, role: Default::default() };
     let moves = vec![
         rapid(p(-0.5, 0.0, 0.1)),
@@ -2329,7 +2329,7 @@ fn compensation_markers_are_refused_until_the_post_writes_g41() {
         line(p(1.0, -0.5, -0.1), 10.0),
     ];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, moves)], PostOptions::default(), None);
-    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("G41/G42")), "{e:?}");
+    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("is Computer")), "{e:?}");
     // A marker out of place is refused for that, before anything is written.
     let lone = vec![rapid(p(0.0, 0.0, 0.1)), mk(None), line(p(1.0, 0.0, 0.1), 10.0)];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, lone)], PostOptions::default(), None);

@@ -542,7 +542,7 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     t.tip_angle = Some(PI / 2.0);
     t.diameter = 6.35;
     let plate = vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])];
-    let chamfer = Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None };
+    let chamfer = Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None, profile: EdgeProfile::Chamfer, cusp: 0.0254, past_model: true };
     let geo =
         |r: f64| Geometry { regions: plate.clone(), openings: vec![region(circle(v(-27.0, 0.0), r), vec![])], top: Some(0.0), ..Default::default() };
     let z = -(0.254 + 1.016);
