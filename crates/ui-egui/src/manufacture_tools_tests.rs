@@ -501,12 +501,68 @@ fn a_copied_tool_is_a_new_one_with_the_same_sizes_and_no_library() {
     assert!(feed.contains("72") && feed.contains("0.003"), "{feed}");
 }
 
-/// A program calls H and D, so a tool in the list says when they are not its T number.
+/// The T number typed on the tool form: H and D that were the old T go with it, one set apart stays
+/// and is marked with its number, and one click brings both to the T number.
 #[test]
-fn a_tool_whose_h_or_d_is_not_its_t_number_is_marked() {
+fn a_t_number_typed_on_the_tool_form_takes_h_and_d_with_it() {
+    use crate::manufacture_tool_offsets::apart;
+    let numbers = |t: &Value| [t["number"].clone(), t["length_offset"].clone(), t["diameter_offset"].clone()];
+    let form = |h: u32, d: u32| {
+        let tool = json!({
+            "id": "t", "number": 5, "length_offset": h, "diameter_offset": d, "kind": "flat_end_mill", "diameter": 12.7,
+            "flute_length": 25.4, "body_length": 38.1, "shaft_diameter": 12.7, "coolant": "flood"
+        });
+        let mut f = ToolForm::edit(&inch_doc(), &tool);
+        f.number = "9".into();
+        f
+    };
+    let program = json!({"tools": []});
+    let t = params(&form(5, 5), &program);
+    assert_eq!((numbers(&t), apart(&t)), ([json!(9), json!(9), json!(9)], None));
+
+    let mut f = form(5, 55);
+    assert_eq!(apart(&f.offsets(9)).as_deref(), Some("D55"), "the form marks what Save will write");
+    let t = params(&f, &program);
+    assert_eq!((numbers(&t), apart(&t).as_deref()), ([json!(9), json!(9), json!(55)], Some("D55")));
+    f.offsets_follow();
+    let t = params(&f, &program);
+    assert_eq!((numbers(&t), apart(&t)), ([json!(9), json!(9), json!(9)], None));
+}
+
+#[test]
+fn offsets_that_are_not_the_t_number_are_named_with_both_numbers() {
+    use crate::manufacture_tool_offsets::{apart, follow, words};
     let t = |h: u32, d: u32| json!({"number": 9, "length_offset": h, "diameter_offset": d});
-    assert_eq!(list::offsets_apart(&t(9, 9)), None);
-    assert_eq!(list::offsets_apart(&t(5, 5)).as_deref(), Some("H5 D5"));
-    assert_eq!(list::offsets_apart(&t(9, 59)).as_deref(), Some("D59"));
-    assert_eq!(list::offsets_apart(&json!({"number": 9})), None);
+    assert_eq!((apart(&t(9, 9)), words(&t(9, 9))), (None, None));
+    assert_eq!(apart(&t(5, 5)).as_deref(), Some("H5 D5"));
+    assert_eq!(apart(&t(9, 59)).as_deref(), Some("D59"));
+    let said = words(&t(5, 9)).unwrap();
+    assert!(said.contains("T9") && said.contains("H5"), "{said}");
+    let mut fixed = t(5, 59);
+    follow(&mut fixed);
+    assert_eq!(fixed, t(9, 9));
+}
+
+/// An imported tool keeps the file's T, H and D as they are: one set apart is not changed silently.
+#[test]
+fn an_imported_tool_library_keeps_each_tools_offsets() {
+    let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    let program = json!({"tools": []});
+    let tools: Vec<Value> = [(5, 5), (6, 66)]
+        .iter()
+        .map(|(n, h)| {
+            let mut f = ToolForm::new(&inch_doc(), &program);
+            (f.number, f.diameter, f.flute_length, f.stick_out) = (n.to_string(), "0.5".into(), "1".into(), "1.5".into());
+            let mut t = params(&f, &program);
+            t["length_offset"] = json!(h);
+            t
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!("millmold-import-offsets-{}.json", std::process::id()));
+    std::fs::write(&path, json!({"name": "Shop", "source": null, "tools": tools}).to_string()).unwrap();
+    app.run("cam.tools.import", json!({"path": path.to_string_lossy()})).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let marks: Vec<_> = program["tools"].as_array().unwrap().iter().map(crate::manufacture_tool_offsets::apart).collect();
+    assert_eq!(marks, [None, Some("H66".to_string())]);
 }

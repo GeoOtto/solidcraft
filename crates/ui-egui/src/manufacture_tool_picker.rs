@@ -193,15 +193,6 @@ pub fn replaced_settings(job: &[Value], tool: &Value) -> Vec<String> {
     }
 }
 
-/// Put `tool` at T number `n`. Its length (H) and diameter (D) offsets go with the T number, unless
-/// `was` (the tool as it stood) held one at a number of its own: then that one is kept.
-pub fn set_number(tool: &mut Value, was: &Value, n: u32) {
-    for key in ["length_offset", "diameter_offset"] {
-        tool[key] = if was[key].is_null() || was[key] == was["number"] { json!(n) } else { was[key].clone() };
-    }
-    tool["number"] = json!(n);
-}
-
 /// A job copy of library tool `tool` from `library`, linked to it (George, 2026-12-09): the
 /// library's record is kept as the link's copy, so a later change on either side shows in the
 /// job's tool list.
@@ -256,7 +247,7 @@ impl LibraryPicker {
             }
             let library = self.tool_library.get(i).and_then(|l| self.libraries.get(*l));
             let mut t = library.map_or_else(|| tool.clone(), |library| linked(tool, library));
-            set_number(&mut t, in_job(job, tool).unwrap_or(tool), pocket);
+            crate::manufacture_tool_offsets::set_number(&mut t, in_job(job, tool).unwrap_or(tool), pocket);
             out.push(t);
         }
         if out.is_empty() {

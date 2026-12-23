@@ -188,20 +188,12 @@ pub(crate) fn name_cell(ui: &mut egui::Ui, kind: ToolKind, name: &str, strong: b
     ui_kit::paint_text(ui, words, name, egui::FontId::proportional(t.font_label), ink, false);
 }
 
-/// A tool whose length (H) or diameter (D) offset is not its T number, as "H5 D5": the program
-/// calls the offsets, so a wrong one runs the tool at another tool's length.
-pub fn offsets_apart(t: &Value) -> Option<String> {
-    let n = t["number"].as_u64()?;
-    let apart = |key: &str, letter: char| t[key].as_u64().filter(|o| *o != n).map(|o| format!("{letter}{o}"));
-    let words: Vec<String> = [apart("length_offset", 'H'), apart("diameter_offset", 'D')].into_iter().flatten().collect();
-    (!words.is_empty()).then(|| words.join(" "))
-}
-
 /// The offsets that are not the tool's T number, said in red, and the button that sets them to it.
 fn offsets_box(ui: &mut egui::Ui, tool: &Value, run: &mut Option<(&'static str, Value)>) {
-    let Some(apart) = offsets_apart(tool) else { return };
+    if crate::manufacture_tool_offsets::apart(tool).is_none() {
+        return;
+    }
     let t = Tokens::get();
-    let n = tool["number"].to_string();
     ui.add_space(t.space_4);
     let frame = egui::Frame::NONE
         .inner_margin(egui::Margin::same(t.space_8 as i8))
@@ -209,14 +201,9 @@ fn offsets_box(ui: &mut egui::Ui, tool: &Value, run: &mut Option<(&'static str, 
         .stroke(egui::Stroke::new(1.0, t.form_error));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let words = tr!("ui.cam_tools_offsets_apart", offsets = &apart, number = &n);
-        ui.add(egui::Label::new(egui::RichText::new(words).color(t.form_ink)).wrap());
-        let label = tr!("ui.cam_tools_offsets_follow", number = &n);
-        if tip(ui_kit::icon_label_action(ui, &label, Some("edit"), true, false), tr!("ui.cam_tools_offsets_follow_help")).clicked() {
+        if crate::manufacture_tool_offsets::note(ui, tool) {
             let mut fixed = tool.clone();
-            for key in ["length_offset", "diameter_offset"] {
-                fixed[key] = tool["number"].clone();
-            }
+            crate::manufacture_tool_offsets::follow(&mut fixed);
             *run = Some(("cam.tools.add", json!({ "tools": [fixed] })));
         }
     });
@@ -295,7 +282,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
             for (t, id, kind, used, mark) in shown {
                 let open = pick.as_deref() == Some(*id);
                 let doc = &app.session.doc;
-                let apart = offsets_apart(t);
+                let apart = crate::manufacture_tool_offsets::apart(t);
                 // A wrong offset is said before a difference from the library.
                 let short = match (&apart, mark) {
                     (Some(words), _) => Some((words.as_str(), Tokens::get().form_error)),
@@ -309,9 +296,8 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 });
                 solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), line.rect.center());
                 let mut hover = format!("{} ({})", name_of(t), kind_label(*kind));
-                if let Some(words) = &apart {
-                    let n = t["number"].to_string();
-                    hover = format!("{hover}\n{}", tr!("ui.cam_tools_offsets_apart", offsets = words, number = &n));
+                if let Some(words) = crate::manufacture_tool_offsets::words(t) {
+                    hover = format!("{hover}\n{words}");
                 }
                 if let Some((m, _)) = mark {
                     hover = format!("{hover}\n{m}");

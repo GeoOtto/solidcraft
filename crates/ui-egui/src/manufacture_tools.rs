@@ -217,6 +217,21 @@ impl ToolForm {
         }
     }
 
+    /// The T number with the length and diameter offsets Save gives it. A new tool's offsets follow
+    /// its number; an edited one keeps its own unless they still followed the old number.
+    pub(crate) fn offsets(&self, number: u32) -> Value {
+        let mut t = json!({});
+        crate::manufacture_tool_offsets::set_number(&mut t, self.base.as_ref().unwrap_or(&Value::Null), number);
+        t
+    }
+
+    /// Have the tool's offsets follow the T number, whatever it is typed as from here on.
+    pub(crate) fn offsets_follow(&mut self) {
+        if let Some(b) = self.base.as_mut() {
+            crate::manufacture_tool_offsets::follow(b);
+        }
+    }
+
     /// The form on a program tool, from its JSON (`cam.program`'s `tools[i]`).
     pub fn edit(doc: &Document, tool: &Value) -> ToolForm {
         let len = |v: &Value| length_input::shown(doc, num(v));
@@ -333,14 +348,9 @@ impl ToolForm {
         };
         set("id", json!(id));
         set("number", json!(number));
-        // A new tool's offsets follow its number; an edited one keeps its own unless they still
-        // followed the old number.
-        let old_number = self.base.as_ref().and_then(|b| b["number"].as_u64());
+        let offsets = self.offsets(number);
         for key in ["length_offset", "diameter_offset"] {
-            let followed = self.base.as_ref().is_none_or(|b| b[key].as_u64() == old_number || b[key].is_null());
-            if followed {
-                set(key, json!(number));
-            }
+            set(key, offsets[key].clone());
         }
         set("kind", kind_json);
         set("description", json!(self.description.trim()));
@@ -901,6 +911,11 @@ pub fn show(
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_tool_form"));
     let unit = length_input::unit(&app.session.doc).to_string();
     ui_kit::text_row(ui, tr!("ui.cam_tool_number"), &mut f.number, "");
+    if let Ok(number) = f.number.trim().parse::<u32>()
+        && crate::manufacture_tool_offsets::note(ui, &f.offsets(number))
+    {
+        f.offsets_follow();
+    }
     let kinds: Vec<&str> = KINDS.iter().map(|k| kind_label(*k)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_tool_kind"), "cam_tool_kind", &mut f.kind, &kinds);
     ui_kit::text_row(ui, tr!("ui.cam_tool_description"), &mut f.description, tr!("ui.cam_tool_description_hint"));
