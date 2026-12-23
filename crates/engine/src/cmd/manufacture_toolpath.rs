@@ -376,11 +376,11 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
 /// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-/// The loops' regions, the bodies they came from and the height of the first edge.
-type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
+/// The loops' regions, the bodies they came from and the height of each edge.
+type EdgeLoops = (Vec<Region2>, Vec<String>, Vec<f64>);
 
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
-    let mut level_z = None;
+    let mut heights = Vec::new();
     let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut out = Vec::new();
     let mut used = Vec::new();
@@ -399,7 +399,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
             return Err(format!("`{reference}` borders no flat face at right angles to the tool axis"));
         };
         let plane = frame.plane_at((lo + hi) / 2.0)?;
-        level_z.get_or_insert((lo + hi) / 2.0);
+        heights.push((lo + hi) / 2.0);
         let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
         let local: Vec<Vec2> = pts
             .iter()
@@ -441,7 +441,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         }
         used.push(b.name.clone());
     }
-    Ok((out, used, level_z))
+    Ok((out, used, heights))
 }
 
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
@@ -917,20 +917,27 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     Ok(out)
 }
 
+/// The lowest of the picked edges' `heights`, when they are not all at one height.
+fn lowest_of_several(heights: &[f64]) -> Option<f64> {
+    span(heights.iter().copied()).filter(|(lo, hi)| hi - lo >= THIN_SLAB).map(|(lo, _)| lo)
+}
+
 /// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
 /// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
 /// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
 /// finding, never a refusal.
 ///
-/// A contour takes every pick to one depth, so it is kept out of what stands over them all; a
-/// chamfer (`each`) cuts each pick at its own height, kept out of what stands over that one.
+/// A contour takes every pick to one depth, so it is kept out of all that stands over the lowest
+/// of them (Verify Vera, 2026-12-23: over the highest, the pass round a lower pick ran through the
+/// part beside it); a chamfer (`each`) cuts each pick at its own height, kept out of what stands
+/// over that one.
 fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], levels: &[f64], each: bool) -> (Vec<OwnSection>, Vec<Finding>) {
     let (mut own, mut findings) = (Vec::new(), Vec::new());
     let mut levels = levels.to_vec();
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
     if !each {
-        levels.drain(..levels.len().saturating_sub(1));
+        levels.truncate(1);
     }
     let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
         let sections = standing_over(frame, b, z, corner)?;
@@ -1050,15 +1057,17 @@ fn geometry(
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
-                let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
+                let (regions, from, heights) = edge_loops(st, bodies, frame, edges)?;
                 g.regions = regions;
-                // A chamfer is cut at the height of the face its edges are on.
-                g.top = z;
+                // A chamfer is cut at the height of the face its first edge is on.
+                g.top = heights.first().copied();
                 // The picked bodies themselves, where they stand over the picked edges.
                 if let Some(tool) = tool.filter(|_| !matches!(strategy, Strategy::Contour2d { side: Side::On, .. })) {
                     let each = matches!(strategy, Strategy::Chamfer2d { .. });
-                    let (own, not_kept) = own_part(st, frame, tool, &from, z.as_slice(), each);
+                    let levels = if each { g.top.as_slice() } else { heights.as_slice() };
+                    let (own, not_kept) = own_part(st, frame, tool, &from, levels, each);
                     g.own_part = own;
+                    g.lowest_pick = lowest_of_several(levels);
                     read_notes.extend(not_kept);
                 }
                 used.extend(from);
