@@ -445,7 +445,9 @@ impl<'a> KeepOut<'a> {
         let own = self.fixtures.own_part();
         let at = own.iter().filter_map(|s| s.over).filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min);
         for s in own {
-            if s.top <= z + PART_TOUCH || s.over.is_some_and(|o| o != at) {
+            // No higher than a touch over the chamfered edges is the face they bound, not a wall over
+            // them: a curved face's box a hair over a flat top has it read there (Verify Vera).
+            if s.top <= z + PART_TOUCH || s.over.is_some_and(|o| o != at || s.top <= o + PART_TOUCH) {
                 continue;
             }
             // The widest the cutter is beside this slab: at its top, or as far up as the flutes go.
