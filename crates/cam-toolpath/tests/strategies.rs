@@ -1386,6 +1386,95 @@ fn a_narrow_slot_is_cut_in_circles_walking_up_it() {
     assert!(first.is_some_and(|i| piece.fronts[i..].iter().all(|f| f.chains.iter().all(|c| c.closed))));
 }
 
+/// A slot open at both ends is cut in passes from both walls that meet in the middle, one side
+/// ahead of the other, so the tool also meets stock the other side has not taken yet. The feed
+/// was set as if it were gone: .667 in bitten at full feed for a .15 in load (George's Preview,
+/// 2026-12-23). The stock is followed here in small squares, so the check owes nothing to the
+/// strategy's own measure.
+#[test]
+fn passes_meeting_in_an_open_slot_are_slowed_for_the_stock_the_other_side_left() {
+    let (r, ae, w, l) = (9.525, 3.81, 101.6, 152.4);
+    let out = 3.5 * r;
+    let end = 0.6 * w;
+    let floor = Loop2 {
+        segs: vec![
+            Seg2::Line { a: v(-out, 0.0), b: v(l + out, 0.0) },
+            Seg2::Line { a: v(l + out, 0.0), b: v(l + out, end) },
+            Seg2::Line { a: v(l + out, end), b: v(-out, w) },
+            Seg2::Line { a: v(-out, w), b: v(-out, 0.0) },
+        ],
+    };
+    let centres = offset_regions(&K, &[region(floor, vec![])], -(r + 0.254)).unwrap();
+    let edge = r + 0.01;
+    let air = [region(rect(-200.0, -200.0, -edge, 200.0), vec![]), region(rect(l + edge, -200.0, l + 200.0, 200.0), vec![])];
+    let stock = [region(rect(0.0, -25.0, l, w + 25.0), vec![])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 2.5, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&centres),
+        Some(&stock),
+        Cutter { radius: r, centre_cutting: None },
+        -6.35,
+        ae,
+        &feeds(),
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+
+    let px = 0.25;
+    let (nx, ny) = ((l / px) as usize, ((w + 50.0) / px) as usize);
+    let mut left = vec![true; nx * ny];
+    // What the tool takes at `at`, mm2.
+    let mut take = |at: Vec2| {
+        let span = |c: f64, n: usize| (((c - r) / px).floor().max(0.0) as usize)..(((c + r) / px).ceil().clamp(0.0, n as f64) as usize);
+        let mut squares = 0;
+        for j in span(at.y + 25.0, ny) {
+            for i in span(at.x, nx) {
+                let square = v((i as f64 + 0.5) * px, (j as f64 + 0.5) * px - 25.0);
+                if left[j * nx + i] && square.dist(at) <= r {
+                    left[j * nx + i] = false;
+                    squares += 1;
+                }
+            }
+        }
+        squares as f64 * px * px
+    };
+    let full = feeds().cutting;
+    let (mut from, mut widest) = ([0.0; 3], 0.0_f64);
+    for m in &moves {
+        if m.to[2] < -6.0 {
+            let count = (move_length(from, m) / 0.8).ceil().max(1.0) as usize;
+            let step = move_length(from, m) / count as f64;
+            for k in 1..=count {
+                let f = k as f64 / count as f64;
+                let at = match m.kind {
+                    MoveKind::Arc { center, ccw, .. } => {
+                        let c = v(center[0], center[1]);
+                        let (a, b) = (v(from[0], from[1]) - c, v(m.to[0], m.to[1]) - c);
+                        let turn = (b.y.atan2(b.x) - a.y.atan2(a.x)).rem_euclid(TAU);
+                        let turn = if ccw { turn } else { turn - TAU };
+                        let (sin, cos) = (a.y.atan2(a.x) + f * turn).sin_cos();
+                        c + v(cos, sin) * a.length()
+                    }
+                    _ => v(from[0] + (m.to[0] - from[0]) * f, from[1] + (m.to[1] - from[1]) * f),
+                };
+                let bite = take(at) / step.max(px);
+                if m.feed > 0.97 * full {
+                    widest = widest.max(bite);
+                }
+            }
+        }
+        from = m.to;
+    }
+    // The first touch of the stock's end faces is up to twice the load, for half a millimetre.
+    assert!(widest < 2.5 * ae, "{widest:.2} mm bitten at the full feed for a load of {ae} mm");
+}
+
 /// A level entered from the air beside the stock round a square boss, in blended passes: no
 /// pass takes more than the asked load (the corners of the stock and of the boss included), the
 /// tool stays down but for a few lifts, and every cut stays on the tool-centre floor (Ben on the
