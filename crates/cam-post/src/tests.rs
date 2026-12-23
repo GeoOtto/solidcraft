@@ -2374,6 +2374,7 @@ fn a_wear_comp_program_reads_back_to_its_moves_and_a_control_one_is_named() {
         for r in [
             read_back(&text, &vf2(), &["Contour name"]),
             read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Control)]),
+            read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Computer)]),
         ] {
             assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
         }
@@ -2392,6 +2393,24 @@ fn a_wear_comp_program_reads_back_to_its_moves_and_a_control_one_is_named() {
     for m in r.motions.iter().filter(|m| m.section.is_some() && matches!(m.kind, NcMotionKind::Linear)) {
         let under = (line("G41")..line("G40 X")).contains(&m.line);
         assert_eq!(m.target.x.is_none() && m.target.y.is_none(), under, "line {}\n{text}", m.line);
+    }
+}
+
+/// A Manual NC entry is saved as Computer, and its lines are posted as typed: a `G41` in one is
+/// named as not followed, never read as the tool's centre (Vera, 2026-12-23).
+#[test]
+fn a_typed_g41_is_named_as_not_followed() {
+    use solidcraft_cam_model::{ManualAction, NcFinding};
+    for lines in [vec!["G41 D1"], vec!["G41 D1", "G01 X1. Y1. F10.", "G40"]] {
+        let lines = lines.into_iter().map(String::from).collect();
+        let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", ManualAction::PassThrough { lines }), cut("Contour", "em")]);
+        // Whether the cut before it writes the tool's centre or not: the typed lines aren't that cut's.
+        for before in [Compensation::Computer, Compensation::Wear] {
+            let ops = [("Face name", before), ("Typed name", Compensation::Computer), ("Contour name", Compensation::Computer)];
+            let r = crate::haas::read_back_posted(&text, &vf2(), &ops);
+            let named = |f: &&NcFinding| matches!(f, NcFinding::NotFollowed { what, .. } if what.starts_with("G41"));
+            assert_eq!(r.findings.iter().filter(named).count(), 1, "{:?}\n{text}", r.findings);
+        }
     }
 }
 

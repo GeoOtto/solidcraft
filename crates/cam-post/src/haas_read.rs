@@ -81,8 +81,12 @@ pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBa
 pub fn read_back_posted(text: &str, machine: &Machine, operations: &[(&str, Compensation)]) -> NcReadBack {
     let names: Vec<&str> = operations.iter().map(|(name, _)| *name).collect();
     let mut r = Reader::new(machine, &names);
-    let edge = |name: &String| operations.iter().any(|(o, comp)| *comp == Compensation::Control && comment_text(o) == *name);
-    r.centre_comp = r.sections.iter().filter(|name| !edge(name)).cloned().collect();
+    let centre = |name: &String| {
+        // Not Computer: its post writes no G41, so one there was typed (Manual NC).
+        let mut same = operations.iter().filter(|(o, _)| comment_text(o) == *name).peekable();
+        same.peek().is_some() && same.all(|(_, comp)| matches!(comp, Compensation::Wear | Compensation::InverseWear))
+    };
+    r.centre_comp = r.sections.iter().filter(|name| centre(name)).cloned().collect();
     r.read(text);
     r.out
 }
