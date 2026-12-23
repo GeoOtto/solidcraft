@@ -25,15 +25,28 @@ pub enum PostAs {
 /// The standard's try letters: rough, semi-finish, finish, drill, anything else.
 pub const TRY_LETTERS: [char; 5] = ['R', 'S', 'F', 'D', 'T'];
 
+/// A try in the op's folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tried {
+    pub file: String,
+    /// The name it carries, the whole part number in it.
+    pub name: ProgramName,
+    /// `None` for the post's first program, else the mark of a further one (a hand-loaded tool's):
+    /// they are in the post's order.
+    pub piece: Option<u32>,
+}
+
 /// A post's name and what it does to the programs already in the op's folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub name: ProgramName,
     /// The files of the op's folder that go to the archive once this one is written.
     pub archive: Vec<String>,
-    /// Of those, the tries this program is proven from, with the names they carry.
-    pub tries: Vec<(String, ProgramName)>,
+    /// Of those, the tries this program is proven from.
+    pub tries: Vec<Tried>,
     pub notes: Vec<String>,
+    /// What has to be seen, said in red once a program is written.
+    pub alerts: Vec<String>,
 }
 
 /// A revision's place in the order: one letter before two.
@@ -56,39 +69,46 @@ pub fn next_revision(rev: &str) -> Option<String> {
 }
 
 /// The part of `file` that is a program's name: no extension, no archive dressing
-/// (`OP50 <name> (replaced ...)`), no mark of a further program for a hand-loaded tool
-/// (`<name> O5002`, `<name>.2`).
-fn stem_of(file: &str) -> &str {
+/// (`OP50 <name> (replaced ...)`), and the mark of a further program for a hand-loaded tool
+/// (`<name> O5002`, `<name>.2`) given apart.
+fn stem_of(file: &str) -> (&str, Option<u32>) {
     let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
     let stem = match stem.split_once(" (replaced ") {
         Some((s, _)) if s.starts_with("OP") => s.split_once(' ').map_or(s, |(_, s)| s),
         _ => stem,
     };
-    let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
-    match (stem.rsplit_once(" O"), stem.rsplit_once('.')) {
-        (Some((s, n)), _) if digits(n) => s,
-        (_, Some((s, n))) if digits(n) && parse_program_name(s).name.is_some_and(|p| !p.rev.is_empty()) => s,
-        _ => stem,
-    }
+    let marked = |at: &str| {
+        let (s, n) = stem.rsplit_once(at)?;
+        let n = n.chars().all(|c| c.is_ascii_digit()).then(|| n.parse().ok())??;
+        Some((s, Some(n)))
+    };
+    marked(" O").or_else(|| marked(".").filter(|(s, _)| parse_program_name(s).name.is_some_and(|p| !p.rev.is_empty()))).unwrap_or((stem, None))
 }
 
 /// `file` read as a program of the same part, op and stage as `like`, under its full name or a
-/// short one `control` gets (with the part name typed for it, or before one was typed).
-fn same_program(file: &str, like: &ProgramName, control: Option<Control<'_>>) -> Option<ProgramName> {
+/// short one `control` gets (with the part name typed for it, or before one was typed), and which
+/// of its post's programs it is.
+fn same_program(file: &str, like: &ProgramName, control: Option<Control<'_>>) -> Option<Tried> {
     let ext = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
     if !["nc", "eia", "ncc", "tap", "gcode"].contains(&ext.as_str()) {
         return None;
     }
-    let stem = stem_of(file);
+    let (stem, piece) = stem_of(file);
     let read = parse_program_name(stem).name?;
     if read.op != like.op || read.stage.unwrap_or(1) != like.stage.unwrap_or(1) {
         return None;
     }
     let named = ProgramName { part: like.part.clone(), stage: like.stage, ..read.clone() };
+    // A further program's part name is cut shorter to fit its mark, so it is made with it here too.
+    let nth = piece.and_then(|n| usize::try_from(n).ok());
+    let filed = nth.map_or_else(|| stem.to_string(), |n| format!("{stem}.{n}"));
     let short =
-        control.is_some_and(|c| [c, Control { short_part: None, ..c }].iter().any(|c| control_name(&named, *c, None).eq_ignore_ascii_case(stem)));
-    (read.part.eq_ignore_ascii_case(&like.part) || short)
-        .then_some(ProgramName { rev: if read.rev.is_empty() { "A".into() } else { read.rev }, ..named })
+        control.is_some_and(|c| [c, Control { short_part: None, ..c }].iter().any(|c| control_name(&named, *c, nth).eq_ignore_ascii_case(&filed)));
+    (read.part.eq_ignore_ascii_case(&like.part) || short).then(|| Tried {
+        file: file.to_string(),
+        name: ProgramName { rev: if read.rev.is_empty() { "A".into() } else { read.rev }, ..named },
+        piece,
+    })
 }
 
 /// The name `post_as` posts under, from the setup's own name `own`, the files in the op's folder
@@ -99,16 +119,16 @@ fn same_program(file: &str, like: &ProgramName, control: Option<Control<'_>>) ->
 /// is one more than the highest used for that letter, archived tries included, so no two different
 /// tries ever share a name.
 pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived: &[String], control: Option<Control<'_>>) -> Result<Named, String> {
-    let read =
-        |files: &[String]| -> Vec<(String, ProgramName)> { files.iter().filter_map(|f| Some((f.clone(), same_program(f, own, control)?))).collect() };
+    let read = |files: &[String]| -> Vec<Tried> { files.iter().filter_map(|f| same_program(f, own, control)).collect() };
     let there = read(folder);
     let before = read(archived);
-    let newest = |tries: bool| there.iter().filter(|(_, n)| n.try_mark.is_some() == tries).map(|(_, n)| n.rev.as_str()).max_by_key(|r| rank(r));
-    let mut notes = Vec::new();
+    let newest =
+        |tries: bool| there.iter().map(|t| &t.name).filter(|n| n.try_mark.is_some() == tries).map(|n| n.rev.as_str()).max_by_key(|r| rank(r));
+    let (mut notes, mut alerts) = (Vec::new(), Vec::new());
     let mut name = own.clone();
     // A try mark typed in the setup's name is that program's own: posted as typed.
     if post_as == PostAs::Program && own.try_mark.is_some() {
-        return Ok(Named { name, archive: Vec::new(), tries: Vec::new(), notes });
+        return Ok(Named { name, archive: Vec::new(), tries: Vec::new(), notes, alerts });
     }
     name.try_mark = None;
     let released = newest(false);
@@ -119,13 +139,18 @@ pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived
     let has_program = released.is_some_and(|r| r == name.rev);
     let next = |rev: &str| next_revision(rev).ok_or_else(|| format!("there is no revision after {rev} in the shop's naming standard"));
     let older_programs =
-        |rev: &str| there.iter().filter(|(_, n)| n.try_mark.is_none() && rank(&n.rev) < rank(rev)).map(|(f, _)| f.clone()).collect::<Vec<_>>();
+        |rev: &str| there.iter().filter(|t| t.name.try_mark.is_none() && rank(&t.name.rev) < rank(rev)).map(|t| t.file.clone()).collect::<Vec<_>>();
+    // Filed under a proven program's name while another is being tried: what is in it may be the
+    // changes still being proven (Verify Vera, #719).
+    let being_tried = |name: &ProgramName| {
+        newest(true).map(|rev| {
+            format!("tries for revision {rev} are still in the folder, but this is filed as {name}, the name of a proven program. While it is being proven, post it as a try; when it is, post as Proven")
+        })
+    };
     let mut tries = Vec::new();
     let archive = match post_as {
         PostAs::Program => {
-            if let Some(rev) = newest(true) {
-                notes.push(format!("tries for revision {rev} are still in the folder: post as Proven to put them in the archive"));
-            }
+            alerts.extend(being_tried(&name));
             Vec::new()
         }
         PostAs::Try { letter, number } => {
@@ -139,14 +164,14 @@ pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived
                 name.rev = rev;
             }
             let of_letter = |n: &ProgramName| n.try_mark.filter(|(c, _)| *c == letter && n.rev == name.rev).map(|(_, n)| n);
-            let used = there.iter().chain(&before).filter_map(|(_, n)| of_letter(n)).max().unwrap_or(0);
+            let used = there.iter().chain(&before).filter_map(|t| of_letter(&t.name)).max().unwrap_or(0);
             let number = match number {
                 Some(0) => return Err("a try's number starts at 1".into()),
                 Some(n) => n,
                 None => used.saturating_add(1),
             };
             // An earlier try of the same kind goes, so the folder holds only the one to run.
-            let earlier = there.iter().filter(|(_, n)| of_letter(n).is_some_and(|n| n != number)).map(|(f, _)| f.clone()).collect();
+            let earlier = there.iter().filter(|t| of_letter(&t.name).is_some_and(|n| n != number)).map(|t| t.file.clone()).collect();
             name.try_mark = Some((letter, number));
             earlier
         }
@@ -155,8 +180,8 @@ pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived
                 Some(rev) if rank(rev) >= rank(&name.rev) => name.rev = rev.to_string(),
                 _ => notes.push(format!("no try for revision {} was in the folder", name.rev)),
             }
-            tries = there.iter().filter(|(_, n)| n.try_mark.is_some()).cloned().collect();
-            tries.iter().map(|(f, _)| f.clone()).chain(older_programs(&name.rev)).collect()
+            tries = there.iter().filter(|t| t.name.try_mark.is_some()).cloned().collect();
+            tries.iter().map(|t: &Tried| t.file.clone()).chain(older_programs(&name.rev)).collect()
         }
         PostAs::NextRevision => {
             if has_program {
@@ -164,10 +189,11 @@ pub fn name_post(post_as: PostAs, own: &ProgramName, folder: &[String], archived
             } else {
                 notes.push(format!("no program was in the folder yet, so this one is revision {}", name.rev));
             }
+            alerts.extend(being_tried(&name));
             older_programs(&name.rev)
         }
     };
-    Ok(Named { name, archive, tries, notes })
+    Ok(Named { name, archive, tries, notes, alerts })
 }
 
 /// The line that marks a try, on its sheet and in the post's answer.

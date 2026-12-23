@@ -16,6 +16,8 @@ pub(crate) struct State {
     /// The setup the choice was made for: another setup starts on "Program" again.
     setup: String,
     pick: usize,
+    /// The choice a post is running with that is posted once: Proven, or a new revision.
+    once: Option<usize>,
     /// The name as typed; `None` when it is the design's own.
     typed: Option<String>,
     refused: Option<String>,
@@ -28,14 +30,22 @@ pub(crate) fn choice(state: &State, setup: &str) -> &'static str {
 }
 
 /// Adds the choice to a post of `setup` into the job's folder, saving a short part name typed and
-/// not entered yet. A program posted as proven, or as a new revision, is posted once: the next
-/// post is the plain one again.
+/// not entered yet.
 pub(crate) fn add_to(app: &mut SolveApp, setup: &str, params: &mut Value) {
     save_short_part(app);
     let state = &mut app.manufacture_actions.post_as;
     let picked = choice(state, setup);
     params["post_as"] = json!(picked);
-    if matches!(picked, "proven" | "next_revision") {
+    state.once = matches!(picked, "proven" | "next_revision").then_some(state.pick);
+}
+
+/// Takes `cam.post`'s answer for `setup`. A program posted as proven, or as a new revision, is
+/// posted once: the next post is the plain one again. A post that was stopped or refused, or that
+/// wrote no program, leaves the choice as it was.
+pub(crate) fn answered(state: &mut State, setup: &str, answer: &Result<Value, String>) {
+    let Some(pick) = state.once.take() else { return };
+    let written = answer.as_ref().is_ok_and(|v| v["held"] != json!(true) && v["program"].is_string());
+    if written && state.setup == setup && state.pick == pick {
         state.pick = 0;
     }
 }
