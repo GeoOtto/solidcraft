@@ -628,6 +628,32 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
 }
 
 #[test]
+fn rapids_down_over_cut_floor_are_said_clear_by_simulate_and_post() {
+    // SurfCAM row 18 (2026-12-23): a pocket in several depths is entered at rapid down to just
+    // over the depth before, which the stock check must find empty.
+    use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let mut p = passes(20.0, 15.0);
+    p["stepdown"] = json!(1.0);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+    let low = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 20.0).count();
+    assert!(low >= 3, "{low} rapids down below the top of the stock");
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let issues = r["issues"].as_array().unwrap();
+    assert!(!issues.iter().any(|i| i["kind"] == "rapid_into_stock" || i["message"].as_str().is_some_and(|m| m.contains("may touch"))), "{r}");
+    let dir = scratch("rapids_down");
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("OP10.nc").to_string_lossy()}));
+    let said = posted["alerts"].to_string();
+    assert!(!said.contains("may touch") && !said.contains("rapid"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_mazak_program_is_filed_as_eia_and_a_haas_one_as_nc() {
     let (mut s, setup, _) = session_with_setup("OP20");
     let s_setup = |s: &Session| s.doc.manufacture.setup(&setup).unwrap().clone();

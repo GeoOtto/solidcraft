@@ -972,10 +972,13 @@ fn made<K: Regions>(
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
-        | Strategy::Adaptive2d { passes, .. } => match entry::ClearEntry::of(tool, stock_top, passes.top, passes.radial_stock_to_leave) {
-            Some(e) => entry::rapids_down(&moves, &e),
-            None => moves,
-        },
+        | Strategy::Adaptive2d { passes, .. } => {
+            let outline = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
+            match entry::ClearEntry::of(tool, stock_top, passes.top, passes.radial_stock_to_leave, outline) {
+                Some(e) => entry::rapids_down(&moves, &e),
+                None => moves,
+            }
+        }
         _ => moves,
     };
     // Named where the operation starts cutting (a fixture that can't be sectioned has no place
