@@ -49,6 +49,7 @@ c_vertical	false
 cam	false
 cam_adaptive	false
 cam_adaptive_3d	false
+cam_blend	false
 cam_bore	false
 cam_chamfer	false
 cam_contour	false
@@ -56,6 +57,7 @@ cam_drill	false
 cam_engrave	false
 cam_face	false
 cam_fixture	false
+cam_flow	false
 cam_generate	false
 cam_locked	false
 cam_parallel	false

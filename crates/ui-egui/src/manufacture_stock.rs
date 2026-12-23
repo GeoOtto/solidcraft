@@ -20,7 +20,7 @@ use crate::length_input;
 use crate::ui_kit;
 
 /// The stock types, in the picker's order, with their label ids.
-pub const STOCK_TYPES: [(StockType, &str); 10] = [
+pub const STOCK_TYPES: &[(StockType, &str)] = &[
     (StockType::RelativeBox, "ui.cam.stock_relative_box"),
     (StockType::FixedBox, "ui.cam.stock_fixed_box"),
     (StockType::RelativeDovetail, "ui.cam.stock_relative_dovetail"),
@@ -30,6 +30,7 @@ pub const STOCK_TYPES: [(StockType, &str); 10] = [
     (StockType::RelativeTube, "ui.cam.stock_relative_tube"),
     (StockType::FixedTube, "ui.cam.stock_fixed_tube"),
     (StockType::Body, "ui.cam.stock_body"),
+    (StockType::Casting, "ui.cam.stock_casting"),
     (StockType::FromSetup, "ui.cam.stock_from_setup"),
 ];
 
@@ -46,6 +47,8 @@ pub enum StockType {
     RelativeTube,
     FixedTube,
     Body,
+    /// A copy of the part, changed to match the casting or weldment as measured.
+    Casting,
     FromSetup,
 }
 
@@ -115,6 +118,8 @@ pub struct StockFields {
     /// that is gone from the design stays picked, so an edit doesn't change the stock by itself.
     pub bodies: Vec<String>,
     pub picked: Vec<String>,
+    /// A casting or weldment: the part's copy and its changes.
+    pub casting: crate::manufacture_casting_form::CastingFields,
     /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
     pub setups: Vec<(String, String)>,
     pub from_setup: usize,
@@ -193,12 +198,38 @@ impl StockFields {
             }
         }
         let all = &self.bodies;
-        self.picked.sort_by_key(|b| all.iter().position(|x| x == b));
+        self.picked.sort_by_key(|b| all.iter().position(|x| x == b).unwrap_or(usize::MAX));
     }
 
-    /// The bodies the stock is made of: empty unless the stock is a selection.
+    /// The bodies the tick list shows: the design's, then the picked ones that are no longer in
+    /// it (`true`), so one that is gone can be unticked and the setup saved.
+    pub fn body_rows(&self) -> Vec<(String, bool)> {
+        let gone = self.picked.iter().filter(|b| !self.bodies.contains(b)).map(|b| (b.clone(), true));
+        self.bodies.iter().map(|b| (b.clone(), false)).chain(gone).collect()
+    }
+
+    /// The bodies the stock is made of: the ones picked, or a casting's copies.
     pub fn stock_bodies(&self) -> &[String] {
-        if self.stock_type() == StockType::Body { &self.picked } else { &[] }
+        match self.stock_type() {
+            StockType::Body => &self.picked,
+            StockType::Casting => &self.casting.copies,
+            _ => &[],
+        }
+    }
+
+    pub fn is_casting(&self) -> bool {
+        self.stock_type() == StockType::Casting
+    }
+
+    /// A stock that is a copy of the part changed here opens on its changes.
+    pub fn with_casting(mut self, app: &SolveApp) -> Self {
+        if self.stock_type() == StockType::Body
+            && let Some(casting) = crate::manufacture_casting_form::CastingFields::of_stock(app, &self.picked)
+        {
+            self.casting = casting;
+            self.kind = index_of(StockType::Casting);
+        }
+        self
     }
 
     pub fn stock_type(&self) -> StockType {
@@ -305,8 +336,9 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
     let mm_or_zero = |v: &str| if v.trim().is_empty() { Ok(0.0) } else { mm(v) };
     let t = f.stock_type();
     let param = match t {
-        StockType::Body => {
-            let (body, also) = f.picked.split_first().ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
+        StockType::Body | StockType::Casting => {
+            let none = || if t == StockType::Casting { tr!("ui.cam.casting_none") } else { tr!("ui.cam.stock_no_body") }.to_string();
+            let (body, also) = f.stock_bodies().split_first().ok_or_else(none)?;
             let mut p = json!({ "kind": "body", "body": body });
             if !also.is_empty() {
                 p["also"] = json!(also);
@@ -549,7 +581,9 @@ fn selected_face(app: &SolveApp) -> Result<String, String> {
 /// Fills the sizes `f` leaves blank from `around`, the stock (as saved, in the setup's WCS) that a
 /// box or cylinder around the part would be: a fixed-size stock starts at that size, a tube's
 /// bore at half its outside, a tenon at two thirds of the blank across it, kept clear of the
-/// blank's edges by its flanks (George, 2026-12-17: nothing starts blank). A typed size stays.
+/// blank's edges by its flanks (George, 2026-12-17: nothing starts blank). A dovetail blank's
+/// height has its tenon under the part, and what was added on top around the part stays on top
+/// (Verify Vera on #682). A typed size stays.
 pub fn fill_blanks(doc: &Document, f: &mut StockFields, around: &Value) {
     let t = f.stock_type();
     let num = |k: &str| around[k].as_f64().filter(|v| v.is_finite());
@@ -565,8 +599,21 @@ pub fn fill_blanks(doc: &Document, f: &mut StockFields, around: &Value) {
         [side(0), side(1), side(2)]
     });
     let round = (around["kind"] == "cylinder").then(|| (num("radius").map(|r| 2.0 * r), num("z_max").zip(num("z_min")).map(|(hi, lo)| hi - lo)));
+    let read = |v: &str, kind: Kind| length_input::eval(doc, v, kind).ok().filter(|n| n.is_finite());
+    let tenon_height = read(&f.tenon_height, Kind::Length).filter(|mm| *mm > 0.0).unwrap_or(TENON_HEIGHT_MM);
     if !t.relative() {
-        if let Some(e) = extents.filter(|_| t.boxed()) {
+        // The height filled here has the extra on top in it: the stock's top goes up by that, not
+        // its bottom down. A top typed over stays.
+        let height = if t.boxed() { &f.size[2] } else { &f.length };
+        let top_untouched = f.fixed_top.trim().is_empty() || read(&f.fixed_top, Kind::Length) == Some(0.0);
+        if height.trim().is_empty() && top_untouched && read(&f.top, Kind::Length).is_some_and(|mm| mm > 0.0) {
+            f.fixed_top = f.top.clone();
+        }
+        if let Some(mut e) = extents.filter(|_| t.boxed()) {
+            // Unless the bottom of the box around the part already has it ([`room_for_tenon`]).
+            if t.dovetail() && f.tenon_added.is_none() {
+                e[2] += tenon_height;
+            }
             for (v, mm) in f.size.iter_mut().zip(e) {
                 fill(v, Some(mm));
             }
@@ -584,9 +631,8 @@ pub fn fill_blanks(doc: &Document, f: &mut StockFields, around: &Value) {
     if t.dovetail() {
         let across_at = usize::from(f.tenon_along == 0);
         let across = if t.relative() { extents.map(|e| e[across_at]) } else { f.size.get(across_at).and_then(|v| typed(v)) };
-        let height = typed(&f.tenon_height).unwrap_or(TENON_HEIGHT_MM);
-        let angle = length_input::eval(doc, &f.tenon_angle, Kind::Angle).ok().filter(|a| a.is_finite()).unwrap_or(TENON_ANGLE_DEG.to_radians());
-        let width = across.map(|a| (a * TENON_SHARE).min(a - 2.0 * height * angle.det_tan()));
+        let angle = read(&f.tenon_angle, Kind::Angle).unwrap_or(TENON_ANGLE_DEG.to_radians());
+        let width = across.map(|a| (a * TENON_SHARE).min(a - 2.0 * tenon_height * angle.det_tan()));
         if f.tenon_width.trim().is_empty() {
             fill(&mut f.tenon_width, width);
             // Filled, not typed: it still follows the stock's size.
@@ -662,6 +708,10 @@ pub fn room_for_tenon(doc: &Document, f: &mut StockFields, before: StockType) {
         return;
     }
     let (t, sign) = if after.dovetail() { (after, 1.0) } else { (before, -1.0) };
+    // A fixed height left blank is filled with the tenon in it ([`fill_blanks`]).
+    if !t.relative() && f.size[2].trim().is_empty() {
+        return;
+    }
     // Going back takes off what was added; with nothing added here, the tenon's height now.
     let typed = || length_input::eval(doc, &f.tenon_height, Kind::Length).unwrap_or(TENON_HEIGHT_MM);
     let h = if after.dovetail() { typed() } else { f.tenon_added.take().unwrap_or_else(typed) };
@@ -687,15 +737,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let t = f.stock_type();
     match t {
         StockType::Body => {
-            for body in f.bodies.clone() {
+            for (body, gone) in f.body_rows() {
                 let mut on = f.picked.contains(&body);
+                let label = if gone { tr!("ui.cam.stock_body_gone", body = &body).to_string() } else { body.clone() };
                 ui.push_id(("cam_stock_body", body.as_str()), |ui| {
-                    if ui_kit::checkbox(ui, &body, &mut on).changed() {
+                    if ui_kit::checkbox(ui, &label, &mut on).changed() {
                         f.toggle_picked(std::slice::from_ref(&body));
                     }
                 });
             }
         }
+        StockType::Casting => crate::manufacture_casting_form::show(app, ui, &mut f.casting),
         StockType::FromSetup => {
             let setups: Vec<&str> = f.setups.iter().map(|(_, name)| name.as_str()).collect();
             ui_kit::choice_row(ui, tr!("ui.cam.stock_setup_pick"), "cam_stock_setup", &mut f.from_setup, &setups);

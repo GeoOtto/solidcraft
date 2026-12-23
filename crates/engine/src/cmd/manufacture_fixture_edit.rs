@@ -302,7 +302,7 @@ const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// A temp file's name beside `file`, ending `.ext`: unique to this PC, this run of the program
 /// and this call, so two PCs saving into one shared folder at once never write the same temp file
 /// (one would then move the other's text into place and report its own save as done).
-fn temp_beside(file: &Path, ext: &str) -> PathBuf {
+pub(super) fn temp_beside(file: &Path, ext: &str) -> PathBuf {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let pc: String = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -319,7 +319,7 @@ fn temp_beside(file: &Path, ext: &str) -> PathBuf {
 
 /// Remove the temp files beside `file` (its name, then anything, then `.ext`) that are older than
 /// [`STALE_TEMP`]: what a save or copy that was cut off left behind. Never fails.
-fn remove_stale_temps(file: &Path, ext: &str) {
+pub(super) fn remove_stale_temps(file: &Path, ext: &str) {
     let (Some(dir), Some(name)) = (file.parent(), file.file_name().map(|f| f.to_string_lossy().into_owned())) else { return };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
 use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_fixtures};
 use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup};
 use solidcraft_theme::Tokens;
@@ -118,19 +119,24 @@ static LAST: Mutex<Option<(String, Answer)>> = Mutex::new(None);
 
 /// The setup whose workholding is drawn: the one in the open setup form (its fixtures as picked
 /// there, once it has been made), else the picked setup, else the picked operation's.
-fn shown_setup(app: &SolveApp) -> Option<Setup> {
+fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
     let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
     let mfg = &app.session.doc.manufacture;
     if let Some(Form::Setup(f)) = &w.form {
+        // As the form's rows make it, a new setup too; while a row is half typed, the saved one.
+        if let Some(made) = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(|p| p.made.as_ref()) {
+            return Some(made.as_ref().clone());
+        }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
         let list = crate::manufacture_workholding::list_param(&app.session.doc, &f.workholding).ok()?;
         setup.workholding = serde_json::from_value::<Vec<FixtureUse>>(list).ok()?;
-        return Some(setup);
+        return Some((setup, None));
     }
-    match w.pick.as_ref()? {
+    let setup = match w.pick.as_ref()? {
         Pick::Setup(id) => mfg.setup(id).cloned(),
         Pick::Operation(op) => mfg.find_operation(op).and_then(|(si, _)| mfg.setups.get(si)).cloned(),
-    }
+    };
+    setup.map(|s| (s, None))
 }
 
 /// Whether a drawing is being worked out on its thread now: one at a time, so typing in a size box
@@ -142,8 +148,8 @@ static SHOWN: Mutex<Option<Arc<Result<ShownFixtures, String>>>> = Mutex::new(Non
 
 /// The answer for `setup`, started on a thread when it is not known yet. While it is worked out,
 /// the last drawing (of this or an earlier setup), else `None`.
-fn answer(ctx: &egui::Context, setup: Setup, folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
-    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &folder)).ok()?;
+fn answer(ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
+    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, &folder)).ok()?;
     let shown = || SHOWN.lock().ok().and_then(|s| s.clone());
     let mut last = LAST.lock().ok()?;
     if let Some((k, a)) = last.as_ref()
@@ -162,7 +168,7 @@ fn answer(ctx: &egui::Context, setup: Setup, folder: String) -> Option<Arc<Resul
     drop(last);
     let work = move || {
         let dir = (!folder.is_empty()).then(|| PathBuf::from(&folder));
-        shown_fixtures(&setup, dir.as_deref(), None, &|| false)
+        shown_fixtures(&setup, dir.as_deref(), stock_box, &|| false)
     };
     let store = move |r: Result<ShownFixtures, String>| {
         let r = Arc::new(r);
@@ -205,8 +211,8 @@ static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// The answer drawn now, without starting any work: for the shown setup when it is in, else the
 /// last one while that is worked out; `None` with no setup or no workholding shown.
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
-    let setup = shown_setup(app).filter(|s| !s.workholding.is_empty())?;
-    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &library_folder(app, false))).ok()?;
+    let (setup, stock_box) = shown_setup(app).filter(|(s, _)| !s.workholding.is_empty())?;
+    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, &library_folder(app, false))).ok()?;
     if let Some((k, Answer::Done(r))) = LAST.lock().ok()?.as_ref()
         && *k == key
     {
@@ -301,7 +307,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         return;
     }
     let Some(setup) = shown_setup(app) else { return };
-    if setup.workholding.is_empty() {
+    if setup.0.workholding.is_empty() {
         return;
     }
     let shown = answer(painter.ctx(), setup, library_folder(app, false));

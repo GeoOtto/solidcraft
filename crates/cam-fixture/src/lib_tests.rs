@@ -24,7 +24,7 @@ pub(crate) fn plate() -> FixtureDef {
     }
 }
 
-fn vise() -> FixtureDef {
+pub(crate) fn vise() -> FixtureDef {
     FixtureDef {
         proshop: None,
         id: "vise".into(),

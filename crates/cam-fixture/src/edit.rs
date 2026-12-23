@@ -260,6 +260,38 @@ pub fn proshop_link_is_valid(link: &str) -> bool {
     link.chars().count() <= MAX_LINK_CHARS && !host.is_empty() && !link.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// What a library fixture still lacks for the shop to use it fully, one plain line each (the
+/// library check, `cam.fixtures.check`): its ProShop record link (proshop-project issue #26: every
+/// fixture links to its record), its zero points, and on a vise the three a zero goes on (the
+/// fixed jaw face, the bed, the middle of the jaws) and its jaw versions. A datum counts for a
+/// place by its name, or for the fixed jaw by riding it. Empty: nothing lacking.
+#[must_use]
+pub fn library_gaps(def: &solidcraft_cam_model::FixtureDef) -> Vec<String> {
+    let mut out = Vec::new();
+    if def.proshop.is_none() {
+        out.push("no ProShop record is linked".to_string());
+    }
+    let vise = def.seat.is_some() && def.slide.is_some();
+    if def.datums.is_empty() {
+        out.push(if vise { "no zero points (fixed jaw face, bed, middle of the jaws)".to_string() } else { "no zero points".to_string() });
+    } else if vise {
+        let named = |words: &[&str]| def.datums.iter().any(|d| words.iter().any(|w| d.name.to_lowercase().contains(w)));
+        if !def.datums.iter().any(|d| d.on_fixed_jaw) && !named(&["fixed"]) {
+            out.push("no zero point on the fixed jaw face".to_string());
+        }
+        if !named(&["bed", "floor"]) {
+            out.push("no zero point on the bed".to_string());
+        }
+        if !named(&["middle", "center", "centre", "mid"]) {
+            out.push("no zero point in the middle of the jaws".to_string());
+        }
+    }
+    if vise && def.kind == solidcraft_cam_model::FixtureKind::Vise && def.jaw_sets.is_empty() {
+        out.push("no jaw versions (gripper, dovetail or soft jaws)".to_string());
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "edit_tests.rs"]
 mod tests;

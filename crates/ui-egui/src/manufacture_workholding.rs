@@ -15,10 +15,11 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_fixture_build::{self as build, Build};
 use crate::ui_kit;
 
 const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
@@ -59,12 +60,19 @@ pub struct UseFields {
     pub grip_shown: String,
     /// The fixture it stands on, by id; `None` for the table.
     pub on: Option<String>,
-    pub station: String,
+    /// The joint point it stands on there, counted from 1; never shown.
+    pub station: u32,
     pub on_turn: usize,
+    /// Its own place on what it stands on, off any joint point, kept as it was made.
+    pub on_at: Option<Frame>,
+    /// It holds no stock where it stands on another fixture (one on the table is `table`).
+    pub idle: bool,
+    /// The saved fixture it came in with.
+    pub group: Option<FixtureGroup>,
     /// The name to save the fixture's setup under.
     pub save_name: String,
-    /// A fixture with a seat that stands idle on the table (another one holds the stock): where,
-    /// in the WCS, typed, and which way it is turned from `table_base`.
+    /// It stands in a place of its own on the table (a fixture with a seat then holds nothing):
+    /// where, in the WCS, typed, and which way it is turned from `table_base`.
     pub table: bool,
     pub table_x: String,
     pub table_y: String,
@@ -95,8 +103,8 @@ pub struct WorkholdingFields {
     /// Why the library could not be read, or what it skipped.
     pub library_note: Option<String>,
     pub uses: Vec<UseFields>,
-    /// The library fixture the Add row offers.
-    pub add: usize,
+    /// Building a fixture out of library pieces: what is being added, and where it goes.
+    pub build: Build,
     /// The last library write's answer, shown under the fixture it was for.
     pub saved: Option<(usize, Result<(), String>)>,
     /// The parameter the fields made when the form opened (an edit sends it only when changed);
@@ -128,7 +136,7 @@ pub struct WorkholdingFields {
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
-fn plain_config() -> FixtureConfig {
+pub(crate) fn plain_config() -> FixtureConfig {
     FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
 }
 
@@ -137,7 +145,7 @@ fn turn_index(t: QuarterTurn) -> usize {
 }
 
 /// The fields showing `config` on fixture `def`.
-fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Option<Frame>) -> UseFields {
+pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Option<Frame>) -> UseFields {
     let len = |mm: f64| length_input::shown(doc, mm);
     let saved = def.configs.iter().position(|c| !config.name.is_empty() && c == config).map_or(0, |i| i + 1);
     let jaw_set = config.jaw_set.as_ref().and_then(|n| def.jaw_sets.iter().position(|j| &j.name == n)).map_or(0, |i| i + 1);
@@ -163,10 +171,13 @@ fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Optio
         length_shown: String::new(),
         grip_shown: String::new(),
         on: config.on.as_ref().map(|m| m.fixture.clone()),
-        station: config.on.as_ref().map(|m| m.station.to_string()).unwrap_or_else(|| "1".into()),
+        station: config.on.as_ref().map_or(1, |m| m.station),
         on_turn: config.on.as_ref().map_or(0, |m| turn_index(m.turn)),
+        on_at: config.on.as_ref().and_then(|m| m.at),
+        idle: false,
+        group: None,
         save_name: config.name.clone(),
-        table: seated(&def) && at.is_some(),
+        table: at.is_some(),
         table_x: at.map(|a| len(a.origin[0])).unwrap_or_default(),
         table_y: at.map(|a| len(a.origin[1])).unwrap_or_default(),
         table_z: at.map(|a| len(a.origin[2])).unwrap_or_default(),
@@ -176,6 +187,11 @@ fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig, at: Optio
         offset: String::new(),
         def,
     }
+}
+
+/// The fields showing use `u` as a setup holds it.
+pub(crate) fn fields_of(doc: &Document, u: FixtureUse) -> UseFields {
+    UseFields { id: u.id, offset: offset_shown(u.offset), idle: u.idle, group: u.group, ..use_fields(doc, u.def, &u.config, u.at) }
 }
 
 /// Whether a fixture holds stock in jaws or on a seat (else it stands on the table, or on
@@ -192,16 +208,20 @@ fn table_at(doc: &Document, u: &UseFields) -> Result<Frame, String> {
     Ok(base.turned(origin, TURNS.get(u.table_turn).copied().unwrap_or_default()))
 }
 
-/// A library fixture as a new setup takes it: in its first saved setup, else plain.
-fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields) -> UseFields {
+/// The ids fixtures of this form are or were known by.
+pub(crate) fn taken_ids(f: &WorkholdingFields) -> Vec<&str> {
+    f.uses.iter().map(UseFields::use_id).chain(f.retired.iter().map(String::as_str)).collect()
+}
+
+/// A library fixture as a setup takes it: in its first saved setup, else plain. The first with a
+/// seat holds the stock; the next holds nothing and stands on the table beside it, till moved.
+/// So does a second plate or riser.
+pub(crate) fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields) -> UseFields {
     let config = def.configs.first().cloned().unwrap_or_else(plain_config);
-    let taken: Vec<&str> = f.uses.iter().map(UseFields::use_id).chain(f.retired.iter().map(String::as_str)).collect();
-    let id = FixtureUse::next_id(&def.id, &taken);
-    // The first use of a fixture is known by the fixture's id, as in every file so far. Another
-    // of one already here stands on the table beside the last of them, till moved.
-    let beside = f.uses.iter().rev().find(|u| u.def.id == def.id && seated(def)).map(|u| u.use_id().to_string());
-    let table = beside.is_some();
-    UseFields { id: if id == def.id { String::new() } else { id }, table, place_beside: beside, ..use_fields(doc, def.clone(), &config, None) }
+    let id = FixtureUse::next_id(&def.id, &taken_ids(f));
+    // The first use of a fixture is known by the fixture's id, as in every file so far.
+    let beside = build::beside(f, seated(def));
+    UseFields { id: if id == def.id { String::new() } else { id }, table: beside.is_some(), place_beside: beside, ..use_fields(doc, def.clone(), &config, None) }
 }
 
 /// A fixture's work offset as its row shows it: `G55`, `G154 P3`, blank for none.
@@ -220,10 +240,10 @@ fn typed_offset(u: &UseFields) -> Result<Option<WorkOffset>, String> {
         .ok_or_else(|| tr!("ui.cam.bad_offset").to_string())
 }
 
-/// The fixture holding the stock (one with a seat that is not standing on the table) and its
+/// The fixture holding the stock (one with a seat that is not set to hold nothing) and its
 /// typed offset.
 pub(crate) fn holder_of(f: &WorkholdingFields) -> Option<(String, String)> {
-    f.uses.iter().find(|u| seated(&u.def) && !u.table && u.place_beside.is_none()).map(|u| (u.use_id().to_string(), u.offset.trim().to_string()))
+    f.uses.iter().find(|u| u.holds()).map(|u| (u.use_id().to_string(), u.offset.trim().to_string()))
 }
 
 /// The setup's offset as it should now read, when the fixture holding the stock changed, or its
@@ -243,6 +263,11 @@ impl UseFields {
     /// What the setup knows this fixture by (`FixtureUse::use_id`).
     pub fn use_id(&self) -> &str {
         if self.id.is_empty() { &self.def.id } else { &self.id }
+    }
+
+    /// Whether it is the one the stock goes in.
+    pub(crate) fn holds(&self) -> bool {
+        seated(&self.def) && !self.table && !self.idle && self.place_beside.is_none()
     }
 }
 
@@ -265,8 +290,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     };
     let on = match &u.on {
         Some(fixture) => {
-            let station = u.station.trim().parse::<u32>().ok().filter(|s| *s >= 1).ok_or_else(|| tr!("ui.cam.fix_bad_station").to_string())?;
-            Some(Mount { fixture: fixture.clone(), station, turn: TURNS.get(u.on_turn).copied().unwrap_or_default() })
+            Some(Mount { fixture: fixture.clone(), station: u.station.max(1), turn: TURNS.get(u.on_turn).copied().unwrap_or_default(), at: u.on_at })
         }
         None => None,
     };
@@ -296,7 +320,7 @@ fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
     f.library.clear();
     f.default_fixture = None;
     f.library_note = None;
-    f.add = 0;
+    f.build.read(app, folder);
     if folder.trim().is_empty() {
         return;
     }
@@ -314,14 +338,10 @@ fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
         }
         Err(e) => f.library_note = Some(e.to_string()),
     }
-    if let Some(i) = f.default_fixture.as_ref().and_then(|d| f.library.iter().position(|x| &x.id == d)) {
-        f.add = i;
-    }
 }
 
 /// Fields for a new setup: no fixture until one is picked (George 2026-12-09: "I don't like the
-/// setups having the Kurt vise in there by default"). The library's default fixture is only the
-/// one the Add list starts on; a template the user picks brings its own fixtures.
+/// setups having the Kurt vise in there by default"); a template the user picks brings its own fixtures.
 pub fn new_fields() -> WorkholdingFields {
     WorkholdingFields::default()
 }
@@ -330,7 +350,7 @@ pub fn new_fields() -> WorkholdingFields {
 pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     let mut f = WorkholdingFields::default();
     let uses: Vec<FixtureUse> = serde_json::from_value(s["workholding"].clone()).unwrap_or_default();
-    f.uses = uses.into_iter().map(|u| UseFields { id: u.id, offset: offset_shown(u.offset), ..use_fields(doc, u.def, &u.config, u.at) }).collect();
+    f.uses = uses.into_iter().map(|u| fields_of(doc, u)).collect();
     f.holder_was = holder_of(&f);
     f.loaded = Some(list_param(doc, &f).unwrap_or(Value::Null));
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
@@ -344,12 +364,12 @@ pub fn template_fields(doc: &Document, uses: &[FixtureUse]) -> WorkholdingFields
     let uses = uses
         .iter()
         .map(|u| {
-            let mut config = u.config.clone();
+            let mut u = u.clone();
             // Placing refuses a grip with parallels.
-            if config.parallels.is_some() {
-                config.grip = None;
+            if u.config.parallels.is_some() {
+                u.config.grip = None;
             }
-            UseFields { id: u.id.clone(), offset: offset_shown(u.offset), ..use_fields(doc, u.def.clone(), &config, u.at) }
+            fields_of(doc, u)
         })
         .collect();
     WorkholdingFields { uses, ..WorkholdingFields::default() }
@@ -413,19 +433,16 @@ pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
 
 pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
     let mut out = Vec::with_capacity(f.uses.len());
+    let waiting = build::waiting(f);
     for u in &f.uses {
-        // Its place still being worked out: sent once it has one.
-        if u.place_beside.is_some() {
+        // Its place, or that of what it stands on, still being worked out: sent once it has one.
+        if waiting.contains(&u.use_id()) {
             continue;
         }
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let at = match (seated(&u.def), u.table) {
-            (true, true) => Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?),
-            (true, false) => None,
-            (false, _) => u.at,
-        };
+        let at = if u.table { Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?) } else { None };
         let offset = typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset };
+        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone() };
         out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
     }
     Ok(Value::Array(out))
@@ -551,21 +568,23 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields) {
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
     let doc = &app.session.doc;
-    let others: Vec<(String, String)> = f
-        .uses
-        .iter()
-        .enumerate()
-        .filter(|(k, o)| *k != i && !o.def.stations.is_empty())
-        .map(|(_, o)| (o.use_id().to_string(), o.def.name.clone()))
-        .collect();
+    // What it can stand on: any other with a joint point that does not stand on this one.
+    let others: Vec<(String, String)> = f.uses.get(i).map(|u| build::parents(f, u.use_id())).unwrap_or_default();
+    let was_on = f.uses.get(i).and_then(|u| u.on.clone());
     let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
-    // The fixture holding the stock, for one switched to stand on the table to start beside.
-    let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && seated(&o.def) && !o.table).map(|(_, o)| o.use_id().to_string());
+    // The fixture holding the stock, when it is another, and where one put on the table starts.
+    let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && o.holds()).map(|(_, o)| o.use_id().to_string());
+    let beside = build::beside(f, true);
+    let mut moving = f.uses.get(i).is_some_and(|u| f.build.moving.as_deref() == Some(u.use_id()));
+    let mut takes_stock = false;
     let hold_note = f.hold_note.clone();
     let mut hold = None;
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u);
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
+    if let Some(g) = &u.group {
+        ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
+    }
     if let Some(lib) = &library_def
         && without_configs(lib) != without_configs(&u.def)
     {
@@ -584,7 +603,27 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     if u.config != before
         && let Some(saved) = u.config.checked_sub(1).and_then(|k| u.def.configs.get(k)).cloned()
     {
-        *u = use_fields(doc, u.def.clone(), &saved, u.at);
+        // Where it stands is this setup's; the saved setup is its jaws, turn, opening and parallels.
+        let new = use_fields(doc, u.def.clone(), &saved, None);
+        *u = UseFields {
+            id: u.id.clone(),
+            at: u.at,
+            on: u.on.clone(),
+            station: u.station,
+            on_turn: u.on_turn,
+            on_at: u.on_at,
+            idle: u.idle,
+            group: u.group.clone(),
+            table: u.table,
+            table_x: u.table_x.clone(),
+            table_y: u.table_y.clone(),
+            table_z: u.table_z.clone(),
+            table_turn: u.table_turn,
+            table_base: u.table_base,
+            place_beside: u.place_beside.clone(),
+            offset: u.offset.clone(),
+            ..new
+        };
     }
     if !u.def.jaw_sets.is_empty() {
         // With gripper or dovetail jaws, the first choice picks them by itself for the stock.
@@ -601,18 +640,23 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         }
     }
     if seated(&u.def) {
-        let kinds = [tr!("ui.cam.fix_holds_stock"), tr!("ui.cam.fix_on_table_idle")];
-        let mut idle = usize::from(u.table);
-        ui_kit::choice_row(ui, tr!("ui.cam.fix_role"), "cam_fix_role", &mut idle, &kinds);
-        if (idle == 1) != u.table {
-            if idle == 0 && holder.is_some() && u.place_beside.is_none() {
+        let kinds = [tr!("ui.cam.fix_holds_stock"), tr!("ui.cam.fix_holds_nothing")];
+        let was = usize::from(u.table || u.idle);
+        let mut empty = was;
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_role"), "cam_fix_role", &mut empty, &kinds);
+        if empty != was {
+            if empty == 0 && holder.is_some() && u.place_beside.is_none() {
                 // Another vise holds the stock: the stock moves into this one and the vises
                 // all stay where they stand (worked out with the rest of the setup).
                 hold = Some(u.use_id().to_string());
+            } else if empty == 0 {
+                takes_stock = true;
+            } else if u.on.is_some() {
+                u.idle = true;
             } else {
-                u.table = idle == 1;
-                if u.table && u.table_x.trim().is_empty() {
-                    u.place_beside = holder.clone();
+                u.table = true;
+                if u.table_x.trim().is_empty() {
+                    u.place_beside = beside.clone().filter(|b| b != u.use_id());
                 }
             }
         }
@@ -623,6 +667,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         if let Some((_, why)) = hold_note.as_ref().filter(|(id, _)| id == u.use_id()) {
             ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
         }
+    }
+    if u.on.is_none() {
         if u.place_beside.is_some() {
             ui_kit::text(ui, tr!("ui.cam.fix_table_placing"), ui_kit::Text::Note("cam_fix_table_placing"));
         } else if u.table {
@@ -633,28 +679,6 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             ui_kit::choice_row(ui, tr!("ui.cam.fix_table_turn"), "cam_fix_table_turn", &mut u.table_turn, &TURN_NAMES);
         }
     }
-    ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
-    if u.def.slide.is_some() {
-        let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed")];
-        ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, &kinds);
-        if u.opening == 1 {
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
-        }
-    }
-    if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
-        if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
-            tick_parallels(doc, u, &f.parallels_height, f.stock_height);
-        }
-        if u.parallels {
-            ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
-            ui_kit::hint_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"));
-        } else {
-            ui_kit::hint_row(ui, tr!("ui.cam.fix_grip"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
-        }
-    }
     if !others.is_empty() || u.on.is_some() {
         let mut names = vec![tr!("ui.cam.fix_on_table").to_string()];
         names.extend(others.iter().map(|(_, n)| n.clone()));
@@ -663,22 +687,74 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         ui_kit::choice_row(ui, tr!("ui.cam.fix_on"), "cam_fix_on", &mut on, &names);
         u.on = on.checked_sub(1).and_then(|k| others.get(k)).map(|(id, _)| id.clone());
         if u.on.is_some() {
-            ui_kit::text_row(ui, tr!("ui.cam.fix_station"), &mut u.station, "");
             ui_kit::choice_row(ui, tr!("ui.cam.fix_on_turn"), "cam_fix_on_turn", &mut u.on_turn, &TURN_NAMES);
         }
+        if ui_kit::checkbox_row(ui, "cam_fix_move", tr!("ui.cam.fix_move"), moving) {
+            moving = !moving;
+        }
+        if moving {
+            ui_kit::text(ui, tr!("ui.cam.fix_move_tip"), ui_kit::Text::Note("cam_fix_move_tip"));
+        }
     }
+    // What a person sets less often, folded: egui keeps each fold as it was left.
+    let mut save = false;
+    let can_save = library_def.is_some() && !f.folder.is_empty();
+    let (shop_height, stock_height) = (&f.parallels_height, f.stock_height);
+    ui_kit::section(ui, "cam_fix_more", tr!("ui.cam.fix_more"), false, |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
+        if u.def.slide.is_some() {
+            let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed")];
+            ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, &kinds);
+            if u.opening == 1 {
+                ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
+            }
+        }
+        if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
+            if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
+                tick_parallels(doc, u, shop_height, stock_height);
+            }
+            if u.parallels {
+                ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
+                ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
+                ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
+                ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
+                ui_kit::hint_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"));
+            } else {
+                ui_kit::hint_row(ui, tr!("ui.cam.fix_grip"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
+            }
+        }
+        if can_save {
+            ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
+            save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "save", true, false).clicked();
+        }
+    });
+    let id = u.use_id().to_string();
+    let now_on = u.on.clone();
     // A row changed since a saved setup was picked: it is now set here.
     if let Some(saved) = u.config.checked_sub(1).and_then(|k| u.def.configs.get(k))
         && config_of(doc, u).is_ok_and(|c| c.name != saved.name)
     {
         u.config = 0;
     }
-    let mut save = false;
-    if library_def.is_some() && !f.folder.is_empty() {
-        ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
-        save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "save", true, false).clicked();
-    }
     let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
+    if moving {
+        f.build.moving = Some(id.clone());
+    } else if f.build.moving.as_ref() == Some(&id) {
+        f.build.moving = None;
+    }
+    if now_on != was_on {
+        match now_on {
+            // Its first joint point nothing stands on; another one is clicked in the view.
+            Some(parent) => {
+                let joint = build::free_joint_on(f, &parent, &id).unwrap_or(1);
+                build::stand_on(f, &id, &parent, joint);
+            }
+            None => build::stand_on_table(f, &id),
+        }
+    }
+    if takes_stock {
+        build::take_stock(f, &id);
+    }
     if hold.is_some() {
         f.hold = hold;
         f.hold_note = None;
@@ -712,6 +788,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "library", true, false).clicked() {
         choose_folder(app);
     }
+    build::show_add(app, ui, f);
     if f.uses.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.fix_none"), ui_kit::Text::Note("cam_fix_none"));
     }
@@ -724,30 +801,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         });
     }
     if let Some(i) = remove {
-        let gone = f.uses.remove(i).use_id().to_string();
-        f.retired.push(gone.clone());
-        // What stood on it now stands on the table.
-        for u in &mut f.uses {
-            if u.on.as_deref() == Some(gone.as_str()) {
-                u.on = None;
-            }
-        }
-        f.saved = None;
+        build::remove(f, i);
     }
-    // A fixture may stand in a setup several times (three vises on one table); each is its own.
-    let free: Vec<&FixtureDef> = f.library.iter().collect();
-    if !free.is_empty() {
-        let names: Vec<&str> = free.iter().map(|d| d.name.as_str()).collect();
-        f.add = f.add.min(free.len() - 1);
-        ui_kit::choice_row(ui, tr!("ui.cam.fix_add_pick"), "cam_fix_add_pick", &mut f.add, &names);
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_add"), "cam_fixture", true, false).clicked()
-            && let Some(def) = free.get(f.add).map(|d| (*d).clone())
-        {
-            let added = fresh_use(&app.session.doc, &def, f);
-            f.uses.push(added);
-            f.add = 0;
-        }
-    }
+    build::show_save(ui, f);
+    build::give_places(f);
 }
 
 /// Works out where each fixture waiting for its place on the table stands: beside the fixture
@@ -783,10 +840,9 @@ pub fn settle_holder(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
     let len = |mm: f64| length_input::shown(&app.session.doc, mm);
     for u in f.uses.iter_mut() {
         let Some(w) = moved.iter().find(|w| w.use_id() == u.use_id()) else { continue };
-        if !seated(&u.def) {
-            u.at = w.at;
-            continue;
-        }
+        u.idle = w.idle;
+        // Picked so the table does not turn under the machine.
+        u.turn = turn_index(w.config.turn);
         match w.at {
             None => u.table = false,
             Some(at) => {

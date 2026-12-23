@@ -280,7 +280,7 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
 /// on one side, and every loop the same side. Otherwise `Err` says why.
 fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let found = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
+    let found = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, true).map_err(|_| "its picked edges don't close into level loops")?;
     // An edge whose loop doesn't close is a finding to a contour; here every loop must close.
     if !found.findings.is_empty() {
         return Err("its picked edges don't close into level loops");
@@ -498,7 +498,17 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 }
             };
             defaults.push("leads");
-            Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: None }
+            Strategy::Contour2d {
+                edges,
+                passes,
+                side,
+                stepovers: 1,
+                finish_passes: 0,
+                finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
+                open_chain: false,
+            }
         }
         RebuildKind::Pocket2d => {
             if r.faces.is_empty() {
@@ -562,7 +572,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0 }
+            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }
         }
     };
     if !defaults.is_empty() {
