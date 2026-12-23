@@ -6004,3 +6004,55 @@ mod open_chains {
         assert!(note_texts(&findings).iter().any(|t| t.contains("One pass on the edge")), "{findings:?}");
     }
 }
+
+#[test]
+fn the_passes_of_a_contour_run_on_into_each_other_at_one_depth() {
+    // SurfCAM row 18 (2026-12-23): six passes a depth lifted and came straight down six times.
+    let l = Loop2 {
+        segs: [v(0.0, 0.0), v(60.0, 0.0), v(60.0, 25.0), v(25.0, 25.0), v(25.0, 60.0), v(0.0, 60.0)]
+            .windows(2)
+            .map(|w| Seg2::Line { a: w[0], b: w[1] })
+            .chain([Seg2::Line { a: v(0.0, 60.0), b: v(0.0, 0.0) }])
+            .collect(),
+    };
+    for (name, part, side, ramp, lead) in [
+        ("round outside", circle(v(0.0, 0.0), 30.0), Side::Outside, None, 2.0),
+        ("square outside", rect(0.0, 0.0, 60.0, 40.0), Side::Outside, None, 2.0),
+        ("square outside, no lead", rect(0.0, 0.0, 60.0, 40.0), Side::Outside, None, 0.0),
+        ("L outside", l, Side::Outside, None, 2.0),
+        ("round inside", circle(v(0.0, 0.0), 45.0), Side::Inside, None, 2.0),
+        ("square inside", rect(0.0, 0.0, 90.0, 80.0), Side::Inside, None, 2.0),
+        ("round, ramped", circle(v(0.0, 0.0), 30.0), Side::Outside, Some(0.05), 2.0),
+    ] {
+        let regions = [region(part, vec![])];
+        let cutter = Cutter { radius: 5.0, centre_cutting: None };
+        let p = Passes { lead_radius: lead, ramp_angle: ramp, ..passes(0.0, -6.0, 3.0, 4.0) };
+        let (moves, found) = contour::contour_passes(&K, &regions, cutter, side, &p, 4, 0, 0.0, None, None, &feeds(), Stop::NEVER).unwrap();
+        assert!(found.is_empty(), "{name}: {found:?}");
+        for z in [-3.0, -6.0] {
+            let at: Vec<usize> =
+                (0..moves.len()).filter(|&i| moves[i].role == solidcraft_cam_model::MoveRole::Cut && (moves[i].to[2] - z).abs() < 1e-9).collect();
+            let (first, last) = (at[0], at[at.len() - 1]);
+            assert!(moves[first..=last].iter().all(|m| m.kind != MoveKind::Rapid && m.to[2] < z + 1e-9), "{name}: lifts at {z}");
+            // Every pass is still cut the whole way round, and nothing nearer the part.
+            let cut = cut_points_at(&moves, z, 0.05);
+            for k in 0..4 {
+                let ring = contour::centre_loops(&K, &regions, cutter, side, 4.0 * f64::from(k), Stop::NEVER).unwrap();
+                for s in ring.loops.iter().flat_map(|lp| &lp.segs) {
+                    let n = (s.length() / 0.5).ceil() as usize;
+                    for q in (0..=n).map(|i| s.point_at(i as f64 / n as f64)) {
+                        let off = cut.iter().map(|c| c.dist(q)).fold(f64::INFINITY, f64::min);
+                        assert!(off < 0.06, "{name}: pass {k} at {z} misses {q:?} by {off}");
+                    }
+                }
+            }
+            let near = cut
+                .iter()
+                .map(|q| regions[0].outer.segs.iter().map(|s| s.distance_to(*q)).fold(f64::INFINITY, f64::min))
+                .fold(f64::INFINITY, f64::min);
+            assert!(near > 5.0 - 1e-6, "{name}: {near} from the wall");
+        }
+        // The turns between are arcs no tighter than half the tool.
+        assert!(!moves.windows(2).any(|w| w[0].to[2] < 0.0 && w[1].kind == MoveKind::Rapid && w[1].to[2] < 0.0), "{name}");
+    }
+}
