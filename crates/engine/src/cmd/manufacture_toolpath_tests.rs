@@ -847,6 +847,8 @@ fn one_edge_picked_at_each_end_of_a_block_cuts_only_the_two_ends() {
     let setup = inch_setup(&mut s);
     let ends = [0.0, 3.0 * INCH].map(|x| edge_where(&s, |p| p.z.abs() < 1e-9 && (p.x - x).abs() < 1e-9));
     let op = open_contour(&mut s, &setup, &ends, 0.5, 0.0);
+    let notes = findings_of(&mut s, &op);
+    assert!(!notes.iter().any(|(k, _)| k == "pick_left_out"), "{notes:?}");
     let c = cuts_at(&mut s, &op, 0.0);
     let r = 5.0;
     assert!(c.iter().any(|p| (p[0] + r).abs() < 1e-6) && c.iter().any(|p| (p[0] - 3.0 * INCH - r).abs() < 1e-6), "{c:?}");
@@ -1621,7 +1623,8 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     assert_eq!(waves(mfg, &backwards), [vec![0, 3, 4], vec![2], vec![1]]);
     assert_eq!(waves(mfg, std::slice::from_ref(&later)), [vec![0]]);
     assert!(waves(mfg, &[]).is_empty());
-    // An inside bore waits for the operations before it in its setup; a boss bore does not.
+    // A bore waits for the operations before it in its setup, inside or round a boss: it comes down
+    // from the stock they leave over it.
     let (mut s, setup) = plate();
     run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "drill", 2.0)]}));
     let hole = hole_face(&s);
@@ -1641,7 +1644,7 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     };
     let inside = bore(&mut s, true);
     let outside = bore(&mut s, false);
-    assert_eq!(waves(&s.doc.manufacture, &[drill, inside, outside]), [vec![0, 2], vec![1]]);
+    assert_eq!(waves(&s.doc.manufacture, &[drill, inside, outside]), [vec![0], vec![1], vec![2]]);
 }
 
 #[test]
@@ -1994,7 +1997,8 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         assert!(g.opening_chamfers.len() == 1 && (g.opening_chamfers[0] - 0.5).abs() < 1e-9, "{:?}", g.opening_chamfers);
     }
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    let findings = made["generated"][0]["findings"].as_array().unwrap();
+    assert!(findings.len() == 1 && findings[0]["text"].as_str().is_some_and(|t| t.contains("the whole outline is cut")), "{made}");
     // A 60° mill on a 45° chamfer is said, not refused.
     let other = chamfer(&mut s, "T3", json!([front]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
@@ -2701,7 +2705,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     mill["thread_pitch"] = json!(1.0);
     mill["profile_angle"] = json!(std::f64::consts::PI / 3.0);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    // With the major given: no note. Without it, the major is the hole plus twice the 60° depth,
+    // With the major given: no note on the thread's size, only that the tool doesn't say its teeth
+    // and what its cutting edge feeds at. Without it, the major is the hole plus twice the 60° depth,
     // and the hole says so (Verify Vera on #437: a hole modelled at the thread size would be cut
     // oversize).
     let threaded = |s: &mut Session, major: Option<f64>| {
@@ -2722,7 +2727,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         (moves_of(s, &op), findings)
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
-    assert!(findings.is_empty(), "{findings:?}");
+    let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("how many teeth it has") || text.contains("cutting edge feeds"));
+    assert!(findings.len() == 2 && findings.iter().all(said), "{findings:?}");
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
