@@ -229,7 +229,7 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         (pick(std::slice::from_ref(&edge), Geometry::Edges), pick(&all, Geometry::Floors), pick(&all, Geometry::Holes))
     };
     for &choice in StrategyChoice::ALL {
-        if choice == StrategyChoice::Probe {
+        if choice.is_probe() {
             continue; // needs a probe: its own test
         }
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
@@ -1604,24 +1604,68 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
     assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
 
-    // A bore can correct the tool that cut it instead: the tool is named, with its null band.
-    back.probe_update = 1;
+    // Probe Geometry on the same bore checks its size (George, 2026-12-22: the plain use), and
+    // changes nothing on the control.
+    let picked = back.geometry.clone();
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::ProbeGeometry);
+    assert_eq!((back.probe_kind, back.geometry.len()), (8, 0));
+    // A size is one a tool cut: on the part, whatever Probe was measuring on.
+    back.probe_on.choose(1);
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::Probe);
+    back.probe_on.choose(1);
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::ProbeGeometry);
+    assert!(back.probe_on.on_part());
+    back.geometry = picked;
+    back.tool = "probe6".into();
+    let update = |f: &OperationForm, app: &SolveApp| f.command(&app.session.doc).unwrap().1["kind"]["update"].clone();
+    let u = update(&back, &app);
+    assert_eq!(u["set"], "check_size");
+    assert!((u["tolerance"].as_f64().unwrap() - 0.127).abs() < 1e-9, ".005 in");
+    // Or it corrects the tool that cut it: the tool is named, past .010 in the machine stops.
+    back.probe_corrects = true;
     assert_eq!(back.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_probe_update_no_tool"));
     back.probe_update_tool = "em10".into();
     back.probe_null_band = "0.001".into();
+    back.probe_stock_left = "0.005".into();
     let (id, params) = back.command(&app.session.doc).unwrap();
-    assert_eq!(params["kind"]["update"]["set"], "tool_offset");
-    assert_eq!(params["kind"]["update"]["tool"], "em10");
-    assert!((params["kind"]["update"]["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    let u = &params["kind"]["update"];
+    assert_eq!((u["set"].as_str(), u["tool"].as_str()), (Some("tool_offset"), Some("em10")));
+    assert!((u["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    assert!((u["limit"].as_f64().unwrap() - 0.254).abs() < 1e-9);
+    assert!((params["kind"]["stock_left"].as_f64().unwrap() - 0.127).abs() < 1e-9);
     run(&mut app, id, params);
     let p = program(&mut app);
     let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    assert_eq!((again.probe_update, again.probe_update_tool.as_str(), again.probe_null_band.as_str()), (1, "em10", "0.001 in"));
-    // Any other type sets the work offset, whatever the choice was left at; the corners are offered.
+    assert_eq!((again.strategy, again.probe_corrects), (StrategyChoice::ProbeGeometry, true));
+    assert_eq!(
+        [&again.probe_update_tool, &again.probe_null_band, &again.probe_limit, &again.probe_stock_left].map(String::as_str),
+        ["em10", "0.001 in", "0.01 in", "0.005 in"]
+    );
+    // A rectangle is two sizes: they are checked, never both corrected.
+    back.probe_kind = 2;
+    assert_eq!(update(&back, &app)["set"], "check_size");
+    back.probe_kind = 8;
+    // Print result: off on a new operation and left out of the file; a choice is saved and read back.
+    assert_eq!(again.probe_print, solidcraft_engine::doc::manufacture::model::ProbePrint::Off);
+    assert!(back.command(&app.session.doc).unwrap().1["kind"].get("print").is_none(), "off is left out");
+    back.probe_print = solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent;
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["print"], "next_component");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert_eq!(
+        OperationForm::edit(&app.session.doc, &p, &op).unwrap().probe_print,
+        solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent
+    );
+    back.probe_print = solidcraft_engine::doc::manufacture::model::ProbePrint::Off;
+    // Probe sets the work offset, whatever Probe Geometry was left at; the corners are offered.
+    let picked = back.geometry.clone();
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::Probe);
+    back.geometry = picked;
     back.probe_kind = 1;
     let (_, params) = back.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["probe"], "corner_external");
-    assert!(params["kind"].get("update").is_none());
+    assert!(params["kind"].get("update").is_none() && params["kind"].get("stock_left").is_none());
     back.probe_kind = 14;
     assert_eq!(back.command(&app.session.doc).unwrap().1["kind"]["probe"], "corner_internal");
 
@@ -1630,6 +1674,66 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     let probe_tool: solidcraft_engine::doc::manufacture::model::Tool = serde_json::from_value(probe_tool).unwrap();
     back.switch_strategy(&app.session.doc, Some(&probe_tool), StrategyChoice::Pocket);
     assert_eq!((back.tool.as_str(), back.geometry.len()), ("", 0));
+}
+
+/// Correcting the tool starts on the last cut of a wall before the probe, never a drill or a
+/// chamfer after it: its tool, and the stock it left (George, 2026-12-22: probe after the
+/// semi-finish, then finish with the same end mill). The stock follows the tool, and goes back to
+/// 0 for a check, unless it was typed.
+#[test]
+fn probe_geometry_starts_on_the_last_wall_cut_before_it() {
+    let (mut app, setup) = job();
+    let mut em12 = end_mill();
+    em12["id"] = json!("em12");
+    em12["number"] = json!(12);
+    run(&mut app, "cam.tools.add", json!({"tools": [em12]}));
+    let edge = level_edges(&app, &setup).remove(0);
+    let edges = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs
+    };
+    let p = program(&mut app);
+    let probe = |p: &Value, app: &SolveApp| OperationForm::new(&app.session.doc, p, &setup, StrategyChoice::ProbeGeometry);
+    assert_eq!(super::last_cut(&super::program_of(&p), &probe(&p, &app), None), None);
+    let cut = |app: &mut SolveApp, tool: &str, left: &str| {
+        let p = program(app);
+        let mut sfn = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        sfn.geometry = edges.clone();
+        sfn.tool = tool.into();
+        sfn.radial_stock = left.into();
+        let (id, params) = sfn.command(&app.session.doc).unwrap();
+        run(app, id, params);
+    };
+    cut(&mut app, "em12", "0.254 mm");
+    cut(&mut app, "em10", "0.127 mm");
+    // The holes drilled between the semi-finish and the probe: never the tool to correct.
+    run(
+        &mut app,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "drill", "holes": ["part::hole"], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
+    );
+    let p = super::program_of(&program(&mut app));
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &serde_json::to_value(&p).unwrap(), &setup, StrategyChoice::ProbeGeometry);
+    super::fill_correction(&p, &mut form, doc, false);
+    assert_eq!(form.probe_stock_left, crate::length_input::shown(doc, 0.0));
+    super::fill_correction(&p, &mut form, doc, true);
+    assert_eq!((form.probe_update_tool.as_str(), form.probe_stock_left.clone()), ("em10", crate::length_input::shown(doc, 0.127)));
+    // Another tool chosen: its own cut's stock.
+    form.probe_update_tool = "em12".into();
+    form.probe_tool_offered = false;
+    super::fill_correction(&p, &mut form, doc, true);
+    assert_eq!((form.probe_update_tool.as_str(), form.probe_stock_left.clone()), ("em12", crate::length_input::shown(doc, 0.254)));
+    // Back to checking a size: a finished one.
+    super::fill_correction(&p, &mut form, doc, false);
+    assert_eq!(form.probe_stock_left, crate::length_input::shown(doc, 0.0));
+    // Typed: kept through both.
+    form.probe_stock_left = "0.05 mm".into();
+    super::fill_correction(&p, &mut form, doc, true);
+    form.probe_update_tool = "em10".into();
+    super::fill_correction(&p, &mut form, doc, true);
+    super::fill_correction(&p, &mut form, doc, false);
+    assert_eq!(form.probe_stock_left, "0.05 mm");
 }
 
 #[test]
@@ -1804,6 +1908,33 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
 }
 
+/// Cutter comp at the control (G41/G42): Computer until chosen, saved and read back, and dropped
+/// when the operation turns into one that can't place it.
+#[test]
+fn cutter_comp_is_chosen_on_walls_and_read_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let edges = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs
+    };
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    assert_eq!(form.command(&app.session.doc).unwrap().1["compensation"], "computer");
+    form.compensation = 1;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["compensation"], "wear");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["compensation"], "wear");
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(back.compensation, 1);
+    assert_eq!(StrategyChoice::Chamfer.compensations().len(), 3, "a chamfer has no Control");
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::Face);
+    assert_eq!(back.compensation(), solidcraft_engine::doc::manufacture::model::Compensation::Computer);
+}
+
 #[test]
 fn faces_of_a_colour_are_picked_in_one_click_and_a_colour_filter_keeps_clicks_to_it() {
     let (mut app, setup) = job();
@@ -1867,6 +1998,75 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     });
     h.frames(2);
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
+}
+
+/// Compensation waits in the More fold (George, 2026-12-23) on every operation that has a choice.
+/// Closed, the form still says a choice other than Computer.
+#[test]
+fn cutter_comp_waits_in_the_more_fold() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    // Tall enough for the whole form without scrolling.
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let row = tr!("ui.cam_op_compensation");
+    let put = |h: &mut crate::scenario::Harness, strategy: StrategyChoice, compensation: usize| {
+        let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+        form.compensation = compensation;
+        let said = crate::manufacture_operation_layout::more_line(&form);
+        assert_eq!(said.contains(tr!("ui.cam_op_compensation_wear")), compensation == 1, "{strategy:?}: {said}");
+        assert_eq!(said.contains(row), compensation == 1, "{strategy:?}: Computer says nothing");
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.settle();
+        said
+    };
+    let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
+    assert!(offered.contains(&StrategyChoice::Contour) && offered.contains(&StrategyChoice::Pocket) && offered.contains(&StrategyChoice::Chamfer));
+    for &strategy in &offered {
+        put(&mut h, strategy, 0);
+        assert!(h.widget(row).is_none(), "{strategy:?}: the row is in the closed fold");
+        let said = put(&mut h, strategy, 1);
+        assert!(h.widget(row).is_none(), "{strategy:?}: the row is still in the closed fold");
+        assert!(h.widget(&said).is_some(), "{strategy:?}: Wear is said with the fold closed");
+    }
+    h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
+    for &strategy in &offered {
+        put(&mut h, strategy, 1);
+        assert!(h.widget(row).is_some(), "{strategy:?}: the open fold has the row");
+    }
+}
+
+/// Probe Geometry on one page: what to measure, what to do after and the size up front; the feed,
+/// the overtravel and the clearance in the closed More fold.
+#[test]
+fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, StrategyChoice::ProbeGeometry);
+    form.probe_corrects = true;
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.settle();
+    let front = [tr!("ui.cam_op_probe_kind"), tr!("ui.cam_op_probe_after"), tr!("ui.cam_op_probe_stock_left"), tr!("ui.cam_op_probe_limit")];
+    let rare = [tr!("ui.cam_op_probe_null_band"), tr!("ui.cam_op_overtravel"), tr!("ui.cam_op_probe_clearance"), tr!("ui.cam_op_probe_print")];
+    for row in front {
+        assert!(h.widget(row).is_some(), "{row} is on the page");
+    }
+    for row in rare {
+        assert!(h.widget(row).is_none(), "{row} waits in the closed fold");
+    }
+    assert!(h.widget(tr!("ui.cam_op_probe_on")).is_none(), "a size is measured on the part");
+    h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
+    for row in rare {
+        assert!(h.widget(row).is_some(), "{row} is in the open fold");
+    }
 }
 
 /// Enter in a box elsewhere in the window (a Browser rename, the command search) is not the form's:

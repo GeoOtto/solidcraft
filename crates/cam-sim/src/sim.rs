@@ -490,7 +490,7 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
         || (before.move_index < span.move_index
             && moves
                 .get(before.move_index + 1..span.move_index)
-                .is_some_and(|between| between.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))));
+                .is_some_and(|between| between.iter().all(|m| m.kind.is_marker())));
     // Up its own axis: a drill cycle's way back out of the hole in a tilted work plane runs
     // along the plane's axis, not world Z (Finn's UMC-750 3+2 run, 2026-12-19: the side drills'
     // retracts read "rapid into stock").

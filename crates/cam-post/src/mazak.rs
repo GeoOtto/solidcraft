@@ -89,7 +89,7 @@ use solidcraft_math::Vec3Geom;
 
 use crate::arc::Arc;
 use crate::format::{comment_text, int, num};
-use crate::haas::{MM_PER_INCH, find_tool, orthonormal, principal_plane, runs, same_dir, validate};
+use crate::haas::{MM_PER_INCH, find_tool, orthonormal, principal_plane, refuse_control_comp, runs, same_dir, validate};
 use crate::writer::Writer;
 use crate::{PostError, PostJob, PostWarning, Units};
 
@@ -644,7 +644,8 @@ impl<'a> Mazak<'a> {
 
     fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
-        validate(tp).map_err(err)?;
+        // Cutter compensation (G41/G42) is not written for the Mazak yet: refused by name.
+        validate(tp).and_then(|()| refuse_control_comp(tp)).map_err(err)?;
         // The Renishaw macro calls are written by the Haas post only; probing on this control
         // waits on its own sources (the Mazak's probe cycles are not cited yet).
         if let Some(i) = tp.moves.iter().position(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. })) {
@@ -668,7 +669,7 @@ impl<'a> Mazak<'a> {
             return Err(err("tool number 0 cannot be called with M06".into()));
         }
         coolant_codes(tp.coolant).map_err(err)?;
-        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+        let Some(first) = tp.moves.iter().position(|m| !m.kind.is_marker()) else {
             self.w.comment(&format!("{} - NO MOVES", crate::op_name(&self.job.setups, &tp.operation)));
             return Ok(());
         };
@@ -684,8 +685,12 @@ impl<'a> Mazak<'a> {
         self.flat_plane();
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
-        if let Some(MoveKind::Section { finishing, .. }) = tp.moves.iter().take(first).map(|m| &m.kind).next_back() {
-            self.shape_mode(*finishing);
+        let lead = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
+            MoveKind::Section { finishing, .. } => Some(*finishing),
+            _ => None,
+        });
+        if let Some(finishing) = lead {
+            self.shape_mode(finishing);
         }
         for m in tp.moves.iter().skip(first) {
             self.one_move(tp, tool, m, &frame)?;
@@ -700,11 +705,7 @@ impl<'a> Mazak<'a> {
     fn classify(&mut self, tp: &Toolpath) -> Result<Frame, PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         let up = Vec3::new(0.0, 0.0, 1.0);
-        let tilted = tp
-            .moves
-            .iter()
-            .filter(|m| !matches!(m.kind, MoveKind::Section { .. }))
-            .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
+        let tilted = tp.moves.iter().filter(|m| !m.kind.is_marker()).any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
         if tilted {
             return Err(err(format!(
                 "the tool axis changes within the toolpath. That needs tool tip point control (G43.4), which is not confirmed on machine `{}`; \
@@ -898,13 +899,15 @@ impl<'a> Mazak<'a> {
         let err = |s: String| PostError::Toolpath(tp.operation.clone(), s);
         let to = Vec3::from(m.to);
         match &m.kind {
+            // Refused for the whole toolpath before any move is written (`toolpath`).
+            MoveKind::Compensation { .. } => {
+                return Err(err(
+                    "cutter compensation (G41/G42) is not written for this machine yet; set the operation's compensation to Computer".into()
+                ));
+            }
             // Refused by `validate` before any line is written: the Mazak post does not write probing.
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("this post does not write probing yet".into()));
-            }
-            // Control-side compensation is refused per operation above; a marker never posts here.
-            MoveKind::Compensation { .. } => {
-                return Err(err("this post does not write control-side cutter compensation (G41/G42)".into()));
             }
             // Refused by `post_one` before any line is written.
             MoveKind::Manual { .. } => return Err(err("a Manual NC entry must be its toolpath's only move".into())),
