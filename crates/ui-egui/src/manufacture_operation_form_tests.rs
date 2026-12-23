@@ -2183,9 +2183,9 @@ fn an_older_face_holds_its_ends_only_once_one_is_typed() {
     let builtin = solidcraft_engine::doc::manufacture::model::FaceEnds::for_tool(10.0);
     assert_eq!(form.face_run_out, crate::length_input::shown(doc, builtin.extension - 5.0));
     assert!(form.kind(doc).unwrap()["ends"].is_null());
-    form.face_arc = "1 mm".into();
+    form.face_arc = "3 mm".into();
     let ends = form.kind(doc).unwrap()["ends"].clone();
-    assert!((ends["extension"].as_f64().unwrap() - builtin.extension).abs() < 1e-9 && ends["arc_radius"] == json!(1.0), "{ends}");
+    assert!((ends["extension"].as_f64().unwrap() - builtin.extension).abs() < 1e-9 && ends["arc_radius"] == json!(3.0), "{ends}");
 }
 
 /// Another tool on a saved Face keeps its run past the stock, not the old tool's distance
