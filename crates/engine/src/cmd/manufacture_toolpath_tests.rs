@@ -1585,7 +1585,9 @@ fn a_drill_chamfer_picked_by_the_rim_plunges_as_deep_as_the_width_needs() {
         .unwrap()
         .to_string();
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    // The 1 mm of stock over the plate still stands over the hole: said, and the only finding.
+    let findings = made["generated"][0]["findings"].as_array().unwrap();
+    assert!(findings.len() == 1 && findings[0]["text"].as_str().is_some_and(|t| t.contains("that much material may still stand over it")), "{made}");
     let cycles: Vec<(f64, f64)> = moves_of(&mut s, &op)
         .into_iter()
         .filter_map(|m| match m.kind {
