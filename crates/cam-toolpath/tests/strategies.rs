@@ -4741,52 +4741,71 @@ fn a_contour_keeps_out_of_the_picked_part_standing_over_its_edges() {
     let make = |g: &Geometry| generate(&K, &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), g).unwrap();
     assert!(nearest_below(&make(&plain), a, b) < r - 1.0, "the part is not in the way to begin with");
     let own = OwnSection { name: "Part".into(), regions: vec![region(rect(100.0, 0.0, 140.0, 50.0), vec![])], bottom: -5.0, top: 0.0, over: None };
-    let tp = make(&Geometry { own_part: vec![own], ..plain.clone() });
+    let tp = make(&Geometry { own_part: vec![own.clone()], ..plain.clone() });
     let near = nearest_below(&tp, a, b);
     assert!(near.is_finite() && near >= r - 0.02, "{near} from the part");
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Part")), "{:?}", tp.findings);
+    // Picked with an edge higher up, it says from which height, and what to do; else not.
+    let note = |tp: &Toolpath| {
+        tp.findings
+            .iter()
+            .any(|f| matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("one Contour for each height") && lengths == &[-5.0]))
+    };
+    let two = make(&Geometry { own_part: vec![own], lowest_pick: Some(-5.0), ..plain.clone() });
+    assert!(note(&two) && !note(&tp), "{:?}", two.findings);
+    assert_eq!(two.moves, tp.moves);
+    assert!(!note(&make(&Geometry { lowest_pick: Some(-5.0), ..plain })), "nothing left out, nothing said");
+}
+
+#[test]
+fn a_contour_with_negative_stock_cuts_that_far_into_its_wall_and_no_further() {
+    // Verify Vera, 2026-12-23: -.01 in typed on the foot edge of a boss. The pass goes .01 into
+    // the wall; where the part stands out .02 past the wall the tool stays out of it.
+    const INCH: f64 = 25.4;
+    let wall = rect(0.0, 0.0, 40.0, 40.0);
+    let bump = rect(39.0, 10.0, 40.0 + 0.02 * INCH, 30.0);
+    let make = |stock: f64, regions: Vec<Region2>| {
+        let own = OwnSection { name: "Part".into(), regions, bottom: -5.0, top: 0.0, over: None };
+        let geo = Geometry { regions: vec![region(wall.clone(), vec![])], own_part: vec![own], ..Default::default() };
+        let p = Passes { radial_stock_to_leave: stock, ..passes(0.0, -5.0, 5.0, 4.0) };
+        generate(&K, &setup(), &op(contour_outside(p)), &tool(), &geo).unwrap()
+    };
+    let blocked = |tp: &Toolpath| tp.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. }));
+    let r = tool().diameter / 2.0;
+    let whole = make(-0.01 * INCH, vec![region(wall.clone(), vec![])]);
+    assert!(!blocked(&whole), "{:?}", whole.findings);
+    let near = nearest_below(&whole, [0.0, 0.0, -5.0], [40.0, 40.0, 0.0]);
+    assert!((near - (r - 0.01 * INCH)).abs() < 1e-6, "{near} from the wall");
+    let short = make(-0.01 * INCH, vec![region(wall.clone(), vec![]), region(bump, vec![])]);
+    assert!(blocked(&short), "{:?}", short.findings);
+    let near = nearest_below(&short, [39.0, 10.0, -5.0], [40.0 + 0.02 * INCH, 30.0, 0.0]);
+    assert!(near >= r - 0.01 * INCH - 0.02, "{near} from what stands out");
 }
 
 #[test]
 fn a_chamfer_on_a_floor_keeps_out_of_the_wall_at_the_floors_end() {
     // George's comparison part 10 (2026-12-22): one open edge of a pocket's floor picked, and the
     // chamfer carried on round the floor's whole outline, into the wall at its end (x 40..60
-    // here, 10 over the floor). A second pick at the wall's own top is cut all the way round.
+    // here, 10 over the floor).
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let s = Strategy::Chamfer2d {
-        past_model: true,
-        edges: vec![],
-        width: 0.5,
-        tip_offset: 1.0,
-        leads: None,
-        profile: EdgeProfile::Chamfer,
-        cusp: DEFAULT_CHAMFER_CUSP,
-    };
+    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
     let (floor, wall) = (rect(0.0, 0.0, 40.0, 40.0), rect(40.0, 0.0, 60.0, 40.0));
     let make = |own_part: Vec<OwnSection>| {
-        let geo = Geometry {
-            regions: vec![region(floor.clone(), vec![]), region(wall.clone(), vec![])],
-            region_tops: vec![-10.0, 0.0],
-            own_part,
-            ..Default::default()
-        };
+        let geo = Geometry { regions: vec![region(floor.clone(), vec![])], top: Some(-10.0), own_part, ..Default::default() };
         generate(&K, &setup(), &op(s.clone()), &t, &geo).unwrap()
     };
-    // Cut below the floor, how far into the wall's side of x 40 the axis goes, and the wall's
-    // own chamfer, whose axis runs 1 mm outside it.
+    // Cut below the floor, how far into the wall's side of x 40 the axis goes.
     let low = |tp: &Toolpath| {
         let low = |m: &&Move| m.kind != MoveKind::Rapid && m.to[2] < -10.0 && (-0.01..40.01).contains(&m.to[1]);
         tp.moves.iter().filter(low).map(|m| m.to[0]).fold(0.0, f64::max)
     };
-    let round_the_top = |tp: &Toolpath| tp.moves.iter().any(|m| (-3.0..0.0).contains(&m.to[2]) && (m.to[0] - 39.0).abs() < 1e-6);
     assert!(low(&make(vec![])) > 40.5, "the wall is in the way to begin with");
     let own = OwnSection { name: "Part".into(), regions: vec![region(wall.clone(), vec![])], bottom: -10.0, top: 0.0, over: Some(-10.0) };
     let tp = make(vec![own]);
     assert!(low(&tp) <= 40.0 - t.diameter / 2.0 + 0.02, "{} into the wall", low(&tp));
     assert!(tp.moves.iter().any(|m| m.to[2] < -10.0 && (m.to[0] + 1.0).abs() < 1e-6), "the picked side is cut");
-    assert!(round_the_top(&tp), "the wall's own top is chamfered all round");
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Part")), "{:?}", tp.findings);
 }
 

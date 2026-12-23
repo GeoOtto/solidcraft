@@ -110,6 +110,9 @@ pub struct Geometry {
     /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
     /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
     pub own_part: Vec<fixtures::OwnSection>,
+    /// For a 2D contour of edges picked at several heights: the lowest, over which `own_part`
+    /// stands. Said where that leaves cutting out.
+    pub lowest_pick: Option<f64>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -904,8 +907,20 @@ fn made<K: Regions>(
         coolant: feeds.coolant,
         work_plane,
         moves,
-        findings: fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, &parts)).collect(),
+        findings: said_over(geometry, strategy, fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, &parts)).collect()),
     })
+}
+
+/// `findings`, with what to do where a contour of edges at several heights is kept out of the
+/// picked part itself.
+fn said_over(geometry: &Geometry, strategy: &Strategy, mut findings: Vec<Finding>) -> Vec<Finding> {
+    let own = |body: &str| geometry.own_part.iter().any(|o| o.name == body);
+    let blocked = |f: &&Finding| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if own(body));
+    if let (Strategy::Contour2d { .. }, Some(z), Some(at)) = (strategy, geometry.lowest_pick, findings.iter().find(blocked).map(|f| f.at)) {
+        let text = "The edges are picked at different heights, so nothing is cut into the part above the lowest one, at Z {}. To cut what is left out, make one Contour for each height";
+        findings.push(Finding { at, kind: FindingKind::note(text, &[z]) });
+    }
+    findings
 }
 
 /// `f` as it is said: cutting left out for one of `parts` (part bodies of the setup, by name)
