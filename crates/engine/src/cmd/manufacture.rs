@@ -827,7 +827,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     // A new setup runs in the work offset of the vise holding its stock, when it has one.
     let was = setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
-    super::manufacture_on_machine::settle(cmd, s, &mut setup, None)?;
+    super::manufacture_on_machine::settle(s, &mut setup, None);
     Ok((setup, was))
 }
 
@@ -999,9 +999,9 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     match offset_place(cmd, r.offset_place.as_ref())? {
         Some(place) => {
             setup.offset_place = place;
-            super::manufacture_on_machine::settle(cmd, s, &mut setup, None)?;
+            super::manufacture_on_machine::settle(s, &mut setup, None);
         }
-        None => super::manufacture_on_machine::settle(cmd, s, &mut setup, before.offset_place.as_ref())?,
+        None => super::manufacture_on_machine::settle(s, &mut setup, Some(&before)),
     }
     if let Some(avoid) = fixture_avoid(cmd, r.fixture_avoid.as_ref())? {
         setup.fixture_avoid = avoid;
@@ -1056,7 +1056,7 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
     // The fixtures hold the new stock elsewhere, so zero is elsewhere on the machine.
     let mut fitted = Setup { stock, ..setup.clone() };
-    super::manufacture_on_machine::settle(CMD, s, &mut fitted, None)?;
+    super::manufacture_on_machine::settle(s, &mut fitted, None);
     let id = fitted.id.clone();
     manufacture(s).setups[i] = fitted;
     Ok(json!({ "setup": id }))

@@ -5,38 +5,96 @@
 use solidcraft_doc::manufacture::model;
 
 use super::manufacture::{from_wcs, stock_box};
-use crate::params::bad;
-use crate::{Result, Session};
+use crate::{EngineError, Session};
 
-/// Works `setup.offset_place` out again when it comes from a fixture. `was` is the place before the
-/// call: turning the setup drops a typed place, but the fixture still stands where it did. A
-/// fixture taken out of the setup takes the place with it.
-///
-/// # Errors
-/// The fixtures can't be placed, or the place is past [`model::OFFSET_PLACE_MAX`].
-pub(super) fn settle(cmd: &str, s: &Session, setup: &mut model::Setup, was: Option<&model::OffsetPlace>) -> Result<()> {
-    let from = |p: Option<&model::OffsetPlace>| match p.map(|p| &p.from) {
-        Some(model::OffsetFrom::Fixture { use_id, mount }) => Some((use_id.clone(), *mount)),
-        _ => None,
+/// Works `setup.offset_place` out again when it comes from a fixture. `before` is the setup before
+/// the call, where the call says nothing about the place: turning the setup drops a typed place,
+/// but the fixture still stands where it did. A fixture taken out of the setup takes the place
+/// with it. A place that can't be worked out is dropped and said
+/// ([`model::SetupFinding::OffsetPlaceDropped`]), and the rest of the change stands (Verify Vera);
+/// saving the setup again takes that line off.
+pub(super) fn settle(s: &Session, setup: &mut model::Setup, before: Option<&model::Setup>) {
+    setup.findings.retain(|f| !matches!(f, model::SetupFinding::OffsetPlaceDropped { .. }));
+    if setup.offset_place.is_none() {
+        let was = before.and_then(|b| b.offset_place.as_ref());
+        setup.offset_place = was.filter(|p| matches!(p.from, model::OffsetFrom::Fixture { .. })).cloned();
+    }
+    let machine = before.map_or_else(|| setup.machine.clone(), |b| b.machine.clone());
+    if let Some(why) = work_out(s, setup, machine.as_deref()) {
+        setup.findings.push(model::SetupFinding::OffsetPlaceDropped { why });
+    }
+}
+
+/// `setup` with its work offset's place as the design is now, to check or draw it on the machine,
+/// and why the place was dropped, if it was. The stored place is from when the setup was last
+/// saved: a body used as stock, or the setup the stock comes from, can have changed since, and the
+/// fixture then holds the stock elsewhere.
+pub(crate) fn as_it_stands(s: &Session, setup: &model::Setup) -> (model::Setup, Option<String>) {
+    let mut now = setup.clone();
+    // Posting can name another machine than the setup's own.
+    let saved = s.doc.manufacture.setup(&setup.id).map_or_else(|| setup.machine.clone(), |x| x.machine.clone());
+    let dropped = work_out(s, &mut now, saved.as_deref());
+    (now, dropped)
+}
+
+/// Works the place out from the fixture's own, which was given on machine `was`. Gives why it was
+/// dropped when it can't be; a fixture that is gone takes it without a word. A typed place was
+/// read on `was`, and says nothing of another machine (Verify Vera).
+fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<String> {
+    let place = setup.offset_place.take()?;
+    let model::OffsetFrom::Fixture { use_id, mount } = place.from.clone() else {
+        if was.is_some() && was != setup.machine.as_deref() {
+            return Some("it was typed for another machine".into());
+        }
+        setup.offset_place = Some(place);
+        return None;
     };
-    let kept = if setup.offset_place.is_none() { from(was) } else { from(setup.offset_place.as_ref()) };
-    let Some((use_id, mount)) = kept else { return Ok(()) };
-    setup.offset_place = None;
     if !setup.workholding.iter().any(|u| u.use_id() == use_id) {
-        return Ok(());
+        return None;
     }
+    let mount = match mount_on(&s.doc.manufacture, was, setup.machine.as_deref(), mount) {
+        Ok(m) => m,
+        Err(why) => return Some(why),
+    };
     let around = match &setup.stock {
-        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => Some(stock_box(cmd, s, &setup.wcs, &setup.stock, 0)?),
+        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => match stock_box("cam.setup.update", s, &setup.wcs, &setup.stock, 0) {
+            Ok(b) => Some(b),
+            Err(EngineError::BadParams { msg, .. }) => return Some(format!("the stock can't be measured: {msg}")),
+            Err(e) => return Some(format!("the stock can't be measured: {e}")),
+        },
         _ => None,
     };
-    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, around).map_err(|e| bad(cmd, format!("`workholding`: {}", e.0)))?;
-    let Some(at) = solidcraft_cam_fixture::offset_on_machine(&setup.workholding, &placed, &use_id, mount) else { return Ok(()) };
+    let placed = match solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, around) {
+        Ok(p) => p,
+        Err(e) => return Some(e.0),
+    };
+    let Some(at) = solidcraft_cam_fixture::offset_on_machine(&setup.workholding, &placed, &use_id, mount) else {
+        return Some("the fixture has no place of its own".into());
+    };
     let place = model::OffsetPlace { at, from: model::OffsetFrom::Fixture { use_id, mount } };
-    if let Some(why) = place.problem() {
-        return Err(bad(cmd, format!("`offset_place`: {why}")));
+    let problem = place.problem();
+    if problem.is_none() {
+        setup.offset_place = Some(place);
     }
-    setup.offset_place = Some(place);
-    Ok(())
+    problem
+}
+
+/// A fixture's place `mount` on machine `was`, on machine `now`: machine coordinates mean another
+/// place there, so it stays as far from the middle of the table.
+fn mount_on(
+    m: &solidcraft_doc::manufacture::Manufacture,
+    was: Option<&str>,
+    now: Option<&str>,
+    mount: [f64; 3],
+) -> std::result::Result<[f64; 3], String> {
+    if was == now {
+        return Ok(mount);
+    }
+    let middle = |id: Option<&str>| id.and_then(|id| table(m, id)).map(|t| t.middle);
+    match (middle(was), middle(now)) {
+        (Some(old), Some(new)) => Ok(std::array::from_fn(|k| mount[k] - old[k] + new[k])),
+        _ => Err("the machine was changed, and where the table is on one of the two is not known".into()),
+    }
 }
 
 /// The table of machine `id`: the program's machine, or the shop's of that id where a program made

@@ -1143,7 +1143,9 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(post_left_out);
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
-    let mut on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
+    let (placed, dropped) = super::manufacture_on_machine::as_it_stands(s, &setup);
+    let mut on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &placed, &programs, units, w.cancel);
+    on_machine.unchecked.extend(dropped.map(|why| format!("where the work offset sits on the machine was not used: {why}")));
     if let Some(t) = &mut on_machine.time {
         not_posted.extend(programs.iter().flat_map(|p| &p.warnings).filter(|w| w.left_out).filter_map(|w| w.operation.clone()));
         let posted = |id: &str| toolpaths.iter().any(|t| t.operation == id) && !not_posted.iter().any(|n| n == id);

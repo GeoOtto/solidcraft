@@ -53,7 +53,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<BuiltFixtureNumbers>)
         .noundo()
         .doc_only()
-        .params("folder → fixtures: [{id, name, number?, proshop?, problem?}] that asked for a number (an answered one is kept in its file), problems"),
+        .params("folder → fixtures: [{id, name, number?, proshop?, waits, problem?}] that have a number or asked for one (an answered one is kept in its file), problems"),
     CommandSpec::new("cam.fixtures.built.expand", "Pieces Of A Saved Fixture", crate::checked!("cam.fixtures.built.expand", expand))
         .icon("library")
         .contract(&EXPAND)
@@ -200,7 +200,7 @@ fn save_built(s: &Session, r: BuiltFixtureSaveParams, reads: bool) -> Result<Val
     write_file(CMD, &file, before.as_deref(), &text, &DISK)?;
     let sha256 = sha256_hex(text.as_bytes());
     let replaced = before.is_some();
-    let record = number::record(&made, wanted.as_ref(), &shelf.fixtures, &library, sha256.clone(), replaced, &now).filter(|_| reads);
+    let record = number::record(&made, &shelf.fixtures, &library, sha256.clone(), replaced, &now).filter(|_| reads);
     let asked = record.map(|r2| saved::write(Path::new(&r.folder), &r2));
     let mut out = json!({"id": id, "fixture": made, "sha256": sha256, "replaced": replaced, "asked": matches!(asked, Some(Ok(_)))});
     if let Some(Err(why)) = asked {
@@ -223,21 +223,20 @@ fn numbers(_s: &mut Session, p: &Value) -> Result<Value> {
 pub fn numbers_in(folder: &str) -> Result<Value> {
     const CMD: &str = "cam.fixtures.built.numbers";
     let shelf = shelf(CMD, folder)?;
-    let asking: Vec<BuiltFixture> = shelf.fixtures.into_iter().filter(|b| b.asked.is_some()).collect();
+    let asking: Vec<BuiltFixture> = shelf.fixtures.into_iter().filter(|b| b.asked.is_some() || b.number.is_some()).collect();
     // Thousands of small files at worst: only read while one waits.
-    let waits = asking.iter().any(|b| b.proshop.is_none());
+    let waits = asking.iter().any(|b| b.asked.is_some());
     let (answers, mut problems) = if waits { answers::read(Path::new(folder)) } else { Default::default() };
     let mut fixtures = Vec::new();
     for b in asking {
-        let found = if b.proshop.is_none() { number::answer(&b, &answers) } else { None };
-        let mut line = json!({"id": b.id, "name": b.name});
-        let mut kept = b;
-        if let Some((n, link)) = found.and_then(answers::Answer::linked) {
-            (kept.number, kept.proshop) = (Some(n.into()), Some(link.into()));
-            if let Err(why) = keep_number(CMD, folder, &kept) {
-                problems.push(format!("{}: {why}", kept.name));
-            }
+        let found = number::answer(&b, &answers);
+        let mut kept = b.clone();
+        if found.is_some_and(|a| number::take(&mut kept, a))
+            && let Err(why) = keep_number(CMD, folder, &b, &kept)
+        {
+            problems.push(format!("{}: {why}", kept.name));
         }
+        let mut line = json!({"id": kept.id, "name": kept.name, "waits": kept.asked.is_some()});
         for (key, value) in [("number", &kept.number), ("proshop", &kept.proshop), ("problem", &found.and_then(|a| a.problem.clone()))] {
             if let Some(v) = value {
                 line[key] = json!(v);
@@ -248,15 +247,16 @@ pub fn numbers_in(folder: &str) -> Result<Value> {
     Ok(json!({"fixtures": fixtures, "problems": problems}))
 }
 
-/// Puts the number and link of `kept` in its file, unless the file changed since it was read.
-fn keep_number(cmd: &str, folder: &str, kept: &BuiltFixture) -> Result<()> {
+/// Puts the number and link of `kept` in its file, unless what it asks changed since it was read
+/// as `was`.
+fn keep_number(cmd: &str, folder: &str, was: &BuiltFixture, kept: &BuiltFixture) -> Result<()> {
     let file = file_of(folder, &kept.id);
     let Some(before) = bytes_of(cmd, &file)? else { return Ok(()) };
     let mut now = built::read(&before).map_err(|e| bad(cmd, e))?;
-    if now.asked != kept.asked || now.proshop.is_some() {
+    if now.asked != was.asked || now.proshop != was.proshop {
         return Ok(());
     }
-    (now.number, now.proshop) = (kept.number.clone(), kept.proshop.clone());
+    (now.number, now.proshop, now.asked) = (kept.number.clone(), kept.proshop.clone(), None);
     let text = built::write(&now).map_err(|e| bad(cmd, e))?;
     write_file(cmd, &file, Some(&before), &text, &DISK)
 }

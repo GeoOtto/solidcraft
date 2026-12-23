@@ -444,8 +444,8 @@ pub struct BuiltFixtureSaved {
 /// What ProShop has answered so far.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BuiltFixtureNumbers {
-    /// One per fixture that asked: `id`, `name`, and `number` with `proshop`, or `problem`, or
-    /// none of them while it waits.
+    /// One per fixture that has a number or asked for one: `id`, `name`, its `number` with
+    /// `proshop`, whether it `waits` for an answer, and the `problem` ProShop answered.
     pub fixtures: Vec<Value>,
     /// Answer files that don't read.
     pub problems: Vec<String>,

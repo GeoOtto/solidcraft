@@ -1848,6 +1848,26 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     });
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
+    // Worked out from a table nobody measured: checked there and the ranges given too, and said in
+    // red, so it is never taken as clean (Verify Vera).
+    setup.offset_place = Some(solidcraft_doc::manufacture::model::OffsetPlace {
+        at,
+        from: solidcraft_doc::manufacture::model::OffsetFrom::Fixture { use_id: "vise".into(), mount: at },
+    });
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    assert!(found.unchecked.iter().any(|u| u.contains("the maker's numbers") && u.contains("probe G54 inside")), "{found:?}");
+    assert_eq!(found.notes.iter().filter(|n| n.contains("must be probed between")).count(), 3, "{found:?}");
+    assert!(found.notes.iter().any(|n| n.starts_with("Checked on the machine with G54 at X ")), "{found:?}");
+    // Measured on the machine, it is as good as a typed place.
+    let vf2ss = |s: &mut Session, measured: bool| {
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        m.machines.iter_mut().find(|m| m.id == "vf2ss").unwrap().table.as_mut().unwrap().measured = measured;
+    };
+    vf2ss(&mut s, true);
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.unchecked.is_empty() && !found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    vf2ss(&mut s, false);
     setup.offset_place = None;
     // A post that can't be read back is said not checked, never silent.
     let mut mazak = cam_kinematics::mazak_vc_ez_16x();

@@ -129,7 +129,11 @@ impl PlaybackJob {
             })
             .collect();
         let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
-        let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
+        let machine = mfg.setups.get(si).and_then(|setup| {
+            let (placed, dropped) = super::manufacture_on_machine::as_it_stands(s, setup);
+            notes.extend(dropped.map(|why| format!("Where the work offset sits on the machine was not used: {why}")));
+            played_machine(mfg, &placed, &ops, &mut notes)
+        });
         Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine })
     }
 

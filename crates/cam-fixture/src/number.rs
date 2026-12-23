@@ -5,7 +5,7 @@
 use solidcraft_cam_model::FixtureLibrary;
 
 use crate::answers::{Answer, latest_for};
-use crate::built::{self, BuiltFixture, PieceOf};
+use crate::built::{self, Asked, BuiltFixture, PieceOf};
 use crate::saved::{self, FixtureSaved, NumberAsk, Piece};
 
 /// The number wanted for a fixture being saved.
@@ -17,47 +17,56 @@ pub enum Wanted {
     Existing(String),
 }
 
-/// Carries the ProShop side of the fixture being replaced over to `made`, and notes when it first
-/// asked. A link given with the save wins over the old one.
+/// Carries the ProShop side of the fixture being replaced over to `made`, and notes what this save
+/// asks for, else what the old one still waits for. A link given with the save wins over the old
+/// one, and over what was asked.
 ///
 /// # Errors
 /// A new number for a fixture that has one.
 pub fn carry(made: &mut BuiltFixture, old: Option<&BuiltFixture>, wanted: Option<&Wanted>, now: &str) -> Result<(), String> {
-    if let Some(old) = old {
-        if made.proshop.is_none() || made.proshop == old.proshop {
-            made.proshop.clone_from(&old.proshop);
-            made.number.clone_from(&old.number);
+    let before = old.and_then(|o| o.asked.as_ref());
+    if let Some(old) = old.filter(|o| made.proshop.is_none() || made.proshop == o.proshop) {
+        made.proshop.clone_from(&old.proshop);
+        made.number.clone_from(&old.number);
+        made.asked = before.map(|a| Asked { last: now.into(), ..a.clone() });
+    }
+    let existing = match wanted {
+        None => return Ok(()),
+        Some(Wanted::New) if made.proshop.is_some() => {
+            return Err("it has a ProShop record already, so it can't ask for a new number".into());
         }
-        made.asked.clone_from(&old.asked);
-    }
-    if wanted == Some(&Wanted::New) && made.proshop.is_some() {
-        return Err("it has a ProShop record already, so it can't ask for a new number".into());
-    }
-    if wanted.is_some() && made.asked.is_none() {
-        made.asked = Some(now.into());
-    }
+        Some(Wanted::New) => None,
+        Some(Wanted::Existing(n)) => Some(n.trim().to_string()),
+    };
+    let first = before.map_or(now, |a| a.first.as_str()).to_string();
+    made.asked = Some(Asked { existing, first, since: now.into(), last: now.into() });
     Ok(())
 }
 
+/// Gives `b` the number and link of `answer`, and it waits no longer; `false` for an answer that
+/// gives none.
+pub fn take(b: &mut BuiltFixture, answer: &Answer) -> bool {
+    let Some((number, link)) = answer.linked() else { return false };
+    (b.number, b.proshop, b.asked) = (Some(number.into()), Some(link.into()), None);
+    true
+}
+
 /// The record to leave for ProShop with a save of `made`, whose file's text hashes to `sha256`.
-/// `None`: it asks nothing. A fixture still waiting for its number asks again on every save: the
-/// file its earlier record names has changed.
+/// `None`: it waits for nothing. One that waits asks the same again on every save: the file its
+/// earlier record names has changed.
 #[must_use]
 pub fn record(
     made: &BuiltFixture,
-    wanted: Option<&Wanted>,
     all: &[BuiltFixture],
     library: &FixtureLibrary,
     sha256: String,
     replaced: bool,
     now: &str,
 ) -> Option<FixtureSaved> {
-    let first = made.asked.as_deref()?;
-    let number = match wanted {
-        Some(Wanted::Existing(n)) => NumberAsk::Existing { fixture_number: n.trim().into() },
-        Some(Wanted::New) => saved::new_record(&made.id, first, &made.name),
-        None if made.proshop.is_none() => saved::new_record(&made.id, first, &made.name),
-        None => return None,
+    let asked = made.asked.as_ref()?;
+    let number = match &asked.existing {
+        Some(n) => NumberAsk::Existing { fixture_number: n.clone() },
+        None => saved::new_record(&made.id, &asked.first, &made.name),
     };
     Some(FixtureSaved {
         format: saved::FORMAT.into(),
@@ -94,13 +103,17 @@ fn pieces(b: &BuiltFixture, all: &[BuiltFixture], library: &FixtureLibrary) -> V
     out
 }
 
-/// ProShop's answer to `b`'s own saves: those from the first that asked on. A fixture of the same
-/// id deleted before that is never taken for it.
+/// ProShop's answer to what `b` asks: to its saves from that ask on. An answer to an earlier ask,
+/// or to a deleted fixture of the same id, is never taken for it, nor a problem with a save it has
+/// been saved again since.
 #[must_use]
 pub fn answer<'a>(b: &BuiltFixture, answers: &'a [Answer]) -> Option<&'a Answer> {
     // As `saved::file_name` writes the time.
-    let first: String = b.asked.as_deref()?.chars().filter(|c| *c != ':').collect();
-    let own: Vec<String> = answers.iter().filter(|a| a.fixture == b.id && a.record.as_str() >= first.as_str()).map(|a| a.record.clone()).collect();
+    let written = |t: &str| t.chars().filter(|c| *c != ':').collect::<String>();
+    let asked = b.asked.as_ref()?;
+    let (since, last) = (written(&asked.since), written(&asked.last));
+    let ours = |a: &&Answer| a.fixture == b.id && a.record >= *if a.problem.is_some() { &last } else { &since };
+    let own: Vec<String> = answers.iter().filter(ours).map(|a| a.record.clone()).collect();
     latest_for(answers, &b.id, &own)
 }
 
