@@ -1364,14 +1364,10 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
-                                Err(why)
-                            }
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
-                            Err(other) => {
-                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
-                            }
+                            Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
                         Err(why) => Err(why),
                     }
@@ -1828,6 +1824,73 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             b.start_top = m.top;
         }
     }
+}
+
+/// What [`bore_passes`] reads for a bore that may not be saved yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BorePasses {
+    /// Whether a number of passes applies: inside, and not only slots' and pockets' walls picked.
+    pub applies: bool,
+    /// The fewest and the most passes that clear the picked round holes, spring pass left out;
+    /// `None` when no picked hole can be read or bored with this tool.
+    pub all: Option<(usize, usize)>,
+}
+
+/// How many passes clear the holes of the bore `kind`, cut in setup `setup` with tool `tool`, as
+/// operation `editing` or (`None`) as the setup's next one: counted by the toolpath's own ring
+/// code, from the holes earlier operations left. `None`: not a bore, or nothing to read it on.
+pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<BorePasses> {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
+    let Strategy::Bore { internal, passes, pitch, finishing_passes, spring_pass, .. } = strategy else { return None };
+    if !*internal {
+        return Some(BorePasses { applies: false, all: None });
+    }
+    let program = &s.doc.manufacture;
+    let tool = program.tool(tool)?;
+    let mut setup = match editing {
+        Some(op) => program.setups.iter().find(|x| x.operations.iter().any(|o| o.id == op)),
+        None => program.setups.iter().find(|x| x.id == setup),
+    }?
+    .clone();
+    // The operation as the form has it, in its place in the setup.
+    let oi = editing.and_then(|op| setup.operations.iter().position(|o| o.id == op)).unwrap_or(setup.operations.len());
+    let op = Operation {
+        id: editing.unwrap_or_default().to_string(),
+        name: String::new(),
+        tool: tool.id.clone(),
+        preset: None,
+        spindle_rpm: 0.0,
+        cutting_feed: 0.0,
+        plunge_feed: 0.0,
+        coolant: Default::default(),
+        compensation: Default::default(),
+        kind: kind.clone(),
+        suppressed: false,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
+        edits: Vec::new(),
+        feeds_source: Default::default(),
+        imported: None,
+    };
+    let frame = Frame::of_operation(&setup.wcs, &op).ok()?;
+    match setup.operations.get_mut(oi) {
+        Some(o) => *o = op,
+        None => setup.operations.push(op),
+    }
+    let st = s.world_state().ok()?;
+    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, tool).ok()?;
+    bore_starts(s, &st, &setup, oi, &frame, strategy, &mut g);
+    let spec = solidcraft_cam_toolpath::bore::BoreSpec {
+        internal: true,
+        pitch: *pitch,
+        radial_passes: None,
+        finishing_passes: *finishing_passes,
+        spring_pass: *spring_pass,
+        climb: true,
+        ae_limit: None,
+    };
+    let counts = || g.bores.iter().filter_map(|b| solidcraft_cam_toolpath::bore::passes_in(b, &spec, passes, tool));
+    Some(BorePasses { applies: !g.bores.is_empty() || (g.wall_loops.is_empty() && g.open_slots.is_empty()), all: counts().min().zip(counts().max()) })
 }
 
 fn strategy_of(op: &Operation) -> Option<&Strategy> {

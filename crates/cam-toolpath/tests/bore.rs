@@ -4,7 +4,7 @@
 
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, ToolKind};
 use solidcraft_cam_toolpath::bore::{
-    BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, ring_edges, ring_engagement,
+    BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
 };
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
@@ -260,7 +260,7 @@ fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
     let (_, findings) = run(&[hole(30.0, None)], &spec(true), &passes(), &mill(10.0));
     let over: Vec<_> = findings.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
     assert_eq!(over.len(), 1, "{findings:?}");
-    let FindingKind::EngagementOverLimit { angle, limit, length } = over[0].kind else { unreachable!() };
+    let FindingKind::EngagementOverLimit { angle, limit, length, .. } = over[0].kind else { unreachable!() };
     assert!((angle - std::f64::consts::PI).abs() < 1e-12 && (limit - 0.2f64.acos()).abs() < 1e-12);
     // The ring's orbit is 7.5 - 5 = 2.5 for 15 turns and the flat one: 2 pi 2.5 x 16.
     assert!((length - 2.0 * std::f64::consts::PI * 2.5 * 16.0).abs() < 1e-9, "{length}");
@@ -654,7 +654,11 @@ fn a_wide_pocket_is_bored_in_rings_inside_out_never_past_its_walls_and_all_clear
             let near_corner =
                 [(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (30.0, 70.0), (0.0, 70.0)].iter().any(|c| (p.x - c.0).abs() < 1.6 && (p.y - c.1).abs() < 1.6);
             let off_walls = p.x >= 0.6 && p.y >= 0.6 && (p.x <= 79.4 || p.y > 30.0) && (p.y <= 29.4 || p.x <= 29.4) && p.y <= 69.4;
-            if in_floor && !near_corner && off_walls && !bottom.iter().any(|c| ((c.x - p.x).powi(2) + (c.y - p.y).powi(2)).sqrt() <= 5.0 + 0.05) {
+            if in_floor
+                && !near_corner
+                && off_walls
+                && !bottom.iter().any(|c| ((c.x - p.x).powi(2) + (c.y - p.y).powi(2)).sqrt() <= 5.0 + 0.05)
+            {
                 missed.push(p);
             }
         }
@@ -719,6 +723,27 @@ fn an_open_slot_is_entered_from_beside_the_stock_and_bored_out_through_its_mouth
     assert!(left.is_empty(), "{} floor points uncut, first {:?}", left.len(), left.first());
 }
 
+/// The number a form shows for "All" is the number of rings cut, spring pass left out.
+#[test]
+fn the_number_of_passes_told_is_the_number_cut() {
+    for (diameter, open) in [(10.0, None), (30.0, None), (30.0, Some(12.0)), (30.0, Some(4.0)), (9.0, Some(9.0)), (30.0, Some(29.0))] {
+        for finishing_passes in [1, 3] {
+            for radial_passes in [None, Some(1), Some(2)] {
+                let s = BoreSpec { finishing_passes, radial_passes, ..spec(true) };
+                let h = hole(diameter, open);
+                let (moves, _) = run(&[h], &s, &passes(), &mill(8.0));
+                assert_eq!(
+                    passes_in(&h, &s, &passes(), &mill(8.0)),
+                    Some(rings(&moves).len()),
+                    "{diameter} {open:?} {finishing_passes} {radial_passes:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(passes_in(&hole(6.0, None), &spec(true), &passes(), &mill(8.0)), None, "too narrow");
+    assert_eq!(passes_in(&hole(30.0, None), &spec(false), &passes(), &mill(8.0)), None, "a boss");
+}
+
 /// A hole too wide for one ring from solid: the first helix is only as wide as saves no ring, so
 /// the way down the middle stays short (SurfCAM row 236, .4331 through a half inch plate).
 #[test]
@@ -727,7 +752,9 @@ fn the_first_helix_of_two_is_as_small_as_leaves_no_ring_more() {
         let p = Passes { stepover, ..passes() };
         rings(&run(&[hole(diameter, None)], &spec(true), &p, tool).0).iter().map(|r| r.0).collect::<Vec<f64>>()
     };
-    let is = |got: &[f64], want: &[f64]| assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?} not {want:?}");
+    let is = |got: &[f64], want: &[f64]| {
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?} not {want:?}")
+    };
     // 3/16 end mill: half its radius out, .047 in, not .089; the wall's ring is .1228 out.
     is(&radii(11.00074, 7.62, &mill(4.7625)), &[1.190625, 3.11912]);
     // 10 mm in a 30 mm hole, 4 a step: widest edge 9.75, two more rings from it, so edge 7 does.
