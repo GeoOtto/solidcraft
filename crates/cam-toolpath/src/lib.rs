@@ -1127,7 +1127,9 @@ fn made<K: Regions>(
             let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
             let ridge = adaptive::floor_ridge(cutter.radius, corner, load);
             let floor = passes.bottom + passes.axial_stock_to_leave;
+            // With stock left on the floor a finish takes the ridges with it.
             if ridge > adaptive::FLOOR_RIDGE_LEAST
+                && passes.axial_stock_to_leave < adaptive::FLOOR_RIDGE_LEAST
                 && let Some(cut) = moves.iter().find(|m| !m.kind.is_marker() && m.to[2] <= floor + geom2::TOL)
             {
                 findings.push(Finding { at: cut.to, kind: FindingKind::note(adaptive::FLOOR_RIDGE_NOTE, &[ridge]) });
