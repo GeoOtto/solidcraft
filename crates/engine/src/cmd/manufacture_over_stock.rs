@@ -51,7 +51,7 @@ pub(crate) struct Links {
 /// clearance over the raw stock, and the 3D strategies have their own.
 pub(crate) fn links(strategy: &Strategy) -> Option<Links> {
     Some(match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
