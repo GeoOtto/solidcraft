@@ -60,7 +60,11 @@ fn copy_part(h: &mut Harness, tool: Tool) {
     assert_eq!(part, ["Part"]);
     let ctx = egui::Context::default();
     start(&mut h.app, &ctx, "cam.stock.copy_part", json!({ "bodies": part }), Doing::Copy);
-    change(h, |f| f.stock.casting.arm(Some(tool)));
+    // The button lets go of the placement's pick as it turns the tool on.
+    change(h, |f| {
+        f.place.pick = None;
+        f.stock.casting.arm(Some(tool));
+    });
     settle(h);
     assert_eq!(form(h).stock.casting.copies, ["Part casting"]);
 }
