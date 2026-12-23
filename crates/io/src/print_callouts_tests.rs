@@ -125,6 +125,28 @@ fn a_tolerance_belongs_to_the_number_before_it() {
     }
 }
 
+/// A printed tolerance that is not the size's own is kept as printed, so the row can say so.
+#[test]
+fn a_tolerance_that_is_not_the_sizes_is_kept_as_printed() {
+    let left = |text: &str| {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        (c[0].deviations, c[0].tolerances_left.clone())
+    };
+    assert_eq!(left(".03 X 45\u{00B0}\u{00B1}1\u{00B0}"), (None, vec!["\u{00B1}1\u{00B0}".to_owned()]));
+    assert_eq!(left("\u{00D8}.250\u{00B1}.002 .50 \u{00B1}.01 DEEP"), (Some([0.002, -0.002]), vec!["\u{00B1}.01".to_owned()]));
+    assert_eq!(left("\u{00D8}.250 .50 +.01 -.00 DEEP"), (None, vec!["+.01 -.00".to_owned()]));
+    // Half of a pair.
+    assert_eq!(left("2.362 +.005"), (None, vec!["+.005".to_owned()]));
+    // A zero needs no sign.
+    assert_eq!(left("1.575 +.005 .000"), (Some([0.005, 0.0]), vec![]));
+    assert_eq!(left("1.575 +.005/.000"), (Some([0.005, 0.0]), vec![]));
+    assert_eq!(left("30 0 -0.1"), (Some([0.0, -0.1]), vec![]));
+    // The size's own, and the other unit's in brackets, are not left over.
+    assert_eq!(left("2.362 \u{00B1}.005 [60.0 \u{00B1}0.1]"), (Some([0.005, -0.005]), vec![]));
+    assert_eq!(left("4X \u{00D8}.250 THRU"), (None, vec![]));
+}
+
 #[test]
 fn a_stacked_tolerance_joins_its_value() {
     // " 1.251" + "+" + "-" + ".001" + ".000", the deviations smaller, above and below the baseline.
