@@ -46,6 +46,10 @@ fn a_folder_lists_its_libraries_and_reads_one_with_its_age() {
     write_library(&dir, "_VF2ss", vec![tool("a", 1, "EM 1/2", 12.7)]);
     write_library(&dir, "500", vec![tool("b", 2, "EM 1/4", 6.35), json!({"id": "broken"})]);
     std::fs::write(dir.join("notes.txt"), "not a library").unwrap();
+    // The shop's other files in the folder are no libraries either.
+    for other in ["shop-feeds", "Shop-Defaults", "materials", "manifest"] {
+        std::fs::write(dir.join(format!("{other}.json")), "{}").unwrap();
+    }
     let mut s = Session::default();
     let f = dir.to_string_lossy().to_string();
     let only = run(&mut s, "cam.tools.library", json!({"folder": f}));
