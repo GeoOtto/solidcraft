@@ -13690,6 +13690,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
+    crate::frame_watch::step(app, "view up to the Manufacture overlays");
     crate::manufacture_fixture_view::show(app, ui, &painter);
     crate::manufacture_fixture_library::view(app, ui, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
@@ -13707,6 +13708,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_height_view::show(app, ui, &painter, &proj);
     crate::manufacture_table_view::show(app, ui, &painter, &proj);
     crate::manufacture_fixture_build::show(app, ui, &painter, &proj);
+    crate::frame_watch::step(app, "Manufacture overlays");
     overlays(app, &painter, &proj);
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);
