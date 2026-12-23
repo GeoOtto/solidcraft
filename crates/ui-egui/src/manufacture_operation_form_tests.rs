@@ -2994,7 +2994,7 @@ fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
         let t = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
         assert!(!t["findings"].to_string().contains("not round"), "{pick} of {named:?}: {}", t["findings"]);
         let depths: Vec<f64> =
-            t["moves"].as_array().unwrap().iter().filter_map(|m| m.to_string().contains("\"cycle\"").then(|| find_depth(m))).collect();
+            t["moves"].as_array().unwrap().iter().filter(|m| m.to_string().contains("\"cycle\"")).map(find_depth).collect();
         assert_eq!(depths.len(), 1, "{pick}: {}", t["findings"]);
         assert!((depths[0] - 9.0).abs() < 1e-6, "{depths:?}");
     }

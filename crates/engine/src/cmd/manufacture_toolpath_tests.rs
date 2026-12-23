@@ -2656,7 +2656,7 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
     // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
     // the floor, then backs off by it.
-    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 0.011, "{low}");
+    assert!((17.8 - 1e-6..17.8 + 0.011).contains(&low), "{low}");
 }
 
 #[test]
