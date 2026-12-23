@@ -225,6 +225,7 @@ pub mod manufacture_job;
 mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 pub mod manufacture_print_rows;
