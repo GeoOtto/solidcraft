@@ -67,10 +67,21 @@ pub(super) enum Check {
     No,
 }
 
-/// A row's print limits, mm.
-fn limits(row: &Value) -> Option<(f64, f64)> {
+/// The line that says a row's print limits; one side alone says so, none says nothing.
+pub(super) fn limits_text(row: &Value, len: &dyn Fn(f64) -> String) -> Option<String> {
     let nominal = row["print_mm"].as_f64()?;
-    Some((nominal + row["lower_mm"].as_f64()?, nominal + row["upper_mm"].as_f64()?))
+    let side = |key: &str| row[key].as_f64().map(|d| len(nominal + d));
+    let text = match (side("lower_mm"), side("upper_mm")) {
+        (Some(low), Some(high)) => match row["tolerance_from"].as_str() {
+            Some("title_block") => tr!("ui.print_rows.limits_title_block", low = &low, high = &high),
+            Some("typed") => tr!("ui.print_rows.limits_typed", low = &low, high = &high),
+            _ => tr!("ui.print_rows.limits", low = &low, high = &high),
+        },
+        (None, Some(high)) => tr!("ui.print_rows.at_most", high = &high),
+        (Some(low), None) => tr!("ui.print_rows.at_least", low = &low),
+        (None, None) => return None,
+    };
+    Some(text.to_string())
 }
 
 /// Inside the print's limits; a side the print doesn't give isn't checked.
@@ -95,6 +106,18 @@ pub(super) fn sizes_of(row: &Value, len: &dyn Fn(f64) -> String) -> (Vec<(usize,
         new
     })
     .partition(|(_, mm)| inside(row, *mm))
+}
+
+/// The sizes a line stands for, as places in the row's sizes: the ones that fit while it still
+/// has several to pick from (the one its check accepts, when only one does), else the first. None
+/// fits: the ones it says are outside.
+pub(super) fn sizes_shown(row: &Value, len: &dyn Fn(f64) -> String) -> Vec<usize> {
+    if row["status"] != "several" || row["state"] == "accepted" {
+        return vec![0];
+    }
+    let (fits, outside) = sizes_of(row, len);
+    let shown = if fits.is_empty() { outside } else { fits };
+    shown.into_iter().map(|(k, _)| k).collect()
 }
 
 fn needs_tolerance(row: &Value) -> bool {
@@ -258,7 +281,7 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
             egui::UiBuilder::new().max_rect(strip.shrink2(egui::vec2(0.0, t.space_8))).layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 let label = tr!("ui.print_rows.accept_matching", count = &confirmed.to_string());
-                let button = ui_kit::icon_label_action(ui, &label, Some("render_check"), true, true);
+                let button = ui_kit::icon_label_action(ui, &label, Some("finish"), true, true);
                 if tip(button, tr!("ui.print_rows.accept_all_tip")).clicked() {
                     out.ask = Some(Ask::AcceptAll { plane });
                 }
@@ -360,8 +383,16 @@ fn list(
         }
         card.open = scroll_to;
     }
+    // Another line open, by its check, its Look or its tag: its sizes outside the limits start
+    // folded away.
+    if card.outside_shown.is_some_and(|key| card.open != Some(key)) {
+        card.outside_shown = None;
+    }
     let empty = if card.filter == Filter::ToCheck { tr!("ui.print_rows.all_checked") } else { tr!("ui.print_rows.nothing_here") };
-    let sizes_faces = |row: &Value| row["sizes"].as_array().and_then(|s| s.first()).map(faces).unwrap_or_default();
+    let sizes_faces = |row: &Value| -> Vec<Sel> {
+        let sizes = row["sizes"].as_array();
+        sizes_shown(row, len).into_iter().filter_map(|k| sizes?.get(k)).flat_map(faces).collect()
+    };
     ui_kit::table_fitted(ui, "print_rows", &columns, empty, |ui, table| {
         table.headers(ui, |_, _| false);
         let filter = card.filter;
@@ -401,7 +432,6 @@ fn list(
             }
             if line.clicked() {
                 card.open = if is_open { None } else { Some(key) };
-                card.outside_shown = false;
             }
             if is_open {
                 let under = egui::Frame::NONE.inner_margin(egui::Margin { left: (side + 16.0) as i8, right: 12, top: 4, bottom: 10 });
@@ -438,7 +468,7 @@ fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, ty
             }
             match check {
                 Check::Accept(pick) => {
-                    if ui_kit::icon_action(ui, tr!("ui.print_rows.accept"), "render_check", true, false).clicked() {
+                    if ui_kit::icon_action(ui, tr!("ui.print_rows.accept"), "finish", true, false).clicked() {
                         press = Some(RowPress::Ask(accept(key, pick, false, typed)));
                     }
                 }
@@ -473,13 +503,7 @@ fn more(
     let state = row["state"].as_str().unwrap_or_default();
     // The callout whole: its line may have cut it short.
     ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Hint("print_rows_text"));
-    if let Some((low, high)) = limits(row) {
-        let (low, high) = (len(low), len(high));
-        let text = match row["tolerance_from"].as_str() {
-            Some("title_block") => tr!("ui.print_rows.limits_title_block", low = &low, high = &high),
-            Some("typed") => tr!("ui.print_rows.limits_typed", low = &low, high = &high),
-            _ => tr!("ui.print_rows.limits", low = &low, high = &high),
-        };
+    if let Some(text) = limits_text(row, len) {
         ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_limits"));
     }
     if state == "not_on_model" {
@@ -538,7 +562,7 @@ fn pick(
         "outside" => {
             let mm = row["sizes"][0]["model_mm"].as_f64().map(len).unwrap_or_default();
             ui_kit::text(ui, &tr!("ui.print_rows.outside", model = &mm, print = &print), ui_kit::Text::Report("print_rows_outside", true));
-            let anyway = ui_kit::icon_label_action(ui, tr!("ui.print_rows.accept_anyway"), Some("render_check"), true, false);
+            let anyway = ui_kit::icon_label_action(ui, tr!("ui.print_rows.accept_anyway"), Some("finish"), true, false);
             if tip(anyway, tr!("ui.print_rows.accept_anyway_tip")).clicked() {
                 ask = Some(accept(key, None, true, typed));
             }
@@ -560,10 +584,10 @@ fn pick(
                 });
             }
             if !outside.is_empty() {
-                let shown = card.outside_shown || fits.is_empty();
+                let shown = card.outside_shown == Some(key) || fits.is_empty();
                 let label = tr!("ui.print_rows.outside_sizes", count = &outside.len().to_string());
                 if !fits.is_empty() && ui_kit::button(ui, label, ui_kit::Button::Small).clicked() {
-                    card.outside_shown = !shown;
+                    card.outside_shown = if shown { None } else { Some(key) };
                 }
                 if shown {
                     ui_kit::text(ui, &tr!("ui.print_rows.outside_pick", print = &print), ui_kit::Text::Report("print_rows_outside", true));
@@ -585,7 +609,7 @@ fn pick(
         // Accept always goes through (George): a row with no tolerance, or one that can't be a
         // dimension yet, is kept as its note, OK'd, and the status line says so.
         _ => {
-            if ui_kit::icon_label_action(ui, tr!("ui.print_rows.accept"), Some("render_check"), true, true).clicked() {
+            if ui_kit::icon_label_action(ui, tr!("ui.print_rows.accept"), Some("finish"), true, true).clicked() {
                 ask = Some(accept(key, None, false, typed));
             }
         }

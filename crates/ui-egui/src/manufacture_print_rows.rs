@@ -47,6 +47,7 @@ const LEAVE_OFF: &str = "print.leave_off";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
 const NOTE_FACE: &str = "print.note_face";
+#[cfg(target_arch = "wasm32")]
 const TAGGED: &str = "print.tagged_copy";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
 const MAX_PRINT_BYTES: u64 = 256 << 20;
@@ -69,10 +70,10 @@ struct Card {
     print: Option<u64>,
     /// Which rows the list shows.
     filter: list::Filter,
-    /// The (plane, balloon) whose rest shows under its line, and whether its sizes outside the
-    /// print's limits do.
+    /// The (plane, balloon) whose rest shows under its line.
     open: Option<(u64, u64)>,
-    outside_shown: bool,
+    /// The row whose sizes outside the print's limits are unfolded.
+    outside_shown: Option<(u64, u64)>,
     /// The row under the pointer in the list: its tag is lit on the print.
     row: Option<(u64, u64)>,
     /// Whether the panel drew the list this frame (a folded panel lights nothing).
@@ -110,6 +111,10 @@ thread_local! {
     /// file, and the worker's answer.
     #[cfg(not(target_arch = "wasm32"))]
     static READING: RefCell<Option<(String, Option<String>, std::sync::mpsc::Receiver<Result<(), String>>)>> = const { RefCell::new(None) };
+    /// A tagged copy being written on a worker: its file, how many tags it has and how many were
+    /// left out.
+    #[cfg(not(target_arch = "wasm32"))]
+    static TAGGING: RefCell<Option<std::sync::mpsc::Receiver<Result<(String, u64, usize), String>>>> = const { RefCell::new(None) };
     /// The approved print being looked for on a worker thread (a share can be slow to list), for
     /// the design it was asked on.
     #[cfg(not(target_arch = "wasm32"))]
@@ -286,7 +291,7 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         print: None,
         filter: list::Filter::default(),
         open: None,
-        outside_shown: false,
+        outside_shown: None,
         row: None,
         drawn: false,
         hovered: Vec::new(),
@@ -490,6 +495,7 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         finish_read(app, ctx);
+        finish_tagged(app, ctx);
         if let Some(answer) = finish_find(app, ctx) {
             found(app, card, answer);
         }
@@ -710,24 +716,80 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     refresh(app, card);
 }
 
-/// Asks where the tagged copy of `pdf` goes (beside it, `<name>_Tagged.pdf`, never over a file)
-/// and writes it.
-fn save_tagged(app: &mut SolveApp, plane: u64, pdf: String) {
-    let path = std::path::Path::new(&pdf);
+/// The name the save window starts with for a tagged copy of `pdf`: `<name>_Tagged.pdf` in the
+/// print's folder, or in the part's folder when the print is in its Approved_Prints (a copy never
+/// goes there).
+fn tagged_name(pdf: &str) -> String {
+    let path = std::path::Path::new(pdf);
     let stem = path.file_stem().map_or_else(|| "print".to_owned(), |s| s.to_string_lossy().into_owned());
     let name = format!("{stem}_Tagged.pdf");
-    app.pick_save(&name, &["pdf"], move |app, out| {
+    #[cfg(not(target_arch = "wasm32"))]
+    let folder = path.ancestors().skip(1).find(|f| !solidcraft_engine::cmd::in_approved_folder(&f.to_string_lossy()));
+    #[cfg(target_arch = "wasm32")]
+    let folder: Option<&std::path::Path> = None;
+    match folder.filter(|f| !f.as_os_str().is_empty()) {
+        Some(folder) => folder.join(name).to_string_lossy().into_owned(),
+        None => name,
+    }
+}
+
+/// Asks where the tagged copy of `pdf` goes ([`tagged_name`] to start with) and writes it, on a
+/// worker thread on the desktop; a file already there is refused, never replaced.
+fn save_tagged(app: &mut SolveApp, plane: u64, pdf: String) {
+    app.pick_save(&tagged_name(&pdf), &["pdf"], move |app, out| {
         let Some(out) = out else { return };
-        match app.run(TAGGED, json!({"plane": plane, "pdf": pdf, "out": out})) {
-            Ok(v) => {
-                let file = std::path::Path::new(&out).file_name().map_or_else(|| out.clone(), |f| f.to_string_lossy().into_owned());
-                let drawn = v["drawn"].as_u64().unwrap_or(0).to_string();
-                let skipped = v["skipped"].as_array().map_or(0, Vec::len);
-                app.set_status(tr!("ui.print_rows.tagged_done", file = &file, count = &drawn).to_string(), skipped > 0);
-            }
-            Err(e) => app.set_status(e, true),
+        #[cfg(not(target_arch = "wasm32"))]
+        write_tagged(app, plane, &pdf, &out);
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) = app.run(TAGGED, json!({"plane": plane, "pdf": pdf, "out": out})) {
+            app.set_status(e, true);
         }
     });
+}
+
+/// Starts writing the tagged copy on a worker; [`finish_tagged`] says how it went.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_tagged(app: &mut SolveApp, plane: u64, pdf: &str, out: &str) {
+    if TAGGING.with(|t| t.borrow().is_some()) {
+        app.set_localized_status(tr!("ui.print_rows.tagged_busy").to_string(), true);
+        return;
+    }
+    let job = match solidcraft_engine::cmd::print_tagged_job(&app.session, plane, pdf, out) {
+        Ok(job) => job,
+        Err(e) => return app.set_status(e.to_string(), true),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("print-tagged".into()).spawn(move || {
+        let made = job.write().map(|made| (made.file, made.drawn as u64, made.skipped.len()));
+        let _ = tx.send(made.map_err(|e| e.to_string()));
+    });
+    match started {
+        Ok(_) => {
+            app.set_localized_status(tr!("ui.print_rows.tagged_writing").to_string(), false);
+            TAGGING.with(|t| *t.borrow_mut() = Some(rx));
+        }
+        Err(e) => app.set_status(e.to_string(), true),
+    }
+}
+
+/// Says how the tagged copy went once its worker is done (asked again shortly until then).
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_tagged(app: &mut SolveApp, ctx: &egui::Context) {
+    use std::sync::mpsc::TryRecvError;
+    let Some(answer) = TAGGING.with(|t| t.borrow().as_ref().map(std::sync::mpsc::Receiver::try_recv)) else { return };
+    if matches!(answer, Err(TryRecvError::Empty)) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        return;
+    }
+    TAGGING.with(|t| *t.borrow_mut() = None);
+    match answer {
+        Ok(Ok((out, drawn, skipped))) => {
+            let file = std::path::Path::new(&out).file_name().map_or_else(|| out.clone(), |f| f.to_string_lossy().into_owned());
+            app.set_status(tr!("ui.print_rows.tagged_done", file = &file, count = &drawn.to_string()).to_string(), skipped > 0);
+        }
+        Ok(Err(e)) => app.set_status(e, true),
+        Err(_) => app.set_localized_status(tr!("ui.print_rows.tagged_failed").to_string(), true),
+    }
 }
 
 /// The face picked on the model, if one is.

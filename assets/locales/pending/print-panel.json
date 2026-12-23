@@ -3,6 +3,8 @@
     "ui.print_rows.a_note": "note",
     "ui.print_rows.accept_matching": "Accept the {count} that match",
     "ui.print_rows.all_checked": "Nothing left to check on this print.",
+    "ui.print_rows.at_least": "At least {low}",
+    "ui.print_rows.at_most": "At most {high}",
     "ui.print_rows.col_model": "Model",
     "ui.print_rows.col_ok": "OK",
     "ui.print_rows.col_print": "On the print",
