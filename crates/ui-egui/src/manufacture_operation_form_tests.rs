@@ -1807,3 +1807,98 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
     assert_eq!(form.lead_radius, "5 mm");
 }
+
+/// A 2 x 2 x 1/2 in block in an inch design, its Ø1/2 in hole's wall and the cone over it each
+/// two half faces, as many STEP files bring them in: the app and the setup's id.
+fn split_job() -> (SolveApp, String) {
+    use solidcraft_kernel::api::record::Plane;
+    use solidcraft_kernel::{SplitTool, split_faces, step_export};
+    // Lengths are inches; points are mm.
+    let mut s = Session::default();
+    let mut go = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    go("document.units", json!({"units": "in"}));
+    go("solid.box", json!({"length": 2, "width": 2, "height": 0.5, "body_name": "Part"}));
+    go("solid.cylinder", json!({"radius": 0.25, "height": 0.5, "base": [25.4, 25.4, 0], "operation": "cut", "targets": ["Part"]}));
+    go(
+        "solid.cone",
+        json!({"radius": 0.5, "top_radius": 0.25, "height": 0.25, "base": [25.4, 25.4, 12.7], "axis": [0, 0, -1],
+               "operation": "cut", "targets": ["Part"]}),
+    );
+    let st = s.world_state().unwrap();
+    let whole = &st.body("Part").unwrap().body;
+    let round: Vec<usize> =
+        (0..whole.face_count()).filter(|i| !matches!(solidcraft_kernel::face_surface(whole, *i), Some(FaceSurface::Plane { .. }))).collect();
+    let along = Plane { origin: Vec3::new(25.4, 25.4, 0.0), x: Vec3::new(0.0, 1.0, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+    let halves = split_faces(whole, &round, &SplitTool::Plane(along)).unwrap();
+    let path = std::env::temp_dir().join(format!("solidcraft-form-halves-{}-{:?}.step", std::process::id(), std::thread::current().id()));
+    std::fs::write(&path, step_export(&[&halves], "SolidCraft").unwrap()).unwrap();
+    let mut s = Session::default();
+    let mut go = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    go("document.units", json!({"units": "in"}));
+    go("file.insert_step", json!({"path": path.to_string_lossy()}));
+    go("cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = go("cam.setup.create", json!({"stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}}))["setup"].as_str().unwrap().to_string();
+    let _ = std::fs::remove_file(&path);
+    (SolveApp::new(s, Services::default()), setup)
+}
+
+/// The pieces of [`split_job`]'s hole wall, or of its cone, as picks.
+fn split_pieces(app: &SolveApp, cone: bool) -> Vec<Sel> {
+    let st = app.session.world_state().unwrap();
+    let b = &st.bodies[0];
+    (0..b.body.face_count())
+        .filter(|i| match solidcraft_kernel::face_surface(&b.body, *i) {
+            Some(FaceSurface::Cone { .. }) => cone,
+            Some(FaceSurface::Cylinder { .. }) => !cone,
+            _ => false,
+        })
+        .map(|index| Sel::Face { body: b.name.clone(), index, point: Vec3::new(0.0, 0.0, 0.0) })
+        .collect()
+}
+
+/// One click on a round face takes all of it when it came in as two half faces, for a 3D
+/// operation's faces and for holes; a click on the other half takes it out again, and it reads
+/// as one pick (Iggy, 2026-12-22: half a cone was cut, with no warning).
+#[test]
+fn one_click_takes_a_round_face_that_came_in_as_two_halves() {
+    let (mut app, setup) = split_job();
+    let click = |app: &mut SolveApp, form: &mut OperationForm, face: &Sel| {
+        let Sel::Face { body, index, .. } = face else { panic!("a face") };
+        run(app, "select.set", json!({"items": [{"type": "face", "body": body, "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(app, form, false);
+        refresh_shown(app, form);
+    };
+    let p = program(&mut app);
+    for (strategy, cone) in
+        [(StrategyChoice::SteepShallow, true), (StrategyChoice::Drill, false), (StrategyChoice::Bore, false), (StrategyChoice::Probe, false)]
+    {
+        let pieces = split_pieces(&app, cone);
+        assert!(pieces.len() >= 2, "{pieces:?}");
+        let refs = if strategy == StrategyChoice::SteepShallow { pieces.len() } else { 1 };
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        form.geometry.clear();
+        click(&mut app, &mut form, &pieces[0]);
+        assert_eq!(form.geometry.len(), refs, "{strategy:?}: {:?}", form.geometry);
+        assert_eq!(form.shown.rows.len(), 1, "{strategy:?}: one round face is one row");
+        assert_eq!(form.shown.rows[0].sels.len(), pieces.len(), "{strategy:?}: every piece lights");
+        click(&mut app, &mut form, &pieces[1]);
+        assert!(form.geometry.is_empty(), "{strategy:?}: the other half takes it out: {:?}", form.geometry);
+    }
+    // An older job may name one half of a face to cut, or both halves of a hole: it is one row,
+    // and one click on any piece takes all of it out.
+    let st = app.session.world_state().unwrap();
+    for (strategy, cone, named) in [(StrategyChoice::SteepShallow, true, 1), (StrategyChoice::Drill, false, 2), (StrategyChoice::Bore, false, 2)] {
+        let pieces = split_pieces(&app, cone);
+        for clicked in &pieces[..2] {
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+            form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &pieces[..named], Geometry::Surfaces).refs;
+            refresh_shown(&app, &mut form);
+            assert_eq!((form.geometry.len(), form.shown.rows.len()), (named, 1), "{strategy:?}");
+            click(&mut app, &mut form, clicked);
+            assert!(form.geometry.is_empty(), "{strategy:?}, {clicked:?}: {:?}", form.geometry);
+        }
+    }
+    // Holes found by size: the hole once, not once a half.
+    let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    assert_eq!(all_holes(&mut app, &form).len(), 1);
+}
