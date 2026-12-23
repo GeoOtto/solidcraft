@@ -3749,7 +3749,7 @@ fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
         ctx.enable_accesskit();
         ctx
     };
-    for command in ["cam.operation.manual_nc", "cam.setup.create", "cam.operation.probe"] {
+    for command in ["cam.operation.manual_nc", "cam.setup.create", "cam.operation.probe", "cam.operation.drill", "cam.operation.contour"] {
         app.manufacture.as_mut().unwrap().form = None;
         app.start(command);
         let alone = first(&mut app, &new(), vec![]);
