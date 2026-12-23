@@ -636,4 +636,23 @@ fn a_form_opened_on_a_finished_toolpath_and_left_alone_asks_for_the_same_one() {
     let doc = h.app.session.doc.clone();
     let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
     assert_eq!(OperationForm::edit(&doc, &program, &id).unwrap().draft(&doc, &program).unwrap().1, before);
+    // One saved with rest machining off keeps it off, left alone or with another value changed; a
+    // new one has it on (Verify Vera, 2026-12-23).
+    let rest = |o: &Operation| serde_json::to_value(o).unwrap()["kind"]["rest"].clone();
+    assert_eq!(rest(&before), json!(true));
+    let mut off = serde_json::to_value(&before).unwrap()["kind"].clone();
+    off["rest"] = json!(false);
+    h.app.run("cam.operation.update", json!({"operation": id, "kind": off})).unwrap();
+    let before = h.app.session.doc.manufacture.setups[0].operations[1].clone();
+    let doc = h.app.session.doc.clone();
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = OperationForm::edit(&doc, &program, &id).unwrap();
+    assert_eq!((form.draft(&doc, &program).unwrap().1, rest(&before)), (before.clone(), json!(false)));
+    form.stepdown = "0.25 in".into();
+    let (command, p) = form.save_command(&doc).unwrap();
+    h.app.run(command, p).unwrap();
+    let after = h.app.session.doc.manufacture.setups[0].operations[1].clone();
+    assert_eq!((rest(&after), &read(&after)["stepdown"]), (json!(false), &json!(6.35)));
+    let new = crate::manufacture_operation_form::StrategyChoice::Adaptive3d;
+    assert!(OperationForm::new(&doc, &program, &doc.manufacture.setups[0].id, new).rough_rest);
 }

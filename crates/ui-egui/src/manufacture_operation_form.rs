@@ -664,6 +664,9 @@ pub struct OperationForm {
     pub closed_side: Option<usize>,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
+    /// 3D Adaptive's own rest machining: on in a new one (George, 2026-12-06), and as saved in one
+    /// being edited, which the form has no box for.
+    pub rough_rest: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -1133,6 +1136,7 @@ impl OperationForm {
             speed_up_light_cuts: true,
             from_outside: false,
             rest: false,
+            rough_rest: true,
             internal: true,
             thread_series: 0,
             thread: String::new(),
@@ -1529,7 +1533,8 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, .. } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest } => {
+                self.rough_rest = *rest;
                 self.optimal_load = len(*optimal_load);
                 self.step_up = fine_stepdown.is_some();
                 if let Some(f) = fine_stepdown {
@@ -2368,7 +2373,7 @@ impl OperationForm {
                     tolerance,
                     boundary,
                     surfaces,
-                    rest: true,
+                    rest: self.rough_rest,
                     fine_stepdown,
                     flats: self.flats,
                 }
