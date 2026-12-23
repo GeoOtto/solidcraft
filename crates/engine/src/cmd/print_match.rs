@@ -604,6 +604,10 @@ fn units_of(params: &PrintMatchParams) -> (&'static str, &'static str) {
     if text.contains("METRIC (PRIMARY)") || text.contains("IN MILLIMETERS") || text.contains("ARE IN MM") {
         return ("mm", "note");
     }
+    // A tolerance table headed for one unit only.
+    if text.contains("METRIC LIMITS") && !text.contains("INCH") {
+        return ("mm", "note");
+    }
     if text.contains("IN INCHES") || text.contains("INCH (PRIMARY)") {
         return ("in", "note");
     }
