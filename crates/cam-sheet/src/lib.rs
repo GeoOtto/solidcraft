@@ -622,7 +622,7 @@ fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: SheetUnits) -> 
 }
 
 /// What is said about soft jaws cut to the part, in shop words.
-fn soft_jaws(what: &SoftJawNote, units: DisplayUnits) -> String {
+fn soft_jaws(what: &SoftJawNote, units: SheetUnits) -> String {
     let len = |mm: f64| length(mm, units, true);
     match what {
         SoftJawNote::FinishedPart => "cut to the finished part; leave room for any material still on it in this setup".into(),
