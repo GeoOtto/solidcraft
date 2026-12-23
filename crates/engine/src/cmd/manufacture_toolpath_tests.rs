@@ -2532,8 +2532,12 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
         assert!((got - want).abs() < 1e-6, "{got} not {want}: {b:?}");
     }
     assert!(b.full && b.start_diameter.is_some_and(|d| (d - 8.0).abs() < 1e-6), "from the hole bored before it: {b:?}");
-    let found = findings_of(&mut s, &op);
-    assert!(!found.iter().any(|(k, _)| k == "core_left" || k == "note" || k == "pick_left_out" || k == "unreached"), "{found:?}");
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
+    // Nothing but that the ball, wider at the top than the cone, starts over the 1 mm of raw stock
+    // no facing took off the plate.
+    let raw_stock = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Starts {} above its top"));
+    assert!(found.len() <= 1 && found.iter().all(raw_stock), "{found:?}");
     let deepest = |s: &mut Session, op: &str| moves_of(s, op).iter().filter(|m| m.to[2] > 1.0).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     // The ball touches the bottom edge with its tip 2 (1 - sin 45) under it.
     let under = 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
@@ -4287,6 +4291,48 @@ fn a_thread_mill_over_a_hole_not_open_yet_is_red_at_it() {
     let (red, lowest) = made(&mut s);
     assert!(red.is_empty(), "{red:?}");
     assert!(lowest < 0.81, "down in the open hole at a rapid: {lowest}");
+}
+
+/// A hole too narrow for the stock's cells on a big plate (.159 in on 20 x 20 in) reads as closed
+/// whether it is drilled or not: what the drill's own toolpath cut tells. The thread mill feeds
+/// all the way down here, which a hole nothing opened is red for as much as a rapid.
+#[test]
+fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.0795, "height": 0.5, "base": [10.013 * IN, 10.021 * IN, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut threader = tool_of("threader", 2, "thread_mill", 0.12 * IN);
+    threader["thread_pitch"] = json!(IN / 32.0);
+    threader["profile_angle"] = json!(60.0_f64.to_radians());
+    let mut drill = tool_of("drill", 1, "drill", 0.159 * IN);
+    drill["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [drill, threader]}));
+    let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"].as_str().unwrap().to_string();
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": 0.19 * IN});
+    let op = add_op_with(&mut s, &setup, "threader", thread);
+    let red = |s: &mut Session| -> Vec<f64> {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found.iter().filter_map(|f| if let FindingKind::HoleNotOpen { stands } = f.kind { Some(stands / IN) } else { None }).collect()
+    };
+    let found = red(&mut s);
+    assert!(matches!(found.as_slice(), [stands] if (0.3..0.51).contains(stands)), "{found:?}");
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "drill", "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0,
+               "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true}}),
+    );
+    assert_eq!(red(&mut s), Vec::<f64>::new(), "drilled right through");
 }
 
 /// Material an earlier operation left standing (Bill, 2026-12-22, rows 18 and 215: R under posts

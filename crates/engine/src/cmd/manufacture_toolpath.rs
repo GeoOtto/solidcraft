@@ -2912,14 +2912,12 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
     }
 }
 
-/// Whether the pieces of `face`'s wall (a hole that came in as two half faces) go all the way
-/// round the axis at `at` together: some closed run of the edges they share with other faces
-/// winds once round it. A half hole's or a slot end's edges come back the way they went.
+/// Whether the wall `face` is on (one face, or a hole that came in as two half faces) goes all the
+/// way round the axis at `at`: some closed run of the edges it shares with other faces winds once
+/// round it, however many edges its rim is in (a countersink in a counterbore's floor has both its
+/// rims in pieces). A half hole's or a slot end's edges come back the way they went.
 fn pieces_go_round(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> bool {
     let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
-    if wall.len() < 2 {
-        return false;
-    }
     // Each rim edge as its ends and the angle it turns round the axis, read off its exact curve.
     let mut rims: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
     for (i, (fs, _)) in b.body.edge_faces_and_points().into_iter().enumerate() {
@@ -2969,11 +2967,12 @@ fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> 
     (0..=n).map(|k| c.point(t0 + (t1 - t0) * k as f64 / n as f64).map(|p| [p.x, p.y, p.z])).collect()
 }
 
-/// Whether operation `oi` of `setup` reads what earlier operations left: an inside bore starts
+/// Whether operation `oi` of `setup` reads what earlier operations left: an inside thread mill
+/// asks whether they opened its holes ([`opened_before`]), and an inside bore starts
 /// from the holes earlier drilling cycles made, in this setup and in those its stock comes from
 /// ([`bore_starts`]).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
-    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. }))
+    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. }))
 }
 
 /// The depth below a cycle's top where `tool` still cuts its whole diameter, from the cycle's
@@ -4709,6 +4708,12 @@ fn strategy_toolpath(
                     && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
                 {
                     let through = super::manufacture_surface::feed_down_into_stock(&mut raw.moves, tops, 0.5 * tool.diameter.max(0.0), feeds.plunge);
+                    let mut closed = holes_not_open(strategy, tops, &raw.moves, tool, &geometry.threads);
+                    closed.retain(|h| h.sure || !opened_before(s, st, setup, oi, frame, h.ends, stop));
+                    if stopped(stop) {
+                        return Err(STOPPED.into());
+                    }
+                    raw.findings.extend(closed.into_iter().map(|h| Finding { at: h.at, kind: FindingKind::HoleNotOpen { stands: h.stands } }));
                     raw.findings.extend(fed_through_stock(strategy, tops, &through));
                 }
                 if trims && let Some(why) = unread.take() {
@@ -4822,32 +4827,85 @@ fn start_over_stock<'a>(
     Some(Lifted { op, tops, notes })
 }
 
-/// What to say where a thread mill or an outside bore feeds down `through` stock that may still
-/// stand where it comes down (point, how much): red at each hole a thread mill is to thread
-/// inside, which nothing has opened; an orange note at the first place for a tool that comes
-/// down beside a boss, which only cuts more than it should. Nothing when the stock itself could
-/// not be read (its own note says so), nor for less than the reader's skin.
+/// A hole a thread mill comes down into where stock may still stand.
+struct Closed {
+    /// Where it comes down, at the stock's top.
+    at: [f64; 3],
+    /// How deep it goes under that top.
+    stands: f64,
+    /// The hole's middle at its own top and as low as the tool goes in it.
+    ends: [[f64; 3]; 2],
+    /// Whether the stock shows a hole this wide when it is open: one narrower than the stock's own
+    /// skin reads as closed either way ([`opened_before`] tells them apart).
+    sure: bool,
+}
+
+/// The holes of `threads` a thread mill cutting inside comes down into through stock that may
+/// still stand there, at the feed as at a rapid: it can't cut its way down, so each is red.
+/// Nothing for any other strategy, when the stock itself could not be read (its own note says so),
+/// nor for less than the reader's skin.
+fn holes_not_open(
+    strategy: &Strategy,
+    tops: &super::manufacture_surface::StockTops<'_>,
+    moves: &[solidcraft_doc::manufacture::model::Move],
+    tool: &Tool,
+    threads: &[ThreadHole],
+) -> Vec<Closed> {
+    let (Strategy::ThreadMill { internal: true, .. }, super::manufacture_surface::StockTops::Left(left)) = (strategy, tops) else { return Vec::new() };
+    let mut out: Vec<Option<Closed>> = threads.iter().map(|_| None).collect();
+    for (at, stands) in super::manufacture_surface::comes_down_through(moves, tops, 0.5 * tool.diameter.max(0.0)) {
+        let off = |t: &ThreadHole| (t.at.x - at[0]).hypot(t.at.y - at[1]);
+        let Some((k, t)) = threads.iter().enumerate().min_by(|a, b| off(a.1).total_cmp(&off(b.1))) else { continue };
+        if stands <= left.floor_skin() || out[k].as_ref().is_some_and(|c| c.stands >= stands) {
+            continue;
+        }
+        let sure = 0.5 * t.diameter > 2.0 * left.wall_skin();
+        out[k] = Some(Closed { at, stands, ends: [[t.at.x, t.at.y, t.top], [t.at.x, t.at.y, at[2] - stands]], sure });
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// Whether the operations before operation `oi` of `setup`, in it and in those its stock comes
+/// from, cut to both `ends` of a hole (in `frame`), or may have: from one side the lower one is
+/// reached through the upper, and two sides may each open their half. `true` too when `stop`
+/// stopped it.
+fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, ends: [[f64; 3]; 2], stop: Stop<'_>) -> bool {
+    let program = &s.doc.manufacture;
+    let before = setups_before(program, setup);
+    let here = setup.operations.iter().take(oi).map(|o| (setup, o));
+    let mut open = [false; 2];
+    for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
+        let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_with(s, st, &earlier.id, only_flag(stop)).ok());
+        if stopped(stop) {
+            return true;
+        }
+        let Some((f, (toolpath, _, _))) = read else { continue };
+        let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
+        for (end, open) in ends.iter().zip(&mut open) {
+            let p = f.point_in(frame.point_out(*end));
+            *open |= solidcraft_cam_toolpath::bore::reaches(&toolpath.moves, cutter, [p[0], p[1], p[2] + UNDER_FLOOR], UNDER_FLOOR);
+        }
+        if open == [true; 2] {
+            return true;
+        }
+    }
+    false
+}
+
+/// What to say where an outside thread mill or bore comes down at a rapid `through` stock that may
+/// still stand beside the boss (point, how much): an orange note at the first place, for it only
+/// cuts more than it should. Nothing when the stock itself could not be read (its own note says
+/// so), nor for less than the reader's skin. Inside a hole, [`holes_not_open`] speaks.
 fn fed_through_stock(strategy: &Strategy, tops: &super::manufacture_surface::StockTops<'_>, through: &[([f64; 3], f64)]) -> Vec<Finding> {
     let super::manufacture_surface::StockTops::Left(left) = tops else { return Vec::new() };
-    let mut spots: Vec<([f64; 3], f64)> = Vec::new();
-    for &(at, stands) in through.iter().filter(|(_, d)| *d > left.floor_skin()) {
-        match spots.iter_mut().find(|(p, _)| (p[0] - at[0]).hypot(p[1] - at[1]) <= 1e-6) {
-            Some((_, most)) => *most = most.max(stands),
-            None => spots.push((at, stands)),
-        }
+    if !matches!(strategy, Strategy::ThreadMill { internal: false, .. } | Strategy::Bore { internal: false, .. }) {
+        return Vec::new();
     }
-    match strategy {
-        Strategy::ThreadMill { internal: true, .. } => {
-            spots.into_iter().map(|(at, stands)| Finding { at, kind: FindingKind::HoleNotOpen { stands } }).collect()
-        }
-        Strategy::ThreadMill { .. } | Strategy::Bore { internal: false, .. } => {
-            let Some(&(at, _)) = spots.first() else { return Vec::new() };
-            let most = spots.iter().map(|(_, d)| *d).fold(0.0, f64::max);
-            let text = "Feeds down through up to {} of material that may still stand beside the boss: rough round it first";
-            vec![Finding { at, kind: FindingKind::note(text, &[most]) }]
-        }
-        _ => Vec::new(),
-    }
+    let deep = || through.iter().filter(|(_, d)| *d > left.floor_skin());
+    let Some(&(at, _)) = deep().next() else { return Vec::new() };
+    let most = deep().map(|(_, d)| *d).fold(0.0, f64::max);
+    let text = "Feeds down through up to {} of material that may still stand beside the boss: rough round it first";
+    vec![Finding { at, kind: FindingKind::note(text, &[most]) }]
 }
 
 /// A 3D finishing toolpath's plunges stopped above the stock before it (`left`, the
