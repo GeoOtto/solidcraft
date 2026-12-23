@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput};
+use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, SheetUnits};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
 use model::{FindingKind, Setup, Toolpath};
@@ -87,7 +87,8 @@ const MAX_PATH_BYTES: usize = 1024;
 
 use super::manufacture_stock_check::{StockCheck, earlier_toolpaths, stock_check};
 /// What an event is called in `cam.simulate`'s `issues`, and in words.
-pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units: DisplayUnits) -> SimulationIssue {
+pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units: impl Into<SheetUnits>) -> SimulationIssue {
+    let units = units.into();
     use cam_sim::{EventKind as K, ToolPart};
     let part = |p: ToolPart| match p {
         ToolPart::Flutes => "the flutes",
@@ -122,6 +123,7 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
         design_at: None,
         move_index: Some(e.move_index),
         also_at: Vec::new(),
+        may_touch: false,
     }
 }
 
@@ -131,7 +133,8 @@ pub const MAX_PART_HITS: usize = 50;
 /// What the part check found on a setup's toolpaths.
 #[derive(Default)]
 struct PartIssues {
-    /// Each place a tool meets the part or a fixture, deepest first, at most [`MAX_PART_HITS`].
+    /// Each place a tool meets the part or a fixture, deepest first, at most [`MAX_PART_HITS`]
+    /// and past them only each operation's deepest.
     hits: Vec<SimulationIssue>,
     /// Notes that hold nothing back (how many more hits there are).
     notes: Vec<String>,
@@ -146,7 +149,7 @@ struct PartIssues {
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
-fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool) -> PartIssues {
+fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool, units: SheetUnits) -> PartIssues {
     let mut warnings = Vec::new();
     if toolpaths.is_empty() {
         return PartIssues::default();
@@ -171,10 +174,13 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let mut hits = check.hits;
     hits.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     let total = hits.len();
+    // Past the most listed, still each operation's deepest, so none goes unsaid.
+    let mut said = std::collections::BTreeSet::new();
     let issues: Vec<SimulationIssue> = hits
         .iter()
-        .take(MAX_PART_HITS)
-        .map(|h| {
+        .enumerate()
+        .filter(|(k, h)| said.insert(h.operation.as_str()) || *k < MAX_PART_HITS)
+        .map(|(_, h)| {
             let design = [h.at.x, h.at.y, h.at.z];
             let event = cam_sim::SimEvent {
                 move_index: h.move_index,
@@ -184,13 +190,13 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 within_erosion: false,
                 in_cut_skin: false,
             };
-            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, display_units(s));
+            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, units);
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
         .collect();
-    if total > MAX_PART_HITS {
-        warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - MAX_PART_HITS));
+    if total > issues.len() {
+        warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - issues.len()));
     }
     let mut unchecked = Vec::new();
     let mut operations = Vec::new();
@@ -224,7 +230,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             .find(|o| o.id == *op)
             .map(super::manufacture_part_check::path_tolerance)
             .filter(|t| *t > 0.0)
-            .map_or_else(String::new, |t| format!(" within its {} tolerance", length_words(t, display_units(s))));
+            .map_or_else(String::new, |t| format!(" within its {} tolerance", length_words(t, units)));
         warnings.push(format!(
             "{} was made against the part{tolerance}, so its cuts are not checked against it again (its rapids and links are)",
             name_of(op)
@@ -331,15 +337,22 @@ pub(crate) fn utc_now() -> Option<String> {
 
 /// A length of `mm` in the design's units, as the shop reads it: inches to four places, or mm to
 /// three (Vera on #419: the shop works in inches).
-pub(crate) fn length_words(mm: f64, units: DisplayUnits) -> String {
-    match units {
+pub(crate) fn length_words(mm: f64, units: impl Into<SheetUnits>) -> String {
+    let units = units.into();
+    units.write(|u| match u {
         DisplayUnits::Inches => format!("{:.4} in", mm / 25.4),
         DisplayUnits::Millimetres => format!("{mm:.3} mm"),
-    }
+    })
 }
 
 pub(crate) fn display_units(s: &Session) -> DisplayUnits {
     if s.doc.units.trim().eq_ignore_ascii_case("in") { DisplayUnits::Inches } else { DisplayUnits::Millimetres }
+}
+
+/// The units a program's sheet and red lines are written in: the design's, and the other one after
+/// it unless `dual` says not to (George: dual dimensions on the setup sheet, always).
+pub(crate) fn sheet_units(s: &Session, dual: Option<bool>) -> SheetUnits {
+    SheetUnits { first: display_units(s), dual: dual.unwrap_or(true) }
 }
 
 fn generator() -> String {
@@ -347,12 +360,19 @@ fn generator() -> String {
 }
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
-fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
-    build_sheet_with(s, setup, toolpaths, program, None)
+fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, units: SheetUnits) -> SetupSheet {
+    build_sheet_with(s, setup, toolpaths, program, units, None)
 }
 
 /// [`build_sheet`] naming the pictures written beside it.
-fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, pictures: Option<&Pictures>) -> SetupSheet {
+fn build_sheet_with(
+    s: &Session,
+    setup: &Setup,
+    toolpaths: &[Toolpath],
+    program: Option<&sheet::Program>,
+    units: SheetUnits,
+    pictures: Option<&Pictures>,
+) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
     let mut setup_extras = workholding_extras(setup);
@@ -368,7 +388,8 @@ fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program:
     let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
     sheet::build(&SheetInput {
         generator: &generator,
-        display_units: display_units(s),
+        display_units: units.first,
+        dual_units: units.dual,
         job: &s.cam_job,
         design,
         program,
@@ -447,6 +468,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             design_at: None,
             move_index: None,
             also_at: Vec::new(),
+            may_touch: false,
         });
     }
     if toolpaths.is_empty() {
@@ -488,7 +510,8 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
 /// each kind that once held the post ([`FindingKind::holds_post`]). Each is said in red like an
 /// unchecked part check (Verify Vera, 2026-12-07).
-pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: DisplayUnits) -> Vec<String> {
+pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: impl Into<SheetUnits>) -> Vec<String> {
+    let units = units.into();
     let mut out: Vec<String> = Vec::new();
     for (_, line) in finding_holds_of(setup, toolpaths, units) {
         if !out.contains(&line) {
@@ -500,7 +523,7 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 
 /// [`finding_holds`], each line with the operation it is about: `None` for the setup's own
 /// (its zero), which no one operation carries.
-fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: DisplayUnits) -> Vec<(Option<String>, String)> {
+fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: SheetUnits) -> Vec<(Option<String>, String)> {
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
     let mut out = Vec::new();
@@ -574,6 +597,10 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
                 }
+                FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::PartBlocked { body, length } => {
+                    format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.iter().any(|(w, l)| *w == whose && *l == line) {
@@ -589,7 +616,8 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
 /// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
 /// does not hold the stock). Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
 /// stock is a plain sheet line, never red on every post.
-pub(crate) fn setup_lines(setup: &Setup, units: DisplayUnits) -> Vec<String> {
+pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
+    let units = units.into();
     let mut out: Vec<String> = Vec::new();
     let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).map(|p| p.findings).unwrap_or_default();
     for f in setup.findings.iter().chain(&placed).filter(|f| f.is_red()) {
@@ -625,20 +653,18 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
 /// A length for a sheet line, in the design's units.
-fn length_in(mm: f64, units: DisplayUnits) -> String {
-    match units {
+fn length_in(mm: f64, units: SheetUnits) -> String {
+    units.write(|u| match u {
         DisplayUnits::Inches => format!("{:.4}\"", mm / 25.4),
         DisplayUnits::Millimetres => format!("{mm:.3} mm"),
-    }
+    })
 }
 
-pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<String> {
+pub(crate) fn zero_line(kind: &FindingKind, units: impl Into<SheetUnits>) -> Option<String> {
+    let units = units.into();
     let FindingKind::ZeroPicksMoved { by, why } = kind else { return None };
     Some(if why.is_empty() {
-        let by = match units {
-            DisplayUnits::Inches => format!("{:.4}\"", by / 25.4),
-            DisplayUnits::Millimetres => format!("{by:.3} mm"),
-        };
+        let by = length_in(*by, units);
         format!("the zero is not confirmed: the faces it was picked from have moved {by} since it was set; set the zero again")
     } else {
         format!("the zero is not confirmed: {why}; set the zero again")
@@ -661,9 +687,72 @@ pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(Str
     Ok((made, left_out))
 }
 
+/// What Post says in red when it was asked to leave the part and stock checks out and no check
+/// had run on its toolpaths.
+pub const NOT_CHECKED_AT_POST: &str =
+    "the part and the stock were not checked: posted without waiting for the check (Simulate checks them)";
+
+/// The most lines a caller's `found` may hand Post, and the longest line kept: the lines go on
+/// the setup sheet.
+const MAX_FOUND_LINES: usize = 200;
+const MAX_FOUND_CHARS: usize = 1000;
+
+/// `lines` with each line kept once, in order: a line a check found and the post says again (an
+/// operation left out) is said once.
+fn once_each(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for l in lines {
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// `hits` with the worst first: every plain hit before any that only may touch, each kind the
+/// deepest first (one whose depth is not known counts as the deepest), else as they came.
+pub(crate) fn worst_first(mut hits: Vec<SimulationIssue>) -> Vec<SimulationIssue> {
+    let depth = |i: &SimulationIssue| i.depth.unwrap_or(f64::INFINITY);
+    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(depth(b).total_cmp(&depth(a))));
+    hits
+}
+
+/// One line for each operation in `hits`, the operation with the worst hit first: its worst hit
+/// in words and how many it stands for. Whether the line is only of moves that may touch goes
+/// with it. (Ten drill rapids into solid plate were missed on 2026-12-22 behind "15 places (the
+/// first: ... may touch)": the count and the first of them hid the worst.)
+fn hit_lines(hits: &[SimulationIssue]) -> Vec<(bool, String)> {
+    let hits = worst_first(hits.to_vec());
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for worst in &hits {
+        if seen.contains(&worst.operation.as_str()) {
+            continue;
+        }
+        seen.push(&worst.operation);
+        // A folded line says its own count of moves; it is one line here.
+        let of_it = |may: bool| hits.iter().filter(|h| h.operation == worst.operation && h.may_touch == may).count();
+        let (firm, may) = (of_it(false), of_it(true));
+        let mut line = worst.message.clone();
+        if !worst.may_touch {
+            if firm > 1 {
+                // A long list is cut short, so its count is only a least one.
+                let least = if hits.len() >= MAX_PART_HITS { "at least " } else { "" };
+                line.push_str(&format!(" (the worst of {least}{firm} hits in this operation)"));
+            }
+            if may > 0 {
+                line.push_str("; other moves of it may touch");
+            }
+        }
+        out.push((worst.may_touch, line));
+    }
+    out
+}
+
 /// The red lines at the top of a Simulate or Post result and of the setup sheet: everything that
 /// once held a post (hits, what was not checked, operations left out). Nothing is held for them
-/// any more (George, 2026-12-08); they are said first, in red, so they are read.
+/// any more (George, 2026-12-08); they are said first, in red, so they are read: the hits first,
+/// one line for each operation with its worst, and what only may touch last of all.
 pub(crate) fn alerts_of(
     part_hits: &[SimulationIssue],
     stock_hits: &[SimulationIssue],
@@ -671,18 +760,13 @@ pub(crate) fn alerts_of(
     left_out: &[String],
     post_notes: &[String],
 ) -> Vec<String> {
-    let plural = |n: usize| if n == 1 { "" } else { "s" };
-    let mut out: Vec<String> = left_out.to_vec();
+    // The part and the stock apart: a hit on one never folds away behind the other's.
+    let (may, firm): (Vec<_>, Vec<_>) = hit_lines(part_hits).into_iter().chain(hit_lines(stock_hits)).partition(|(may, _)| *may);
+    let mut out: Vec<String> = firm.into_iter().map(|(_, line)| line).collect();
+    out.extend(left_out.iter().cloned());
     out.extend(post_notes.iter().cloned());
-    if let Some(first) = part_hits.first() {
-        let n = part_hits.len();
-        out.push(format!("a tool meets the part or a fixture in {n} place{} (the first: {})", plural(n), first.message));
-    }
-    if let Some(first) = stock_hits.first() {
-        let n = stock_hits.len();
-        out.push(format!("a rapid or the holder meets the stock in {n} place{} (the first: {})", plural(n), first.message));
-    }
     out.extend(unchecked.iter().cloned());
+    out.extend(may.into_iter().map(|(_, line)| line));
     out
 }
 
@@ -692,7 +776,7 @@ fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
 
 /// The stock check of `setup` with `own` toolpaths: the setups its stock comes from are made and
 /// cut first. One that cannot be made leaves the stock unchecked (said in red).
-fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> StockCheck {
+fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], w: &Watch<'_>, units: SheetUnits) -> StockCheck {
     (w.progress)(OutputStep::Stock);
     let began = std::time::Instant::now();
     let mut chain = match earlier_toolpaths(s, &setup.id) {
@@ -701,7 +785,7 @@ fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)],
     };
     solidcraft_cam_surface::stage_times::print("stock check: earlier setups' toolpaths read", began.elapsed().as_secs_f64());
     chain.push((setup.id.clone(), own.to_vec()));
-    stock_check(s, &chain, w.cancel)
+    stock_check(s, &chain, w.cancel, units)
 }
 
 fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -713,22 +797,23 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.simulate";
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
+    let units = sheet_units(s, r.dual_units);
     // Where Simulate's time goes, with MILLMOLD_STAGE_TIMES set (Bill, 2026-12-20: 102936's
     // background check took 5 s with no stage line saying where).
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("simulate");
     (w.progress)(OutputStep::Toolpaths);
     let (shared, left_out) = made_toolpaths(s, &setup)?;
     clock.lap("toolpaths read");
-    let stock = stock_issues(s, &setup, &shared, w);
-    let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
+    let stock = stock_issues(s, &setup, &shared, w, units);
+    let stock_hits = worst_first(stock.holding().cloned().collect());
     clock.lap("stock check, in all");
-    let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation);
+    let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
-    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
-    let setup_own = setup_lines(&setup, display_units(s));
+    unchecked.extend(finding_holds(&setup, &shared, units));
+    let setup_own = setup_lines(&setup, units);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
-    let holds = finding_holds_of(&setup, &shared, display_units(s));
+    let holds = finding_holds_of(&setup, &shared, units);
     let mut whole = whole || !setup_own.is_empty() || !stock.unchecked.is_empty();
     for (op, line) in holds {
         match op {
@@ -739,14 +824,17 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     unchecked.extend(setup_own);
     let toolpaths = owned(shared);
     clock.lap("findings and toolpath copies");
-    let sheet = build_sheet(s, &setup, &toolpaths, None);
+    let sheet = build_sheet(s, &setup, &toolpaths, None, units);
     clock.lap("setup sheet");
     let mut out = report(&setup, &sheet, &toolpaths, stock);
     out.unchecked_operations = operations.into_iter().map(|(operation, why)| UncheckedOperation { operation, why }).collect();
     out.unchecked_whole = whole;
     out.unchecked.splice(0..0, unchecked);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
-    out.issues.splice(0..0, hits);
+    let listed: std::collections::BTreeSet<&str> = ["gouge", "part_collision", "fixture", "rapid_into_stock", "holder_hits_stock"].into();
+    let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
+    out.issues = worst_first(hit);
+    out.issues.extend(other);
     out.warnings.extend(notes);
     clock.lap("report");
     let value = serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
@@ -848,11 +936,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         Some(_) => return Err(bad(CMD, format!("`program_number` must be 1 to {MAX_PROGRAM_NUMBER}"))),
         None => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
     };
+    let units = sheet_units(s, r.dual_units);
     (w.progress)(OutputStep::Toolpaths);
     let (shared, mut left_out) = made_toolpaths(s, &setup)?;
     let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
     // The sheet's own name gives the files' stem (`OP50 ACME-1234 26-1177`).
-    let draft = build_sheet(s, &setup, &toolpaths, None);
+    let draft = build_sheet(s, &setup, &toolpaths, None, units);
     let named = sheet::file_name(&draft);
     let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
@@ -866,35 +955,51 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(post_left_out);
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
-    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, display_units(s), w.cancel);
+    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
     post_notes.extend(on_machine.alerts);
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation);
-    // The stock check too: a rapid through material, or the shank or holder in it, is said in red
-    // like a gouge (Verify Vera, 2026-12-06).
-    let stock = stock_issues(s, &setup, &shared, w);
-    let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
-    unchecked.extend(stock.unchecked);
+    // What a check found before is a list with its worst first: said ahead of the rest.
+    let mut found_first: Vec<String> = Vec::new();
+    let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
+        // Not checked here: what a check already found on these toolpaths, or that none did.
+        let found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
+        let found: Vec<String> = found.into_iter().take(MAX_FOUND_LINES).map(|l| l.chars().take(MAX_FOUND_CHARS).collect()).collect();
+        found_first.clone_from(&found);
+        (Vec::new(), Vec::new(), found, Vec::new(), Vec::new())
+    } else {
+        let PartIssues { hits, notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
+        // The stock check too: a rapid through material, or the shank or holder in it, is said in
+        // red like a gouge (Verify Vera, 2026-12-06).
+        let stock = stock_issues(s, &setup, &shared, w, units);
+        let stock_hits = worst_first(stock.holding().cloned().collect());
+        unchecked.extend(stock.unchecked);
+        (hits, notes, unchecked, stock_hits, stock.notes)
+    };
     unchecked.extend(on_machine.unchecked);
-    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
-    unchecked.extend(setup_lines(&setup, display_units(s)));
+    unchecked.extend(finding_holds(&setup, &shared, units));
+    unchecked.extend(setup_lines(&setup, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
-    if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, display_units(s)))
+    if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))
         && !unchecked.contains(&line)
     {
         unchecked.push(line);
     }
-    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes));
+    let all_alerts = |part_hits: &[SimulationIssue], stock_hits: &[SimulationIssue], unchecked: &[String]| {
+        let mut lines = found_first.clone();
+        lines.extend(alerts_of(part_hits, stock_hits, unchecked, &left_out, &post_notes));
+        once_each(lines)
+    };
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
     // responsibility for what gets sent out"): what once held it is said in red at the top.
-    let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+    let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
     // is written, since the person asked it to stop.
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
-        let alerts = alerts_of(&part_hits, &stock_hits, &unchecked, &left_out, &post_notes);
+        let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
         let out = PostResult {
             setup: setup.id,
             folder: folder.to_string_lossy().into_owned(),
@@ -926,7 +1031,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             .flatten(),
     };
     // Checked before anything is written: a sheet that can't be made writes nothing.
-    sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record))).map_err(|e| bad(CMD, e))?;
+    sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     let mut lines = 0;
     for (path, program) in files.iter().zip(&programs) {
@@ -948,7 +1053,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             }
         }
     }
-    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), Some(&pictures));
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures));
     warnings.extend(built.warnings.iter().cloned());
     // A picture left out is said on the sheet too, where the operator looks for it.
     built.warnings.extend(pictures.warnings.iter().cloned());

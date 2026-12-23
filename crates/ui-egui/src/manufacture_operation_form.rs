@@ -2574,7 +2574,8 @@ pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: Str
 /// Its id stays the library's, so adding it from the library again refreshes the same tool.
 pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
     let wanted = tool["number"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
-    tool["number"] = json!(crate::manufacture_tools::free_number(program, wanted));
+    let was = tool.clone();
+    crate::manufacture_tool_offsets::set_number(&mut tool, &was, crate::manufacture_tools::free_number(program, wanted));
     match app.run("cam.tools.add", json!({"tools": [tool.clone()]})) {
         Ok(_) => {
             if let Ok(t) = serde_json::from_value::<Tool>(tool) {

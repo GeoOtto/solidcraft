@@ -110,7 +110,9 @@ pub fn additions(job: &[Value], library: &[Value], ticked: &BTreeSet<String>, po
             return Err(tr!("ui.cam_tools_pick_pocket_twice", pocket = &pocket.to_string(), tool = &name, other = &other).to_string());
         }
         let mut t = tool.clone();
-        t["number"] = json!(pocket);
+        // A tool already in the job keeps an H or D the job gave it.
+        let was = job.iter().find(|j| j["id"] == id).unwrap_or(tool);
+        crate::manufacture_tool_offsets::set_number(&mut t, was, pocket);
         out.push(t);
     }
     if out.is_empty() {
