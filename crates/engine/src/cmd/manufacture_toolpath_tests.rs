@@ -711,6 +711,66 @@ fn a_bore_starts_from_a_hole_an_earlier_setup_drilled_from_the_other_side() {
 }
 
 #[test]
+fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
+    // An 8 mm hole through the plate, its edge chamfered 2 mm at 45 degrees (12 mm across at the
+    // top face, 8 mm at 18), bored first, then the chamfer bored with a 4 mm ball.
+    let (mut s, setup) = plate();
+    let cut = |s: &mut Session, base: [f64; 3]| {
+        run(
+            s,
+            "solid.cylinder",
+            json!({"radius": 4, "height": 20.0 - base[2], "base": base, "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+        );
+        run(s, "solid.chamfer", json!({"edges": [[base[0] + 4.0, base[1], 20]], "distance": 2, "body": "Part"}));
+    };
+    cut(&mut s, [53.0, 33.0, 0.0]);
+    let mut ball = tool_of("T4", 4, "ball_end_mill", 4.0);
+    ball["corner_radius"] = json!(2.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 5.0), ball]}));
+    let wall = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 4.0).abs() < 1e-9));
+    let cone = face_named(&s, |f| matches!(f, FaceSurface::Cone { .. }));
+    let bore = |s: &mut Session, tool: &str, face: &str, bottom: f64| {
+        add_op_with(s, &setup, tool, json!({"kind": "three_axis", "strategy": "bore", "holes": [face], "passes": passes(20.0, bottom)}))
+    };
+    bore(&mut s, "T2", &wall, 0.0);
+    let op = bore(&mut s, "T4", &cone, 18.0);
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    let c = b.cone.unwrap();
+    for (got, want) in [(c.top_diameter, 12.0), (c.bottom_diameter, 8.0), (c.top, 20.0), (c.bottom, 18.0), (b.at.x, 53.0), (b.at.y, 33.0)] {
+        assert!((got - want).abs() < 1e-6, "{got} not {want}: {b:?}");
+    }
+    assert!(b.full && b.start_diameter.is_some_and(|d| (d - 8.0).abs() < 1e-6), "from the hole bored before it: {b:?}");
+    let found = findings_of(&mut s, &op);
+    assert!(!found.iter().any(|(k, _)| k == "core_left" || k == "note" || k == "pick_left_out" || k == "unreached"), "{found:?}");
+    let deepest = |s: &mut Session, op: &str| moves_of(s, op).iter().filter(|m| m.to[2] > 1.0).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    // The ball touches the bottom edge with its tip 2 (1 - sin 45) under it.
+    let under = 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    assert!((deepest(&mut s, &op) - (18.0 - under)).abs() < 1e-3);
+    // A flat end mill has no corner to touch a cone with: said, and nothing cut.
+    let flat = bore(&mut s, "T2", &cone, 18.0);
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": flat}));
+    assert!(made["generated"][0]["findings"].to_string().contains("ball or bull"), "{made}");
+
+    // The same chamfer over a floor .2 mm under it: the ball stops with its tip on the floor.
+    let (mut s, setup) = plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 4, "height": 2.2, "base": [53, 33, 17.8], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "solid.chamfer", json!({"edges": [[57, 33, 20]], "distance": 2, "body": "Part"}));
+    let mut ball = tool_of("T4", 4, "ball_end_mill", 4.0);
+    ball["corner_radius"] = json!(2.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [ball]}));
+    let cone = face_named(&s, |f| matches!(f, FaceSurface::Cone { .. }));
+    let op = add_op_with(&mut s, &setup, "T4", json!({"kind": "three_axis", "strategy": "bore", "holes": [cone], "passes": passes(20.0, 18.0)}));
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["findings"].to_string().contains("under this cone"), "{made}");
+    let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((low - 17.8).abs() < 2e-3, "{low}");
+}
+
+#[test]
 fn a_boss_is_bored_outside_from_the_stock_round_it() {
     let (mut s, setup) = plate();
     run(

@@ -29,6 +29,7 @@ use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Tool, ToolKind};
 use std::f64::consts::PI;
 
+use crate::bore_cone::{Cone, Setting, bore_cone};
 use crate::build::Path;
 use crate::{Feeds, Stop, ToolpathError};
 
@@ -63,6 +64,9 @@ pub struct BoreHole {
     pub floor: bool,
     /// Whether the picked face is a whole cylinder. A half hole or a slot end is not bored.
     pub full: bool,
+    /// Inside: the wall is this cone (a countersink, a chamfer round the hole's edge), cut by the
+    /// point where a ball or bull nose touches it ([`crate::bore_cone`]); `diameter` is its top's.
+    pub cone: Option<Cone>,
 }
 
 /// What the operation asks, read from `Strategy::Bore`.
@@ -203,6 +207,14 @@ pub fn bore(
         if !hole.full {
             // A half hole or a slot end: boring it as a whole circle would cut past its sides.
             findings.push(Finding { at: at3, kind: FindingKind::Unreached });
+            continue;
+        }
+        if let Some(cone) = &hole.cone {
+            if !spec.internal {
+                findings.push(Finding { at: at3, kind: FindingKind::note("A cone is bored inside a hole only: it is left uncut", &[]) });
+                continue;
+            }
+            bore_cone(&mut path, hole, cone, spec, passes, tool, Setting { step, ae_limit, retract, clearance }, &mut findings, stop)?;
             continue;
         }
         // The holder must stay above the top.

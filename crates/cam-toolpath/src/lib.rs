@@ -27,6 +27,7 @@
 pub mod adaptive;
 mod blend;
 pub mod bore;
+pub mod bore_cone;
 mod build;
 pub mod chamfer;
 mod clip;
@@ -769,6 +770,15 @@ fn made<K: Regions>(
                 findings.extend(found);
                 moves
             };
+            // A cone is short lines the control can't offset: cut as Computer, and said.
+            if op.compensation != solidcraft_cam_model::Compensation::Computer
+                && let Some(h) = kept.iter().find(|h| h.cone.is_some())
+            {
+                findings.push(Finding {
+                    at: [h.at.x, h.at.y, passes.top],
+                    kind: FindingKind::note("Cutter compensation at the control can't be used on a cone: it is cut with the computer's", &[]),
+                });
+            }
             if radial_passes.is_some()
                 && let Some(first) = geometry
                     .wall_loops

@@ -408,6 +408,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
             start_top: None,
             floor: false,
             full: true,
+            cone: None,
         }],
         ..Default::default()
     };
@@ -4019,6 +4020,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
             start_top: None,
             floor: false,
             full: true,
+            cone: None,
         }],
         ..Default::default()
     };
@@ -4265,6 +4267,7 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
         start_top: None,
         floor: false,
         full: true,
+        cone: None,
     };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
