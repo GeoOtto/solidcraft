@@ -376,7 +376,10 @@ fn note_text(f: &Feature, inch: bool) -> String {
         && f.in_tolerance == Some(false)
         && let Some(v) = f.model_value
     {
-        text.push_str(&format!("  model {}, outside", number(v, inch)));
+        // All its places, as the panel shows it: "model 2" says nothing of how far out it is.
+        let model = if inch { format!("{v:.4}") } else { format!("{v:.3}") };
+        let model = model.strip_prefix('0').filter(|_| inch).unwrap_or(&model);
+        text.push_str(&format!("  model {model}, outside"));
     }
     text.push_str("  ");
     text.push_str(NOT_OKD);

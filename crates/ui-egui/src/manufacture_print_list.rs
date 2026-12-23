@@ -369,11 +369,13 @@ fn list(
     out: &mut Drawn,
 ) {
     let side = ui_kit::row_height();
+    // Room for "Look" whole beside the X.
+    let actions = (side * 3.0).max(side * 1.5 + ui_kit::icon_label_width(ui, tr!("ui.print_rows.look"), None, false) + 8.0);
     let columns = [
         ui_kit::Column::new(tr!("ui.print_rows.col_tag"), 0.1).min_content_width(side + 2.0),
         ui_kit::Column::new(tr!("ui.print_rows.col_print"), 1.0).flex(),
         ui_kit::Column::new(tr!("ui.print_rows.col_model"), 0.4).min_content_width(side * 3.0),
-        ui_kit::Column::new(tr!("ui.print_rows.col_ok"), 0.4).icon_only().min_content_width(side * 3.0),
+        ui_kit::Column::new(tr!("ui.print_rows.col_ok"), 0.4).icon_only().min_content_width(actions),
     ];
     // A tag clicked on the print opens its line, whatever the list was showing.
     let scroll_to = card.scroll_to.take();
@@ -485,6 +487,9 @@ fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, ty
     press
 }
 
+/// A callout this short is never cut on its line, characters.
+const SHORT_CALLOUT: usize = 6;
+
 /// The rest of a row, under its line.
 #[allow(clippy::too_many_arguments)]
 fn more(
@@ -501,8 +506,11 @@ fn more(
 ) {
     let (plane, number) = key;
     let state = row["state"].as_str().unwrap_or_default();
-    // The callout whole: its line may have cut it short.
-    ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Hint("print_rows_text"));
+    // The callout whole, where its line may have cut it short.
+    let text = row["text"].as_str().unwrap_or_default();
+    if text.chars().count() > SHORT_CALLOUT {
+        ui_kit::text(ui, text, ui_kit::Text::Hint("print_rows_text"));
+    }
     if let Some(text) = limits_text(row, len) {
         ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_limits"));
     }
