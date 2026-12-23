@@ -617,7 +617,7 @@ fn rows(
                 });
                 cells.cell(|ui| {
                     let from = (name_library && !library.is_empty()).then_some((*library, t.form_dim));
-                    list::name_cell(ui, kind, &list::name_of(tool), was, from, None);
+                    list::name_cell(ui, kind, &list::name_of(tool), was, from, false);
                 });
                 cells.cell(|ui| words(ui, &list::size_text(doc, &tool["diameter"]), t.form_ink));
                 cells.cell(|ui| words(ui, &list::size_text(doc, &tool["body_length"]), t.form_ink));

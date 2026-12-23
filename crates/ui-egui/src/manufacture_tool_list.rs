@@ -159,9 +159,9 @@ pub(crate) fn name_of(t: &Value) -> String {
 }
 
 /// The tool type's picture, then `name`, cut short to leave room for `mark` at the cell's right
-/// end (its text and colour). `short` is a picture that stands in for the mark's text where the
-/// name needs the room.
-pub(crate) fn name_cell(ui: &mut egui::Ui, kind: ToolKind, name: &str, strong: bool, mark: Option<(&str, egui::Color32)>, short: Option<&str>) {
+/// end (its text and colour). With `dot`, a dot in that colour stands in for the text where
+/// the name needs the room.
+pub(crate) fn name_cell(ui: &mut egui::Ui, kind: ToolKind, name: &str, strong: bool, mark: Option<(&str, egui::Color32)>, dot: bool) {
     let t = Tokens::get();
     let rect = ui.available_rect_before_wrap();
     let side = rect.height().min(ui_kit::row_height());
@@ -170,13 +170,12 @@ pub(crate) fn name_cell(ui: &mut egui::Ui, kind: ToolKind, name: &str, strong: b
     let mut words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, rect.top()), rect.max);
     let width_of = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), t.form_ink).size().x.ceil();
     let fits = |text: &str| width_of(name, t.font_label) + t.space_4 + width_of(text, t.font_small) <= words.width();
-    if let (Some((text, _)), Some(short)) = (mark, short)
-        && !fits(text)
-    {
-        let size = (side * 0.6).min(words.width());
-        let at = egui::Rect::from_center_size(egui::pos2(words.right() - size / 2.0, words.center().y), egui::vec2(size, size));
-        solidcraft_ui_kit::tint::icon(ui.painter(), at, short, 1.0);
-        words.max.x = at.left() - t.space_4;
+    if let Some((_, colour)) = mark.filter(|(text, _)| dot && !fits(text)) {
+        let radius = side * 0.24;
+        let at = egui::pos2(words.right() - radius, words.center().y);
+        ui.painter().circle_filled(at, radius, colour);
+        ui.painter().text(at, egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(t.font_small), t.panel);
+        words.max.x = at.x - radius - t.space_4;
     } else if let Some((text, colour)) = mark {
         let font = egui::FontId::proportional(t.font_small);
         let width = width_of(text, t.font_small);
@@ -232,7 +231,9 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
             ToolColumn::Holder => ui_kit::Column::new(column_label(*c), 0.5).flex().min_content_width(side * 3.0),
             // Room for the heading and its sort arrow.
             ToolColumn::Number => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.2),
-            _ => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.8),
+            ToolColumn::Diameter => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.8),
+            ToolColumn::FluteLength => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 3.1),
+            _ => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 2.5),
         })
         .collect();
     let empty = if all.is_empty() { tr!("ui.cam_tools_none_yet") } else { tr!("ui.cam_tools_none_found") };
@@ -339,7 +340,7 @@ fn cell(ui: &mut egui::Ui, doc: &Document, t: &Value, kind: ToolKind, used: usiz
         ToolColumn::Number => format!("T{}", t["number"]),
         ToolColumn::Description => {
             let mark = mark.map(|(_, _)| (tr!("ui.cam_tools_mark_differs"), tokens.warning));
-            return name_cell(ui, kind, &name_of(t), open, mark, Some("status_warning"));
+            return name_cell(ui, kind, &name_of(t), open, mark, true);
         }
         ToolColumn::Kind => kind_label(kind).to_string(),
         ToolColumn::Diameter => size_text(doc, &t["diameter"]),
