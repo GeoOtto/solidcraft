@@ -1202,13 +1202,27 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
     let at = program.find("P9814").unwrap();
     assert!(program[..at].contains("G41 D1 ") && program[at..].contains("G41 D1 "), "{program}");
     assert!(program[at..].lines().next().unwrap().contains("T1. "), "{program}");
-    // Neither: the semi-finish and the finish are each named.
-    let t = texts(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", computer, false, 0.0)]);
-    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[1].contains("twice") && t[2].contains("`FN`") && t[2].contains("does nothing"), "{t:?}");
-    // Asked for, but no cut got it (no room for the leads): as bad as Computer, with no advice to
-    // set what is already set.
-    let t = texts(&[("SFN", "em", wear, false, 0.005), probe, ("FN", "em", wear, false, 0.0)]);
-    assert!(t.len() == 3 && t[1..].iter().all(|w| w.contains("got no G41/G42") && !w.contains("to Wear")), "{t:?}");
+    // Neither in comp: the finish wouldn't see the correction, so none is written; the size is
+    // checked to the same limit.
+    let (t, program) = post(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", computer, false, 0.0)]);
+    assert!(t.len() == 1 && t[0].contains("doesn't correct T1") && t[0].contains("`FN`") && t[0].contains("to Wear"), "{t:?}");
+    let checked = |program: &str| {
+        let line = program.lines().find(|l| l.contains("P9814")).unwrap_or_default().to_string();
+        assert!(line.contains("H0.005") && !line.contains(" T1.") && !line.contains(" U0"), "{line}");
+        assert!(!program.contains("TOOL CORRECTION"), "{program}");
+    };
+    checked(&program);
+    // Asked for on the finish, but no cut got it (no room for the leads): as bad as Computer,
+    // with no advice to set what is already set.
+    let (t, program) = post(&[("SFN", "em", wear, true, 0.005), probe, ("FN", "em", wear, false, 0.0)]);
+    assert!(t.len() == 1 && t[0].contains("got no G41/G42") && !t[0].contains("to Wear"), "{t:?}");
+    checked(&program);
+    // One of the two finishes follows D: corrected, and the other is named. The semi-finish cut
+    // without comp is named too.
+    let fn2 = ("FN2", "em", wear, false, 0.0);
+    let (t, program) = post(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", wear, true, 0.0), fn2]);
+    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[1].contains("twice") && t[2].contains("not for `FN2`:"), "{t:?}");
+    assert!(program.contains("T1. V0. U0.005"), "{program}");
     // Inverse wear corrects the wrong way, before the probe and after it.
     let t = texts(&[("SFN", "em", inverse, true, 0.005), probe, ("FN", "em", inverse, true, 0.0)]);
     assert!(t.len() == 3 && t[1].contains("`SFN`") && t[2].contains("`FN`") && t[1..].iter().all(|w| w.contains("wrong way")), "{t:?}");
@@ -2015,6 +2029,20 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
         "{warnings:?}"
     );
     assert!(!text.contains("X-0.25") && !text.contains("G41"), "{text}");
+    // The same path with the strategy's own word that comp could not be placed is the tool
+    // centre's: posted without G41, and said in red, under Control and Wear alike.
+    for comp in [Compensation::Control, Compensation::Wear] {
+        let mut noted = tp(square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect());
+        let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+        noted.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+        s.operations = vec![operation("Contour", comp)];
+        let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[noted], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("X-0.25") && !text.contains("G41") && !text.contains(" D1"), "{text}");
+        assert!(
+            warnings.iter().any(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains("cut without G41")),
+            "{warnings:?}"
+        );
+    }
     // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
     let mut short = square(0.25);
     short[1] = rapid(p(0.5, -0.3, -0.1));

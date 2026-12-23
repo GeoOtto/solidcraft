@@ -20,7 +20,7 @@
 //!   is cut without compensation (as Computer would) and named, never dropped (George's rule).
 
 use cad_values::{Region2, Seg2, Vec2};
-use solidcraft_cam_model::{CompSide, Compensation, Finding, FindingKind, Leads as LeadsSetting, Move, MoveKind, Passes};
+use solidcraft_cam_model::{CompSide, Compensation, Finding, FindingKind, Leads as LeadsSetting, Move, MoveKind, Passes, comp_notes};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -294,16 +294,13 @@ impl CompLog {
     pub fn findings(&self) -> Vec<Finding> {
         let mut out = Vec::new();
         if let Some(at) = self.no_room {
-            let text = "No room for the cutter comp lead: this loop is cut without comp (no G41/G42), as Computer";
-            out.push(Finding { at, kind: FindingKind::note(text, &[]) });
+            out.push(Finding { at, kind: FindingKind::note(comp_notes::NO_ROOM, &[]) });
         }
         if let Some(at) = self.on_edge {
-            let text = "A contour on the edge has no side for cutter comp: it is cut without comp (no G41/G42), as Computer";
-            out.push(Finding { at, kind: FindingKind::note(text, &[]) });
+            out.push(Finding { at, kind: FindingKind::note(comp_notes::ON_EDGE, &[]) });
         }
         if let Some(at) = self.lifted {
-            let text = "Cutter comp is off on passes that lift over tabs or round fixtures: they are cut as Computer";
-            out.push(Finding { at, kind: FindingKind::note(text, &[]) });
+            out.push(Finding { at, kind: FindingKind::note(comp_notes::LIFTED, &[]) });
         }
         out
     }
@@ -312,8 +309,7 @@ impl CompLog {
 /// The note for an operation set to compensate at the control whose strategy (or setting) does
 /// not place compensation leads yet: cut as Computer.
 pub fn not_built(at: [f64; 3]) -> Finding {
-    let text = "Cutter comp at the control isn't built for this operation yet: it is cut as Computer (no G41/G42)";
-    Finding { at, kind: FindingKind::note(text, &[]) }
+    Finding { at, kind: FindingKind::note(comp_notes::NOT_BUILT, &[]) }
 }
 
 /// The part's edge the control offsets under Control compensation: `moves` with every point
