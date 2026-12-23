@@ -249,5 +249,14 @@ mod tests {
         let [mut turned] = framed.clone();
         turned.holes = turned.holes.iter().map(|h| h.reversed()).collect();
         assert!(is_offset(&round, &[turned], -0.2 * i));
+        // A hole that runs out over the edge is a notch in it.
+        let plate = rect(0.0, 0.0, 6.0, 4.0);
+        let disk = Loop2 { segs: vec![circle(Vec2::new(6.0 * i, 2.0 * i), 0.5 * i)] };
+        let notched = k
+            .region_boolean(std::slice::from_ref(&plate), &[Region2 { outer: disk.clone(), holes: Vec::new() }], BoolOp::Cut, BOOLEAN_TOLERANCE)
+            .expect("cut");
+        let over = [Region2 { outer: plate.outer, holes: vec![disk.reversed()] }];
+        let right = offset_regions(&k, &notched, -0.2 * i).expect("shrunk");
+        assert!(is_offset(&right, &notched, -0.2 * i) && is_offset(&right, &over, -0.2 * i));
     }
 }

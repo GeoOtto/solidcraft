@@ -174,12 +174,13 @@ pub(crate) fn is_offset(offset: &[Region2], regions: &[Region2], distance: f64) 
     let held: Vec<(&Loop2, _)> = offset.iter().map(|l| (l, bounds_of(l))).collect();
     let holds = |p: Vec2| {
         let round = held.iter().filter(|(_, b)| b.is_some_and(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
-        round.map(|(l, _)| crate::grow::winding(l, p)).sum::<i64>() != 0
+        round.map(|(l, _)| crate::grow::winding(l, p)).sum::<i64>() > 0
     };
     if sides.len() > MAX_SIDES {
         return true;
     }
-    let pieces = boundary_pieces(&loops, d, |around| (around == 0) == grown).unwrap_or_default();
+    // A hole that runs out over the outline takes nothing away out there.
+    let pieces = boundary_pieces(&loops, d, |around| if grown { around <= 0 } else { around < 0 }).unwrap_or_default();
     pieces.iter().all(|(c, _)| {
         let Some(along) = c.derivative(0.5).normalized() else { return true };
         // Nearer the sides than the distance on the left, further on the right. A gap or a neck
