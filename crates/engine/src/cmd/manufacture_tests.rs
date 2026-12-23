@@ -1106,7 +1106,7 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     let point =
         run(&mut s, "construct.point.three_planes", json!({"a": "Two inch", "b": "XZ", "c": "YZ", "name": "Peg"}))["feature"].as_u64().unwrap();
     let sketch = run(&mut s, "sketch.create", json!({"plane": "XY"}))["sketch"].as_u64().unwrap();
-    run(&mut s, "sketch.circle.center", json!({"center": [3.0, 2.0], "radius": 0.5}));
+    run(&mut s, "sketch.circle.center", json!({"center": [76.2, 50.8], "radius": 0.5}));
     run(&mut s, "sketch.line", json!({"points": [[0, 0], [1, 0]]}));
     run(&mut s, "sketch.finish", json!({}));
     let st = s.world_state().unwrap();
