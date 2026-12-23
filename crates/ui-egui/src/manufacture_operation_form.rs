@@ -2674,7 +2674,7 @@ pub(crate) fn named_thread(text: &str) -> Option<ScrewThread> {
         {
             return read.clone();
         }
-        let read = threads::read_thread(text).ok();
+        let read = threads::read_shop_thread(text).ok();
         *kept = Some((text.to_string(), read.clone()));
         read
     })
