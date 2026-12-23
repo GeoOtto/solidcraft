@@ -1097,16 +1097,17 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     use crate::cmd::manufacture_pick::Clicked;
     use crate::cmd::manufacture_zero::{ZeroCheck, check_setup, corner, read, reference, spot};
     use solidcraft_doc::manufacture::model::{ZeroGeometry, ZeroPick};
+    // An inch design: bare numbers sent are inches, points read back are mm.
     let mut s = Session::default();
     run(&mut s, "document.units", json!({"units": "in"}));
-    run(&mut s, "solid.cylinder", json!({"radius": 25.4, "height": 25.4, "base": [12.7, 25.4, 0], "body_name": "Part"}));
-    let plane = run(&mut s, "construct.plane.offset", json!({"base": "XY", "offset": 50.8, "name": "Two inch"}))["feature"].as_u64().unwrap();
+    run(&mut s, "solid.cylinder", json!({"radius": 1.0, "height": 1.0, "base": [0.5, 1.0, 0], "body_name": "Part"}));
+    let plane = run(&mut s, "construct.plane.offset", json!({"base": "XY", "offset": 2.0, "name": "Two inch"}))["feature"].as_u64().unwrap();
     let axis = run(&mut s, "construct.axis.two_planes", json!({"a": "XZ", "b": "YZ", "name": "Spine"}))["feature"].as_u64().unwrap();
     let point =
         run(&mut s, "construct.point.three_planes", json!({"a": "Two inch", "b": "XZ", "c": "YZ", "name": "Peg"}))["feature"].as_u64().unwrap();
     let sketch = run(&mut s, "sketch.create", json!({"plane": "XY"}))["sketch"].as_u64().unwrap();
-    run(&mut s, "sketch.circle.center", json!({"center": [76.2, 50.8], "radius": 12.7}));
-    run(&mut s, "sketch.line", json!({"points": [[0, 0], [10, 0]]}));
+    run(&mut s, "sketch.circle.center", json!({"center": [3.0, 2.0], "radius": 0.5}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [1, 0]]}));
     run(&mut s, "sketch.finish", json!({}));
     let st = s.world_state().unwrap();
     let ss = st.sketch(sketch).unwrap();
@@ -1134,7 +1135,7 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     assert_eq!(reference(&st, &Sel::Axis { name: "X".into(), feature: None }), None, "the origin's own axis is no feature");
 
     // What each gives.
-    let params = json!({"stock_around": {"side": 2.54, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "design"}}});
+    let params = json!({"stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "design"}}});
     let at = |picks: &[ZeroPick]| read(&s, &params, picks).unwrap();
     let part = |geometry: ZeroGeometry| ZeroPick::Part { body: "Part".into(), geometry };
     let zero = |picks: &[ZeroPick], want: [f64; 3]| {
@@ -1161,7 +1162,7 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     run(
         &mut s,
         "cam.setup.create",
-        json!({"stock_around": {"side": 2.54, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}),
+        json!({"stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}),
     );
     let setup = s.doc.manufacture.setups[0].clone();
     assert!(close(setup.wcs.origin, [0.0, 0.0, 50.8]));
