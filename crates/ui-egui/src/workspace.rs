@@ -1156,7 +1156,7 @@ pub const SECTIONS: &[Section] = &[
         promoted: 4,
         ids: &["cam.operation.adaptive3d", "cam.operation.parallel", "cam.operation.steep_shallow", "cam.operation.flow", "cam.operation.blend"],
     },
-    Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 1, ids: &["cam.operation.probe"] },
+    Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 2, ids: &["cam.operation.probe", "cam.operation.probe_geometry"] },
     // Part checks (George, 2026-12-09): the smallest inside radius, and what the tool reaches.
     // Measure leads: it takes toolpath points and moves too (George, 2026-12-23).
     Section {

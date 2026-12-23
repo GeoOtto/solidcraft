@@ -53,13 +53,14 @@ pub use operation::{
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
 pub use probe::{
-    AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, MAX_PROBE_PICKS, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate,
+    AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, MAX_PROBE_PICKS, Probe, ProbeAxis,
+    ProbeCycle, ProbeKind, ProbeLeftOut, ProbePrint, ProbeUpdate,
 };
 pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
     CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,
-    compensation_spans, engrave_left_out_text, note_text, stock_change_broken_text,
+    comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, note_text, stock_change_broken_text,
 };
 pub use zero::{
     BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION,
