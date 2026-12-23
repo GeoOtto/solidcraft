@@ -517,6 +517,298 @@ fn positional(strategy: Value) -> Value {
     k
 }
 
+/// The edge of "Part" at height `z` along y = `y`.
+fn level_edge_at(s: &Session, y: f64, z: f64) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let at = |pts: &[Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - z).abs() < 1e-9 && (p.y - y).abs() < 1e-9);
+    let i = edges.iter().position(|(_, pts)| at(pts)).expect("edge");
+    format_geometry_ref("Part", &names[i])
+}
+
+/// A through opening has no floor to pick: its bottom edge loop is the area cleared (George's
+/// comparison parts, 2026-12-22). An opening smaller higher up is cleared only as wide as the
+/// tool comes down through, and a note says the wider part below stays. Inside the loop round the
+/// part itself only its opening is cleared; with none, that pick is left out and says why.
+#[test]
+fn a_pocket_clears_inside_a_picked_edge_loop() {
+    // The opening is 1.0 x 1.0 in at the bottom; `neck` in from each side over the top half.
+    for (neck, reach) in [(0.0, 7.7), (2.54, 5.16)] {
+        let mut s = Session::default();
+        let block = |s: &mut Session, corner: [f64; 3], size: [f64; 3], operation: &str| {
+            let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": operation});
+            if operation == "new" {
+                p["body_name"] = json!("Part");
+            } else {
+                p["targets"] = json!(["Part"]);
+            }
+            run(s, "solid.box", p);
+        };
+        block(&mut s, [0.0; 3], [76.2, 50.8, 25.4], "new");
+        block(&mut s, [12.7, 12.7, 0.0], [25.4, 25.4, 12.7], "cut");
+        block(&mut s, [12.7 + neck, 12.7 + neck, 12.7], [25.4 - 2.0 * neck, 25.4 - 2.0 * neck, 12.7], "cut");
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let setup = run(
+            &mut s,
+            "cam.setup.create",
+            json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 0.0, "bottom": 0.0}}),
+        )["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let opening = level_edge_at(&s, 12.7, 0.0);
+        // From outside too: walls all round, so the loop is cleared like a closed-in floor.
+        for (strategy, outside) in [("pocket2d", false), ("adaptive2d", false), ("adaptive2d", true)] {
+            let kind = |pick: &str| {
+                let mut kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [pick], "passes": passes(25.4, 0.0)});
+                if strategy == "adaptive2d" {
+                    kind["optimal_load"] = json!(1.0);
+                    kind["from_outside"] = json!(outside);
+                }
+                kind
+            };
+            let op = add_op(&mut s, &setup, kind(&opening));
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::PickLeftOut { .. } | FindingKind::NotMade { .. })), "{strategy}: {found:?}");
+            assert_eq!(notes(&found, "wider below"), usize::from(neck > 0.0), "{strategy} neck {neck}: {found:?}");
+            // The 10 mm tool's middle stays 5 mm inside the opening where it is narrowest, and
+            // reaches there on every side at the bottom.
+            let below: Vec<[f64; 3]> =
+                moves_of(&mut s, &op).iter().filter(|m| m.to[2] < 25.4 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).map(|m| m.to).collect();
+            for (axis, middle) in [(0, 25.4), (1, 25.4)] {
+                let (lo, hi) = below.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p[axis]), hi.max(p[axis])));
+                assert!((middle - lo - reach).abs() < 0.02 && (hi - middle - reach).abs() < 0.02, "{strategy} neck {neck}: {lo} to {hi}");
+            }
+            assert!(below.iter().any(|p| p[2].abs() < 1e-6), "{strategy}: down to the bottom");
+
+            // From outside, a loop round the part is the part that stays.
+            if outside {
+                continue;
+            }
+            let round_the_part = level_edge_at(&s, 0.0, 0.0);
+            let op = add_op(&mut s, &setup, kind(&round_the_part));
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            // The opening is inside that loop too, so it is what is left to clear.
+            assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::PickLeftOut { .. })), "{strategy}: {found:?}");
+            for m in moves_of(&mut s, &op).iter().filter(|m| m.to[2] < 25.4 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })) {
+                assert!((m.to[0] - 25.4).abs() <= reach + 0.02 && (m.to[1] - 25.4).abs() <= reach + 0.02, "{strategy}: {m:?}");
+            }
+        }
+    }
+    // Round a part with no opening there is nothing to clear.
+    let (mut s, setup) = plate();
+    let round = front_bottom_edge(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [round], "passes": passes(20.0, 0.0)}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found = g["generated"][0]["findings"].to_string();
+    assert!(found.contains("goes round the part itself"), "{found}");
+}
+
+/// How many of `found` are notes holding `text`.
+fn notes(found: &[Finding], text: &str) -> usize {
+    found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text: t, .. } if t.contains(text))).count()
+}
+
+/// Why each pick of `found` was left out.
+fn left_out(found: &[Finding]) -> Vec<String> {
+    found.iter().filter_map(|f| if let FindingKind::PickLeftOut { why, .. } = &f.kind { Some(why.clone()) } else { None }).collect()
+}
+
+/// A 3 x 2 x 1 in block with square through holes, each (corner, side, from, to) in inches, and a
+/// setup on it.
+fn block_with_openings(openings: &[([f64; 2], f64, f64, f64)]) -> (Session, String) {
+    let mut s = Session::default();
+    let inch = 25.4;
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 3.0 * inch, "width": 2.0 * inch, "height": inch, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
+    for (corner, side, from, to) in openings {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": side * inch, "width": side * inch, "height": (to - from) * inch,
+                   "corner": [corner[0] * inch, corner[1] * inch, from * inch], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 0.0, "bottom": 0.0}}));
+    let setup = setup["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+/// The findings of `strategy` on `picks`, and how far the tool's middle goes below the top:
+/// the lowest and highest x and y. None when nothing is cut.
+fn cut_inside(s: &mut Session, setup: &str, strategy: (&str, bool), picks: &[&str], heights: (f64, f64)) -> (Vec<Finding>, Option<[f64; 4]>) {
+    let mut kind = json!({"kind": "three_axis", "strategy": strategy.0, "faces": picks, "passes": passes(heights.0, heights.1)});
+    if strategy.0 == "adaptive2d" {
+        kind["optimal_load"] = json!(1.0);
+        kind["from_outside"] = json!(strategy.1);
+    }
+    let op = add_op(s, setup, kind);
+    let g = run(s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    if found.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        return (found, None);
+    }
+    let reach = moves_of(s, &op).iter().filter(|m| m.to[2] < heights.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).fold(
+        None,
+        |r: Option<[f64; 4]>, m| {
+            let [x, y] = [m.to[0], m.to[1]];
+            Some(r.map_or([x, x, y, y], |r| [r[0].min(x), r[1].max(x), r[2].min(y), r[3].max(y)]))
+        },
+    );
+    (found, reach)
+}
+
+const EDGE_STRATEGIES: [(&str, bool); 3] = [("pocket2d", false), ("adaptive2d", false), ("adaptive2d", true)];
+
+/// The top edge of an opening is the easiest to click. A ledge lower down is never cut through:
+/// the tool stays in what is open all the way to the bottom (Verify Vera, 2026-12-23).
+#[test]
+fn an_openings_top_edge_never_cuts_the_ledge_below_it() {
+    // 1.0 in square down to the middle, .8 in square below it, both about (1.0, 1.0) in.
+    let (mut s, setup) = block_with_openings(&[([0.5, 0.5], 1.0, 0.5, 1.0), ([0.6, 0.6], 0.8, 0.0, 0.5)]);
+    let top = level_edge_at(&s, 12.7, 25.4);
+    for strategy in EDGE_STRATEGIES {
+        // Down to the bottom: inside the .8 in square. Down to the ledge: the whole 1.0 in.
+        for (bottom, side) in [(0.0, 0.8), (12.7, 1.0)] {
+            let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&top], (25.4, bottom));
+            assert_eq!(left_out(&found), Vec::<String>::new(), "{strategy:?} to {bottom}");
+            assert_eq!(notes(&found, "wider below"), 0, "{strategy:?} to {bottom}: {found:?}");
+            let half = side * 25.4 / 2.0 - 5.0;
+            for (got, want) in reach.expect("cut").into_iter().zip([25.4 - half, 25.4 + half, 25.4 - half, 25.4 + half]) {
+                assert!((got - want).abs() < 0.02, "{strategy:?} to {bottom}: {reach:?}");
+            }
+        }
+    }
+}
+
+/// A boss standing in the opening is kept as well as the ledge round it: picked by the top edge,
+/// the tool goes all the way round the boss between the two (Verify Vera, 2026-12-23).
+#[test]
+fn an_openings_top_edge_keeps_the_boss_and_the_ledge_inside_it() {
+    let inch = 25.4;
+    // 1.6 in square down to the middle, 1.4 in square on down to a .1 in floor, about (1.0, 1.0) in.
+    let (mut s, setup) = block_with_openings(&[([0.2, 0.2], 1.6, 0.5, 1.0), ([0.3, 0.3], 1.4, 0.1, 0.5)]);
+    let (floor, boss_top) = (0.1 * inch, 0.9 * inch);
+    // The boss: .3 in square on the floor, its top .1 in under the picked edge.
+    let (near, far) = (0.85 * inch, 1.15 * inch);
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": far - near, "width": far - near, "height": boss_top - floor, "corner": [near, near, floor],
+               "operation": "join", "targets": ["Part"]}),
+    );
+    let top = level_edge_at(&s, 0.2 * inch, inch);
+    for strategy in EDGE_STRATEGIES {
+        let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&top], (inch, floor));
+        assert_eq!(left_out(&found), Vec::<String>::new(), "{strategy:?}: {found:?}");
+        let half = 0.7 * inch - 5.0;
+        for (got, want) in reach.expect("cut").into_iter().zip([inch - half, inch + half, inch - half, inch + half]) {
+            assert!((got - want).abs() < 0.02, "{strategy:?}: {reach:?}");
+        }
+        let op = s.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+        let (mut at, mut closest): (Option<[f64; 3]>, f64) = (None, f64::INFINITY);
+        for m in moves_of(&mut s, &op).iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            // Every move is read along its whole length, an arc round its center.
+            let from = at.replace(m.to).unwrap_or(m.to);
+            let arc = match m.kind {
+                MoveKind::Arc { center, normal, ccw } => {
+                    let (rx, ry) = (from[0] - center[0], from[1] - center[1]);
+                    let (ex, ey) = (m.to[0] - center[0], m.to[1] - center[1]);
+                    let left = (rx * ey - ry * ex).det_atan2(rx * ex + ry * ey).rem_euclid(std::f64::consts::TAU);
+                    // An arc back to where it began is a whole turn.
+                    let left = if left < 1e-9 { std::f64::consts::TAU } else { left };
+                    let turn = if ccw == (normal[2] > 0.0) { left } else { left - std::f64::consts::TAU };
+                    Some((center, rx, ry, if turn == 0.0 { -std::f64::consts::TAU } else { turn }))
+                }
+                _ => None,
+            };
+            for k in 0..=50 {
+                let part = f64::from(k) / 50.0;
+                let [mut x, mut y, z] = [0, 1, 2].map(|i| from[i] + (m.to[i] - from[i]) * part);
+                if let Some((center, rx, ry, turn)) = arc {
+                    let (sin, cos) = (turn * part).det_sin_cos();
+                    (x, y) = (center[0] + rx * cos - ry * sin, center[1] + rx * sin + ry * cos);
+                }
+                if z < boss_top - 1e-6 {
+                    let out = |v: f64| (near - v).max(v - far).max(0.0);
+                    closest = closest.min(out(x).det_hypot(out(y)));
+                }
+            }
+        }
+        assert!((closest - 5.0).abs() < 0.02, "{strategy:?}: the tool's center comes within {closest} mm of the boss");
+    }
+}
+
+/// A blind pocket named by an edge, its top or its floor's, is the pocket: cut over its whole
+/// floor, from outside too. A bottom set below that floor is said, and nothing is cut.
+#[test]
+fn a_blind_pockets_edges_clear_its_floor() {
+    let (mut s, setup) = plate();
+    let (top, foot) = (level_edge_at(&s, 10.0, 20.0), level_edge_at(&s, 10.0, 15.0));
+    for strategy in EDGE_STRATEGIES {
+        for pick in [&top, &foot] {
+            let (found, reach) = cut_inside(&mut s, &setup, strategy, &[pick], (20.0, 15.0));
+            assert_eq!(left_out(&found), Vec::<String>::new(), "{strategy:?} {pick}");
+            for (got, want) in reach.expect("cut").into_iter().zip([15.0, 25.0, 15.0, 25.0]) {
+                assert!((got - want).abs() < 0.02, "{strategy:?} {pick}: {reach:?}");
+            }
+            let (found, reach) = cut_inside(&mut s, &setup, strategy, &[pick], (20.0, 13.0));
+            let said = |f: &Finding| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } | FindingKind::NotMade { why, .. } if why.contains("bottom is below the floor"));
+            assert!(found.iter().any(said), "{strategy:?} {pick}: {found:?}");
+            assert_eq!(reach, None, "{strategy:?} {pick}");
+        }
+    }
+}
+
+/// An opening the tool is too big for, picked beside one it cuts, is said in red (Verify Vera,
+/// 2026-12-23).
+#[test]
+fn a_picked_edge_loop_too_small_for_the_tool_is_said() {
+    // 1.0 in square, and .3 in square: the tool is .394 in.
+    let (mut s, setup) = block_with_openings(&[([0.5, 0.5], 1.0, 0.0, 1.0), ([2.2, 0.6], 0.3, 0.0, 1.0)]);
+    let (big, small) = (level_edge_at(&s, 12.7, 0.0), level_edge_at(&s, 0.6 * 25.4, 0.0));
+    for strategy in EDGE_STRATEGIES {
+        let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&big, &small], (25.4, 0.0));
+        let picks: Vec<&String> =
+            found.iter().filter_map(|f| if let FindingKind::PickLeftOut { pick, .. } = &f.kind { Some(pick) } else { None }).collect();
+        assert_eq!(picks, [&small], "{strategy:?}: {found:?}");
+        assert!(reach.expect("the big one is cut")[1] < 38.1, "{strategy:?}: {reach:?}");
+    }
+}
+
+/// Two edges of one loop are that loop once: round an opening, and round the part from outside.
+#[test]
+fn two_edges_of_one_loop_cut_as_one_edge_does() {
+    let (mut s, setup) = block_with_openings(&[([0.5, 0.5], 1.0, 0.0, 1.0)]);
+    for (edges, strategies) in [((12.7, 38.1), &EDGE_STRATEGIES[..]), ((0.0, 50.8), &EDGE_STRATEGIES[2..])] {
+        let (a, b) = (level_edge_at(&s, edges.0, 0.0), level_edge_at(&s, edges.1, 0.0));
+        for strategy in strategies {
+            let mut moves = Vec::new();
+            for picks in [vec![&a], vec![&a, &b]] {
+                let mut kind = json!({"kind": "three_axis", "strategy": strategy.0, "faces": picks, "passes": passes(25.4, 20.0)});
+                if strategy.0 == "adaptive2d" {
+                    kind["optimal_load"] = json!(1.0);
+                    kind["from_outside"] = json!(strategy.1);
+                }
+                let op = add_op(&mut s, &setup, kind);
+                run(&mut s, "cam.operation.generate", json!({"operation": op}));
+                moves.push(moves_of(&mut s, &op));
+            }
+            assert!(moves[0].len() > 4, "{strategy:?} {edges:?}");
+            assert_eq!(moves[0], moves[1], "{strategy:?} {edges:?}");
+        }
+    }
+}
+
 #[test]
 fn a_tilted_operation_reads_its_geometry_in_its_work_plane_and_is_drawn_on_the_part() {
     let (mut s, setup) = plate();
