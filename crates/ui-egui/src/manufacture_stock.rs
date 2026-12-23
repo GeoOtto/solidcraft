@@ -140,6 +140,13 @@ pub struct FilledSizes {
     length: String,
     inner_diameter: String,
     tenon_width: String,
+    /// Which boxes have held a size, whoever put it there, in [`StockFields::size_boxes`]' order:
+    /// one of these left blank was cleared to type again.
+    held: [bool; 7],
+    /// The row of ProShop's that was last put in the boxes ([`PartStockFields::picked`]).
+    ///
+    /// [`PartStockFields::picked`]: crate::manufacture_part_stock::PartStockFields::picked
+    picked: usize,
     /// The top above the part as it was before the extra on top went in it, and with it in.
     top: Option<(String, String)>,
     /// The sizes ProShop gave (mm).
@@ -147,6 +154,8 @@ pub struct FilledSizes {
     /// The part's own size along the setup's X, Y and Z (mm), nothing added; round stock's
     /// diameter twice.
     pub part: Option<[f64; 3]>,
+    /// What `part` was last read from: not again at each key in an extra.
+    pub part_from: Option<Value>,
     /// What the sizes were last worked out from, so an unchanged form does not do it again.
     pub from: Option<Value>,
 }
@@ -216,12 +225,46 @@ impl StockFields {
 
     /// Another type picked: a box cleared earlier is filled again like any blank one.
     pub fn forget_cleared(&mut self) {
-        for (text, was) in self.size_boxes() {
+        let mut held = self.filled.held;
+        for ((text, was), held) in self.size_boxes().into_iter().zip(&mut held) {
             if text.trim().is_empty() {
                 was.clear();
+                *held = false;
             }
         }
+        self.filled.held = held;
         self.filled.from = None;
+    }
+
+    /// Remembers which boxes hold a size, so that one cleared to type again stays clear.
+    pub fn note_held(&mut self) {
+        let mut held = self.filled.held;
+        for ((text, _), held) in self.size_boxes().into_iter().zip(&mut held) {
+            *held |= !text.trim().is_empty();
+        }
+        self.filled.held = held;
+    }
+
+    /// Another of ProShop's rows picked: it is asked for, so it goes in every box it has a size
+    /// for, typed or not.
+    fn make_room_for_the_picked_row(&mut self, doc: &Document) {
+        if self.filled.picked == self.proshop.picked {
+            return;
+        }
+        self.filled.picked = self.proshop.picked;
+        if self.proshop.picked == 0 {
+            return;
+        }
+        let given = given(doc, self);
+        let mut held = self.filled.held;
+        let sizes = [given.size[0], given.size[1], given.size[2], given.diameter, given.length, given.inner_diameter];
+        for (((text, _), held), size) in self.size_boxes().into_iter().zip(&mut held).zip(sizes) {
+            if size.is_some() {
+                text.clear();
+                *held = false;
+            }
+        }
+        self.filled.held = held;
     }
 
     /// Adds `bodies` (one body, or a component's) to the picked stock, or takes them out when
@@ -617,6 +660,13 @@ fn needed(doc: &Document, f: &StockFields) -> Option<[f64; 3]> {
     Some([x, y, z + if f.stock_type().dovetail() { tenon.unwrap_or(TENON_HEIGHT_MM) } else { 0.0 }])
 }
 
+/// What ProShop's row gives the boxes of the picked type.
+fn given(doc: &Document, f: &StockFields) -> Given {
+    let t = f.stock_type();
+    let row = f.proshop.row(t).filter(|_| !t.relative());
+    row.zip(needed(doc, f)).map(|(row, part)| crate::manufacture_part_stock::given(row, part)).unwrap_or_default()
+}
+
 /// Which sizes of a fixed stock are smaller than the part, in the boxes' own names; `None` when it
 /// is big enough, or a size doesn't read yet.
 pub(crate) fn smaller_than_part(doc: &Document, f: &StockFields) -> Option<String> {
@@ -643,7 +693,9 @@ pub(crate) fn smaller_than_part(doc: &Document, f: &StockFields) -> Option<Strin
 /// The sizes the form filled in, worked out again from `around` (see [`fill_blanks`]): the ones
 /// typed over and the ones cleared to type again stay as they are.
 pub fn refill(doc: &Document, f: &mut StockFields, around: &Value) {
-    let cleared = f.size_boxes().map(|(text, was)| text.trim().is_empty() && !was.is_empty());
+    f.make_room_for_the_picked_row(doc);
+    let held = f.filled.held;
+    let blank = f.size_boxes().map(|(text, _)| text.trim().is_empty());
     for (text, was) in f.size_boxes() {
         if *text == *was {
             text.clear();
@@ -655,8 +707,8 @@ pub fn refill(doc: &Document, f: &mut StockFields, around: &Value) {
         f.fixed_top = before;
     }
     fill_blanks(doc, f, around);
-    for ((text, _), cleared) in f.size_boxes().into_iter().zip(cleared) {
-        if cleared {
+    for (((text, _), blank), held) in f.size_boxes().into_iter().zip(blank).zip(held) {
+        if blank && held {
             text.clear();
         }
     }
@@ -699,9 +751,8 @@ fn fill_from(doc: &Document, f: &mut StockFields, around: &Value) {
     let round = (around["kind"] == "cylinder").then(|| (num("radius").map(|r| 2.0 * r), num("z_max").zip(num("z_min")).map(|(hi, lo)| hi - lo)));
     let read = |v: &str, kind: Kind| length_input::eval(doc, v, kind).ok().filter(|n| n.is_finite());
     let tenon_height = read(&f.tenon_height, Kind::Length).filter(|mm| *mm > 0.0).unwrap_or(TENON_HEIGHT_MM);
-    let given = f.proshop.row(t).filter(|_| !t.relative()).zip(needed(doc, f)).map(|(row, part)| crate::manufacture_part_stock::given(row, part));
-    f.filled.given = given.unwrap_or_default();
-    let given = f.filled.given;
+    let given = given(doc, f);
+    f.filled.given = given;
     if !t.relative() {
         // The height filled here has the extra on top in it: the stock's top goes up by that, not
         // its bottom down. A top typed over stays.
@@ -775,8 +826,13 @@ fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let names: Vec<String> = STOCK_TYPES.iter().map(|(_, key)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let before = f.stock_type();
     ui_kit::choice_row(ui, tr!("ui.cam.stock_type"), "cam_stock_type", &mut f.kind, &names);
     let t = f.stock_type();
+    // Its rows are of another shape: the row picked before is not among them.
+    if before.boxed() != t.boxed() || (before == StockType::FixedTube) != (t == StockType::FixedTube) {
+        f.proshop.picked = 0;
+    }
     match t {
         StockType::Body => {
             for (body, gone) in f.body_rows() {

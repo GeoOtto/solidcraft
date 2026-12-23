@@ -137,3 +137,32 @@ fn without_a_file_the_parts_size_is_used() {
         assert!(!f.has_blank_size() && !f.proshop.asks(StockType::FixedBox));
     }
 }
+
+/// A setup opened as saved: the row picked in the list is asked for, so it goes in the boxes; one
+/// typed over after that stays. The only row, which nobody picked, changes nothing there.
+#[test]
+fn a_picked_row_sets_a_saved_setups_sizes() {
+    crate::i18n::install();
+    let doc = inch_doc();
+    let shown = |v: f64| crate::length_input::shown(&doc, v * IN);
+    let saved = json!({"id": "s", "stock": around([6.0, 9.0, 1.0], 0.0)});
+    let around = around([5.0, 7.0, 0.5], 0.0);
+    let open = |rows: serde_json::Value| {
+        let mut f = crate::manufacture_stock::edit_fields(&doc, &saved, vec![], vec![]);
+        f.proshop = stock(rows);
+        f.filled.part = Some([5.0 * IN, 7.0 * IN, 0.5 * IN]);
+        f.note_held();
+        refill(&doc, &mut f, &around);
+        assert_eq!(f.size, [shown(6.0), shown(9.0), shown(1.0)]);
+        f
+    };
+    open(json!([block(0.75, 5.625, 8.0)]));
+    let mut f = open(json!([block(1.0, 7.0, 7.0), block(0.75, 5.625, 8.0)]));
+    f.proshop.picked = 2;
+    refill(&doc, &mut f, &around);
+    assert_eq!(f.size, [shown(5.625), shown(8.0), shown(0.75)]);
+    f.size[0] = "6".into();
+    f.note_held();
+    refill(&doc, &mut f, &around);
+    assert_eq!(f.size, ["6".to_string(), shown(8.0), shown(0.75)]);
+}
