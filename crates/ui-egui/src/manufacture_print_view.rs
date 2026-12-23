@@ -14,6 +14,7 @@ use solidcraft_theme::Tokens;
 
 use crate::manufacture_print_rows::tag_colour;
 use crate::{SolveApp, ui_kit};
+use solidcraft_engine::panels::Zone;
 
 /// The longest side a page is drawn at, pixels: sharp enough to read a callout at twice the size
 /// the view first shows it.
