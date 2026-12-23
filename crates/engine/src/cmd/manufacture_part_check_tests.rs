@@ -267,6 +267,39 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
     assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
 }
 
+/// Engraving and scribing mark the part on purpose to their depth: their flutes are taken in by
+/// it (George's WO 26-1131 OP98, 2026-12-22: a 1/16 ball engraving read as cutting the part).
+#[test]
+fn an_engraving_and_a_scribe_may_cut_the_part_to_their_depth() {
+    use solidcraft_doc::manufacture::model::{Engrave, EngraveContent, OperationKind, Strategy};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let mut engraving = s.doc.manufacture.setups[si].operations[oi].clone();
+    engraving.kind = OperationKind::ThreeAxis(Strategy::Engrave(Engrave {
+        content: EngraveContent::Text { text: "A".into() },
+        start: [0.0, 0.0],
+        top: 0.0,
+        face: None,
+        height: 3.0,
+        depth: 0.127,
+        angle: 0.0,
+        clearance: 2.54,
+        sharp_corners: false,
+    }));
+    assert_eq!(super::stock_to_leave(&engraving), (-0.127, -0.127));
+    let mut scribe = engraving.clone();
+    let heights = serde_json::from_value(passes(20.0, 15.0)).unwrap();
+    scribe.kind = OperationKind::ThreeAxis(Strategy::Scribe { curves: vec!["Import1::a".into()], depth: 0.05, passes: heights });
+    assert_eq!(super::stock_to_leave(&scribe), (-0.05, -0.05));
+    // A depth that can't be read is no allowance at all.
+    if let OperationKind::ThreeAxis(Strategy::Engrave(e)) = &mut engraving.kind {
+        e.depth = f64::NAN;
+    }
+    assert_eq!(super::stock_to_leave(&engraving), (-0.0, -0.0));
+}
+
 /// A 3D operation whose `Cut` group (on faces the cut below never touches) leaves `group` mm
 /// where the operation leaves `op_stock`.
 fn with_a_cut_group(s: &mut crate::Session, setup: &str, op_stock: f64, group: f64) -> String {
@@ -450,6 +483,48 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     let adaptive = found(&s, &adaptive);
     assert!(super::made_against_the_part(&adaptive) && !super::proves_whole_tool(&adaptive));
     assert!(!super::proves_whole_tool(&found(&s, &pocket)));
+}
+
+/// One edge chamfered alone (Open chain): clean as asked, and .010 in deeper a gouge (Verify Vera,
+/// 2026-12-23).
+#[test]
+fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
+    const INCH: f64 = 25.4;
+    let (mut s, setup) = plate();
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let front = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).unwrap();
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])
+    };
+    let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.02 * INCH, "open_chain": true});
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.01 * INCH;
+    }
+    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    assert!(gouges(&check) > 0, "{check:?}");
 }
 
 /// A 2D chamfer on sharp edges cuts the corner off on purpose (the coordinator, 2026-12-22,

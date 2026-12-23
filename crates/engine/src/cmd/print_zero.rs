@@ -143,11 +143,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             setup.part_bodies.clone()
         };
-        let stock = match &setup.stock {
-            solidcraft_doc::manufacture::model::Stock::Body { body } => Some(body.clone()),
-            _ => None,
-        };
-        (part, setup.fixture_bodies.iter().cloned().chain(stock).collect())
+        (part, setup.fixture_bodies.iter().cloned().chain(setup.stock.bodies()).collect())
     };
     let voting = bodies.clone();
     let carried: Vec<bool> = s.doc.manufacture.setups.iter().map(|x| named_by(x).0.iter().any(|b| voting.contains(b))).collect();

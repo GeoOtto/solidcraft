@@ -259,7 +259,7 @@ pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth:
         Stock::Box { min, max, .. } => Ok((*min, *max)),
         Stock::Cylinder { center, radius, z_min, z_max } => Ok(round(center, *radius, *z_min, *z_max)),
         Stock::Tube { center, outer_radius, z_min, z_max, .. } => Ok(round(center, *outer_radius, *z_min, *z_max)),
-        Stock::Body { body } => part_bounds(cmd, s, wcs, std::slice::from_ref(body)),
+        stock @ Stock::Body { .. } => part_bounds(cmd, s, wcs, &stock.bodies()),
         // Saw cuts only take stock away, so the earlier setup's box still holds what is left.
         Stock::FromSetup { setup, .. } => {
             if depth >= mfg::MAX_SETUPS {
@@ -296,7 +296,7 @@ pub(crate) fn stock_as_box(s: &Session, setup: &Setup) -> Option<StockAsBox> {
     const CMD: &str = "cam.operation.generate";
     let earlier = matches!(setup.stock, Stock::FromSetup { .. });
     let what = match &setup.stock {
-        Stock::Body { body } => format!("the stock body {body:?}"),
+        stock @ Stock::Body { .. } => format!("the stock body {:?}", stock.bodies().join(", ")),
         Stock::FromSetup { .. } => "the in-process stock from the earlier setup".to_string(),
         _ => return None,
     };
@@ -328,13 +328,16 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
     let (body, name) = geometry.rsplit_once("::").ok_or_else(|| bad(cmd, format!("{field} must be \"<body>::<vertex or edge name>\"")))?;
     let st = s.world_state()?;
     let b = st.body(body).ok_or_else(|| bad(cmd, format!("{field}: no body named {body:?}")))?;
+    // The round edge first: the point where a full circle closes carries the edge's own name.
+    if let Some(center) = super::manufacture_zero::round_edge_center(b, name) {
+        return Ok(to_wcs(wcs, center));
+    }
     let point = if let Some(i) = solidcraft_doc::naming::vertex_names(b).iter().position(|n| n == name) {
         b.body.vertex_point(i).ok_or_else(|| bad(cmd, format!("{field}: vertex {name:?} has no point")))?
     } else if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
-        match (solidcraft_kernel::edge_circle(&b.body, i), near) {
-            (Some(circle), _) => circle.center,
+        match near {
             // A straight edge gives the corner it was clicked nearer.
-            (None, Some(near)) => {
+            Some(near) => {
                 let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).powi(2)).sum::<f64>();
                 let end = b
                     .body
@@ -349,7 +352,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
                     .ok_or_else(|| bad(cmd, format!("{field}: edge {name:?} has no ends")))?;
                 return Ok(to_wcs(wcs, end));
             }
-            (None, None) => return Err(bad(cmd, format!("{field}: edge {name:?} is not round: pick a corner or a round edge"))),
+            None => return Err(bad(cmd, format!("{field}: edge {name:?} is not round: pick a corner or a round edge"))),
         }
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
@@ -503,6 +506,7 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
         workholding: &setup.workholding,
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
+        design: &super::manufacture_zero::design_rules(s, picks),
     };
     super::manufacture_zero::solve(&st, &context, picks)
 }
@@ -683,7 +687,12 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     let stock: Stock = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`stock`: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     match &stock {
-        Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
+        Stock::Body { .. } => {
+            let known = body_names(s)?;
+            if let Some(gone) = stock.bodies().iter().find(|b| !known.contains(b)) {
+                return Err(bad(cmd, format!("`stock`: no body named {gone:?}")));
+            }
+        }
         Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
         Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => {
             return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}")));
