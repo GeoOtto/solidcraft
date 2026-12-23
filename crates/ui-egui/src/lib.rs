@@ -230,6 +230,7 @@ pub mod manufacture_manual_form;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_playback_view;
+mod manufacture_post_as;
 pub mod manufacture_print_rows;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;

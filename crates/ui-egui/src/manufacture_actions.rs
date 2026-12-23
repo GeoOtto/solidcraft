@@ -41,6 +41,8 @@ pub(crate) struct State {
     pub(crate) check: Check,
     /// The setup whose check Simulate asked for, started once its playback is read.
     pub(crate) check_after: Option<String>,
+    /// What the next post is for, and the short part name being typed.
+    pub(crate) post_as: crate::manufacture_post_as::State,
 }
 
 /// A design as a check saw it: the session and its revision.
@@ -838,6 +840,8 @@ fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
     }
     if let Some(path) = &path {
         params["path"] = json!(path);
+    } else {
+        crate::manufacture_post_as::add_to(app, setup, &mut params);
     }
     launch(app, setup, "cam.post", params);
 }
@@ -949,6 +953,8 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
     }
+    let files_into_job = has_sheet_folder(app);
+    crate::manufacture_post_as::show(app, ui, setup, files_into_job);
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }

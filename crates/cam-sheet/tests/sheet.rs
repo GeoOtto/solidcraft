@@ -419,7 +419,7 @@ fn a_setup_sheet_from_a_document() {
         machines: Vec::new(),
     };
     let program =
-        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
+        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()), try_mark: None };
     let extras = BTreeMap::from([(
         "s1".to_string(),
         SetupExtras { picture: Some("OP50.png".into()), plan_picture: Some("OP50 plan.png".into()), ..SetupExtras::default() },
