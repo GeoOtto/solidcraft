@@ -1,0 +1,223 @@
+//! How far down a descent may rapid over floor the same operation has already cut, so only the
+//! last [`ENTRY_GAP`] is fed (SurfCAM row 18, 2026-12-23: 116 in fed down at 5 in/min through air,
+//! 23 of 231 minutes).
+//!
+//! Only two things count as knowing the way is clear, both read from the moves before the descent:
+//! - the tool itself has ended a feed move at this very point: whatever it holds (flutes, shank,
+//!   holder) was there, so straight above it is open. Never down a finished wall: there it counts
+//!   only for the start of a lead, where stock is left on, or where the operation cuts more off
+//!   all round, or it is past the stock's edge (Verify Vera, 2026-12-23);
+//! - every point under the tool, and [`ENTRY_ROOM`] round it, was passed over by earlier cuts, and
+//!   nothing wider than the flutes comes down below the stock's top.
+//!
+//! A pass that goes deeper than the flutes under the cut over it (or the stock's top) leaves
+//! metal above them, so it opens nothing.
+//!
+//! Anywhere else the descent feeds from the feed height, as before.
+
+use cad_values::{Seg2, Vec2};
+use solidcraft_cam_model::{Move, MoveKind, MoveRole, Tool, ToolKind};
+use solidcraft_math::prelude::*;
+
+use crate::face::Rect;
+use crate::fixtures::Column;
+use crate::geom2::TOL;
+
+/// How far (mm) over floor already cut a descent goes on at the plunge feed: 0.02 in.
+pub const ENTRY_GAP: f64 = 0.508;
+/// How far (mm) past the flutes the floor must be cut for a rapid down between walls.
+pub const ENTRY_ROOM: f64 = 0.1;
+/// Points read across the tool's radius.
+const ACROSS: f64 = 6.0;
+
+/// The tool as a descent over cut floor sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClearEntry {
+    /// The flutes' radius, mm.
+    radius: f64,
+    /// How far over the tip the flutes are at their full radius (the corner radius): lower, a pass
+    /// leaves cusps. `None` for a shape with no such height (a chamfer mill): only a point the tool
+    /// has been at counts.
+    full_at: Option<f64>,
+    /// The lowest the tip may go between walls: nothing wider than the flutes is under the stock's
+    /// top there.
+    lowest: f64,
+    /// The top of the stock (of the cut, where the stock's isn't known).
+    top: f64,
+    /// How deep the flutes cut in one pass.
+    flutes: f64,
+    /// Whether the operation leaves stock on its walls, so no start touches a finished one.
+    stock_left: bool,
+    /// The stock's outline, where it is known: past it there is no wall to touch.
+    stock: Option<Rect>,
+}
+
+impl ClearEntry {
+    /// For `tool` in stock whose top is at `stock_top` (`None` = not known) cutting from `top`,
+    /// `leave` left on its walls; `stock` is its outline, where known. `None` for a cutter
+    /// wider than what is above it (a slot, dovetail, lollipop or thread mill): where it cut, the
+    /// way straight up need not be open.
+    pub fn of(tool: &Tool, stock_top: Option<f64>, top: f64, leave: f64, stock: Option<Rect>) -> Option<ClearEntry> {
+        let radius = tool.diameter / 2.0;
+        let full_at = match tool.kind {
+            ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::FaceMill => Some(tool.corner_radius.max(0.0)),
+            ToolKind::BallEndMill => Some(radius),
+            ToolKind::ChamferMill => None,
+            _ => return None,
+        };
+        // The first of the shank and holder wider than the flutes.
+        let wider = Column::of(tool).bands.iter().filter(|b| b.radius > radius + TOL).map(|b| b.low).fold(f64::INFINITY, f64::min);
+        let lowest = if wider.is_infinite() { f64::NEG_INFINITY } else { stock_top.map_or(f64::INFINITY, |top| top - wider) };
+        let top = stock_top.map_or(top, |t| t.max(top));
+        let clear = ClearEntry { radius, full_at, lowest, top, flutes: tool.flute_length, stock_left: leave >= ENTRY_ROOM, stock };
+        (radius.is_finite() && radius > 0.0 && tool.flute_length.is_finite()).then_some(clear)
+    }
+
+    /// The Z the descent of `whole` (all the operation's moves) at `next` may rapid to, given the
+    /// moves `before` it. `None` when nothing says the way down is clear.
+    fn down_to(&self, before: &[Move], whole: &[Move], next: usize) -> Option<f64> {
+        let at = |m: &Move| Vec2::new(m.to[0], m.to[1]);
+        let p = whole.get(next).map(at)?;
+        let been = before.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && at(m).dist(p) <= TOL);
+        let been = been.fold(self.top, |low, m| self.opened(low, m.to[2]));
+        let floor = self.floor_under(before, p, true).unwrap_or(f64::INFINITY);
+        // Off a finished wall: a lead's start is as far off it as the lead is wide.
+        let leads = || whole.get(next + 1).is_some_and(|m| m.role == MoveRole::LeadIn && at(m).dist(p) > 2.0 * ENTRY_ROOM);
+        let off_the_wall = || self.stock_left || leads() || self.floor_under(whole, p, false).is_some();
+        let floor = if been < floor && been < self.top && off_the_wall() { been } else { floor };
+        floor.is_finite().then_some(floor + ENTRY_GAP)
+    }
+
+    /// The height a place open down to `low` is open to after a pass at `z`: no lower when that
+    /// pass takes more than the flutes are long.
+    fn opened(&self, low: f64, z: f64) -> f64 {
+        if z < low && low - z <= self.flutes + TOL { z } else { low }
+    }
+
+    /// The height everything under the tool at `p` is cut down to, or `None`. The points read
+    /// stand for the whole disc: each is taken as cut only when the pass reaches past it by as far
+    /// as the next point can be. Without `opening`, only whether all of it in the stock is cut
+    /// at some time.
+    fn floor_under(&self, moves: &[Move], p: Vec2, opening: bool) -> Option<f64> {
+        let full_at = self.full_at?;
+        let step = self.radius / ACROSS;
+        let share = step * std::f64::consts::FRAC_1_SQRT_2;
+        let disc = self.radius + ENTRY_ROOM + share;
+        let n = (disc / step).ceil() as i32;
+        let in_stock =
+            |q: Vec2| self.stock.is_none_or(|([x0, y0], [x1, y1])| q.x > x0 - share && q.x < x1 + share && q.y > y0 - share && q.y < y1 + share);
+        let mut points: Vec<(Vec2, f64)> = (-n..=n)
+            .flat_map(|i| (-n..=n).map(move |j| Vec2::new(f64::from(i) * step, f64::from(j) * step)))
+            .filter(|d| d.length() <= disc)
+            .map(|d| (p + d, if opening { self.top } else { f64::INFINITY }))
+            .filter(|(q, _)| opening || in_stock(*q))
+            .collect();
+        let reach = self.radius - share;
+        if points.is_empty() {
+            return Some(self.top);
+        }
+        let near = disc + self.radius;
+        // Where no pass can be deeper than the flutes are long, the order they were cut in says
+        // nothing: read from the latest, the deepest so far, and each point only until it is
+        // found cut. That is never lower than it was cut.
+        let deepest = moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        if !opening || self.top - deepest <= self.flutes + TOL {
+            let mut floor = f64::NEG_INFINITY;
+            for w in moves.windows(2).rev() {
+                let [from, m] = w else { continue };
+                let Some((cut, a, b, top)) = Self::cut_near(from, m, p, near).filter(|c| !opening || c.3 < self.top) else { continue };
+                let left = points.len();
+                points.retain(|(q, _)| !passes_over(&cut, a, b, *q, reach));
+                if points.len() < left {
+                    floor = floor.max(top);
+                }
+                if points.is_empty() {
+                    return (!opening || floor + full_at >= self.lowest).then_some(floor + full_at);
+                }
+            }
+            return None;
+        }
+        for w in moves.windows(2) {
+            let [from, m] = w else { continue };
+            let Some((cut, a, b, top)) = Self::cut_near(from, m, p, near) else { continue };
+            for (q, low) in &mut points {
+                if top < *low && passes_over(&cut, a, b, *q, reach) {
+                    *low = self.opened(*low, top);
+                }
+            }
+        }
+        let floor = points.iter().map(|(_, low)| *low).fold(f64::NEG_INFINITY, f64::max);
+        (floor < self.top && floor + full_at >= self.lowest).then_some(floor + full_at)
+    }
+
+    /// The feed `m` from the end of `from` as seen from above, its ends and its highest point,
+    /// unless it stays more than `near` from `p`.
+    fn cut_near(from: &Move, m: &Move, p: Vec2, near: f64) -> Option<(Seg2, Vec2, Vec2, f64)> {
+        let (a, b) = (Vec2::new(from.to[0], from.to[1]), Vec2::new(m.to[0], m.to[1]));
+        // Most are away from the tool altogether: an arc lies on its own circle.
+        let away = match &m.kind {
+            MoveKind::Arc { center, .. } => {
+                let c = Vec2::new(center[0], center[1]);
+                (c.dist(p) - c.dist(a)).abs() > near
+            }
+            _ => p.x < a.x.min(b.x) - near || p.x > a.x.max(b.x) + near || p.y < a.y.min(b.y) - near || p.y > a.y.max(b.y) + near,
+        };
+        if away {
+            return None;
+        }
+        Some((plan_of(m, a, b)?, a, b, from.to[2].max(m.to[2])))
+    }
+}
+
+/// `moves` (one operation's, in its frame) with every straight-down feed that follows a rapid
+/// going on at rapid as far as the way is known to be open, and feeding from there.
+pub fn rapids_down(moves: &[Move], entry: &ClearEntry) -> Vec<Move> {
+    let mut out: Vec<Move> = Vec::with_capacity(moves.len());
+    for (i, m) in moves.iter().enumerate() {
+        let straight = |a: &Move, b: &Move| Vec2::new(a.to[0], a.to[1]).dist(Vec2::new(b.to[0], b.to[1])) <= TOL;
+        if m.kind == MoveKind::Linear
+            && let Some(over) = out.last().filter(|o| o.kind == MoveKind::Rapid && straight(o, m) && o.to[2] - m.to[2] > ENTRY_GAP)
+            && let Some(clear) = entry.down_to(&out, moves, i).map(|z| z.max(m.to[2] + ENTRY_GAP))
+            && clear < over.to[2] - TOL
+        {
+            let down = Move { to: [over.to[0], over.to[1], clear], ..over.clone() };
+            // One rapid down, not a stop at the feed height on the way.
+            let before = out.len().checked_sub(2).and_then(|i| out.get(i));
+            if before.is_some_and(|b| b.kind == MoveKind::Rapid && straight(b, &down) && b.to[2] > down.to[2]) {
+                out.pop();
+            }
+            out.push(down);
+        }
+        out.push(m.clone());
+    }
+    out
+}
+
+/// Whether the cut `cut` from `a` to `b` passes within `reach` of `q`.
+fn passes_over(cut: &Seg2, a: Vec2, b: Vec2, q: Vec2, reach: f64) -> bool {
+    match cut {
+        // An arc is never nearer than its own circle: most are read off that alone.
+        Seg2::Arc { center, radius, .. } => (center.dist(q) - radius).abs() <= reach && cut.distance_to(q) <= reach,
+        _ if a.dist(b) > TOL => cut.distance_to(q) <= reach,
+        _ => q.dist(b) <= reach,
+    }
+}
+
+/// A feed move from `a` to `b` as seen from above.
+fn plan_of(m: &Move, a: Vec2, b: Vec2) -> Option<Seg2> {
+    match &m.kind {
+        MoveKind::Linear => Some(Seg2::Line { a, b }),
+        MoveKind::Arc { center, normal, ccw } => {
+            let c = Vec2::new(center[0], center[1]);
+            let (from, to) = (a - c, b - c);
+            let turn = from.cross(to).atan2(from.dot(to));
+            let round = std::f64::consts::TAU;
+            // Seen from above; a whole turn ends where it starts.
+            let left = *ccw == (normal[2] > 0.0);
+            let turn = if left { turn } else { -turn };
+            let turn = if turn <= 1e-9 { turn + round } else { turn };
+            Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.atan2(from.x), sweep: if left { turn } else { -turn } })
+        }
+        _ => None,
+    }
+}

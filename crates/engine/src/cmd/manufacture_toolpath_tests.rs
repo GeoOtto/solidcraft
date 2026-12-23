@@ -127,10 +127,10 @@ fn references_split_at_the_last_double_colon() {
 }
 
 #[test]
-fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_is_cleared() {
-    // Iggy 2026-12-16 (Bill's face 31, a counterbore floor): From outside reads the picks as the
-    // part that stays. A pocket floor, walls all round it, says the stock round it is cleared;
-    // the plate's top (the part's outline) says nothing; without From outside nothing either.
+fn adaptive_from_outside_on_a_floor_closed_in_by_walls_says_it_goes_down_into_it() {
+    // Bill's face 31, a counterbore floor: a floor with walls all round it is cut itself, from
+    // inside (Iggy 2026-12-16; George's SurfCAM bar, 2026-12-22), and says so; the plate's top
+    // (the part's outline) says nothing; without From outside nothing either.
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
@@ -154,10 +154,11 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
 }
 
 #[test]
-fn a_picked_floor_left_uncut_is_named_in_red() {
+fn a_picked_floor_open_on_two_sides_is_cut_off_both() {
     // George's SurfCAM bar (2026-12-22): a floor open on two sides, picked for a 2D Adaptive from
     // outside. It cleared round the part and left the floor, said nothing, and the drills after
-    // it came down through the stock at rapid. A slot 20 wide, 5 deep, right across the plate.
+    // it came down through the stock at rapid. A slot 20 wide, 5 deep, right across the plate:
+    // cut off both its ends, up to its walls and no farther.
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
@@ -185,13 +186,20 @@ fn a_picked_floor_left_uncut_is_named_in_red() {
             .filter_map(|f| if let FindingKind::PickLeftOut { why, .. } = f.kind { Some(why) } else { None })
             .collect()
     };
-    let outside = left(&mut s, "adaptive2d", &floor, 15.0, true);
-    assert!(outside.len() == 1 && outside[0].contains("turn From outside off"), "{outside:?}");
-    // A little below the floor too: the pick is still a floor.
-    assert_eq!(left(&mut s, "adaptive2d", &floor, 14.0, true).len(), 1);
-    // Cut, it says nothing; nor does a top the stock is cleared round.
-    assert_eq!(left(&mut s, "adaptive2d", &floor, 15.0, false), Vec::<String>::new());
-    assert_eq!(left(&mut s, "pocket2d", &floor, 15.0, false), Vec::<String>::new());
+    let none = Vec::<String>::new();
+    for (strategy, outside) in [("adaptive2d", true), ("adaptive2d", false), ("pocket2d", false)] {
+        assert_eq!(left(&mut s, strategy, &floor, 15.0, outside), none, "{strategy} {outside}");
+        let op = s.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+        let deep: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| m.to[2] < 19.0).collect();
+        // The setup's zero is the stock's corner or the part's: read the slot from the moves' own box.
+        let (y0, y1) = deep.iter().fold((f64::MAX, f64::MIN), |(a, b), m| (a.min(m.to[1]), b.max(m.to[1])));
+        let (x0, x1) = deep
+            .iter()
+            .filter(|m| m.to[1] > y0 + 12.0 && m.to[1] < y1 - 12.0)
+            .fold((f64::MAX, f64::MIN), |(a, b), m| (a.min(m.to[0]), b.max(m.to[0])));
+        assert!(y1 - y0 > 40.0 && x1 - x0 < 20.0, "{strategy} {outside}: {x0} {x1} {y0} {y1}");
+    }
+    // Nor does a top the stock is cleared round.
     assert_eq!(left(&mut s, "adaptive2d", &top, 2.0, true), Vec::<String>::new());
 }
 
@@ -258,12 +266,20 @@ fn a_picked_floor_is_cleared_straight_across_its_holes_and_round_its_boss() {
 
 /// Whether a move at z 15 or below passes within `r` of (`x`, `y`).
 fn deep_near(moves: &[Move], x: f64, y: f64, r: f64) -> bool {
-    let deep: Vec<[f64; 2]> = moves.iter().filter(|m| m.to[2] < 15.0 + 1e-6).map(|m| [m.to[0], m.to[1]]).collect();
-    deep.windows(2).any(|w| {
-        let (ux, uy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
-        let l = ux * ux + uy * uy;
-        let t = if l > 0.0 { (((x - w[0][0]) * ux + (y - w[0][1]) * uy) / l).clamp(0.0, 1.0) } else { 0.0 };
-        (w[0][0] + ux * t - x).powi(2) + (w[0][1] + uy * t - y).powi(2) < r * r
+    let from: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
+    from.windows(2).filter(|w| w.iter().all(|m| m.to[2] < 15.0 + 1e-6)).any(|w| {
+        let (a, b) = (w[0].to, w[1].to);
+        let near = |p: [f64; 2]| (p[0] - x).powi(2) + (p[1] - y).powi(2) < r * r;
+        let at = |t: f64| match w[1].kind {
+            MoveKind::Arc { center: c, ccw, .. } => {
+                let (start, end) = ((a[1] - c[1]).atan2(a[0] - c[0]), (b[1] - c[1]).atan2(b[0] - c[0]));
+                let turn = if ccw { (end - start).rem_euclid(std::f64::consts::TAU) } else { -(start - end).rem_euclid(std::f64::consts::TAU) };
+                let (radius, angle) = ((a[0] - c[0]).hypot(a[1] - c[1]), start + turn * t);
+                [c[0] + radius * angle.cos(), c[1] + radius * angle.sin()]
+            }
+            _ => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
+        };
+        (0..=200).any(|k| near(at(f64::from(k) / 200.0)))
     })
 }
 
@@ -273,7 +289,8 @@ fn a_curved_slots_floor_is_cut_and_not_the_bore_it_runs_round() {
     // the wall and the bore, none of it the floor's.
     let mut s = Session::default();
     let round = |s: &mut Session, r: f64, base: f64, height: f64, operation: &str, name: &str| {
-        let p = json!({"radius": r, "height": height, "base": [0, 0, base], "axis": [0, 0, 1], "operation": operation, "body_name": name, "targets": ["Part"]});
+        let targets = if operation == "cut" { json!(["Part"]) } else { json!([]) };
+        let p = json!({"radius": r, "height": height, "base": [0, 0, base], "axis": [0, 0, 1], "operation": operation, "body_name": name, "targets": targets});
         run(s, "solid.cylinder", p);
     };
     round(&mut s, 45.0, 0.0, 20.0, "new", "Part");
@@ -287,7 +304,8 @@ fn a_curved_slots_floor_is_cut_and_not_the_bore_it_runs_round() {
             .as_str()
             .unwrap()
             .to_string();
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor_face(&s)], "passes": passes(20.0, 15.0)}));
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     let moves = moves_of(&mut s, &op);
@@ -556,12 +574,13 @@ fn a_pocket_clears_inside_a_picked_edge_loop() {
                 .unwrap()
                 .to_string();
         let opening = level_edge_at(&s, 12.7, 0.0);
-        for strategy in ["pocket2d", "adaptive2d"] {
+        // From outside too: walls all round, so the loop is cleared like a closed-in floor.
+        for (strategy, outside) in [("pocket2d", false), ("adaptive2d", false), ("adaptive2d", true)] {
             let kind = |pick: &str| {
                 let mut kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [pick], "passes": passes(25.4, 0.0)});
                 if strategy == "adaptive2d" {
                     kind["optimal_load"] = json!(1.0);
-                    kind["from_outside"] = json!(false);
+                    kind["from_outside"] = json!(outside);
                 }
                 kind
             };
@@ -582,6 +601,10 @@ fn a_pocket_clears_inside_a_picked_edge_loop() {
             }
             assert!(below.iter().any(|p| p[2].abs() < 1e-6), "{strategy}: down to the bottom");
 
+            // From outside, a loop round the part is the part that stays.
+            if outside {
+                continue;
+            }
             let round_the_part = level_edge_at(&s, 0.0, 0.0);
             let op = add_op(&mut s, &setup, kind(&round_the_part));
             let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
@@ -1618,7 +1641,7 @@ fn edge_points_a_hair_off_their_loop_still_lie_on_it() {
 }
 
 /// The edge of `Part` whose read points all pass `on`.
-fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
+pub(crate) fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let names = solidcraft_doc::naming::edge_names(b);

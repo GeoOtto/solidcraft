@@ -3649,6 +3649,8 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
     let plain =
         contour::contour(&K, &geo.regions, Cutter { radius: r, centre_cutting: None }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER)
             .unwrap();
+    // With no lead its second depth starts on the wall it has just finished: fed the whole way.
+    assert!(!plain.iter().any(|m| m.kind == MoveKind::Rapid && m.to[2] < 0.0));
     assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
 }
 
@@ -5632,8 +5634,105 @@ fn a_floor_left_uncut_is_seen_whole_or_in_part_and_a_cut_one_is_not() {
     assert!(seen(&floor, &raised(&|_| false)).is_some_and(|u| u.most));
     let part = seen(&floor, &raised(&|m| m.to[0] < 45.0)).expect("the right end is left");
     assert!(!part.most && part.at.x > 40.0, "{part:?}");
+    // A small patch on a big floor is seen too (Verify Vera, 2026-12-23): 762 x 508 (30 x 20 in)
+    // cut in rows but for one 50 x 50 patch, well under 1% of it.
+    let big = region(rect(0.0, 0.0, 762.0, 508.0), vec![]);
+    let row = |x: f64, y: f64, rapid: bool| Move {
+        to: [x, y, if rapid { 5.0 } else { -5.0 }],
+        kind: if rapid { MoveKind::Rapid } else { MoveKind::Linear },
+        feed: 1000.0,
+        ..whole[0].clone()
+    };
+    let rows = |patch: bool| -> Vec<Move> {
+        let ys = (0..=125).map(|k| 4.0 + 4.0 * f64::from(k));
+        ys.flat_map(|y| {
+            match patch && (300.0..350.0).contains(&y) {
+                true => vec![(0.0, false), (400.0, false), (400.0, true), (450.0, true), (450.0, false), (762.0, false), (762.0, true), (0.0, true)],
+                false => vec![(0.0, false), (762.0, false), (762.0, true), (0.0, true)],
+            }
+            .into_iter()
+            .map(move |(x, rapid)| row(x, y, rapid))
+        })
+        .collect()
+    };
+    assert_eq!(seen(&big, &rows(false)), None);
+    let patch = seen(&big, &rows(true)).expect("the patch is left");
+    assert!(!patch.most && (400.0..450.0).contains(&patch.at.x) && (290.0..360.0).contains(&patch.at.y), "{patch:?}");
     let tight = region(rect(0.0, 0.0, 2.0 * r + 0.1, 2.0 * r + 0.1), vec![]);
     assert_eq!(seen(&tight, &pocket(&tight)), None);
+}
+
+/// A 100 x 50 part, 5 mm over `floor` where `walls` stand, in its stock (3 mm round it).
+fn open_floor(floor: Region2, walls: Vec<Region2>) -> (Setup, Geometry) {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let mut setup = setup();
+    setup.stock = Stock::Box { min: [-3.0, -3.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+    let part = |regions, bottom, top| Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions, bottom, top };
+    let whole = region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
+    let obstacles = vec![part(vec![whole], -20.0, -5.0), part(walls, -5.0, 0.0)];
+    (setup, Geometry { regions: vec![floor], floors: vec![solidcraft_cam_toolpath::FloorSides::Open], obstacles, ..Default::default() })
+}
+
+#[test]
+fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
+    // George's SurfCAM bar (2026-12-22). Three floors 5 mm down: a slot right across the part, a
+    // ledge narrower than the tool along one wall (2D Pocket said the tool doesn't fit), and a
+    // corner floor against an L of walls, the part's own corner rounded. Pocket and Adaptive cut
+    // each whole, the tool never nearer a wall than its radius, and Adaptive comes down only
+    // beside the stock, whether From outside is on or not.
+    let r = tool().diameter / 2.0;
+    let across =
+        (region(rect(30.0, 0.0, 60.0, 50.0), vec![]), vec![region(rect(0.0, 0.0, 30.0, 50.0), vec![]), region(rect(60.0, 0.0, 100.0, 50.0), vec![])]);
+    let ledge = (region(rect(0.0, 0.0, 100.0, 7.0), vec![]), vec![region(rect(0.0, 7.0, 100.0, 50.0), vec![])]);
+    let l = Loop2::polygon(&[(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (100.0, 20.0), (100.0, 50.0), (0.0, 50.0)].map(|(x, y)| Vec2::new(x, y)));
+    let mut corner = Loop2::polygon(&[(40.0, 0.0), (94.0, 0.0), (100.0, 6.0), (100.0, 20.0), (40.0, 20.0)].map(|(x, y)| Vec2::new(x, y)));
+    corner.segs[1] = Seg2::Arc { center: Vec2::new(94.0, 6.0), radius: 6.0, start: -std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::FRAC_PI_2 };
+    let corner = (region(corner, vec![]), vec![region(l, vec![])]);
+    let p = || passes(0.0, -5.0, 5.0, 4.0);
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p(),
+        optimal_load: 2.0,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    let cases = [
+        ("slot", across, vec![[0.0, 0.0, 30.0, 50.0], [60.0, 0.0, 100.0, 50.0]]),
+        ("ledge", ledge, vec![[0.0, 7.0, 100.0, 50.0]]),
+        ("corner", corner, vec![[0.0, 0.0, 40.0, 50.0], [0.0, 20.0, 100.0, 50.0]]),
+    ];
+    for (name, (floor, walls), boxes) in cases {
+        let (setup, geo) = open_floor(floor.clone(), walls);
+        for s in [Strategy::Pocket2d { faces: vec![], passes: p(), rest: false }, adaptive(true), adaptive(false)] {
+            let is_adaptive = matches!(s, Strategy::Adaptive2d { .. });
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{name}: {:?}", tp.findings);
+            assert_eq!(uncut(&K, &floor, &tp.moves, r, -5.0), None, "{name}");
+            // No vise in the setup: one red line about the open sides.
+            assert_eq!(tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count(), 1, "{name}: {:?}", tp.findings);
+            // Arcs sampled as well: the tool's center never nearer a wall than its radius.
+            for w in &boxes {
+                let near = nearest_below(&tp, [w[0], w[1], -5.0], [w[2], w[3], 0.0]);
+                assert!(near >= r - 0.02, "{name}: {near} from {w:?}");
+            }
+            let mut at = [0.0, 0.0, 50.0];
+            for m in &tp.moves {
+                let down = at[2] > m.to[2] + 1e-6 && m.to[2] < -0.01;
+                if is_adaptive && down {
+                    let beside = m.to[0] < -3.0 - r || m.to[0] > 103.0 + r || m.to[1] < -3.0 - r || m.to[1] > 53.0 + r;
+                    assert!(beside, "{name}: comes down in the stock, {m:?}");
+                }
+                at = m.to;
+            }
+        }
+    }
+    // The same slot with the part standing on the pick (its floor is higher): cut as picked.
+    let (setup, mut geo) = open_floor(region(rect(30.0, 0.0, 60.0, 50.0), vec![]), vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])]);
+    let pocket = op(Strategy::Pocket2d { faces: vec![], passes: p(), rest: false });
+    let stood_on = generate(&K, &setup, &pocket, &tool(), &geo).unwrap();
+    geo.floors.clear();
+    assert_eq!(stood_on, generate(&K, &setup, &pocket, &tool(), &geo).unwrap());
 }
 
 #[test]
@@ -5757,4 +5856,242 @@ fn a_chamfer_runs_along_an_edge_with_another_part_body_close_beside_it() {
     assert!(!blocked(&clear), "{:?}", clear.findings);
     assert!(clear.moves.iter().any(|m| m.to[2] < 0.0 && m.to[1] > 40.0));
     assert!(blocked(&close), "{:?}", close.findings);
+}
+
+/// Cuts a 0.5 mm grid of `setup`'s stock (100 x 50, top 1) with `moves` and a flat tool of radius
+/// 5, and says how far each rapid's tool ran into stock still there (the deepest), and how much of
+/// the straight-down travel was fed.
+fn rapids_in_stock_and_fed_down(moves: &[Move]) -> (f64, f64) {
+    let (nx, ny, r) = (201usize, 101usize, 5.0);
+    let mut top = vec![1.0f64; nx * ny];
+    let under = |p: Vec2, reach: f64| {
+        let cells = |c: f64, n: usize| ((c - reach) * 2.0).ceil().max(0.0) as usize..((((c + reach) * 2.0).floor() + 1.0).max(0.0) as usize).min(n);
+        cells(p.x, nx)
+            .flat_map(move |i| cells(p.y, ny).map(move |j| (i, j)))
+            .filter(move |&(i, j)| v(i as f64 / 2.0, j as f64 / 2.0).dist(p) <= reach)
+            .map(|(i, j)| i * ny + j)
+            .collect::<Vec<_>>()
+    };
+    let (mut worst, mut fed) = (0.0f64, 0.0);
+    let mut from = moves[0].to;
+    for m in moves {
+        let (a, b) = (v(from[0], from[1]), v(m.to[0], m.to[1]));
+        let points: Vec<(Vec2, f64)> = match m.kind {
+            MoveKind::Rapid | MoveKind::Linear => {
+                let n = (a.dist(b) / 0.25).ceil().max(1.0) as usize;
+                (0..=n).map(|k| k as f64 / n as f64).map(|t| (a + (b - a) * t, from[2] + (m.to[2] - from[2]) * t)).collect()
+            }
+            MoveKind::Arc { center, ccw, .. } => {
+                let c = v(center[0], center[1]);
+                let (s, e) = ((a - c).y.atan2((a - c).x), (b - c).y.atan2((b - c).x));
+                let turn = if ccw { (e - s).rem_euclid(TAU) } else { -(s - e).rem_euclid(TAU) };
+                let turn = if turn.abs() < 1e-9 { if ccw { TAU } else { -TAU } } else { turn };
+                let radius = a.dist(c);
+                let n = (radius * turn.abs() / 0.25).ceil().max(1.0) as usize;
+                (0..=n)
+                    .map(|k| k as f64 / n as f64)
+                    .map(|t| (c + v((s + turn * t).cos(), (s + turn * t).sin()) * radius, from[2] + (m.to[2] - from[2]) * t))
+                    .collect()
+            }
+            _ => continue,
+        };
+        if m.kind == MoveKind::Rapid {
+            for (p, z) in points {
+                for k in under(p, r - 0.3) {
+                    worst = worst.max(top[k] - z);
+                }
+            }
+        } else {
+            if a.dist(b) < 1e-9 {
+                fed += (from[2] - m.to[2]).max(0.0);
+            }
+            for (p, z) in points {
+                for k in under(p, r) {
+                    top[k] = top[k].min(z);
+                }
+            }
+        }
+        from = m.to;
+    }
+    (worst, fed)
+}
+
+#[test]
+fn a_descent_rapids_down_over_floor_already_cut_and_never_into_stock() {
+    // SurfCAM row 18 (2026-12-23): 116 in fed straight down at 5 in/min, nearly all of it through
+    // air, since every descent fed from 0.2 over the stock. Four levels 4 deep each.
+    let part = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
+    let pocket = Geometry { regions: vec![region(rect(5.0, 5.0, 95.0, 45.0), vec![rect(45.0, 20.0, 55.0, 30.0)])], ..Default::default() };
+    let p = Passes { lead_radius: 2.0, ..passes(0.0, -16.0, 4.0, 4.0) };
+    let contour = |tabs| Strategy::Contour2d {
+        edges: vec![],
+        passes: p.clone(),
+        side: Side::Outside,
+        stepovers: 3,
+        finish_passes: 1,
+        finish_stepover: 0.5,
+        tabs,
+        entry: None,
+    };
+    let tabs = Tabs { placement: TabPlacement::Even { count: 3 }, width: 6.0, height: 6.0, ramp: false };
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p.clone(),
+        optimal_load: 1.5,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    // How many times the descents drop 20 or so from the feed height, fed before.
+    for (name, s, geo) in [
+        ("contour", contour(None), &part),
+        ("contour with tabs", contour(Some(tabs)), &part),
+        ("pocket", Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false }, &pocket),
+        ("adaptive", adaptive(false), &pocket),
+        ("adaptive from outside", adaptive(true), &part),
+    ] {
+        let mut long = tool();
+        (long.flute_length, long.shoulder_length, long.body_length) = (22.0, 25.0, 40.0);
+        let tp = generate(&K, &setup(), &op(s.clone()), &long, geo).unwrap();
+        let (worst, fed) = rapids_in_stock_and_fed_down(&tp.moves);
+        assert!(worst <= 1e-6, "{name}: a rapid runs {worst} into stock");
+        let down =
+            |m: &[Move]| m[0].to[0] == m[1].to[0] && m[0].to[1] == m[1].to[1] && m[1].kind == MoveKind::Linear && m[1].to[2] < m[0].to[2] - 1e-9;
+        let descents = tp.moves.windows(2).filter(|m| down(m)).count();
+        println!("{name}: {descents} descents, {fed:.2} fed down");
+        // Fed from 6.08 to the first level's 4 deep once per ring at most; past it only the gap.
+        let first = tp.moves.windows(2).filter(|m| down(m) && m[0].to[2] > 1.0).count();
+        assert!(first < descents, "{name}: every descent of {descents} fed from over the stock");
+        // A stubby tool in a fat holder goes down only where it has been.
+        let mut stub = long.clone();
+        stub.body_length = 6.0;
+        stub.flute_length = 6.0;
+        stub.holder = Some(solidcraft_cam_model::Holder {
+            description: "fat".into(),
+            product_id: None,
+            segments: vec![solidcraft_cam_model::HolderSegment { height: 50.0, lower_diameter: 40.0, upper_diameter: 40.0 }],
+        });
+        let tp = generate(&K, &setup(), &op(s), &stub, geo).unwrap();
+        for (i, m) in tp.moves.iter().enumerate().filter(|(_, m)| m.kind == MoveKind::Rapid && m.to[2] < -5.0) {
+            let been = tp.moves[..i].iter().any(|b| {
+                matches!(b.kind, MoveKind::Linear | MoveKind::Arc { .. }) && v(b.to[0], b.to[1]).dist(v(m.to[0], m.to[1])) < 1e-6 && b.to[2] < m.to[2]
+            });
+            // Up out of the cut is where it has just been.
+            assert!(been, "{name}: the holder is rapided down at {:?}", m.to);
+        }
+    }
+}
+
+#[test]
+fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
+    // Verify Vera, 2026-12-23. Four levels 4 deep, a contour with no lead: every descent is at
+    // one point on the wall it has just finished, so it is fed. With stock left on, or with a
+    // lead, it comes down at rapid.
+    let geo = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
+    let rapids = |lead: f64, leave: f64, stepovers: u32, t: &Tool| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: Passes { lead_radius: lead, radial_stock_to_leave: leave, ..passes(0.0, -16.0, 4.0, 4.0) },
+            side: Side::Outside,
+            stepovers,
+            finish_passes: 0,
+            finish_stepover: 0.5,
+            tabs: None,
+            entry: None,
+        };
+        let moves = generate(&K, &setup(), &op(s), t, &geo).unwrap().moves;
+        moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 0.0).count()
+    };
+    assert_eq!(rapids(0.0, 0.0, 1, &tool()), 0);
+    assert_eq!(rapids(0.0, 0.3, 1, &tool()), 3);
+    assert_eq!(rapids(2.0, 0.0, 1, &tool()), 3);
+    // Two passes with no lead: the outer one runs against stock nothing takes away. Fed too.
+    assert_eq!(rapids(0.0, 0.0, 2, &tool()), 0);
+    // Flutes shorter than a level leave metal over them: nothing it cut is open.
+    let mut stub = tool();
+    stub.flute_length = 3.0;
+    assert_eq!(rapids(2.0, 0.3, 2, &stub), 0);
+}
+
+#[test]
+fn an_open_floor_runs_out_only_beside_the_pick_and_as_far_as_each_side_needs() {
+    // Verify Vera, 2026-12-23. 50 of extra stock in front, for the vise. A floor open in front,
+    // where the part ends, and on its right over a lower floor: cut out to the stock's edge in
+    // front, a tool's width over the lower floor, never in front of the wall on its left. And one
+    // beside a rib 4 thick that ends at the part's edge: nothing behind the rib is touched.
+    let r = tool().diameter / 2.0;
+    let wall = |x0: f64, x1: f64| region(rect(x0, 0.0, x1, 50.0), vec![]);
+    let p = || passes(0.0, -5.0, 5.0, 4.0);
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p(),
+        optimal_load: 2.0,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    for (name, floor, walls, left, right) in
+        [("lower floor", wall(20.0, 50.0), vec![wall(0.0, 20.0)], 20.0, 50.0), ("rib", wall(40.0, 100.0), vec![wall(36.0, 40.0)], 40.0, 100.0)]
+    {
+        for (kind, s) in [
+            ("pocket", Strategy::Pocket2d { faces: vec![], passes: p(), rest: false }),
+            ("adaptive", adaptive(false)),
+            ("adaptive from outside", adaptive(true)),
+        ] {
+            let (mut setup, geo) = open_floor(floor.clone(), walls.clone());
+            setup.stock = Stock::Box { min: [-3.0, -50.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+            let (x0, x1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.x), b.max(q.x)));
+            let (y0, y1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.y), b.max(q.y)));
+            assert!(x0 >= left + r - 0.02, "{name}, {kind}: at x {x0}, past the wall at {left}");
+            assert!(x1 <= right + 25.0, "{name}, {kind}: out to x {x1}, {right} is where the pick ends");
+            // Every bit of stock beside the pick is gone, out to its edges.
+            assert!(y0 - r < -50.0 && y1 + r > 53.0, "{name}, {kind}: y {y0} to {y1}");
+            for i in 0..=20 {
+                for j in 0..=50 {
+                    let q = v(left + 0.5 + (right - left - 0.5) * f64::from(i) / 20.0, -49.5 + 102.0 * f64::from(j) / 50.0);
+                    assert!(cut.iter().any(|c| c.dist(q) <= r + 0.05), "{name}, {kind}: uncut at {q:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_contour_helix_that_goes_all_the_way_round_cuts_at_the_cutting_feed() {
+    // SurfCAM row 39 (2026-12-23): an outside helix ran its whole 3,861 in at the plunge feed, 128
+    // min in place of 43. With no preset the ramp feed is the plunge feed.
+    let part = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], ..Default::default() };
+    let slow = |angle: f64, tabs: Option<Tabs>| {
+        let p = Passes { ramp_angle: Some(angle.to_radians()), ..passes(0.0, -12.0, 12.0, 4.0) };
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: p,
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.5,
+            tabs,
+            entry: None,
+        };
+        let tp = generate(&K, &setup(), &op(s), &tool(), &part).unwrap();
+        // How far it runs along the wall slower than the cutting feed of 1000, and the fastest it
+        // goes down on the way (mm/min).
+        tp.moves.windows(2).filter(|w| w[1].feed > 0.0).fold((0.0f64, 0.0f64), |(slow, down), w| {
+            let (a, b) = (w[0].to, w[1].to);
+            let along = (a[0] - b[0]).hypot(a[1] - b[1]);
+            let fall = (a[2] - b[2]).max(0.0);
+            let down = if along > 1.0 { down.max(w[1].feed * fall / along.hypot(fall)) } else { down };
+            (slow + if along > 1.0 && w[1].feed < 999.0 { along } else { 0.0 }, down)
+        })
+    };
+    // 4.5 laps down at half a degree, with and without tabs in the last: none of it slow.
+    let tabs = Tabs { placement: TabPlacement::Even { count: 3 }, width: 6.0, height: 2.0, ramp: false };
+    for tabs in [None, Some(tabs)] {
+        let (at_plunge, down) = slow(0.5, tabs);
+        assert!(at_plunge < 1e-9 && down < 300.0, "{at_plunge} mm slow, {down} down");
+    }
+    // Down in part of a lap is a way in: at the ramp feed.
+    assert!(slow(5.0, None).0 > 100.0);
 }
