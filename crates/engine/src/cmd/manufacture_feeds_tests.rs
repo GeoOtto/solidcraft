@@ -339,3 +339,37 @@ fn with_no_row_the_materials_file_goes_before_the_built_in_numbers() {
         assert!((sfm - 280.0).abs() < 1.0, "{tool}: {sfm}");
     }
 }
+
+/// A 1/2-13 tap and a .500 reamer and drill in 1018, all high-speed steel, with a high-speed steel
+/// speed in the materials file (made up): the tap keeps the built-in speed and feeds its pitch,
+/// the reamer turns half as fast as the drill.
+#[test]
+fn a_tap_never_takes_the_materials_files_speed_and_a_reamer_takes_half() {
+    let mut s = session();
+    let setup = setup_id(&s);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "material_text": "1018 Steel"}));
+    let (none, dir) = (folder("taps-none", None), folder("taps", None));
+    let file = json!({"format": "solidcraft-materials/1", "materials": [{
+        "id": "1018", "name": "1018 Steel", "group": "Steel",
+        "cutting": [{"tool_material": "hss", "speed": {"low": 30.0, "high": 30.0}, "drill_feed": [{"diameter": 12.7, "low": 0.1, "high": 0.2}]}]
+    }]});
+    std::fs::write(std::path::Path::new(&dir).join("materials.json"), file.to_string()).unwrap();
+    let mut ask = |kind: &str, folder: &str| -> (f64, f64) {
+        let mut tool = end_mill(kind, 7, 0.5, json!([]));
+        tool["kind"] = json!(kind);
+        tool["material"] = json!("HSS");
+        if kind == "tap" {
+            tool["thread_pitch"] = json!(25.4 / 13.0);
+        }
+        let told = run(&mut s, "cam.feeds.suggest", json!({"folder": folder, "setup": setup, "tool": tool, "strategy": "drill"}));
+        let value = |field: &str| num(&told["values"].as_array().unwrap().iter().find(|v| v["field"] == field).unwrap()["value"]);
+        (value("spindle_rpm"), value("cutting_feed"))
+    };
+    let (rpm, feed) = ask("tap", &dir);
+    assert!((feed - rpm * 25.4 / 13.0).abs() < 1e-6, "{rpm} rpm, {feed}");
+    assert_eq!(rpm, ask("tap", &none).0);
+    let (drill, reamer) = (ask("drill", &dir).0, ask("reamer", &dir).0);
+    // 30 m/min on 12.7 mm.
+    assert_eq!(drill, 752.0);
+    assert_eq!(reamer, 376.0);
+}
