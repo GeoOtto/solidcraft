@@ -749,10 +749,15 @@ fn piece_plan<K: Regions>(
 ) -> Result<Piece, ToolpathError> {
     let mut planned = None;
     if style == FrontStyle::Sharp {
-        match with_channels(kernel, &piece, r, ae, radii, stop, reached, air) {
-            Ok(Some(p)) => planned = Some(p),
-            Ok(None) | Err(ToolpathError::Kernel(_)) => {}
-            Err(e) => return Err(e),
+        for way in [with_channels::<K>, with_lane::<K>] {
+            match way(kernel, &piece, r, ae, radii, stop, reached, air) {
+                Ok(Some(p)) => {
+                    planned = Some(p);
+                    break;
+                }
+                Ok(None) | Err(ToolpathError::Kernel(_)) => {}
+                Err(e) => return Err(e),
+            }
         }
     }
     let mut planned = match planned {
@@ -1256,6 +1261,195 @@ fn with_channels<K: Regions>(
         blended: false,
         not_blended: p.not_blended,
     }))
+}
+
+/// The radius of the circles a lane is cut in, in tool radii ([`with_lane`]).
+const LANE_RADIUS: f64 = 0.75;
+
+/// How many times longer than it is wide a corridor must be for a lane.
+const LANE_LONG: f64 = 2.0;
+
+/// How many places along a corridor [`lane`] looks at.
+const LANE_STATIONS: usize = 40;
+
+/// The share of a corridor's length that must have walls, not air, beside it.
+const LANE_WALLED: f64 = 0.8;
+
+/// `piece` cut along its length where it is a corridor: stock much longer than it is wide, walled
+/// on both sides and open to the air at one end or both. Fronts from its open ends would run
+/// across it, each pass followed by about as long a way back for the next (a 1.28 in wide step
+/// across a clamp, .25 in tool: 4 of 10.9 min, 2026-12-23). So a lane is opened up its middle
+/// first, in circles walking up it as in a slot, and the fronts then grow from the lane: long
+/// passes up one side and back down the other, a climb cut both ways. `None` where the piece is no
+/// such corridor or that is not quicker.
+#[allow(clippy::too_many_arguments)]
+fn with_lane<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    r: f64,
+    ae: f64,
+    radii: &[f64],
+    stop: Stop,
+    reached: &dyn Fn(f64),
+    air: Option<&[Region2]>,
+) -> Result<Option<Piece>, ToolpathError> {
+    let one = std::slice::from_ref(piece);
+    let Some(air) = air.filter(|a| !a.is_empty() && piece.holes.is_empty()) else { return Ok(None) };
+    let seed: Vec<Region2> = kernel
+        .region_boolean(air, one, BoolOp::Intersect, BOOLEAN_TOLERANCE)
+        .map_err(ToolpathError::kernel)?
+        .into_iter()
+        .filter(|g| area_of(g) > AIR_MIN_AREA * r * r)
+        .collect();
+    if seed.is_empty() {
+        return Ok(None);
+    }
+    let left = cut(kernel, one, &seed)?;
+    let [stock] = left.as_slice() else { return Ok(None) };
+    let Some(lane) = lane(piece, stock, &seed, r, ae) else { return Ok(None) };
+    let Some(centre) = air_entry(&seed, r, stop)? else { return Ok(None) };
+    let rho = LANE_RADIUS * r;
+
+    let mut fronts: Vec<Front> = Vec::new();
+    let mut cleared = seed.clone();
+    let mut at = lane.from - rho + ae;
+    while at <= lane.to {
+        stop.check()?;
+        let Some((region, circle)) = lane.circle(at, rho, ae) else {
+            at += ae;
+            continue;
+        };
+        cleared = kernel.region_boolean(&seed, &[region], BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        fronts.push(Front { region: cleared.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None, post: None });
+        at += ae;
+    }
+    let p = piece_plan_whole(kernel, piece.clone(), r, ae, radii, FrontStyle::Sharp, stop, reached, Some(&cleared))?;
+    if p.unreached.is_some() || p.seed.is_none() {
+        return Ok(None);
+    }
+    fronts.extend(p.fronts);
+    // Front by front, not one side of the lane to its end and then the other: a pass up one side
+    // ends where the next one, down the other side, starts.
+    for f in &mut fronts {
+        f.links = Some(f.region.clone());
+    }
+    Ok(Some(Piece { centre, helix: 0.0, fronts, seed: Some(seed), ..p }))
+}
+
+/// A lane up the middle of a corridor: a straight line, `u` along it from a point `on` it.
+struct Lane {
+    on: Vec2,
+    u: Vec2,
+    /// Where the stock starts along the line, from the open end the lane is cut from.
+    from: f64,
+    /// The last place a circle's centre can stand.
+    to: f64,
+    /// A place just out in the air before `from`.
+    out: f64,
+}
+
+impl Lane {
+    fn point(&self, along: f64, across: f64) -> Vec2 {
+        self.on + self.u * along + Vec2::new(-self.u.y, self.u.x) * across
+    }
+
+    /// The circle of radius `rho` about the place `at` along the lane, and the floor cut once it
+    /// is: the lane as wide as circles `step` apart leave it clear, from [`Lane::out`], and the
+    /// circle's own front. `None` for a circle still out in the air.
+    fn circle(&self, at: f64, rho: f64, step: f64) -> Option<(Region2, Chain)> {
+        let turn = self.u.y.atan2(self.u.x);
+        let centre = self.point(at, 0.0);
+        let arc = |half: f64| Seg2::Arc { center: centre, radius: rho, start: turn - half, sweep: 2.0 * half };
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        // How far back of the centre the circle meets the edge the ones before left.
+        let back = at - 0.5 * step;
+        let (half, mut outline) = if back > self.out + TOL {
+            let half = (-0.5 * step / rho).acos();
+            let b = rho * half.sin();
+            (half, vec![line(self.point(self.out, -b), self.point(back, -b))])
+        } else {
+            let c = (self.out - at) / rho;
+            if c >= 1.0 - 1e-6 {
+                return None;
+            }
+            (c.max(-1.0).acos(), Vec::new())
+        };
+        let front = arc(half);
+        outline.extend(split_full_circles(vec![front]));
+        if outline.len() > 1 && back > self.out + TOL {
+            let b = rho * half.sin();
+            outline.push(line(front.end(), self.point(self.out, b)));
+            outline.push(line(self.point(self.out, b), self.point(self.out, -b)));
+        } else {
+            outline.push(line(front.end(), front.start()));
+        }
+        // A whole circle from its back, its back half over floor already cut, once there is room
+        // for it; at the mouth only the part of it in the stock.
+        let chain = if at - rho >= self.out {
+            let whole = Seg2::Arc { center: centre, radius: rho, start: turn + std::f64::consts::PI, sweep: std::f64::consts::TAU };
+            Chain { segs: split_full_circles(vec![whole]), closed: true }
+        } else {
+            Chain { segs: split_full_circles(vec![arc((((self.out - at) / rho).clamp(-1.0, 1.0)).acos())]), closed: false }
+        };
+        Some((Region2 { outer: Loop2 { segs: outline }, holes: Vec::new() }, chain))
+    }
+}
+
+/// The lane for circles of radius `r` up the middle of `piece`, when its `stock` is a corridor open
+/// to `air` where a lane is quicker than fronts across it ([`with_lane`]).
+fn lane(piece: &Region2, stock: &Region2, air: &[Region2], r: f64, ae: f64) -> Option<Lane> {
+    let walls = boundary_segs(std::slice::from_ref(piece));
+    let open = boundary_segs(air);
+    // Along its longest straight wall.
+    let along = stock.outer.segs.iter().filter(|s| matches!(s, Seg2::Line { .. })).max_by(|a, b| a.length().total_cmp(&b.length()))?;
+    let u = along.start_tangent();
+    let n = Vec2::new(-u.y, u.x);
+    let spread = |d: Vec2| {
+        let on = stock.outer.segs.iter().flat_map(|s| [s.start(), s.mid(), s.end()]).map(|p| p.dot(d));
+        on.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)))
+    };
+    let ((lo, hi), (low, high)) = (spread(u), spread(n));
+    let (long, wide) = (hi - lo, area_of(stock) / (hi - lo).max(TOL));
+    // Fronts across: every stepover of the length, a pass and the way back with its two ends. A
+    // lane: every stepover, a circle for that much less pass; then twice the length and a turn at
+    // each end for every two stepovers of the width. Links run about twice the cutting feed.
+    let across = long * (wide + 0.5 * (wide + 1.5 * r));
+    let up = long * (std::f64::consts::PI * r * 1.5 + (wide - 2.0 * r).max(0.0)) + 0.5 * (wide - 2.0 * r).max(0.0) * (wide + 4.0 * r);
+    if !(long > LANE_LONG * wide && wide > 2.0 * (r + ae) && up < across) {
+        return None;
+    }
+    let station = |k: usize| lo + long * (k as f64 + 0.5) / LANE_STATIONS as f64;
+    let room = |t: f64, y: f64| depth_in(piece, &walls, u * t + n * y);
+    // Where across the corridor the lane has the most room all along.
+    let middle = (1..LANE_STATIONS)
+        .map(|j| low + (high - low) * j as f64 / LANE_STATIONS as f64)
+        .map(|y| ((0..LANE_STATIONS).map(|k| room(station(k), y).min(wide)).sum::<f64>(), y))
+        .max_by(|a, b| a.0.total_cmp(&b.0))?
+        .1;
+    // Walls beside it, not air, away from its ends.
+    let beside: Vec<Vec2> =
+        (0..LANE_STATIONS).map(station).filter(|t| t - lo > 0.5 * wide && hi - t > 0.5 * wide).map(|t| u * t + n * middle).collect();
+    let near = |segs: &[Seg2], p: Vec2| segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+    let walled = beside.iter().filter(|&&p| near(&open, p) > near(&walls, p)).count();
+    if walled == 0 || (walled as f64) < LANE_WALLED * beside.len() as f64 {
+        return None;
+    }
+    let inside = |p: Vec2| air.iter().any(|g| depth_in(g, &boundary_segs(std::slice::from_ref(g)), p) > 0.0);
+    // From an open end: the whole width of the lane's mouth out in the air.
+    [(u, lo, hi, middle), (u * -1.0, -hi, -lo, -middle)].into_iter().find_map(|(u, from, end, y)| {
+        let mut lane = Lane { on: Vec2::new(-u.y, u.x) * y, u, from, to: end, out: from - 0.25 * r };
+        if ![-r, 0.0, r].iter().all(|&y| inside(lane.point(lane.out, y))) {
+            return None;
+        }
+        // As far as a circle has room, its stepover to the wall left for the fronts.
+        let step = 0.5 * ae;
+        let mut at = from + r;
+        while at < end + r && depth_in(piece, &walls, lane.point(at, 0.0)) >= r + ae {
+            at += step;
+        }
+        lane.to = at - step;
+        (lane.to - from > 0.5 * long).then_some(lane)
+    })
 }
 
 /// How far stock may stand off an island, in tool diameters, for it to be cut in rings round the
