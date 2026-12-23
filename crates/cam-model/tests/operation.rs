@@ -1,6 +1,6 @@
 //! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, DrillCycle, OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
+use solidcraft_cam_model::{Boundary3d, CutDirection, DrillCycle, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand};
 
 #[test]
 fn passes_saved_before_feed_height_read_with_none() {
@@ -49,13 +49,14 @@ fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
             radial_passes: 1,
             spring_pass: false,
             direction: ThreadDirection::Climb,
+            feed_at: ThreadFeed::CuttingEdge,
         }
     );
 }
 
 #[test]
 fn thread_mill_fields_round_trip() {
-    let s = Strategy::ThreadMill {
+    let mut s = Strategy::ThreadMill {
         holes: vec!["h1".into()],
         internal: false,
         pitch: 1.0,
@@ -70,9 +71,17 @@ fn thread_mill_fields_round_trip() {
         radial_passes: 2,
         spring_pass: true,
         direction: ThreadDirection::Conventional,
+        feed_at: ThreadFeed::ToolCenter,
     };
     let json = serde_json::to_string(&s).unwrap();
     assert!(json.contains(r#""hand":"left""#) && json.contains(r#""direction":"conventional""#), "{json}");
+    assert!(json.contains(r#""feed_at":"tool_center""#), "{json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
+    // The cutting edge is what a file with no `feed_at` means, and is left out when written.
+    let Strategy::ThreadMill { feed_at, .. } = &mut s else { unreachable!() };
+    *feed_at = ThreadFeed::CuttingEdge;
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("feed_at"), "{json}");
     assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
 }
 

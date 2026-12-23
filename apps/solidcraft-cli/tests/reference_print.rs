@@ -103,9 +103,9 @@ fn units_and_keywords_are_the_callers_to_choose() {
     assert!(String::from_utf8_lossy(&std::fs::read(&pdf).unwrap()).contains("/Keywords (shop reference print)"));
 }
 
-/// A round bar has no two flat faces across it: those sizes are left off the views, each with its
-/// reason, the print is still made, and the overall size the title block shows is whole. A part
-/// whose longest side is not along X is turned so that side runs across the sheet.
+/// A round bar: its size across is its diameter, read off the cylinder and signed Ø, and the
+/// overall size the title block shows is whole. A part whose longest side is not along X is turned
+/// so that side runs across the sheet.
 #[test]
 fn a_round_part_keeps_its_overall_size_where_a_view_cannot_show_it() {
     let scratch = Scratch::new();
@@ -115,7 +115,8 @@ fn a_round_part_keeps_its_overall_size_where_a_view_cannot_show_it() {
     assert_eq!(made["overall_mm"], json!([20.0, 20.0, 50.0]));
     let dimensions = made["dimensions"].as_array().unwrap();
     assert_eq!(dimensions.len(), 3);
-    assert!(dimensions.iter().any(|d| d["left_out"].is_string()), "{made}");
+    assert!(dimensions.iter().all(|d| d.get("left_out").is_none()), "{made}");
+    assert!(dimensions[1..].iter().all(|d| d["text"] == "\u{d8}0.787 [20.00]"), "{made}");
     assert_eq!(
         (&dimensions[0]["direction"], &dimensions[0]["text"]),
         (&json!("horizontal"), &json!("1.969 [50.00]")),
@@ -191,6 +192,35 @@ fn holes_are_called_out_once_a_kind_on_the_view_that_looks_along_them() {
     assert_eq!(rows.len(), 3, "{made}");
     assert!(near(at(format!("{top}1")), [15.0, 20.0]) && near(at(format!("{top}2")), [45.0, 20.0]), "{made}");
     assert!(near(at(format!("{front}1")), [30.0, 10.0]), "{made}");
+
+    // Each view with holes gets their centre marks and ordinate sizes from that same corner,
+    // across and up, one size a hole.
+    let views = made["holes"]["views"].as_array().unwrap();
+    let on = |label: &str| views.iter().find(|v| v["view"] == label).unwrap_or_else(|| panic!("{made}"));
+    // The two through holes sit in line across: one size up for both.
+    for (label, across, up) in [("Above Front", 2, 1), ("Front", 1, 1)] {
+        let v = on(label);
+        assert!(v.get("ordinates_left_out").is_none() && v.get("centre_marks_left_out").is_none(), "{v}");
+        assert_eq!(v["ordinates"], json!([{"direction": "horizontal", "count": across}, {"direction": "vertical", "count": up}]), "{v}");
+    }
+
+    // A rounded corner is no corner of the part: that view's holes are measured in the table
+    // only, from a cross marking the box's corner; the front view still finds its corner.
+    let rounded = scratch.design(
+        "Rounded.sc",
+        &[
+            ("solid.box", json!({"length": 60, "width": 40, "height": 20})),
+            through(15.0),
+            through(45.0),
+            ("solid.cylinder", json!({"radius": 3, "height": 8, "base": [30, 0, 10], "axis": [0, 1, 0], "operation": "cut"})),
+            ("solid.fillet", json!({"edges": [[0, 0, 10]], "radius": 5})),
+        ],
+    );
+    let made = report(&print(&rounded, &["--out", &scratch.path("Rounded.pdf")]));
+    let views = made["holes"]["views"].as_array().unwrap();
+    let on = |label: &str| views.iter().find(|v| v["view"] == label).unwrap_or_else(|| panic!("{made}"));
+    assert!(on("Above Front")["ordinates_left_out"].as_str().is_some_and(|why| why.contains("no corner of the part")), "{made}");
+    assert!(on("Front")["ordinates"].is_array(), "{made}");
 
     let plain = report(&print(&model, &["--out", &scratch.path("Plain.pdf"), "--no-hole-sizes"]));
     assert_eq!(plain["holes"], json!({"callouts": [], "not_shown": 0, "table": null}));
