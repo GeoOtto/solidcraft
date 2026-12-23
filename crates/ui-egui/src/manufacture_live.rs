@@ -45,6 +45,8 @@ pub(crate) struct Live {
     /// The operation this form stopped a Generate's work on: closed without saving, or with live
     /// updates switched off, that toolpath is due again.
     pub(crate) took_over: Option<String>,
+    /// How much longer the form waits for its heights: nothing is made before.
+    pub(crate) wait: Option<std::time::Duration>,
     /// The type picked in the form.
     choice: Option<StrategyChoice>,
     /// The saved operation the form edits, while the form has it as another type.
@@ -139,7 +141,6 @@ impl Live {
     }
 
     /// Whether the form's toolpath is being made now.
-    #[cfg(test)]
     pub(crate) fn generating(&self) -> bool {
         self.job.is_some()
     }
@@ -272,6 +273,11 @@ pub(crate) fn tick(
             live.failed = None;
             return;
         }
+    }
+    // Its heights are on their way: made now, it would be made again when they are in.
+    if let Some(left) = live.wait {
+        ctx.request_repaint_after(left);
+        return;
     }
     // With the fixture folder out of reach, or not read yet, it would be made round no vise.
     live.away = crate::manufacture_fixture_read::away_line(&app.session);

@@ -292,9 +292,63 @@ fn save_in_a_new_operations_form_keeps_its_toolpath() {
     assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()), "nothing made again");
 }
 
+/// The stock an earlier toolpath leaves is known only once that one is made, which making the open
+/// form's does too: its retract stays as it was cut, and comes down with the next change.
+#[test]
+fn a_retract_that_could_come_down_does_not_make_a_good_toolpath_again() {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
+    use crate::manufacture_window::Form;
+    let mut h = Harness::new();
+    let (setup, _) = faced(&mut h);
+    crate::manufacture_window::open(&mut h.app);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    let w = h.app.manufacture.as_mut().unwrap();
+    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
+    fn retract(h: &Harness) -> f64 {
+        match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(Form::Operation(f)) => f.retract.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().unwrap(),
+            _ => panic!("the form is open"),
+        }
+    }
+    let current = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some_and(|(_, current)| current));
+    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..3000 {
+            h.frame();
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never: {what}");
+    };
+    wait(&mut h, "made", &current);
+    let raw = retract(&h);
+    for _ in 0..40 {
+        h.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(current(&h), "made once");
+    }
+    assert_eq!(retract(&h), raw);
+    match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(Form::Operation(f)) => f.cutting_feed = "1234".into(),
+        _ => panic!("the form is open"),
+    }
+    wait(&mut h, "over the faced stock", &|h| retract(h) < raw);
+    wait(&mut h, "made again", &current);
+    assert!((raw - retract(&h) - 1.0).abs() < 1e-6, "the 1 mm the Face before it takes off");
+}
+
 /// A new operation saved while its form is making the toolpath, in the window: the setup, the
 /// operation, and the form's work that goes on as its own.
-fn saved_while_made(h: &mut Harness) -> (String, String, solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, std::sync::mpsc::Sender<solidcraft_engine::cmd::manufacture_toolpath::GenerateDone>) {
+fn saved_while_made(
+    h: &mut Harness,
+) -> (
+    String,
+    String,
+    solidcraft_engine::cmd::manufacture_toolpath::GenerateJob,
+    std::sync::mpsc::Sender<solidcraft_engine::cmd::manufacture_toolpath::GenerateDone>,
+) {
     use solidcraft_engine::cmd::manufacture_toolpath as mt;
     let (setup, saved) = faced(h);
     h.app.run("cam.operation.generate", json!({"operation": saved.id})).unwrap();

@@ -208,8 +208,13 @@ pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFiel
 /// Draw the Material rows.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
     refresh(app, Some(ui.ctx()), f);
+    // While the list is on its way nothing is known to be missing from it.
     let names: Vec<String> = std::iter::once(tr!("ui.cam.material_not_listed").to_string())
-        .chain(f.list.iter().map(|e| if e.missing { tr!("ui.cam.material_missing", id = &e.id).to_string() } else { e.name.clone() }))
+        .chain(
+            f.list
+                .iter()
+                .map(|e| if e.missing && f.waiting.is_none() { tr!("ui.cam.material_missing", id = &e.id).to_string() } else { e.name.clone() }),
+        )
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     page::pair(
