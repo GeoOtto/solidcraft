@@ -432,6 +432,7 @@ fn a_bore_and_a_trace_save_and_read_back() {
     }
     // The number All takes is read for the picked holes, whatever number is typed, and only holes
     // have the row.
+    bore.bore_passes = "100".into();
     refresh_bore_count(&app, &mut bore);
     assert_eq!(bore.bore_count.read.unwrap().all, None, "a 10 mm tool in the 8 mm hole");
     let mut small = end_mill();
@@ -2119,7 +2120,7 @@ fn a_saved_face_keeps_its_run_out_when_the_tool_changes() {
     let (mut app, setup) = job();
     let mut big = end_mill();
     (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
-    app.run("cam.tools.add", json!({"tools": [big]}));
+    run(&mut app, "cam.tools.add", json!({"tools": [big]}));
     let p = program(&mut app);
     let mut kind = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).kind(&app.session.doc).unwrap();
     // The job's 10 mm tool, 2 mm past the stock on an arc of a fifth of it.
