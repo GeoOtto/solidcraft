@@ -1178,6 +1178,20 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
 /// Dual dimensions (George: always on the setup sheet): the design's unit first, the other in
 /// brackets; positions stay as the control shows them. A file from before the field prints both.
 #[test]
+fn the_other_units_lengths_are_left_out_of_a_line_and_other_brackets_stay() {
+    use solidcraft_cam_sheet::{DisplayUnits, SheetUnits};
+    let units = |first, dual| SheetUnits { first, dual };
+    let line = "Vise [6 in] A: moved 0.4724\" [12.000 mm] of 1.0000 in [25.400 mm], see [note 2 mm] and [open";
+    let inches = "Vise [6 in] A: moved 0.4724\" of 1.0000 in, see [note 2 mm] and [open";
+    assert_eq!(units(DisplayUnits::Inches, true).first_alone(line), inches);
+    assert_eq!(units(DisplayUnits::Inches, false).first_alone(line), line);
+    assert_eq!(
+        units(DisplayUnits::Millimetres, true).first_alone("12.000 mm [0.4724\"] and 1.000 mm [0.0394 in] deep"),
+        "12.000 mm and 1.000 mm deep"
+    );
+}
+
+#[test]
 fn dimensions_are_said_in_both_units_and_positions_in_one() {
     let (mut setups, tools, mut paths, machines) = sample();
     paths[1].findings = vec![Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::NoEntry { helix_diameter: 12.7 } }];
