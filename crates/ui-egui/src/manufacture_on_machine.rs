@@ -45,6 +45,18 @@ impl OnMachine {
         OnMachine { opened, ..OnMachine::default() }
     }
 
+    /// Puts the rows on `machine`, whose table is `table`. From the middle of a table and machine
+    /// coordinates are different numbers, so going from one to the other empties the rows; back on
+    /// the machine the setup was opened with, they are as it was.
+    fn put_on(&mut self, machine: Option<&str>, table: Option<TableTop>) {
+        if self.table.is_some() != table.is_some() {
+            let opened = self.was.as_ref().filter(|(_, on)| on.as_deref() == machine);
+            [self.x, self.y, self.z] = opened.map(|(rows, _)| rows.clone()).unwrap_or_default();
+        }
+        self.table = table;
+        self.machine = machine.map(str::to_string);
+    }
+
     fn rows(&self) -> [String; 3] {
         [self.x.trim().to_string(), self.y.trim().to_string(), self.z.trim().to_string()]
     }
@@ -57,8 +69,7 @@ pub(crate) fn refresh(app: &SolveApp, f: &mut WorkholdingFields, machine: Option
         return;
     }
     let doc = &app.session.doc;
-    rows.table = machine.and_then(|id| engine::table(&doc.manufacture, id));
-    rows.machine = machine.map(str::to_string);
+    rows.put_on(machine, machine.and_then(|id| engine::table(&doc.manufacture, id)));
     if rows.was.is_none() {
         if let Some((_, at)) = &rows.opened {
             let from = rows.table.as_ref().map_or([0.0; 3], |t| t.middle);
