@@ -4185,6 +4185,84 @@ fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
     }
 }
 
+/// A setup turned over cuts the stock with the tool pointing up from below: the same sweep as
+/// straight down, upside down, to the last bit, and what a tool stepped finely along the same
+/// lines takes (SurfCAM row 215, 2026-12-23: the stock of a flipped bar took 113 s stepped).
+#[test]
+fn a_cut_from_below_is_the_cut_from_above_upside_down() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 6.0, 40.0, 12.7),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let up = Vec3::Z;
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let turned = |v: Vec3| Vec3::new(v.x, v.y, -v.z);
+    let line = |from: Vec3, to: Vec3, axis: Vec3| crate::motion::Span {
+        move_index: 0,
+        from,
+        to,
+        axis_from: axis,
+        axis_to: axis,
+        rapid: false,
+        feed: 1000.0,
+    };
+    let mut rng = Lcg(11);
+    for t in &tools {
+        let c = Cutter::from_tool(t).unwrap();
+        assert!(c.flutes_widen(), "{:?}", t.kind);
+        let block = DexelStock::boxed([0.0, 0.0, -20.0], [40.0, 30.0, 0.0], 0.5).unwrap();
+        let mut above = block.clone();
+        let mut below = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+        let mut at = Vec3::new(5.0, 5.0, -3.0);
+        for k in 0..60 {
+            let to = Vec3::new(rng.range(-5.0, 45.0), rng.range(-5.0, 35.0), rng.range(-14.0, 2.0));
+            // Level, sloped, straight down and standing still.
+            let to = match k % 4 {
+                0 => Vec3::new(to.x, to.y, at.z),
+                1 => Vec3::new(at.x, at.y, to.z),
+                2 if k % 8 == 2 => at,
+                _ => to,
+            };
+            let part = |_: ToolPart| true;
+            assert_eq!(above.overlap(&c, to, up, part), below.overlap(&c, turned(to), down, part), "{:?} pose {k}", t.kind);
+            let (span, flipped) = (line(at, to, up), line(turned(at), turned(to), down));
+            let (took, took_below) = (above.cut_span(&c, &span), below.cut_span(&c, &flipped));
+            assert!(near(took, took_below, 1e-6), "{:?} cut {k}: {took} vs {took_below}", t.kind);
+            // Stepped finely from below, one cut on its own: never more than the sweep takes,
+            // and all of it but the slivers between the steps.
+            if k % 10 < 4 {
+                let fresh = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+                let (mut swept, mut stepped) = (fresh.clone(), fresh);
+                swept.cut_span(&c, &flipped);
+                let n = 1500;
+                for i in 0..=n {
+                    stepped.cut_pose(&c, flipped.at(i as f64 / n as f64).tip, down);
+                }
+                let (nx, ny) = swept.dims();
+                for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                    let long = |s: &DexelStock| s.column(i, j).iter().map(|(a, b)| b - a).sum::<f64>();
+                    let more = long(&stepped) - long(&swept);
+                    assert!((-1e-6..0.6).contains(&more), "{:?} cut {k} column {i},{j}: {more} mm", t.kind);
+                }
+                // On a slope a step stands up to one step's drop off the lowest place, anywhere
+                // over the block's 40 x 30 mm.
+                let drop = (span.to.z - span.from.z).abs() / n as f64 * 40.0 * 30.0;
+                let more = stepped.volume() - swept.volume();
+                assert!(more < 0.5 + drop, "{:?} cut {k}: {more} cubic mm against {drop}", t.kind);
+            }
+            at = to;
+        }
+        assert!(above.volume() < block.volume() * 0.95, "{:?} cut next to nothing", t.kind);
+        let (nx, ny) = above.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            let over: Vec<(f64, f64)> = below.column(i, j).iter().rev().map(|&(a, b)| (-b, -a)).collect();
+            assert_eq!(above.column(i, j), &over[..], "{:?} column {i},{j}", t.kind);
+        }
+    }
+}
+
 // ---- A 2D chamfer checked against the part less the chamfer asked for ----
 
 /// A 1/4 in 90° chamfer mill.
@@ -4243,7 +4321,7 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     let block = part_block();
     let outline = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
     let front = |x0: f64, x1: f64| Seg2::Line { a: Vec2::new(x0, 0.0), b: Vec2::new(x1, 0.0) };
-    let along = |run: &[Seg2]| EdgeChamfer::along(&outline, run, true, 20.0, CHAMFER_W, CHAMFER_W, false).unwrap();
+    let along = |run: &[Seg2]| EdgeChamfer::along(&outline, run, true, 20.0, CHAMFER_W, CHAMFER_W, false, None).unwrap();
     let asked = along(&[front(0.0, 50.0)]);
     let less = Less { solid: &block, cut: &asked };
     let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
@@ -4260,10 +4338,22 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     let less = Less { solid: &block, cut: &half };
     let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
     assert!(!gouges(&r).is_empty(), "the unpicked half");
+    // A tool that stops there leaves its own round past the end, which is let through; the rest of
+    // the edge is not.
+    let half_angle = Some(std::f64::consts::FRAC_PI_4);
+    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, passes: vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)] };
+    let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
+    let less = Less { solid: &block, cut: &half };
+    let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
+    let stops = |x: f64| path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, z]), line([x, y, z]), rapid([x, y, 30.0])]);
+    let r = check_part(&stops(25.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    let r = check_part(&stops(26.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty(), "a tool that runs on past its end");
     // Past an open corner the face runs on until it leaves the part: a side leaning 45 degrees out.
     let pts = [(0.0, 0.0), (50.0, 0.0), (70.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
     let leaning = Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect() }, holes: vec![] };
-    let c = EdgeChamfer::along(&leaning, &[front(0.0, 50.0)], true, 20.0, w, w, false).unwrap();
+    let c = EdgeChamfer::along(&leaning, &[front(0.0, 50.0)], true, 20.0, w, w, false, None).unwrap();
     assert!(at(&c, 50.0 + 1.5 * q, 2.0 * q) < 0.0 && at(&c, 50.0 + 1.1 * w, w * 1.05) > 0.0);
 }
 

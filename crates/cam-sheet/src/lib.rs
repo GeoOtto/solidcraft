@@ -858,6 +858,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("zero_picks_moved", format!("Zero not confirmed: the faces it was picked from have moved {} since it was set", length(*by, units, true)))
         }
         FindingKind::ZeroPicksMoved { why, .. } => ("zero_picks_moved", format!("Zero not confirmed: {why}")),
+        FindingKind::StockChangeBroken { setup, change } => ("stock_change_broken", solidcraft_cam_model::stock_change_broken_text(setup, change)),
         FindingKind::LockedNotChecked => {
             ("locked_not_checked", "Imported toolpath not checked against the part, fixtures and stock: check it before posting".to_string())
         }

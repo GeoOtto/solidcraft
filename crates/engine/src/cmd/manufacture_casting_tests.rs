@@ -1,0 +1,234 @@
+//! Casting stock: a copy of the part with holes filled and faces moved to measured sizes, in
+//! inches as the shop measures.
+
+use cad_geom::det::DetMath;
+use serde_json::{Value, json};
+use solidcraft_kernel::{FaceSurface, face_surface};
+
+use crate::Session;
+
+const IN: f64 = 25.4;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// A 6 x 4 x 0.75 in plate, one 1.5 in bore through its middle and four 0.5 in holes at its
+/// corners, one of them counterbored 0.8 in wide and 0.25 in deep; copied for the stock.
+fn casting() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": "6 in", "width": "4 in", "height": "0.75 in", "corner": [0, 0, 0], "body_name": "Part"}));
+    run(&mut s, "solid.hole", json!({"position": [3.0 * IN, 2.0 * IN, 0.75 * IN], "diameter": "1.5 in"}));
+    for (x, y) in [(0.6, 0.6), (5.4, 0.6), (0.6, 3.4)] {
+        run(&mut s, "solid.hole", json!({"position": [x * IN, y * IN, 0.75 * IN], "diameter": "0.5 in"}));
+    }
+    run(
+        &mut s,
+        "solid.hole",
+        json!({"position": [5.4 * IN, 3.4 * IN, 0.75 * IN], "diameter": "0.5 in", "type": "counterbore", "cb_diameter": "0.8 in", "cb_depth": "0.25 in"}),
+    );
+    let made = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}));
+    let copy = made["bodies"][0].as_str().unwrap().to_string();
+    (s, copy)
+}
+
+fn face(s: &Session, body: &str, want: impl Fn(FaceSurface) -> bool) -> String {
+    let st = s.model.state();
+    let b = st.body(body).unwrap();
+    let i = (0..b.body.face_count()).find(|i| face_surface(&b.body, *i).is_some_and(&want)).expect("no such face");
+    format!("{body}::{}", solidcraft_doc::naming::face_names(b)[i])
+}
+
+fn round(radius_in: f64) -> impl Fn(FaceSurface) -> bool {
+    move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - radius_in * IN).abs() < 1e-6)
+}
+
+fn flat(axis: usize, at_in: f64) -> impl Fn(FaceSurface) -> bool {
+    move |f| match f {
+        FaceSurface::Plane { normal, point } => {
+            let (n, p) = ([normal.x, normal.y, normal.z], [point.x, point.y, point.z]);
+            n[axis].abs() > 0.999 && (p[axis] - at_in * IN).abs() < 1e-6
+        }
+        _ => false,
+    }
+}
+
+fn rounds(s: &Session, body: &str) -> usize {
+    let st = s.model.state();
+    let b = st.body(body).unwrap();
+    (0..b.body.face_count()).filter(|i| matches!(face_surface(&b.body, *i), Some(FaceSurface::Cylinder { .. }))).count()
+}
+
+/// Cubic inches.
+fn volume(s: &Session, body: &str) -> f64 {
+    solidcraft_kernel::measure(&s.model.state().body(body).unwrap().body).unwrap().volume / (IN * IN * IN)
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-4, "{a} is not {b}");
+}
+
+const PI: f64 = std::f64::consts::PI;
+
+#[test]
+fn filling_a_hole_takes_the_whole_hole_and_leaves_the_part_alone() {
+    let (mut s, copy) = casting();
+    let part = volume(&s, "Part");
+    let walls = rounds(&s, &copy);
+    let steps = s.undo.len();
+    let bore = face(&s, &copy, round(0.4));
+    // The counterbore's click takes the drilled hole below it too.
+    let done = run(&mut s, "cam.stock.fill_holes", json!({"faces": [bore]}));
+    assert_eq!(done["name"], json!("Filled 0.800 in hole"), "{done}");
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    assert!(rounds(&s, &copy) < walls);
+    close(volume(&s, &copy), part + PI * (0.16 * 0.25 + 0.0625 * 0.5));
+    let small = face(&s, &copy, round(0.25));
+    let done = run(&mut s, "cam.stock.fill_holes", json!({"faces": [small], "same_size": true}));
+    assert_eq!(done["name"], json!("Filled 3 holes, 0.500 in"), "{done}");
+    close(volume(&s, &copy), 6.0 * 4.0 * 0.75 - PI * 0.5625 * 0.75);
+    close(volume(&s, "Part"), part);
+}
+
+#[test]
+fn a_drilled_hole_under_a_counterbore_fills_without_it() {
+    let (mut s, copy) = casting();
+    let before = volume(&s, &copy);
+    let st = s.model.state();
+    let b = st.body(&copy).unwrap();
+    let wall = (0..b.body.face_count())
+        .find(|i| {
+            matches!(face_surface(&b.body, *i), Some(FaceSurface::Cylinder { origin, radius, .. })
+            if (radius - 0.25 * IN).abs() < 1e-6 && (origin.x - 5.4 * IN).abs() < 1e-6 && (origin.y - 3.4 * IN).abs() < 1e-6)
+        })
+        .map(|i| format!("{copy}::{}", solidcraft_doc::naming::face_names(b)[i]))
+        .unwrap();
+    drop(st);
+    run(&mut s, "cam.stock.fill_holes", json!({"faces": [wall]}));
+    close(volume(&s, &copy), before + PI * 0.0625 * 0.5);
+}
+
+#[test]
+fn faces_and_bores_go_to_the_size_measured() {
+    let (mut s, copy) = casting();
+    let start = volume(&s, &copy);
+    let (top, bottom, end) = (face(&s, &copy, flat(2, 0.75)), face(&s, &copy, flat(2, 0.0)), face(&s, &copy, flat(0, 6.0)));
+    let size = run(&mut s, "cam.stock.face_size", json!({"face": top}));
+    assert_eq!((size["kind"].as_str(), size["from"].as_str()), (Some("flat"), Some(bottom.as_str())));
+    close(size["size"].as_f64().unwrap() / IN, 0.75);
+    // Measured 0.890 over a 0.750 model.
+    let done = run(&mut s, "cam.stock.move_face", json!({"faces": [top], "size": 0.89 * IN, "from": bottom}));
+    assert_eq!(done["name"], json!("Moved face, 0.140 in added"), "{done}");
+    // The bore, the drilled holes and the counterbore all run on up through it.
+    close(volume(&s, &copy), start + 0.14 * (24.0 - PI * (0.5625 + 3.0 * 0.0625 + 0.16)));
+    // The end is short.
+    let end_area = 4.0 * 0.89;
+    let before = volume(&s, &copy);
+    run(&mut s, "cam.stock.move_face", json!({"faces": [end], "extra": -0.05 * IN}));
+    close(volume(&s, &copy), before - 0.05 * end_area);
+    // A bore cast 1.250 where the model has 1.500, then measured again at 1.300.
+    let before = volume(&s, &copy);
+    let bore = face(&s, &copy, round(0.75));
+    let size = run(&mut s, "cam.stock.face_size", json!({"face": bore}));
+    assert_eq!(size["kind"], json!("hole"));
+    let done = run(&mut s, "cam.stock.move_face", json!({"faces": [bore], "size": 1.25 * IN}));
+    assert_eq!(done["name"], json!("Hole 1.500 to 1.250 in"), "{done}");
+    close(volume(&s, &copy), before + PI * (0.5625 - 0.390_625) * 0.89);
+    let bore = face(&s, &copy, round(0.625));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [bore], "size": 1.3 * IN}));
+    close(volume(&s, &copy), before + PI * (0.5625 - 0.4225) * 0.89);
+    let left: Vec<String> = s.model.state().bodies.iter().map(|b| b.name.clone()).collect();
+    assert_eq!(left, ["Part".to_string(), copy], "nothing but the part and its copy is left in the design");
+}
+
+#[test]
+fn a_casting_short_of_the_part_is_said_with_how_much_and_where() {
+    let (mut s, copy) = casting();
+    let short = |s: &mut Session| run(s, "cam.stock.changes", json!({"bodies": [copy]})).get("short").cloned();
+    assert_eq!(short(&mut s), None, "the copy is the part");
+    // Material on the top, a bore cast small and a filled hole leave nothing short.
+    let top = face(&s, &copy, flat(2, 0.75));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [top], "extra": 0.14 * IN}));
+    let small = face(&s, &copy, round(0.25));
+    run(&mut s, "cam.stock.fill_holes", json!({"faces": [small]}));
+    assert_eq!(short(&mut s), None);
+    // The end 0.050 short, and the bore cast 0.100 over.
+    let end = face(&s, &copy, flat(0, 6.0));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [end], "extra": -0.05 * IN}));
+    let bore = face(&s, &copy, round(0.75));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [bore], "size": 1.6 * IN}));
+    let said = short(&mut s).expect("short on the end and in the bore");
+    let end = said.as_array().unwrap().iter().find(|f| f["kind"] == json!("flat")).unwrap();
+    assert_eq!(end["side"], json!("+X"), "{said}");
+    close(end["by"].as_f64().unwrap() / IN, 0.05);
+    let bore = said.as_array().unwrap().iter().find(|f| f["kind"] == json!("hole")).unwrap();
+    close(bore["by"].as_f64().unwrap() / IN, 0.05);
+    close(bore["diameter"].as_f64().unwrap() / IN, 1.5);
+    assert!(said.as_array().unwrap().iter().all(|f| f["kind"] != json!("flat") || f["side"] == json!("+X")), "{said}");
+}
+
+#[test]
+fn walls_that_lean_carry_on_leaning() {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "sketch.create", json!({"plane": "xy", "name": "Base"}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [2.0 * IN, 2.0 * IN]}));
+    run(&mut s, "solid.extrude", json!({"sketch": "Base", "distance": "1 in", "taper": "-5 deg", "body_name": "Part"}));
+    let copy = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}))["bodies"][0].as_str().unwrap().to_string();
+    let side = |z: f64| 2.0 - 2.0 * z * (5.0 * PI / 180.0).det_tan();
+    let to = |z: f64| (4.0 + 2.0 * side(z) + side(z) * side(z)) * z / 3.0;
+    close(volume(&s, &copy), to(1.0));
+    for (extra, z) in [(0.2, 1.2), (-0.3, 0.9)] {
+        let top = face(&s, &copy, |f| matches!(f, FaceSurface::Plane { normal, .. } if normal.z > 0.999));
+        let done = run(&mut s, "cam.stock.move_face", json!({"faces": [top], "extra": extra * IN}));
+        assert!(done.get("notes").is_none(), "{done}");
+        close(volume(&s, &copy), to(z));
+    }
+}
+
+#[test]
+fn the_list_says_what_was_changed_and_takes_changes_back() {
+    let (mut s, copy) = casting();
+    let start = volume(&s, &copy);
+    let list = run(&mut s, "cam.stock.changes", json!({"bodies": [copy]}));
+    assert_eq!((list["copies"].as_bool(), &list["part"], list["changes"].as_array().unwrap().len()), (Some(true), &json!(["Part"]), 0), "{list}");
+    let small = face(&s, &copy, round(0.25));
+    run(&mut s, "cam.stock.fill_holes", json!({"faces": [small]}));
+    let filled = volume(&s, &copy);
+    let top = face(&s, &copy, flat(2, 0.75));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [top], "extra": 0.1 * IN}));
+    let bore = face(&s, &copy, round(0.75));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [bore], "extra": 0.1 * IN}));
+    let list = run(&mut s, "cam.stock.changes", json!({"bodies": [copy]}));
+    let names: Vec<&str> = list["changes"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Filled 0.500 in hole", "Moved face, 0.100 in added", "Hole 1.500 to 1.300 in"]);
+    // Taken back from the end, then all at once (start over).
+    let ids: Vec<Value> = list["changes"].as_array().unwrap().iter().map(|c| c["change"].clone()).collect();
+    run(&mut s, "cam.stock.undo_change", json!({"changes": [ids[2], ids[1]]}));
+    close(volume(&s, &copy), filled);
+    run(&mut s, "cam.stock.undo_change", json!({"changes": [ids[0]]}));
+    close(volume(&s, &copy), start);
+    // The part's own list is empty, and the part is not a copy.
+    let list = run(&mut s, "cam.stock.changes", json!({"bodies": ["Part"]}));
+    assert_eq!(list["copies"], json!(false));
+}
+
+#[test]
+fn the_part_itself_is_never_changed() {
+    let (mut s, copy) = casting();
+    let before = s.doc.clone();
+    let on_part = face(&s, "Part", flat(2, 0.75));
+    let e = s.execute("cam.stock.move_face", &json!({"faces": [on_part], "extra": 1.0})).unwrap_err().to_string();
+    assert!(e.contains("copy the part first"), "{e}");
+    let bore = face(&s, &copy, round(0.75));
+    let e = s.execute("cam.stock.move_face", &json!({"faces": [bore], "extra": 0.8 * IN})).unwrap_err().to_string();
+    assert!(e.contains("close it up"), "{e}");
+    let (top, end) = (face(&s, &copy, flat(2, 0.75)), face(&s, &copy, flat(0, 6.0)));
+    let e = s.execute("cam.stock.move_face", &json!({"faces": [top, end], "size": 0.9 * IN})).unwrap_err().to_string();
+    assert!(e.contains("one face at a time"), "{e}");
+    for params in [json!({"faces": [top], "extra": 0.0}), json!({"faces": [top]}), json!({"faces": [top], "size": 2.0}), json!({"faces": []})] {
+        assert!(s.execute("cam.stock.move_face", &params).is_err(), "{params}");
+    }
+    assert!(*before == *s.doc, "a refused change leaves the design as it was");
+}

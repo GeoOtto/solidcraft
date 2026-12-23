@@ -589,6 +589,44 @@ struct ChamferedLoops {
     round: bool,
     /// Only along these pieces of the loop ([`EdgeChamfer::along`]); empty: all of it.
     run: Vec<RunPiece>,
+    /// The tool's own round past each end of the run where the edge goes on smoothly.
+    rounds: Vec<EndRound>,
+}
+
+/// The tool where it stops at the end of a run, a point and the way out past it: what its round
+/// cuts beyond the end can't be left standing.
+#[derive(Clone, Debug, PartialEq)]
+struct EndRound {
+    end: Vec2,
+    out: Vec2,
+    tool: RunTool,
+    /// Each stop's tool axis, and its tip's depth below the top.
+    stops: Vec<(Vec2, f64)>,
+}
+
+/// The tool of an edge chamfered on its own ([`EdgeChamfer::along`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunTool {
+    pub radius: f64,
+    /// Its corner radius (a ball: `radius`; a flat end mill: 0). A pointed tool has none.
+    pub corner: f64,
+    /// Half a pointed tool's included angle.
+    pub half_angle: Option<f64>,
+    /// Each pass's distance from the edge to the tool's axis (away from the part) and its tip's
+    /// depth below the top.
+    pub passes: Vec<(f64, f64)>,
+}
+
+impl RunTool {
+    /// The signed distance to the tool, `off` its axis and `up` from its tip.
+    fn signed_distance(&self, off: f64, up: f64) -> f64 {
+        if let Some(half) = self.half_angle {
+            let (sin, cos) = (half.sin(), half.cos());
+            return (off * cos - up * sin).max(off - self.radius);
+        }
+        let (x, y) = (off - (self.radius - self.corner), self.corner - up);
+        x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - self.corner
+    }
 }
 
 /// A line, or an arc of no more than a quarter turn, of an edge chamfered on its own.
@@ -615,13 +653,19 @@ impl ChamferedLoops {
             return self.corner(into, below);
         }
         // Along a run: the same corner measured from each of its pieces, on the material's side
-        // of the loop and short of the run's ends. Every term is 1-Lipschitz, so the union is.
+        // of the loop and short of the run's ends, and the tool's round past them. Every term is
+        // 1-Lipschitz, so the union is.
+        let rounds = self.rounds.iter().map(|r| {
+            let tool = r.stops.iter().map(|(axis, depth)| r.tool.signed_distance(axis.dist(at), depth - below)).fold(f64::INFINITY, f64::min);
+            tool.max(-into).max(-below).max((r.end - at).dot(r.out))
+        });
         self.run
             .iter()
             .map(|r| {
                 let past = r.ends.iter().map(|(e, out)| (at - *e).dot(*out)).fold(-into, f64::max);
                 self.corner(r.seg.distance_to(at), below).max(past)
             })
+            .chain(rounds)
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -681,7 +725,7 @@ impl EdgeChamfer {
         let mut levels = Vec::new();
         for (r, material_inside) in regions.iter().map(|r| (r, true)).chain(openings.iter().map(|r| (r, false))) {
             let outline = Prism::new(r, top - down, top)?;
-            levels.push(ChamferedLoops { outline, material_inside, top, across, down, round, run: Vec::new() });
+            levels.push(ChamferedLoops { outline, material_inside, top, across, down, round, run: Vec::new(), rounds: Vec::new() });
         }
         EdgeChamfer::of(levels)
     }
@@ -689,11 +733,23 @@ impl EdgeChamfer {
     /// The chamfer (or, with `round`, the round of radius `across`) along `run` alone: edges of
     /// `area`'s outline, end to end in its direction. Where the outline turns away from the
     /// material at an end of the run, the chamfer's face runs straight on until it leaves the
-    /// part, as a chamfer modelled on that edge does; everywhere else it stops square at the end.
+    /// part, as a chamfer modelled on that edge does. Where the outline goes on smoothly, `tool`'s
+    /// own round past the end is part of it (Verify Vera, 2026-12-23: the tool can't stop there
+    /// without it). Everywhere else it stops square at the end.
     ///
     /// # Errors
     /// As [`EdgeChamfer::new`].
-    pub fn along(area: &Region2, run: &[Seg2], material_inside: bool, top: f64, across: f64, down: f64, round: bool) -> Result<EdgeChamfer, ObstacleError> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn along(
+        area: &Region2,
+        run: &[Seg2],
+        material_inside: bool,
+        top: f64,
+        across: f64,
+        down: f64,
+        round: bool,
+        tool: Option<&RunTool>,
+    ) -> Result<EdgeChamfer, ObstacleError> {
         let one = std::slice::from_ref(area);
         let (regions, openings) = if material_inside { (one, &[][..]) } else { (&[][..], one) };
         let mut made = EdgeChamfer::made(regions, openings, top, across, down, round)?;
@@ -725,6 +781,7 @@ impl EdgeChamfer {
         let after = area.loops().flat_map(|l| l.segs.iter()).find(|g| meets(g.start(), e)).and_then(|g| g.start_tangent().normalized());
         let before = area.loops().flat_map(|l| l.segs.iter()).find(|g| meets(g.end(), s)).and_then(|g| g.end_tangent().normalized());
         // Walked backward the area is on the other hand.
+        let mut rounds = Vec::new();
         let end_piece = pieces.len().saturating_sub(1);
         for (at, from, out, next, left) in [(0, s, -t0, before.map(|t| -t), !material_inside), (end_piece, e, t1, after, material_inside)] {
             let far = on(out, next, left);
@@ -735,9 +792,18 @@ impl EdgeChamfer {
             if let Some(p) = pieces.get_mut(at) {
                 p.ends.push((from, out));
             }
+            // An end inside one of the outline's segments, or where the next goes the same way.
+            let smooth = next.is_none_or(|n| out.dot(n) > 0.0 && out.cross(n).abs() < 1e-3);
+            if let Some(tool) = tool.filter(|_| smooth) {
+                // Away from the part, square to the edge.
+                let air = if left { Vec2::new(out.y, -out.x) } else { Vec2::new(-out.y, out.x) };
+                let stops = tool.passes.iter().map(|(off, depth)| (from + air * *off, *depth)).collect();
+                rounds.push(EndRound { end: from, out, tool: tool.clone(), stops });
+            }
         }
         for l in &mut made.levels {
             l.run.clone_from(&pieces);
+            l.rounds.clone_from(&rounds);
         }
         EdgeChamfer::of(made.levels)
     }
@@ -761,6 +827,13 @@ impl EdgeChamfer {
             for b in l.run.iter().map(|p| p.seg.bounds()) {
                 lo = lo.min(Vec3::new(b.min.x - l.across, b.min.y - l.across, l.top - l.down));
                 hi = hi.max(Vec3::new(b.max.x + l.across, b.max.y + l.across, l.top));
+            }
+            for r in &l.rounds {
+                for (axis, depth) in &r.stops {
+                    let t = r.tool.radius;
+                    lo = lo.min(Vec3::new(axis.x - t, axis.y - t, l.top - depth.max(l.down)));
+                    hi = hi.max(Vec3::new(axis.x + t, axis.y + t, l.top));
+                }
             }
             if !l.run.is_empty() {
                 continue;

@@ -650,6 +650,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::EngraveCharsLeftOut { cut, left_out } => solidcraft_engine::doc::manufacture::model::engrave_left_out_text(cut, left_out),
         FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => tr!("ui.cam.finding.zero_picks_moved", by = &write(*by)).to_string(),
         FindingKind::ZeroPicksMoved { why, .. } => tr!("ui.cam.finding.zero_picks_unread", why = why).to_string(),
+        FindingKind::StockChangeBroken { setup, change } => tr!("ui.cam.finding.stock_change_broken", setup = setup, change = change).to_string(),
         FindingKind::LockedNotChecked => tr!("ui.cam.finding.locked_not_checked").to_string(),
         FindingKind::LockedModelChanged { import } => tr!("ui.cam.finding.locked_model_changed", model = import).to_string(),
         FindingKind::LockedMovesMissing => tr!("ui.cam.finding.locked_moves_missing").to_string(),

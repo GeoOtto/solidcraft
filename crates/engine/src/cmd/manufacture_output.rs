@@ -540,7 +540,7 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 }
 
 /// [`finding_holds`], each line with the operation it is about: `None` for the setup's own
-/// (its zero), which no one operation carries.
+/// (its zero, its stock), which no one operation carries.
 fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: SheetUnits) -> Vec<(Option<String>, String)> {
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
@@ -548,7 +548,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
     for (id, t) in toolpaths {
         for f in t.findings.iter().filter(|f| f.kind.holds_post()) {
             let op = name_of(id);
-            let whose = (!matches!(f.kind, FindingKind::ZeroPicksMoved { .. })).then(|| id.clone());
+            let whose = (!matches!(f.kind, FindingKind::ZeroPicksMoved { .. } | FindingKind::StockChangeBroken { .. })).then(|| id.clone());
             let line = match &f.kind {
                 // No vise or fixture in the setup at all (George's card, 2026-12-09: entered from
                 // outside anyway, with a red warning): said as that, not as a fixture left out.
@@ -566,6 +566,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 }
                 // The setup's, not the operation's: said once whichever toolpaths carry it.
                 kind @ FindingKind::ZeroPicksMoved { .. } => zero_line(kind, units).unwrap_or_default(),
+                FindingKind::StockChangeBroken { setup, change } => model::stock_change_broken_text(setup, change),
                 FindingKind::LockedNotChecked => {
                     format!("{op} is an imported toolpath not yet checked against the part, fixtures and stock as they are now")
                 }
