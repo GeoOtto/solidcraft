@@ -122,11 +122,11 @@ fn the_job_is_set_read_and_checked_like_the_command_line() {
 }
 
 #[test]
-fn the_job_stays_when_another_design_is_opened() {
+fn the_job_goes_with_its_design_when_a_new_one_is_started() {
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.job.set", json!({"work_order": "26-1177"}));
     run(&mut s, "file.new", json!({}));
-    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], Value::Null);
 }
 
 #[test]
@@ -1190,8 +1190,8 @@ fn a_cancelled_client_command_stops_the_post_and_writes_nothing() {
     let params = json!({"setup": setup, "path": path.to_string_lossy()});
     let progress = std::sync::Arc::new(solidcraft_doc::progress::Progress::default());
     progress.cancel();
-    let r = solidcraft_doc::progress::watch(progress, || run(&mut s, "cam.post", params.clone()));
-    assert_eq!(r["held"], json!(true), "{r}");
+    let r = solidcraft_doc::progress::watch(progress, || refused(&mut s, "cam.post", params.clone()));
+    assert!(r.contains("cancelled"), "{r}");
     assert!(!path.exists(), "nothing written");
     // Watched and not cancelled, it is written.
     let r = solidcraft_doc::progress::watch(Default::default(), || run(&mut s, "cam.post", params));
@@ -1778,7 +1778,7 @@ fn a_post_that_leaves_the_checks_out_writes_at_once_and_carries_what_was_found()
     let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert_eq!(alerts.iter().filter(|a| **a == found).count(), 1, "said once: {alerts:?}");
     assert!(r["part_hits"].as_array().unwrap().is_empty() && r["stock_hits"].as_array().unwrap().is_empty(), "{r}");
-    let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
     assert!(sheet.contains(&format!("WARNING: {found}")), "{sheet}");
     // Nothing found by any check: said in red, and written all the same.
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true}));
@@ -1804,7 +1804,7 @@ fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_progra
         let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
         let red = |lines: Vec<String>| lines.iter().filter(|a| a.contains("H5 and D5 are not T9's own offsets")).count();
         let alerts = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect();
-        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap()).unwrap();
         (red(alerts), red(sheet.warnings), std::fs::read_to_string(&path).unwrap())
     };
     let (alerts, sheet, text) = post(5);
