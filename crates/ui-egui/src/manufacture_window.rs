@@ -1659,6 +1659,9 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
     }
 }
 
+/// How strongly a line is drawn that tells of the check before the last change.
+const FADED: f32 = 0.45;
+
 fn program_view(
     app: &mut SolveApp,
     ui: &mut egui::Ui,
@@ -1839,13 +1842,23 @@ fn program_view(
                 asked = Some(a);
             }
             // What the background check found in it, counted under the operation.
-            let problems = crate::manufacture_actions::operation_problems(app, &oid);
+            let now = crate::manufacture_actions::operation_problems(app, &oid);
+            // While it is checked again the last count keeps the line's place, faded.
+            let before = if now > 0 || suppressed { 0 } else { crate::manufacture_actions::problems_before(app, &oid) };
+            let problems = now.max(before);
             if problems > 0 {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 2.0);
+                    if before > 0 {
+                        ui.multiply_opacity(FADED);
+                    }
                     let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
                     let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
-                    if r.interact(egui::Sense::click()).clicked() {
+                    crate::scenario::publish_target(&format!("cam:problems:{oid}"), r.rect);
+                    if before > 0 {
+                        // The list holds only what is found now, so there is nothing to open yet.
+                        r.on_hover_text(tr!("ui.cam.check_not_yet"));
+                    } else if r.interact(egui::Sense::click()).clicked() {
                         w.pick = Some(Pick::Operation(oid.clone()));
                         crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
                     }
