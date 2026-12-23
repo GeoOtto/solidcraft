@@ -1591,7 +1591,9 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
     let strategy: Strategy =
         serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
     let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
-    assert!(left.is_empty(), "{left:?}");
+    // One edge of the floor's four is picked: the whole outline is cut, and said once.
+    let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Only some edges of an outline are picked"));
+    assert!(left.len() == 1 && said(&left[0]), "{left:?}");
     assert_eq!(g.regions.len(), 2, "{:?}", g.regions);
     assert_eq!(g.region_tops.len(), 2);
     let mut tops: Vec<f64> = g.region_tops.iter().map(|z| (z * 1e9).round() / 1e9).collect();
