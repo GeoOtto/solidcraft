@@ -169,7 +169,7 @@
   },
   "vi": {
     "cmd.cam.inspect.accessibility": "Khả năng tiếp cận",
-    "cmd.cam.inspect.min_radius": "Bán kính nhỏ nhất",
+    "cmd.cam.inspect.min_radius": "Bán kính tối thiểu",
     "help.cam.inspect.accessibility": "Tô màu chi tiết theo vùng dao với tới từ trục dao của thiết lập. Các mặt bị che dưới chi tiết hoặc quay đi được hiện là không với tới; nhấn lần nữa để tắt.",
     "help.cam.inspect.min_radius": "Hiện bán kính trong nhỏ nhất trên chi tiết và dao phay ngón lớn nhất vừa với nó. Cũng liệt kê các cỡ tiếp theo, lỗ nhỏ nhất và mọi góc trong sắc.",
     "ui.cam.access.from_z": "Khả năng tiếp cận từ +Z: chọn một thiết lập trong chương trình để xem chi tiết từ trục dao của nó.",

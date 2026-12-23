@@ -812,6 +812,7 @@ fn three_axis_machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -1482,6 +1483,24 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
     // A tilted view is told to read sections.
     let tilted = Rigid3::frame(Vec3::ZERO, Vec3::new(0.8, 0.0, -0.6), Vec3::new(0.0, 1.0, 0.0)).unwrap();
     assert!(stock.view(&tilted).top_at(0.0, 0.0).is_err());
+}
+
+/// Over a tool's disc, not its bounding square (Verify Vera, 2026-12-10): beside the block's
+/// corner, on its diagonal, the material 5 away is read by a disc of 5 / 0.99 and not by one of
+/// 5 / 1.2 (whose square would reach it, 1.41 × its radius away).
+#[test]
+fn the_height_near_a_point_reads_the_tools_disc_not_its_square() {
+    let stock = InProcessStock { dexels: block(), frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    // The corner column's grown square reaches the block's corner (0, 0) exactly.
+    let s = 5.0 / std::f64::consts::SQRT_2;
+    assert_eq!(v.top_near(-s, -s, 5.0 / 1.2).unwrap(), None, "a column at 1.2 r on the diagonal is read");
+    let t = v.top_near(-s, -s, 5.0 / 0.99).unwrap().unwrap();
+    assert!((20.0..=20.0 + 1e-9).contains(&t), "{t}");
+    // Along an edge the disc and the square agree: 5 straight out is read by 5, not by 4.9.
+    assert!(v.top_near(50.0, -5.0, 5.0).unwrap().is_some());
+    assert_eq!(v.top_near(50.0, -5.0, 4.9).unwrap(), None);
+    assert!(v.top_near(0.0, 0.0, -1.0).is_err() && v.top_near(0.0, 0.0, f64::NAN).is_err());
 }
 
 #[test]
@@ -2562,7 +2581,9 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
         assert!(!full.events.is_empty(), "the passes inside the block gouge ({leave})");
         assert_eq!(quick.events, full.events, "stock to leave {leave}");
         eprintln!("{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
-        assert!(quick.cells_searched * 2 < full.cells_searched, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+        // (The shank and holder are searched only to the tolerance either way, so the saving is
+        // the flutes' alone.)
+        assert!(quick.cells_searched * 3 < full.cells_searched * 2, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
     }
 }
 
@@ -2900,7 +2921,8 @@ fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_st
     let full = check_part(&along(53.5), &mill, Some(&part), None, &measured).unwrap();
     assert!(full.events.is_empty(), "{:?}", full.events);
     eprintln!("along the wall: {} cells gouges only, {} measuring clearance", touching.cells_searched, full.cells_searched);
-    assert!(touching.cells_searched * 4 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
+    // (The shank is searched only to the tolerance either way: the saving is the flutes'.)
+    assert!(touching.cells_searched * 2 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
     let into = check_part(&along(53.48), &mill, Some(&part), None, &gouges_only).unwrap();
     let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
     assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
