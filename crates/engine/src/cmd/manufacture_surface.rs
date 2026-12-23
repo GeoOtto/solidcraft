@@ -28,9 +28,10 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
+    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Stock, Tool,
     Toolpath,
 };
+use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_ceiling::setup_ceiling;
@@ -371,7 +372,18 @@ fn make_3d(
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
-            let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
+            // The setup's own stock seen from above, up to its top.
+            let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
+            // Within the stock, the tool's edge reaches the stock's edge from outside: its
+            // center goes a radius past it. Held inside, it could not come round a part nearly
+            // as wide as its bar (George's 1.0 round bar, 2026-12-22: nothing cut, or only the
+            // level over the part). What it reaches past the stock is air, and not cut.
+            let past = match (boundary, &prism) {
+                (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
+                _ => None,
+            };
+            let regions: Vec<Region2> =
+                past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
             // The Adaptive passes reach at most the tool's radius sideways: a larger optimal load
             // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
             // (George, 2026-12-08: Generate never refuses).
@@ -403,13 +415,6 @@ fn make_3d(
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
             // setup's stock as a prism (its extent seen from above, up to its top).
-            let prism = match stock {
-                Some(_) => None,
-                None => face::stock_extent(&setup.stock, work_plane.as_ref()).ok().map(|(lo, hi)| StockPrism {
-                    regions: vec![Region2 { outer: lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), holes: Vec::new() }],
-                    top: hi[2],
-                }),
-            };
             let outside = match (stock, prism.as_ref()) {
                 (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures }),
                 (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures }),
@@ -757,6 +762,44 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
 struct StockPrism {
     regions: Vec<Region2>,
     top: f64,
+}
+
+impl StockPrism {
+    /// The setup's `stock` seen along the tool axis: a bar standing along it is round, any other
+    /// stock (or a tilted view) the box round it.
+    fn of(stock: &Stock, work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>) -> Option<StockPrism> {
+        let (lo, hi) = face::stock_extent(stock, work_plane).ok()?;
+        let round = match stock {
+            Stock::Cylinder { center, radius, .. } | Stock::Tube { center, outer_radius: radius, .. } if work_plane.is_none() => {
+                Some((Vec2::new(center[0], center[1]), *radius))
+            }
+            _ => None,
+        };
+        let outer = match round {
+            Some((center, radius)) if radius.is_finite() && radius > 0.0 => {
+                Loop2 { segs: vec![Seg2::Arc { center, radius, start: 0.0, sweep: std::f64::consts::TAU }] }
+            }
+            _ => lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]),
+        };
+        Some(StockPrism { regions: vec![Region2 { outer, holes: Vec::new() }], top: hi[2] })
+    }
+
+    /// Its outline grown by `by`: a bar's circle, or a box with its corners kept square.
+    fn grown(&self, by: f64) -> Option<Vec<Region2>> {
+        let outer = &self.regions.first()?.outer;
+        if let [Seg2::Arc { center, radius, start, sweep }] = outer.segs.as_slice() {
+            let arc = Seg2::Arc { center: *center, radius: radius + by, start: *start, sweep: *sweep };
+            return Some(vec![Region2 { outer: Loop2 { segs: vec![arc] }, holes: Vec::new() }]);
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for q in outer.segs.iter().map(Seg2::start) {
+            lo = [lo[0].min(q.x), lo[1].min(q.y)];
+            hi = [hi[0].max(q.x), hi[1].max(q.y)];
+        }
+        let (lo, hi) = ([lo[0] - by, lo[1] - by], [hi[0] + by, hi[1] + by]);
+        (lo[0] < hi[0] && lo[1] < hi[1])
+            .then(|| vec![Region2 { outer: lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), holes: Vec::new() }])
+    }
 }
 
 impl Remaining for StockPrism {

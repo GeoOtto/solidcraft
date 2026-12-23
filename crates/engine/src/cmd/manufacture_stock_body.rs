@@ -15,13 +15,13 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun, snapshot_growth};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle};
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 use solidcraft_doc::{Document, FeatureKind, MeshConvertMethod, MeshData};
 
 use super::CommandSpec;
+use super::manufacture_stock_check::{StockSolid, stock_solid};
 use super::remove_history::{Frozen, FrozenPayload, freeze};
 use crate::params::bad;
 use crate::schema::manufacture_stock::{StockToBody, StockToBodyParams};
@@ -54,7 +54,7 @@ struct Planned {
     /// The stock asked for: after this operation of the last setup, else after the whole setup.
     operation: Option<String>,
     /// The bodies a body stock names, as solids.
-    bodies: Vec<(String, PartSolid)>,
+    bodies: Vec<(String, StockSolid)>,
     /// "OP10 Pocket1" or "OP10".
     label: String,
 }
@@ -111,11 +111,7 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
     let st = s.world_state()?;
     let mut bodies = Vec::new();
     for (su, _) in &setups {
-        if let Stock::Body { body } = &su.stock {
-            let b = st.body(body).ok_or_else(|| bad(CMD, format!("setup {:?}: its stock body {body:?} is not in the design", su.id)))?;
-            let solid = PartSolid::new(vec![b.body.clone()]).map_err(|e| bad(CMD, format!("setup {:?}: its stock body {body:?}: {e}", su.id)))?;
-            bodies.push((body.clone(), solid));
-        }
+        bodies.extend(stock_solid(&st, &su.stock).map_err(|e| bad(CMD, format!("setup {:?}: {e}", su.id)))?);
     }
     let target = setups.last().map(|(su, _)| su).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
     let op_name = operation.and_then(|op| target.operations.iter().find(|o| o.id == op)).map(|o| o.name.clone());
@@ -137,7 +133,7 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
             operations: if with_operations { ops.iter().map(|(t, tool)| OperationRun { toolpath: t, tool }).collect() } else { Vec::new() },
         })
         .collect();
-    let bodies: Vec<(&str, &dyn Obstacle)> = p.bodies.iter().map(|(n, b)| (n.as_str(), b as &dyn Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = p.bodies.iter().map(|(n, b)| (n.as_str(), &**b as &(dyn Obstacle + Sync))).collect();
     let options = ProcessOptions { cell: Some(cell), grow, ..ProcessOptions::default() };
     let done = process::run(&runs, &bodies, &options, cancel).map_err(|e| bad(CMD, e.to_string()))?;
     if !done.complete {

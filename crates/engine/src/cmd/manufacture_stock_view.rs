@@ -11,12 +11,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, InProcessStock, OperationRun, ProcessOptions, SetupRun};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 
+use super::manufacture_stock_check::{StockSolid, stock_solid};
 use super::manufacture_toolpath::toolpath_of;
 use crate::Session;
 
@@ -152,7 +152,7 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
 /// the bodies their stocks name: what cam-sim needs to cut them in order.
 pub(crate) struct Gathered<'a> {
     made: Vec<(&'a Setup, Vec<(Arc<Toolpath>, &'a Tool)>)>,
-    solids: Vec<(String, PartSolid)>,
+    solids: Vec<(String, StockSolid)>,
     /// The operations left out, each named in shop words.
     pub(crate) notes: Vec<String>,
 }
@@ -203,8 +203,8 @@ impl Gathered<'_> {
     }
 
     /// The solids of the stock bodies, by body.
-    pub(crate) fn bodies(&self) -> Vec<(&str, &dyn Obstacle)> {
-        self.solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect()
+    pub(crate) fn bodies(&self) -> Vec<(&str, &(dyn Obstacle + Sync))> {
+        self.solids.iter().map(|(n, p)| (n.as_str(), &**p as &(dyn Obstacle + Sync))).collect()
     }
 }
 
@@ -256,9 +256,8 @@ pub(crate) fn gather<'a>(
     }
     let mut solids = Vec::new();
     for &k in &chain {
-        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            solids.push((body.clone(), PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?));
+        if let Some(su) = mfg.setups.get(k) {
+            solids.extend(stock_solid(&st, &su.stock)?);
         }
     }
     Ok(Gathered { made, solids, notes })

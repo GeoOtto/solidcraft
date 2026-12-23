@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sim::process::{OperationRun, ProcessEnds, ProcessOptions, SetupRun, StockModel};
 use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
+use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::thread::ThreadHole;
@@ -911,6 +912,181 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     Ok(out)
 }
 
+/// The setup's part bodies that `picked` (the bodies an operation's picks are on) leaves out, as
+/// prisms in `frame`, for a 2.5D strategy to keep its tool out of (George's comparison part 3,
+/// 2026-12-22: a contour round a plate ran through the corner bodies beside it). A body that
+/// can't be read is a red finding, never a refusal. The stock's own body and a fixture's are not
+/// parts. A face with nothing picked cuts no body of its own: in a setup of several it keeps out
+/// of each one standing above its bottom. None for a strategy that cuts nothing itself or is made
+/// elsewhere, or with nothing picked.
+fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, picked: &[String]) -> (Vec<Obstacle>, Vec<Finding>) {
+    let (mut parts, mut findings) = (Vec::new(), Vec::new());
+    let reads = match strategy {
+        Strategy::Face { .. } => setup.part_bodies.len() > 1,
+        Strategy::Contour2d { .. }
+        | Strategy::Slot { .. }
+        | Strategy::Chamfer2d { .. }
+        | Strategy::Pocket2d { .. }
+        | Strategy::Adaptive2d { .. }
+        | Strategy::Drill { .. }
+        | Strategy::ThreadMill { .. }
+        | Strategy::Bore { .. }
+        | Strategy::Trace { .. } => !picked.is_empty(),
+        _ => false,
+    };
+    if !reads {
+        return (parts, findings);
+    }
+    let mut seen: Vec<&String> = Vec::new();
+    for name in &setup.part_bodies {
+        let stock = matches!(&setup.stock, Stock::Body { body, also } if body == name || also.contains(name));
+        if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part) };
+        match read {
+            Ok(p) => parts.extend(p),
+            Err(e) => findings.push(Finding {
+                at: [0.0; 3],
+                kind: FindingKind::PartNotKept {
+                    body: name.clone(),
+                    why: format!("{name}, another part body in this setup, could not be read ({e}), so the tool was not kept out of it"),
+                },
+            }),
+        }
+    }
+    (parts, findings)
+}
+
+/// How many heights a sloped or curved stretch of a picked body is read at between two of its
+/// levels, for [`standing_over`].
+const CURVED_READS: u32 = 8;
+
+/// `b` where it stands over `level` (a contour's or chamfer's picked edges), as the sections the
+/// operation keeps its cutter out of: an upright stretch once, exact over all its heights; a stretch with a sloped
+/// or curved face at single heights, exact at each, close together over `level` where the
+/// cutter's corner is (`corner`, its radius) and at a sideways cylinder's widest. Never more than
+/// the body, so no good cut is lost.
+fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::result::Result<Vec<OwnSection>, String> {
+    let all = b.body.edge_faces_and_points();
+    let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
+    let edges = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p))));
+    let mut levels: Vec<f64> = edges.map(|(lo, hi)| vec![lo, hi]).unwrap_or_default();
+    let mut sloped: Vec<(f64, f64)> = Vec::new();
+    for face in 0..b.body.face_count() {
+        match solidcraft_kernel::face_surface(&b.body, face) {
+            Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
+                levels.push(frame.height(point));
+                continue;
+            }
+            Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() < 1e-9 => continue,
+            Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9 => continue,
+            Some(FaceSurface::Cylinder { axis, origin, .. }) if dot(arr(axis.vec()), frame.z).abs() < 1e-9 => {
+                levels.push(frame.height(origin));
+            }
+            _ => {}
+        }
+        let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
+        let heights = (0..8).map(|c| {
+            let corner = [
+                if c & 1 == 0 { bx.min.x } else { bx.max.x },
+                if c & 2 == 0 { bx.min.y } else { bx.max.y },
+                if c & 4 == 0 { bx.min.z } else { bx.max.z },
+            ];
+            frame.point_in(corner)[2]
+        });
+        if let Some((lo, hi)) = span(heights) {
+            levels.extend([lo, hi]);
+            sloped.push((lo, hi));
+        }
+    }
+    let top = edges.map_or(level, |(_, hi)| hi);
+    let top = sloped.iter().map(|(_, hi)| *hi).fold(top, f64::max);
+    levels.retain(|z| z.is_finite() && *z > level + THIN_SLAB && *z <= top);
+    levels.push(level);
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
+    let clear = section_clearance(b);
+    let mut out = Vec::new();
+    for w in levels.windows(2) {
+        let [bottom, top] = [w[0], w[1]];
+        let height = top - bottom;
+        if !sloped.iter().any(|(lo, hi)| *lo < top - THIN_SLAB && *hi > bottom + THIN_SLAB) {
+            let regions = section_clear(frame, b, &[bottom + height * 0.5, bottom + height * 0.25, bottom + height * 0.75])?;
+            if !regions.is_empty() {
+                out.push(OwnSection { name: b.name.clone(), regions, bottom, top, over: None });
+            }
+            continue;
+        }
+        let inset = (height * 0.25).min(1e-3_f64.max(clear));
+        let mut up: Vec<f64> = (0..=CURVED_READS).map(|k| height * f64::from(k) / f64::from(CURVED_READS)).collect();
+        // The cutter's corner runs from the picked edges up, whatever slabs that crosses.
+        up.extend(corner_heights(corner).into_iter().map(|h| level + h - bottom).filter(|h| *h > 0.0 && *h < height));
+        // A height that can't be read is left to the ones beside it, unless none reads.
+        let (mut read, mut refused) = (false, None);
+        for h in up {
+            let z = bottom + h.clamp(inset, height - inset);
+            match section_clear(frame, b, &[z]) {
+                Ok(regions) => {
+                    read = true;
+                    if !regions.is_empty() {
+                        out.push(OwnSection { name: b.name.clone(), regions, bottom: z, top: z, over: None });
+                    }
+                }
+                Err(e) => refused = Some(e),
+            }
+        }
+        if let (false, Some(e)) = (read, refused) {
+            return Err(e);
+        }
+    }
+    Ok(out)
+}
+
+/// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
+/// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
+/// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
+/// finding, never a refusal.
+///
+/// A contour takes every pick to one depth, so it is kept out of what stands over them all; a
+/// chamfer (`each`) cuts each pick at its own height, kept out of what stands over that one.
+fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], levels: &[f64], each: bool) -> (Vec<OwnSection>, Vec<Finding>) {
+    let (mut own, mut findings) = (Vec::new(), Vec::new());
+    let mut levels = levels.to_vec();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
+    if !each {
+        levels.drain(..levels.len().saturating_sub(1));
+    }
+    let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
+        let sections = standing_over(frame, b, z, corner)?;
+        Ok(sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect())
+    };
+    let ball = tool.kind == solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
+    let corner = if ball { tool.diameter / 2.0 } else { tool.corner_radius };
+    let mut seen: Vec<&String> = Vec::new();
+    for name in picked {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        match levels.iter().map(|z| read(b, *z, corner)).collect::<std::result::Result<Vec<_>, _>>() {
+            Ok(sections) => own.extend(sections.into_iter().flatten()),
+            Err(e) => findings.push(Finding {
+                at: [0.0; 3],
+                kind: FindingKind::PartNotKept {
+                    body: name.clone(),
+                    why: format!("{name} could not be read over the picked edges ({e}), so the tool was not kept out of it there"),
+                },
+            }),
+        }
+    }
+    (own, findings)
+}
+
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
 /// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
 /// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
@@ -1015,6 +1191,9 @@ fn geometry(
                     }
                 }
             }
+            let (own, not_kept) = own_part(st, frame, tool, &found.used, &g.region_tops, false);
+            g.own_part = own;
+            findings.extend(not_kept);
             g.regions = regions;
             g.top = z;
             used.extend(found.used);
@@ -1025,6 +1204,12 @@ fn geometry(
                 return Ok((g, used, findings));
             }
             let found = edge_loops(st, bodies, frame, edges)?;
+            if !matches!(strategy, Strategy::Contour2d { side: Side::On, .. }) {
+                let tops: Vec<f64> = found.loops.iter().map(|(_, _, z)| *z).collect();
+                let (own, not_kept) = own_part(st, frame, tool, &found.used, &tops, matches!(strategy, Strategy::Chamfer2d { .. }));
+                g.own_part = own;
+                findings.extend(not_kept);
+            }
             // A chamfer cuts a picked hole's loop from inside (an opening: material outside
             // it); a contour follows every loop as an area, its side chosen by the operation.
             // Each loop keeps its own height: a chamfer cuts every pick at the height of the face
@@ -1268,8 +1453,10 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
     if on.is_empty() {
         return Err(format!("`{reference}`: the wall's top and bottom edges could not be read"));
     }
-    let plane = frame.plane_at((lo + hi) / 2.0)?;
-    let section = Solidcore.plane_section_regions(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+    // Read at the wall's middle; where another face of the part lies at that very height (a step
+    // half way down the slot) the kernel refuses it, so at a quarter and three quarters then.
+    let at = |share: f64| lo + (hi - lo) * share;
+    let section = section_clear(frame, b, &[at(0.5), at(0.25), at(0.75)]).map_err(|e| format!("`{reference}`: {e}"))?;
     for region in &section {
         if on
             .iter()
@@ -1812,9 +1999,17 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     Some((h.finish(), setup.id.clone()))
 }
 
+/// Whether `strategy` is a 2D contour that steps in to its edge over several roughing passes,
+/// which are cut only where the stock before it stands (`cam-toolpath`'s
+/// `contour_passes_around`).
+fn trims_to_stock(strategy: &Strategy) -> bool {
+    matches!(strategy, Strategy::Contour2d { stepovers, .. } if *stepovers > 1)
+}
+
 /// For a rest-roughing operation (`oi` of setup `si`), or a 3D finishing one (Parallel, Steep
 /// and shallow, 3D Contour: their plunges feed from above the stock left, see
-/// [`super::manufacture_surface::feed_into_stock`]), the setups whose operations make the stock
+/// [`super::manufacture_surface::feed_into_stock`]) or a 2D contour of several roughing passes
+/// ([`trims_to_stock`]: they are cut only where stock is left), the setups whose operations make the stock
 /// it starts from, first to run first: its own, and before it each setup whose leftover stock
 /// that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
@@ -1822,7 +2017,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     let (rest, finish) = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => (
             matches!(st, Strategy::Adaptive3d { rest: true, .. }),
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }),
+            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) || trims_to_stock(st),
         ),
         OperationKind::MultiAxis(_) => (false, false),
     };
@@ -1834,7 +2029,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
-    // Adaptive). A finishing one reads the setup's own stock.
+    // Adaptive). Any other reads the setup's own stock.
     if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
         return None;
     }
@@ -1968,16 +2163,17 @@ fn stock_before(
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for &k in chain {
-        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            let solid = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
-            solids.push((body.clone(), solid));
-            shapes.push((body.clone(), b.body.clone()));
+        if let Some(su) = mfg.setups.get(k) {
+            solids.extend(super::manufacture_stock_check::stock_solid(st, &su.stock)?);
+            shapes.extend(super::manufacture_stock_check::stock_shapes(st, &su.stock));
         }
     }
-    let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
-        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
+        solids.iter().map(|(n, p)| (n.as_str(), &**p as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
     let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     if stock.after_setup(&asked).is_none() {
         return Err("the simulation did not reach this setup".into());
     }
@@ -2000,7 +2196,7 @@ pub(crate) fn kept_process(
     made: &[(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)],
     skipped: &[(String, String)],
     shapes: &[(String, Body)],
-    bodies: &[(&str, &dyn solidcraft_cam_sim::Obstacle)],
+    bodies: &[(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))],
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
     let mfg = &s.doc.manufacture;
@@ -2438,9 +2634,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     // Made just now (not kept from before): what the heights and the stock read go with it.
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
-        if let Stock::Body { body } = &setup.stock {
-            used.push(body.clone());
-        }
+        used.extend(setup.stock.bodies());
         match unresolved {
             Some(u) => {
                 let mut raw = (*raw).clone();
@@ -2580,14 +2774,17 @@ fn strategy_toolpath(
     let stock_clock = std::time::Instant::now();
     let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
     // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
-    // the raw stock's top (said in a note); a stop still stops it.
+    // the raw stock's top, and a 2D contour with full laps (each said in a note); a stop still
+    // stops it.
+    let trims = trims_to_stock(strategy);
+    let goes_on = finishing || trims;
     let mut unread: Option<String> = None;
     let before = match &chain {
         Some(chain) => {
             stop.report(0.0);
             let made = match stock_before(s, st, chain, si, oi, stop) {
                 Ok(made) => Some(made),
-                Err(why) if finishing && !stopped(stop) => {
+                Err(why) if goes_on && !stopped(stop) => {
                     unread = Some(why);
                     None
                 }
@@ -2615,7 +2812,7 @@ fn strategy_toolpath(
             .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane))
     }) {
         Some(Ok(left)) => Some(left),
-        Some(Err(why)) if finishing => {
+        Some(Err(why)) if goes_on => {
             unread = Some(why);
             None
         }
@@ -2637,7 +2834,7 @@ fn strategy_toolpath(
     let made_3d = {
         let fixtures = match strategy {
             Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
-                fixtures_of(s, st, setup, op)
+                fixtures_of(s, st, setup, op, stop)
             }
             _ => None,
         };
@@ -2672,6 +2869,12 @@ fn strategy_toolpath(
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
+                let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
+                used.extend(others.iter().map(|o| o.name.clone()));
+                geometry.other_parts = others;
+                let trim_stock = if trims { rest_stock } else { None };
+                // The 2.5D strategies ask the same flag through their own crate's handle.
+                let quit = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
                 let mut raw = match strategy {
                     // Engraving has its own crate: the text's font and the control's engraving cycle.
                     Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -2686,21 +2889,26 @@ fn strategy_toolpath(
                     },
                     // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                     // operation's avoid distances; a fixture it ignores is a note instead.
-                    _ => match fixtures_of(s, st, setup, op) {
+                    _ => match fixtures_of(s, st, setup, op, stop) {
                         Some((fixtures, notes, bodies)) => {
                             used.extend(bodies);
-                            let stop = solidcraft_cam_toolpath::Stop::NEVER;
                             let mut t =
-                                solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, None, Some(&fixtures), stop)
+                                solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, trim_stock, Some(&fixtures), quit)
                                     .map_err(|e| e.to_string())?;
                             t.findings.extend(notes);
                             t
                         }
-                        None => solidcraft_cam_toolpath::generate(&Solidcore, cut_setup, op, tool, &geometry).map_err(|e| e.to_string())?,
+                        None => solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, trim_stock, None, quit).map_err(|e| e.to_string())?,
                     },
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
+                raw.findings.extend(not_kept);
+                if trims && let Some(why) = unread.take() {
+                    let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
+                    let text = format!("Roughing passes cut full laps: the stock left could not be read ({why})");
+                    raw.findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                }
                 (raw, used)
             }
         };
@@ -2716,9 +2924,7 @@ fn strategy_toolpath(
     for k in chain.iter().flatten() {
         if let Some(su) = mfg.setups.get(*k) {
             used.extend(su.part_bodies.iter().cloned());
-            if let Stock::Body { body } = &su.stock {
-                used.push(body.clone());
-            }
+            used.extend(su.stock.bodies());
         }
     }
     Ok((Arc::new(raw), used, None))
@@ -2783,12 +2989,14 @@ fn feed_finishing(
 /// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
 /// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
 /// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
-/// claimed clear (the fixture findings say only what was checked).
+/// claimed clear (the fixture findings say only what was checked). Stopped part way, the fixtures
+/// are only partly read: the caller throws the toolpath away.
 fn fixtures_of(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
+    stop: Stop<'_>,
 ) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
     use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
     if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
@@ -2798,7 +3006,7 @@ fn fixtures_of(
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }

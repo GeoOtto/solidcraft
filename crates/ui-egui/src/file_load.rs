@@ -3044,6 +3044,8 @@ fn land_now(app: &mut SolveApp, mut running: Running) {
                         if let Some(scope) = request.link_scope() {
                             crate::linked_source::remember_links_brought_in(&before.links, &app.session.doc.links, &scope);
                         }
+                        // Into a design still in other units (a new one made in millimetres).
+                        crate::fork_options::opened(&mut app.session);
                         app.big_operation = true;
                     } else {
                         // A tab of its own at the place asked for, or the blank design's place.
