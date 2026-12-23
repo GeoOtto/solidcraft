@@ -1015,8 +1015,24 @@ impl Facets {
             return None;
         }
         let reach = normal.x.abs() * half.x + normal.y.abs() * half.y + normal.z.abs() * half.z;
-        let low = -(up.abs() + reach);
+        let mut low = -(up.abs() + reach);
+        // With no other face in the box, all of it out from the plane is on the one side of the
+        // surface, the outside: it is only as deep as it goes in past the plane. Else a tool's
+        // corner radius on a floor is searched up its whole curve, each of its cells taken to be as
+        // deep as it stands high.
+        let turned = normal.dot(*self.face_normal.get(t)?);
+        if turned.abs() > 0.9 && self.alone(m, face, mid, half.len()) {
+            low = low.max((up * turned.signum() - reach).min(0.0));
+        }
         low.is_finite().then_some(low)
+    }
+
+    /// Whether no face of `m` but `face` comes within `reach` of `p`, whatever its corners and
+    /// edges allow.
+    fn alone(&self, m: &Member, face: usize, p: Vec3, reach: f64) -> bool {
+        let clear = reach + self.slack + self.loosest();
+        let near = m.bounds.iter().enumerate().filter(|&(i, b)| i != face && box_gap(p, b.lo, b.hi) <= clear);
+        near.into_iter().all(|(_, b)| face_gap(m, b, p, 2.0 * clear) > clear)
     }
 
     /// No more than how far `p` is from the body `m`'s surface.
