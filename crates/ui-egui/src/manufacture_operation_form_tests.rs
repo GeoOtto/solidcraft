@@ -988,6 +988,16 @@ fn a_thread_mill_takes_the_thread_named_on_the_print_or_a_typed_pitch() {
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.strategy, back.thread.as_str(), back.thread_series), (StrategyChoice::ThreadMill, "1/2-13 UNC-2B", unc));
     assert_eq!(back.thread_top, "", "an empty box stays empty");
+    assert_eq!(back.thread_feed_at, ThreadFeed::CuttingEdge, "the feed is at the cutting edge unless chosen");
+
+    // The feed at the tool's center is saved and read back.
+    let mut center = back;
+    center.thread_feed_at = ThreadFeed::ToolCenter;
+    let (id, params) = center.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["feed_at"], "tool_center");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert_eq!(OperationForm::edit(&app.session.doc, &p, &op).unwrap().thread_feed_at, ThreadFeed::ToolCenter);
 
     // A shaft thread on a hole, and a name it can't read, are refused by name.
     form.thread = "1/2-13 UNC-2A".into();

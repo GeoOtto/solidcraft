@@ -3861,6 +3861,12 @@ fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_direction"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_direction", &mut form.direction, &directions)
     });
+    let feed_at = [tr!("ui.cam_op_thread_feed_edge"), tr!("ui.cam_op_thread_feed_center")];
+    let mut at = usize::from(form.thread_feed_at == ThreadFeed::ToolCenter);
+    tip(ui, tr!("ui.cam_op_tip_thread_feed_at"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_thread_feed_at"), "cam_op_thread_feed_at", &mut at, &feed_at)
+    });
+    form.thread_feed_at = if at == 1 { ThreadFeed::ToolCenter } else { ThreadFeed::CuttingEdge };
     tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
     tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
     tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));
