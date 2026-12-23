@@ -362,6 +362,7 @@ mod manufacture_thread_name;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
+pub mod manufacture_tool_files;
 mod manufacture_tools;
 mod manufacture_tools_link;
 pub mod manufacture_zero;
