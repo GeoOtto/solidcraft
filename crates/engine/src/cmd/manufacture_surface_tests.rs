@@ -954,3 +954,36 @@ fn adaptive_roughing_on_a_picked_pocket_floor_clears_the_pocket() {
     let lowest = cuts.map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     assert!((14.0..=14.0 + 2.0 * 0.1 + 1e-6).contains(&lowest), "the floor at 14 is cleared, got {lowest}");
 }
+
+/// A cone that came in as two half faces is cut all the way round when an operation names one
+/// half: the same toolpath as naming both (SurfCAM comparison, 2026-12-22: half was cut, with no
+/// warning).
+#[test]
+fn a_cone_named_by_one_half_face_is_cut_all_the_way_round() {
+    use crate::cmd::manufacture_toolpath::tests::{split_pieces, split_walls};
+    let (mut s, setup) = split_walls();
+    let halves = split_pieces(&s, true);
+    assert!(halves.len() >= 2, "{halves:?}");
+    let mut kind = steep_shallow();
+    kind["strategy"] = json!("contour3d");
+    kind["passes"]["top"] = json!(12.7);
+    kind["passes"]["bottom"] = json!(6.35);
+    kind["passes"]["stepdown"] = json!(1.0);
+    let mut path_of = |faces: &[String]| {
+        kind["faces"] = json!(faces);
+        let op = add_op(&mut s, &setup, kind.clone());
+        made(&s, &op).unwrap().expect("a 3D strategy").0
+    };
+    let whole = path_of(&halves);
+    let st_cuts = |t: &Toolpath| -> Vec<[f64; 3]> {
+        t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect()
+    };
+    for half in &halves {
+        let one = path_of(std::slice::from_ref(half));
+        assert_eq!(st_cuts(&one), st_cuts(&whole), "{half}");
+    }
+    // Both sides of the split: the cuts are centered on the hole across it.
+    let xs: Vec<f64> = st_cuts(&whole).iter().map(|p| p[0]).collect();
+    let (lo, hi) = xs.iter().fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+    assert!(hi - lo > 1.0, "{lo} to {hi}: cut on one side only");
+}

@@ -2842,6 +2842,7 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
                 modelled.get_or_insert(size);
             }
         }
+        let items = whole_faces(&st, form, &items, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane, walls: form.strategy == StrategyChoice::Bore };
         let mut picked = refs_from_selection(&at, &items, want);
         if rims {
@@ -2868,6 +2869,59 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
         form.hole_chamfer_by = 0;
         form.hole_chamfer_size = length_input::shown(&app.session.doc, size.width);
         form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.hole_chamfer_size).to_string());
+    }
+}
+
+/// The faces among `items` as the round faces they stand for, in the order picked. A hole, cone
+/// or boss often comes in as two half faces, and one click means the whole of it: a list of faces
+/// to cut gets every piece; a list of holes, or of what a probe measures, gets one piece for the
+/// whole wall, the one `listed` holds already when it holds one, so a click on either half takes
+/// the hole out again.
+fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, items: &[Sel], listed: &[String]) -> Vec<Sel> {
+    use solidcraft_engine::doc::naming;
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let one = want == Geometry::Holes || (into_geometry && form.strategy == StrategyChoice::Probe);
+    if !one && want != Geometry::Surfaces {
+        return items.to_vec();
+    }
+    let mut out: Vec<Sel> = Vec::new();
+    // The faces each kept piece stands for, by body.
+    let mut covered: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        let Sel::Face { body, index, point } = item else {
+            out.push(item.clone());
+            continue;
+        };
+        if covered.contains(&(body.as_str(), *index)) {
+            continue;
+        }
+        let pieces = whole_of(st, body, *index);
+        covered.extend(pieces.iter().map(|p| (body.as_str(), *p)));
+        let face = |index: usize| Sel::Face { body: body.clone(), index, point: *point };
+        if one {
+            let in_list = |p: &usize| {
+                st.body(body).and_then(|b| naming::face_names(b).get(*p).map(|n| listed.contains(&format_geometry_ref(body, n)))).unwrap_or(false)
+            };
+            out.push(face(pieces.iter().copied().find(in_list).unwrap_or(*index)));
+        } else {
+            out.extend(pieces.into_iter().map(face));
+        }
+    }
+    out
+}
+
+/// Every piece of the round face `index` is part of, itself first; a flat face is itself alone.
+fn whole_of(st: &solidcraft_engine::doc::ModelState, body: &str, index: usize) -> Vec<usize> {
+    st.body(body).map_or_else(|| vec![index], |b| solidcraft_engine::cmd::manufacture_plane::whole_round_faces(&b.body, &[index]))
+}
+
+/// The list a pick goes into.
+fn picking_into(form: &OperationForm) -> &[String] {
+    match form.pick_into {
+        PickInto::Boundary => &form.boundary_faces,
+        PickInto::Group(i) => form.groups.get(i).map_or(&[], |g| &g.faces),
+        _ => &form.geometry,
     }
 }
 
@@ -2977,6 +3031,7 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
                 wall_why = why;
             }
         }
+        let items = whole_faces(&st, form, &items, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
         let mut picked = refs_from_selection(&at, &items, want);
         if wall_why.is_some() {
@@ -3170,6 +3225,14 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         };
         let mut members = vec![i];
         let mut chain = false;
+        // The pieces of one round face are one row, and light together.
+        let pieces = if *is_edge || floors { Vec::new() } else { whole_of(st, body, *index) };
+        if pieces.len() > 1 {
+            members = (0..resolved.len())
+                .filter(|&j| !used[j] || j == i)
+                .filter(|&j| resolved[j].as_ref().is_some_and(|(b, f, edge)| !edge && b == body && pieces.contains(f)))
+                .collect();
+        }
         if edges {
             let found = |lp: &[usize]| -> Vec<usize> {
                 (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect()
@@ -3220,7 +3283,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 None => tr!("ui.cam_op_row_chain", n = &n, count = &count).to_string(),
             };
             (label, RowKind::Chain)
-        } else if members.len() > 1 {
+        } else if edges && members.len() > 1 {
             loops += 1;
             let n = loops.to_string();
             let label = match &z {
@@ -3244,7 +3307,11 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             }
         };
         let label = if several { format!("{body}: {label}") } else { label };
-        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
+        let sels = if pieces.len() > 1 {
+            pieces.iter().map(|&f| sel(body, f, false)).collect()
+        } else {
+            members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect()
+        };
         rows.push(PickRow { label, refs: members, sels, kind });
     }
     rows
@@ -3294,18 +3361,37 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     } else {
         let (items, _, _) = expand_click(&st, &app.session, form, &item, alone || form.single_edges);
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
+        let list = picking_into(form);
+        let items = whole_faces(&st, form, &items, list);
         let refs = refs_from_selection(&at, &items, want).refs;
         // A click on what is all picked already takes it out (take_picked): shown so.
-        let list = match form.pick_into {
-            PickInto::Boundary => Some(&form.boundary_faces),
-            PickInto::Group(i) => form.groups.get(i).map(|g| &g.faces),
-            _ => Some(&form.geometry),
-        };
-        let out = want != Geometry::Surface && !refs.is_empty() && list.is_some_and(|l| refs.iter().all(|r| l.contains(r)));
-        if refs.is_empty() { (Vec::new(), false) } else { (items, out) }
+        let out = want != Geometry::Surface && !refs.is_empty() && refs.iter().all(|r| list.contains(r));
+        if refs.is_empty() { (Vec::new(), false) } else { (lit_whole(&st, items, want), out) }
     };
     form.hover_pick = (key, sels);
     form.hover_out = out;
+}
+
+/// `items` as the view lights them: a hole kept as one piece of its wall shows the whole wall.
+fn lit_whole(st: &solidcraft_engine::doc::ModelState, items: Vec<Sel>, want: Geometry) -> Vec<Sel> {
+    if !matches!(want, Geometry::Holes | Geometry::Surfaces) {
+        return items;
+    }
+    let mut out: Vec<Sel> = Vec::new();
+    for item in items {
+        let all = match &item {
+            Sel::Face { body, index, point } => {
+                whole_of(st, body, *index).into_iter().map(|index| Sel::Face { body: body.clone(), index, point: *point }).collect()
+            }
+            _ => vec![item],
+        };
+        for s in all {
+            if !out.iter().any(|o| same_pick(o, &s)) {
+                out.push(s);
+            }
+        }
+    }
+    out
 }
 
 /// What an open operation form lights on the model: its picks, or only the row the pointer is on.
@@ -3460,7 +3546,14 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
         .collect();
     let refs = {
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: false };
-        refs_from_selection(&at, &faces, Geometry::Holes).refs
+        let walls: Vec<Sel> = faces
+            .into_iter()
+            .filter(|f| {
+                matches!(f, Sel::Face { body, index, .. } if face_level(&st, &app.session, &form.setup, form.plane(), body, *index) == FaceLevel::Along)
+            })
+            .collect();
+        // A wall in two halves is one hole.
+        refs_from_selection(&at, &whole_faces(&st, form, &walls, &form.geometry), Geometry::Holes).refs
     };
     if refs.is_empty() || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return Vec::new();
@@ -3768,7 +3861,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     // Geometry.
     let geometry = form.strategy.geometry();
     if geometry != Geometry::None {
-        let count = form.geometry.len().to_string();
+        // A round face in two halves is one row, and counts once.
+        let count = if form.shown.rows.is_empty() { form.geometry.len() } else { form.shown.rows.len() }.to_string();
         let what = match geometry {
             Geometry::Edges if !form.shown.rows.is_empty() => edge_counts(&form.shown.rows),
             Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),

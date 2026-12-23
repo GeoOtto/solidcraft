@@ -187,6 +187,24 @@ pub fn is_flat_wall(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pl
 /// within it, where the exactness of a modelled one (`LEVEL`) is too tight to ask of them.
 pub const WALL_LEAN: f64 = 1e-6;
 
+/// `faces` of `b`, and every other piece of the round surfaces among them: a hole, a cone or a
+/// boss often comes in as two half faces, and a pick of one means the whole of it. Pieces join
+/// where they share an edge and lie on the same exact surface; flat faces add nothing, and pieces
+/// split on purpose (Split Face) stay apart.
+#[must_use]
+pub fn whole_round_faces(b: &solidcraft_kernel::Body, faces: &[usize]) -> Vec<usize> {
+    let round: Vec<usize> = faces.iter().copied().filter(|f| !matches!(solidcraft_kernel::face_surface(b, *f), Some(FaceSurface::Plane { .. }))).collect();
+    let mut out = faces.to_vec();
+    if !round.is_empty() {
+        for f in solidcraft_kernel::with_same_surface(b, &round) {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
 /// Whether face `face` of `body` is flat with its normal square to `z` (within [`WALL_LEAN`]
 /// and the kernel's proved bound). A plane is read as such; a face whose surface is not a plane
 /// but is flat (an imported part's flat side kept as a spline: Bill, 2026-12-16, a closed slot's
