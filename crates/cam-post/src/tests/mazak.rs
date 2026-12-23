@@ -740,4 +740,8 @@ fn g17_is_back_before_anything_that_follows_an_upright_arc_on_the_mazak() {
     moves.push(hole(DrillCycle::Drill { dwell_s: 0.0 }));
     let (text, _) = posted(&mill(), &[path("Mixed", "em", 5000.0, moves)], PostOptions::default(), None);
     assert_order(&text, &["G18 G03", "G17", "G98 G81"]);
+    // Before typed lines; the arc after them writes its own plane again.
+    let typed = manual_nc("Typed", solidcraft_cam_model::ManualAction::PassThrough { lines: vec!["G04 P1000".into()] });
+    let (text, _) = posted(&mill(), &[upright("Round A"), typed, upright("Round B")], PostOptions::default(), None);
+    assert_order(&text, &["G18 G03", "G17", "(MANUAL NC", "G04 P1000", "G00 G17 G40", "G18 G03"]);
 }
