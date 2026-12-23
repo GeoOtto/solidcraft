@@ -1039,6 +1039,20 @@ fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
     assert!(moves[3].kind == MoveKind::Linear && near(moves[3].to, [0.8, 0.0, 3.0]) && moves[3].feed == 300.0, "{moves:?}");
 }
 
+/// A crossing low beside a wall with only its leftover in the disc's outer ring is a feed, and not
+/// said to go through stock no roughing took; clear over the whole disc it stays a rapid (Verify
+/// Vera, 2026-12-23).
+#[test]
+fn a_rapid_along_a_wall_leftover_is_fed_without_a_note() {
+    let wall = |reach: f64| move |x: f64, _y: f64, r: f64| Some(Some(if x - reach * r <= 0.0 { 10.0 } else { 0.0 }));
+    let tops = StockTops::GivenWhole(Box::new(wall(0.5)), Box::new(wall(1.0)));
+    for (x, kind, through) in [(0.8, MoveKind::Linear, false), (1.2, MoveKind::Rapid, false), (0.4, MoveKind::Linear, true)] {
+        let mut moves = vec![rapid([x, 0.0, 20.0]), Move { kind: MoveKind::Linear, ..rapid([x, 0.0, 3.0]) }, rapid([x, 4.0, 3.0])];
+        let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+        assert!(moves[2].kind == kind && fed.through.is_some() == through, "at {x}: {moves:?}");
+    }
+}
+
 /// A round end is read where it is: over a slope, a step beside it and a thin pin, the height read
 /// is never lower than the lowest the tool may really stand (its end sampled finely), and never
 /// more than a small share of the radius higher; read as a flat disc it stood up to a radius over.

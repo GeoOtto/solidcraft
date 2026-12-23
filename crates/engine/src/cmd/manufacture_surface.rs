@@ -1307,9 +1307,10 @@ pub(crate) enum StockTops<'a> {
     /// For tests: [`StockTops::near`] by the first, [`StockTops::near_whole`] by the second.
     #[cfg(test)]
     GivenWhole(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>, Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
-    /// For tests: heights given by hand, for a tool with this corner radius.
+    /// For tests: heights given by hand, every one a face of the blank no tool has cut.
     #[cfg(test)]
     GivenRaw(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
+    /// For tests: heights given by hand, for a tool with this corner radius.
     #[cfg(test)]
     GivenRound(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>, f64),
 }
@@ -1593,23 +1594,31 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
         // (the links above the stock stay rapids). Samples `step` apart each read a disc reaching
         // half a step along both ways past the tool, so nothing between two is missed, and the
         // tip's lowest over a whole step: what the tool meets between two places may show at only
-        // one of them, the farther one too ([`round_top`]).
+        // one of them, the farther one too ([`round_top`]). Over the whole disc: a crossing has no
+        // reason to skim a standing wall at a rapid, and the wall's skin is only the most it may
+        // show too close (Verify Vera, 2026-12-23).
         let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
         let step = flat / n as f64;
         let reach = crossing(radius).along(0.5 * step);
         let sink = (to[2] - p[2]).abs() / n as f64;
-        let low = (0..=n).any(|k| {
-            let t = k as f64 / n as f64;
-            let q = [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])];
-            match tops.near(q[0], q[1], reach.enough(q[2] - sink - SIDEWAYS_CLEAR)) {
-                Some(Some(top)) => q[2] - sink < top + SIDEWAYS_CLEAR,
-                Some(None) => false,
-                None => true,
-            }
-        });
-        if low {
+        let low = |whole: bool| {
+            (0..=n).any(|k| {
+                let t = k as f64 / n as f64;
+                let q = [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])];
+                let reach = reach.enough(q[2] - sink - SIDEWAYS_CLEAR);
+                match if whole { tops.near_whole(q[0], q[1], reach) } else { tops.near(q[0], q[1], reach) } {
+                    Some(Some(top)) => q[2] - sink < top + SIDEWAYS_CLEAR,
+                    Some(None) => false,
+                    None => true,
+                }
+            })
+        };
+        if low(true) {
             fed.changed += 1;
-            fed.through.get_or_insert(p);
+            // Only a wall's leftover beside it is not stock no roughing took.
+            if fed.through.is_none() && low(false) {
+                fed.through = Some(p);
+            }
             out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
         } else {
             out.push(m);
