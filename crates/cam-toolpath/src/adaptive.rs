@@ -1041,6 +1041,57 @@ const CHANNEL_RADII: f64 = 1.0;
 /// such as a sharp corner's tip, are left to the fronts).
 const CHANNEL_LENGTH: f64 = 1.0;
 
+/// The long axis of a narrow region: a point on it, its direction, how far the region runs along
+/// it either way from the point, and the farthest it reaches to the side.
+struct Axis {
+    mu: Vec2,
+    u: Vec2,
+    lo: f64,
+    hi: f64,
+    across: f64,
+}
+
+/// The long axis of `g`'s outline points.
+fn long_axis(g: &Region2) -> Axis {
+    let pts: Vec<Vec2> = g.outer.segs.iter().flat_map(|s| [s.start(), s.mid()]).collect();
+    let mu = pts.iter().fold(Vec2::new(0.0, 0.0), |a, q| a + *q) * (1.0 / pts.len().max(1) as f64);
+    let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
+    for q in &pts {
+        let d = *q - mu;
+        sxx += d.x * d.x;
+        sxy += d.x * d.y;
+        syy += d.y * d.y;
+    }
+    let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+    let u = Vec2::new(th.cos(), th.sin());
+    let across = pts.iter().map(|q| (*q - mu).cross(u).abs()).fold(0.0_f64, f64::max);
+    let (lo, hi) = pts.iter().map(|q| (*q - mu).dot(u)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+    Axis { mu, u, lo, hi, across }
+}
+
+/// Whether a narrow region is open to the air along a side, so no slot: the strip of stock past a
+/// part's edge, with the air beside it, is cut in one pass along it. (A clamp's end, .1 in of stock
+/// past it: 78 circles were worked out up each strip, 2026-12-23.)
+fn open_sided<K: Regions>(kernel: &K, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
+    let side = Vec2::new(-axis.u.y, axis.u.x) * (0.9 * axis.across);
+    for way in [side, side * -1.0] {
+        let mut open = 0;
+        for f in [0.3, 0.5, 0.7] {
+            let q = axis.mu + axis.u * (axis.lo + f * (axis.hi - axis.lo)) + way;
+            for a in air {
+                if kernel.region_place(a, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                    open += 1;
+                    break;
+                }
+            }
+        }
+        if open >= 2 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `piece` cut like Fusion where it has narrow straight channels (George 2026-12-16): the fronts
 /// clear the rest, then each channel is cut from its mouth in passes that are circles walking up
 /// it (a disk at a time, each a stepover beyond the last), not flat sweeps wall to wall, which
@@ -1065,19 +1116,73 @@ fn with_channels<K: Regions>(
     }
     let opened = offset_regions_until(kernel, &shrunk, rc, stop)?;
     let narrow = cut(kernel, one, &opened)?;
-    // The narrow parts long enough to be channels.
-    let mut chans: Vec<Region2> = Vec::new();
+    // The narrow parts long enough to be channels, straight, and walled on both sides.
+    let mut chans: Vec<(Region2, Axis)> = Vec::new();
     for g in narrow {
         if area_of(&g) < 2.0 * rc * CHANNEL_LENGTH * 2.0 * r {
             continue;
         }
-        chans.push(g);
+        let axis = long_axis(&g);
+        if let Some(a) = air
+            && open_sided(kernel, &axis, a)?
+        {
+            continue;
+        }
+        // Straight and long: no wider than the channel anywhere.
+        if axis.across > rc + ae || axis.hi - axis.lo < 2.0 * r * CHANNEL_LENGTH {
+            return Ok(None);
+        }
+        chans.push((g, axis));
     }
     if chans.is_empty() {
         return Ok(None);
     }
-    let main = cut(kernel, one, &chans)?;
+    let main = cut(kernel, one, &chans.iter().map(|c| c.0.clone()).collect::<Vec<_>>())?;
     let [main] = main.as_slice() else { return Ok(None) };
+    let walls: Vec<Seg2> = piece.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
+    let wall_distance = |q: Vec2| walls.iter().map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
+    let main_segs: Vec<Seg2> = main.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
+    // Every channel's circles and the way up it, worked out before anything is cut: no fronts
+    // and no booleans for a channel the circles don't fill.
+    let mut circles: Vec<(Vec2, f64, Vec2)> = Vec::new();
+    for (_, axis) in &chans {
+        let Axis { mu, mut u, lo, hi, .. } = *axis;
+        // From the mouth: the end nearer the rest of the piece.
+        let near = |q: Vec2| main_segs.iter().map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
+        let (mut s0, mut s1) = (lo, hi);
+        if near(mu + u * hi) < near(mu + u * lo) {
+            u = u * -1.0;
+            (s0, s1) = (-hi, -lo);
+        }
+        let end = s1 - wall_distance(mu);
+        let mut at = s0;
+        let mut last = false;
+        while !last {
+            stop.check()?;
+            if at >= end {
+                at = end;
+                last = true;
+            }
+            let c = mu + u * at;
+            at += ae;
+            let d = wall_distance(c);
+            if d > TOL {
+                // A whole circle a hair inside the walls, cut round once, its back half over
+                // floor already cut (Fusion's loops up a slot).
+                circles.push((c, d * (1.0 - 1e-3), u));
+            }
+        }
+    }
+    // Every wall point of every channel inside a disk (the kernel takes no boolean of the rest's
+    // fitted edges with the piece here).
+    for sg in chans.iter().flat_map(|(ch, _)| ch.outer.segs.iter()) {
+        for i in 0..=8 {
+            let q = sg.point_at(i as f64 / 8.0);
+            if wall_distance(q) <= 1e-6 && !circles.iter().any(|(c, rho, _)| q.dist(*c) <= rho + ae) {
+                return Ok(None);
+            }
+        }
+    }
     let p = piece_plan_whole(kernel, main.clone(), r, ae, radii, FrontStyle::Sharp, stop, reached, air)?;
     if p.unreached.is_some() || p.blended {
         return Ok(None);
@@ -1090,91 +1195,21 @@ fn with_channels<K: Regions>(
     let mut prev = vec![main.clone()];
     let mut fronts = p.fronts;
     let mut pos = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map_or(p.centre, |s| s.end());
-    let walls: Vec<Seg2> = piece.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
-    let wall_distance = |q: Vec2| walls.iter().map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
-    let mut circles: Vec<(Vec2, f64)> = Vec::new();
-    let main_segs: Vec<Seg2> = main.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
-    for ch in &chans {
+    for &(c, rho, u) in &circles {
         stop.check()?;
-        // The channel's axis: the long axis of its outline's points.
-        let pts: Vec<Vec2> = ch.outer.segs.iter().flat_map(|s| [s.start(), s.mid()]).collect();
-        let k = pts.len() as f64;
-        let mu = pts.iter().fold(Vec2::new(0.0, 0.0), |a, q| a + *q) * (1.0 / k);
-        let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
-        for q in &pts {
-            let d = *q - mu;
-            sxx += d.x * d.x;
-            sxy += d.x * d.y;
-            syy += d.y * d.y;
+        let next = kernel.region_boolean(&prev, &[disk(c, rho)], BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let (next, gained) = tidy_and_chains(kernel, next, &prev)?;
+        if gained.is_empty() {
+            continue;
         }
-        let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-        let mut u = Vec2::new(th.cos(), th.sin());
-        let along: Vec<f64> = pts.iter().map(|q| (*q - mu).dot(u)).collect();
-        let across = pts.iter().map(|q| (*q - mu).cross(u).abs()).fold(0.0_f64, f64::max);
-        let (lo, hi) = along.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
-        // Straight and long: no wider than the channel anywhere.
-        if across > rc + ae || hi - lo < 2.0 * r * CHANNEL_LENGTH {
-            return Ok(None);
-        }
-        // From the mouth: the end nearer the rest of the piece.
-        let near = |q: Vec2| main_segs.iter().map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
-        let (mut s0, mut s1) = (lo, hi);
-        if near(mu + u * hi) < near(mu + u * lo) {
-            u = u * -1.0;
-            (s0, s1) = (-hi, -lo);
-        }
-        let half = wall_distance(mu);
-        let end = s1 - half;
-        let mut at = s0;
-        let mut last = false;
-        while !last {
-            stop.check()?;
-            if at >= end {
-                at = end;
-                last = true;
-            }
-            let c = mu + u * at;
-            at += ae;
-            let d = wall_distance(c);
-            if d <= TOL {
-                continue;
-            }
-            // A whole circle a hair inside the walls, cut round once, its back half over floor
-            // already cut (Fusion's loops up a slot).
-            let rho = d * (1.0 - 1e-3);
-            circles.push((c, rho));
-            let next = kernel.region_boolean(&prev, &[disk(c, rho)], BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-            let (next, gained) = tidy_and_chains(kernel, next, &prev)?;
-            if gained.is_empty() {
-                continue;
-            }
-            // Counter-clockwise from its back: the stock outside it on the right, a climb cut.
-            let back = u.y.atan2(u.x) + std::f64::consts::PI;
-            let circle = Chain {
-                segs: split_full_circles(vec![Seg2::Arc { center: c, radius: rho, start: back, sweep: std::f64::consts::TAU }]),
-                closed: true,
-            };
-            let Some(end) = circle.segs.last().map(|s| s.end()) else { continue };
-            pos = end;
-            fronts.push(Front { region: next.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None });
-            prev = next;
-        }
-    }
-    // Every wall point of every channel inside a disk (the kernel takes no boolean of the rest's
-    // fitted edges with the piece here).
-    let mut uncovered = false;
-    for ch in &chans {
-        for sg in ch.outer.segs.iter() {
-            for i in 0..=8 {
-                let q = sg.point_at(i as f64 / 8.0);
-                if wall_distance(q) <= 1e-6 && !circles.iter().any(|(c, rho)| q.dist(*c) <= rho + ae) {
-                    uncovered = true;
-                }
-            }
-        }
-    }
-    if uncovered {
-        return Ok(None);
+        // Counter-clockwise from its back: the stock outside it on the right, a climb cut.
+        let back = u.y.atan2(u.x) + std::f64::consts::PI;
+        let circle =
+            Chain { segs: split_full_circles(vec![Seg2::Arc { center: c, radius: rho, start: back, sweep: std::f64::consts::TAU }]), closed: true };
+        let Some(end) = circle.segs.last().map(|s| s.end()) else { continue };
+        pos = end;
+        fronts.push(Front { region: next.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None });
+        prev = next;
     }
     let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
     let loops = match &p.seed {
@@ -1922,6 +1957,64 @@ fn taper_arcs<K: Regions>(
         }
     }
     Ok(None)
+}
+
+/// The longest run along a wall left off a pass's start or end, in radial widths of cut.
+const WALL_RUN: f64 = 1.5;
+
+/// A pass without the short runs along the piece's wall at its ends.
+struct OffTheWall {
+    /// Without the run at its end.
+    ended: Vec<Seg2>,
+    /// Without either run.
+    both: Vec<Seg2>,
+    /// The length of the run at its start (0: none).
+    at_start: f64,
+}
+
+/// `segs` (an open pass) without a run along the wall of `region` at its start and end, each no
+/// longer than `most`; `None` where there is neither. A front that meets a wall starts where the
+/// one before it ended there, and steps along the wall to its own line: that step went head on
+/// into the uncut floor beside the wall, about 100 degrees engaged where the pass itself takes
+/// under 40, slowed to a third for it, on every pass of a channel (Finn's block, 2026-12-22). Eased
+/// onto the pass past that step instead, the tool never takes it; what it leaves on the wall is
+/// the cusp between two passes (microns at a light load, about .046 of the radius at a load of
+/// .4 of it), and the finish ring's. An island's wall is left as
+/// it was: the passes go round it from one to the next along that wall.
+fn off_the_wall(region: &Region2, segs: &[Seg2], most: f64) -> Option<OffTheWall> {
+    let on_wall = |s: &Seg2| [s.start(), s.mid(), s.end()].iter().all(|p| region.outer.segs.iter().any(|w| w.distance_to(*p) <= 1e-6));
+    let run = |it: &mut dyn Iterator<Item = &Seg2>| {
+        let (mut n, mut len) = (0usize, 0.0);
+        for s in it {
+            if !on_wall(s) {
+                return (len <= most).then_some((n, len));
+            }
+            n += 1;
+            len += s.length();
+            if len > most {
+                return None;
+            }
+        }
+        None
+    };
+    let (start, at_start) = run(&mut segs.iter()).unwrap_or((0, 0.0));
+    let (end, _) = run(&mut segs.iter().rev()).unwrap_or((0, 0.0));
+    if start + end == 0 || start + end >= segs.len() {
+        return None;
+    }
+    let ended = segs.get(..segs.len() - end)?.to_vec();
+    let both = ended.get(start..)?.to_vec();
+    Some(OffTheWall { ended, both, at_start })
+}
+
+/// The slowed stretches of a pass whose first `cut` is left off. A stretch over by a sample
+/// `spacing` past it was slowed for what is left off alone.
+fn after_start(slowed: &[(f64, f64, f64)], cut: f64, spacing: f64) -> Vec<(f64, f64, f64)> {
+    slowed
+        .iter()
+        .filter(|(from, to, _)| *to > cut + if *from < cut { spacing } else { 0.0 })
+        .map(|&(from, to, f)| ((from - cut).max(0.0), to - cut, f))
+        .collect()
 }
 
 /// How much longer than the straight distance a way round an island may be ([`round_the_island`]):
@@ -3214,6 +3307,9 @@ fn cut_plan_spread<K: Regions>(
                     let arcs_in: &[Region2] = if front.links.is_some() { &front.region } else { cleared };
                     stop.check()?;
                     let slowed = slow_of(pi, k, c);
+                    // The pass without its short runs along the wall: see [`off_the_wall`].
+                    let short = if piece.ring.is_empty() || chain.closed { None } else { off_the_wall(&piece.region, &chain.segs, WALL_RUN * ae) };
+                    let ended: &[Seg2] = short.as_ref().map_or(&chain.segs, |s| s.ended.as_slice());
                     let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                     let down = path.pos().is_some_and(|p| (p[2] - z).abs() <= TOL);
                     // Links run fast only over floor swept before this front (Verify Vera,
@@ -3235,8 +3331,34 @@ fn cut_plan_spread<K: Regions>(
                         }
                         _ => None,
                     };
-                    // Every piece, 2D and 3D Adaptive alike (George 2026-12-16).
+                    // Started off the wall, eased onto the pass where it leaves the wall.
+                    let mut started: Option<&OffTheWall> = None;
                     if hug.is_none()
+                        && down
+                        && let Some(sh) = short.as_ref().filter(|s| s.at_start > 0.0)
+                        && let (Some(h), Some((e, t))) = (here0, last_end)
+                        && h.dist(e) <= TOL
+                        && let Some(first) = sh.both.first()
+                        && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, first.start(), first.start_tangent(), cutter.radius)?
+                        && let Some(end) = out_arcs.last().map(|a| a.end())
+                        && link_inside(kernel, cleared, end, in_arc.start())?
+                    {
+                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&out_arcs, z));
+                        start_arc = Some(in_arc);
+                        started = Some(sh);
+                    }
+                    let segs: &[Seg2] = started.map_or(ended, |s| s.both.as_slice());
+                    let kept: Vec<(f64, f64, f64)>;
+                    let slowed = match started {
+                        Some(s) => {
+                            kept = after_start(slowed, s.at_start, sample_spacing(cutter.radius));
+                            &kept
+                        }
+                        None => slowed,
+                    };
+                    // Every piece, 2D and 3D Adaptive alike (George 2026-12-16).
+                    if started.is_none()
+                        && hug.is_none()
                         && down
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
@@ -3254,7 +3376,7 @@ fn cut_plan_spread<K: Regions>(
                         }
                     };
                     let prev_end = last_end;
-                    last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
+                    last_end = segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(way) = &hug {
                         // Round the island fast only where all of it lies on floor swept before.
                         let fast = if hug_swept(kernel, before, way)? { link_feeds.cutting } else { feeds.cutting };
@@ -3263,14 +3385,14 @@ fn cut_plan_spread<K: Regions>(
                                 p.seg(seg, z, z, fast);
                             }
                         });
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if let Some(h) = here
                         && down
                         && link_inside(kernel, cleared, h, q)?
                     {
                         crate::pocket::link_to(kernel, &mut path, split, q, z)?;
                         lead_in(&mut path);
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if down
                         && let far = reach(path.pos(), q, z)
                         && stay_down_within(
@@ -3291,7 +3413,7 @@ fn cut_plan_spread<K: Regions>(
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.
                         lead_in(&mut path);
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if !chain.closed {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         // Eased out of the last cut before the lift, and into this one after it
@@ -3308,7 +3430,7 @@ fn cut_plan_spread<K: Regions>(
                         // comes down there, not at the start of an easing arc, which may lie over
                         // floor the tool's centre has not crossed.
                         path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         path.retract_and_enter(q, z_above, passes.retract_height, passes.clearance_height);

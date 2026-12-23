@@ -172,7 +172,8 @@ pub struct SetupCreateParams {
     /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
     /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "tube", "center", "outer_radius", "inner_radius", "z_min", "z_max"}`,
-    /// `{"kind": "body", "body"}` (a design body, such as a casting) or
+    /// `{"kind": "body", "body", "also": [...]}` (a design body, such as a casting, and any more
+    /// bodies that make up the stock with it) or
     /// `{"kind": "from_setup", "setup"}`. Give one of `stock`, `stock_around` and `stock_fixed`.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]

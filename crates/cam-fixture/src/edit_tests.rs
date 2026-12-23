@@ -147,3 +147,41 @@ fn a_turned_vise_has_its_fixed_jaw_at_the_back() {
     assert_eq!(fixed_jaw_at_back(&vise(seat_turned(found))), Some(true));
     assert_eq!(fixed_jaw_at_back(&crate::tests::plate()), None);
 }
+
+#[test]
+fn the_library_check_names_what_a_fixture_still_lacks() {
+    use solidcraft_cam_model::{DatumKind, FixtureDatum, JawSet};
+    let at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let datum = |name: &str, on_fixed_jaw: bool| FixtureDatum { id: name.to_lowercase(), name: name.into(), kind: DatumKind::Plane, frame: at, moves_with_jaw: false, on_fixed_jaw };
+    // A bare vise lacks all of it; a plate lacks its link and zero points only.
+    let mut v = crate::tests::vise();
+    assert_eq!(
+        library_gaps(&v),
+        [
+            "no ProShop record is linked",
+            "no zero points (fixed jaw face, bed, middle of the jaws)",
+            "no jaw versions (gripper, dovetail or soft jaws)"
+        ]
+    );
+    assert_eq!(library_gaps(&crate::tests::plate()), ["no ProShop record is linked", "no zero points"]);
+    // Zero points count for a place by name (any case), or for the fixed jaw by riding it.
+    v.proshop = Some("https://proshop.example/fx/1".into());
+    v.datums = vec![datum("Jaw face", true)];
+    assert_eq!(library_gaps(&v), ["no zero point on the bed", "no zero point in the middle of the jaws", "no jaw versions (gripper, dovetail or soft jaws)"]);
+    v.datums.push(datum("Vise bed (under the parallels)", false));
+    v.datums.push(datum("CENTER of the jaws", false));
+    v.jaw_sets.push(JawSet {
+        name: "gripper".into(),
+        fixed_bodies: vec![],
+        moving_bodies: vec![],
+        seat: None,
+        grips: Default::default(),
+        model: None,
+        frame: None,
+        replaces: vec![],
+        grip_inset: Default::default(),
+    });
+    assert!(library_gaps(&v).is_empty(), "{:?}", library_gaps(&v));
+    v.datums[0] = datum("Fixed jaw", false);
+    assert!(library_gaps(&v).is_empty(), "named, it counts as well");
+}
