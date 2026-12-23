@@ -442,6 +442,9 @@ impl FacetSolid {
                     if let Some(d) = d {
                         let (least, most) = (n.least.min(d), n.most.min(d));
                         if at.high >= 0.0 {
+                            // The solve gives the distance to a point on the face, so it may be
+                            // too far but never too near: the low end reads as deep as the truth
+                            // or deeper, never shallower (Verify Vera, 2026-12-23).
                             at.low = at.low.max(least.min(-most) - b.slack);
                         } else {
                             at = Reading { low: least.min(-most) - b.slack, mesh: -n.far.min(d), high: b.slack - least, room: at.room };
