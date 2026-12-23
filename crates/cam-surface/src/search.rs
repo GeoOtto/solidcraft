@@ -519,6 +519,11 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
 pub trait Surface: Sync + std::fmt::Debug {
     /// See [`drop`].
     fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError>;
+    /// [`Surface::drop`]'s answer, found sooner by a surface that can use a guess: the height is
+    /// expected about `near`.
+    fn drop_near(&self, stack: &Stack, x: f64, y: f64, _near: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+        self.drop(stack, x, y, tolerance, stop)
+    }
     /// See [`fits`].
     fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError>;
     /// See [`check_move`].
@@ -560,6 +565,10 @@ impl Surface for crate::facets::Facets {
     fn drop(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
         stop.check()?;
         self.drop_at(stack, x, y)
+    }
+    fn drop_near(&self, stack: &Stack, x: f64, y: f64, near: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+        stop.check()?;
+        self.drop_near_at(stack, x, y, near, crate::facets::NEAR * tolerance)
     }
     fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, _tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
         stop.check()?;

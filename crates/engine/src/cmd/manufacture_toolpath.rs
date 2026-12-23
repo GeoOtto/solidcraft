@@ -2194,8 +2194,14 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     let (rest, finish) = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => (
             matches!(st, Strategy::Adaptive3d { rest: true, .. }),
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
-                || trims_to_stock(st)
+            matches!(
+                st,
+                Strategy::Parallel3d { .. }
+                    | Strategy::Flow3d { .. }
+                    | Strategy::Blend3d { .. }
+                    | Strategy::SteepShallow3d { .. }
+                    | Strategy::Contour3d { .. }
+            ) || trims_to_stock(st)
                 || starts_over_stock(st),
         ),
         OperationKind::MultiAxis(_) => (false, false),
@@ -2955,7 +2961,7 @@ fn strategy_toolpath(
     // simulation's conservative stock (never less than is there).
     let chain = rest_chain(mfg, si, oi);
     let stock_clock = std::time::Instant::now();
-    let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
+    let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
     // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
     // the raw stock's top, a 2D contour with full laps, and a drill starting from the raw stock's
     // top (each said in a note); a stop still stops it.
@@ -3017,7 +3023,12 @@ fn strategy_toolpath(
     // 3D Adaptive and the 3D finishing keep clear of the setup's fixtures as 2.5D does.
     let made_3d = {
         let fixtures = match strategy {
-            Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
+            Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
+            | Strategy::SteepShallow3d { .. }
+            | Strategy::Contour3d { .. } => {
                 fixtures_of(s, st, setup, op, stop)
             }
             _ => None,

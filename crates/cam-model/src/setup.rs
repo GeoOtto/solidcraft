@@ -592,6 +592,8 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         S::Chamfer2d { .. }
         | S::Drill { .. }
         | S::Parallel3d { .. }
+        | S::Flow3d { .. }
+        | S::Blend3d { .. }
         | S::Scallop3d { .. }
         | S::Pencil3d { .. }
         | S::Contour3d { .. }

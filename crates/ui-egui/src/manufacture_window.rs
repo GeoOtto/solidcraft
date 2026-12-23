@@ -248,6 +248,8 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
         "cam.operation.probe" => S::Probe,
         "cam.operation.adaptive3d" => S::Adaptive3d,
         "cam.operation.parallel" => S::Parallel,
+        "cam.operation.flow" => S::Flow,
+        "cam.operation.blend" => S::Blend,
         "cam.operation.steep_shallow" => S::SteepShallow,
         _ => return None,
     })
@@ -516,6 +518,8 @@ pub(crate) fn strategy_icon(tag: &str) -> &'static str {
         "trace" => "cam_trace",
         "adaptive3d" => "cam_adaptive_3d",
         "parallel3d" => "cam_parallel",
+        "flow3d" => "cam_flow",
+        "blend3d" => "cam_blend",
         "scallop3d" => "cam_scallop",
         "pencil3d" => "cam_pencil",
         "contour3d" => "cam_contour_3d",
