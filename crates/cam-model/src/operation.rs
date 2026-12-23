@@ -247,6 +247,12 @@ pub enum Strategy {
         /// saved again. The form always writes `true`. Sharp edges cut `width` either way.
         #[serde(default)]
         past_model: bool,
+        /// Chamfer only the picked edges, as open chains, each from its air side, instead of the
+        /// whole loop each lies on (as `Contour2d.open_chain`). Picks that close a loop are cut
+        /// all the way round. False (older files and the default): one picked edge means its
+        /// whole loop. Left out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
     /// the cycle goes deeper than the hole's depth by the tool's point length

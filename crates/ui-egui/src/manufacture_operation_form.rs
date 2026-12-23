@@ -469,7 +469,7 @@ pub struct OperationForm {
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
     pub axial_offset: String,
     pub trace_chamfer: bool,
-    /// Contour: cut only the picked edges as open chains (Theo's `open_chain`, Verify Vera's
+    /// Contour and chamfer: cut only the picked edges as open chains (Theo's `open_chain`, Verify Vera's
     /// ruling 2026-12-20): ticked by itself while the picks don't close into loops, until it is
     /// ticked or unticked by hand or read from a saved operation ([`OperationForm::open_chain_set`]).
     pub contour_open_chain: bool,
@@ -1090,8 +1090,10 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, open_chain, .. } => {
                 self.geometry = edges.clone();
+                self.contour_open_chain = *open_chain;
+                self.open_chain_set = true;
                 self.chamfer_width = len(*width);
                 self.chamfer_width_saved_old = (!*past_model).then_some(*width);
                 self.tip_offset = len(*tip_offset);
@@ -1650,6 +1652,7 @@ impl OperationForm {
                     leads: None,
                     profile: self.chamfer_profile,
                     cusp: self.chamfer_cusp,
+                    open_chain: self.contour_open_chain,
                 }
             }
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
@@ -3107,7 +3110,7 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     if !fresh {
         form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
         form.hover_row = None;
-        if form.strategy == StrategyChoice::Contour && edges && !form.open_chain_set {
+        if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer) && edges && !form.open_chain_set {
             let open = open_picks(&form.shown.rows);
             set_open_chain(form, open);
         }
@@ -3136,6 +3139,16 @@ pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
         form.side = side;
     }
     form.contour_open_chain = open;
+}
+
+/// The Open chain box of a contour or a chamfer; a tick by hand stays.
+fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let mut open = form.contour_open_chain;
+    tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
+    if open != form.contour_open_chain {
+        set_open_chain(form, open);
+        form.open_chain_set = true;
+    }
 }
 
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
@@ -3897,12 +3910,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     match form.strategy {
         StrategyChoice::Contour => {
-            let mut open = form.contour_open_chain;
-            tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
-            if open != form.contour_open_chain {
-                set_open_chain(form, open);
-                form.open_chain_set = true;
-            }
+            open_chain_row(ui, form);
             if form.contour_open_chain {
                 // An open chain is cut on its air side or on the edge; the metal side would put the
                 // tool in the part (Verify Vera on #577), so it isn't offered.
@@ -3924,6 +3932,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
         }
         StrategyChoice::Chamfer => {
+            open_chain_row(ui, form);
             tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
             if let Some(off) = chamfer_angle_off(&app.session.doc, form) {
                 ui_kit::status_line(ui, &off, ui_kit::StatusTone::Warning);

@@ -377,6 +377,49 @@ fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usiz
     chamfer.filter(|_| wall)
 }
 
+/// A modelled chamfer one picked edge stands under.
+#[derive(Clone, Copy)]
+struct Modelled {
+    /// The chamfer face's top, and how wide it is across the top (mm).
+    top: f64,
+    across: f64,
+    /// Its angle from the tool axis (radians).
+    angle: f64,
+    /// Where, for a finding.
+    at: [f64; 3],
+}
+
+/// What a level edge is to a chamfer.
+enum ChamferEdge {
+    /// An edge of a flat face square to the tool: chamfered at its own height.
+    Flat,
+    /// The bottom of a chamfer already modelled.
+    Under(Modelled),
+    /// Neither (where a wall runs into a radius).
+    Other,
+}
+
+/// What the level edge `reference`, at height `z`, is to a chamfer.
+fn chamfer_edge(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, z: f64) -> std::result::Result<ChamferEdge, String> {
+    let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+    let all = b.body.edge_faces_and_points();
+    let Some((faces, pts)) = all.get(index) else { return Ok(ChamferEdge::Other) };
+    let flat = faces.iter().any(|f| {
+        matches!(solidcraft_kernel::face_surface(&b.body, *f as usize), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
+    });
+    if flat {
+        return Ok(ChamferEdge::Flat);
+    }
+    Ok(modelled_chamfer(b, frame, faces).map_or(ChamferEdge::Other, |(chamfer, angle)| {
+        let top = span(face_edge_points(&b.body, chamfer).into_iter().map(|p| frame.height(p))).map_or(z, |(_, top)| top);
+        let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
+        // Across the top: its height over the edge times the tangent of its angle from the tool
+        // axis (a 45° chamfer is as wide as it is tall).
+        let across = (top - z).max(0.0) * angle.tan();
+        ChamferEdge::Under(Modelled { top, across: if across.is_finite() { across } else { 0.0 }, angle, at: [first[0], first[1], top] })
+    }))
+}
+
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String], any_level: bool) -> std::result::Result<EdgeLoops, String> {
     let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
@@ -410,8 +453,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z, 0.0)
             }
             None => {
-                let chamfer = modelled_chamfer(b, frame, faces);
-                if chamfer.is_none() && !any_level {
+                if !any_level && modelled_chamfer(b, frame, faces).is_none() {
                     return Err(format!(
                         "`{reference}` is not on a flat face square to the tool axis or along the bottom of a modelled chamfer: pick an edge of a flat face"
                     ));
@@ -429,19 +471,12 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                         break;
                     }
                 }
-                let Some((chamfer, angle)) = chamfer else {
-                    // Any other level edge (a circle between a straight cylinder and a radius):
-                    // the part's outline there, at the edge's own height.
-                    break 'read (None, regions, z, 0.0);
-                };
-                let top = span(face_edge_points(&b.body, chamfer).into_iter().map(|p| frame.height(p))).map_or(z, |(_, top)| top);
-                found.top.get_or_insert(top);
-                let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
-                found.chamfers.push(([first[0], first[1], top], angle));
-                // Across the top: its height over the edge times the tangent of its angle from
-                // the tool axis (a 45° chamfer is as wide as it is tall).
-                let across = (top - z).max(0.0) * angle.tan();
-                (None, regions, top, if across.is_finite() { across } else { 0.0 })
+                // Any other level edge (a circle between a straight cylinder and a radius): the
+                // part's outline there, at the edge's own height.
+                let ChamferEdge::Under(m) = chamfer_edge(st, bodies, frame, reference, z)? else { break 'read (None, regions, z, 0.0) };
+                found.top.get_or_insert(m.top);
+                found.chamfers.push((m.at, m.angle));
+                (None, regions, m.top, m.across)
             }
         } };
         found.top.get_or_insert(z);
@@ -523,6 +558,10 @@ pub(crate) struct EdgeChains {
     pub z: Option<f64>,
     /// The height of every edge read.
     pub heights: Vec<f64>,
+    /// The height of each of `chains`, and one edge picked on it.
+    pub at: Vec<(f64, String)>,
+    /// The edges picked on each of `closed`, one after the other.
+    pub closed_picks: Vec<String>,
     /// Picks left out, with why.
     pub left_out: Vec<(String, String)>,
     pub notes: Vec<Finding>,
@@ -609,7 +648,7 @@ pub(crate) fn edge_chains(
 ) -> std::result::Result<EdgeChains, String> {
     use solidcraft_cam_toolpath::open_chain::OpenChain;
     use solidcraft_math::prelude::*;
-    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), used: Vec::new(), z: None, heights: Vec::new(), left_out: Vec::new(), notes: Vec::new() };
+    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), used: Vec::new(), z: None, heights: Vec::new(), at: Vec::new(), closed_picks: Vec::new(), left_out: Vec::new(), notes: Vec::new() };
     // Per loop: where it was read (its body, the face or which section, and its height), the area
     // it encloses (on the left of its segments), its height, and the edges picked on it.
     let mut loops: Vec<((String, usize, u64, usize, usize), Region2, f64, Vec<ChainPick>)> = Vec::new();
@@ -702,6 +741,7 @@ pub(crate) fn edge_chains(
         let is = |i: usize| picked[i % n];
         if (0..n).all(is) {
             out.closed.push(area.clone());
+            out.closed_picks.extend(picks.iter().map(|p| p.reference.clone()));
             out.notes.push(Finding {
                 at: [segs[0].start().x, segs[0].start().y, *z],
                 kind: FindingKind::note("The picked edges close a whole loop, so it is cut all the way round as a closed contour", &[]),
@@ -841,6 +881,7 @@ pub(crate) fn edge_chains(
             let air_outside = right < left;
             outside_area = air_outside;
         }
+        out.at.push((z, names.first().cloned().unwrap_or_default()));
         out.chains.push(OpenChain { area, chain: segs, outside_area, on });
     }
     out.used.sort();
@@ -1659,9 +1700,41 @@ fn geometry(
             if edges.is_empty() {
                 return Ok((g, used, findings));
             }
-            let found = edge_loops(st, bodies, frame, edges, matches!(strategy, Strategy::Contour2d { .. }))?;
+            // A chamfer of only the picked edges: each run of them from its air side, at its own
+            // height and past the chamfer modelled there; picks that close a loop go round it
+            // below, as any loop does.
+            let mut edges = edges.clone();
+            let (mut chained, mut chamfers_met) = (Vec::new(), Vec::new());
+            if let Strategy::Chamfer2d { open_chain: true, .. } = strategy {
+                let read = edge_chains(st, bodies, frame, &edges, Side::Outside)?;
+                for (reference, why) in &read.left_out {
+                    leave_out(reference, why.clone());
+                }
+                for ((z, reference), chain) in read.at.into_iter().zip(read.chains) {
+                    let level = match chamfer_edge(st, bodies, frame, &reference, z)? {
+                        ChamferEdge::Flat => (z, 0.0),
+                        ChamferEdge::Under(m) => {
+                            chamfers_met.push((m.at, m.angle));
+                            (m.top, m.across)
+                        }
+                        ChamferEdge::Other => {
+                            let why = "this pick is not on a flat face square to the tool axis or along the bottom of a modelled chamfer: pick an edge of a flat face";
+                            leave_out(&reference, why.to_string());
+                            continue;
+                        }
+                    };
+                    g.top.get_or_insert(level.0);
+                    g.chain_levels.push(level);
+                    g.open_chains.push(chain);
+                }
+                chained = read.used;
+                edges = read.closed_picks;
+            }
+            let mut found = edge_loops(st, bodies, frame, &edges, matches!(strategy, Strategy::Contour2d { .. }))?;
+            found.used.extend(chained);
+            found.chamfers.extend(chamfers_met);
             if !matches!(strategy, Strategy::Contour2d { side: Side::On, .. }) {
-                let tops: Vec<f64> = found.loops.iter().map(|(_, _, z)| *z).collect();
+                let tops: Vec<f64> = found.loops.iter().map(|(_, _, z)| *z).chain(g.chain_levels.iter().map(|l| l.0)).collect();
                 let (own, not_kept) = own_part(st, frame, tool, &found.used, &tops, matches!(strategy, Strategy::Chamfer2d { .. }));
                 g.own_part = own;
                 findings.extend(not_kept);
@@ -1687,7 +1760,7 @@ fn geometry(
                     }
                 }
             }
-            g.top = found.top;
+            g.top = found.top.or(g.top);
             used.extend(found.used);
             findings.extend(found.findings);
             // A chamfer mill on a modelled chamfer of another angle cuts a different chamfer.
