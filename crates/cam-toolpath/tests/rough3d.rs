@@ -10,8 +10,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError,
-    WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d,
+    Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -1369,6 +1369,25 @@ fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_the
     // The plunge (15) and both ends of the low pass.
     assert_eq!(blocked.len(), 1, "{findings:?}");
     assert!((blocked[0].1 - (15.0 + 2.0 * (30.0 - edge))).abs() < 1e-6, "{blocked:?}");
+
+    // A low hop across a jaw between two passes goes over it instead, and with no cutting taken
+    // away nothing is said.
+    let hop = vec![
+        Move::rapid([0.0, 0.0, 20.0]),
+        Move::linear([0.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        Move::rapid([0.0, 0.0, 8.0]),
+        Move::rapid([0.0, -60.0, 8.0]),
+        Move::linear([0.0, -60.0, 5.0], 300.0, MoveRole::Plunge),
+    ];
+    let (kept, findings) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, hop, 15.0, 2.0, 300.0).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    for w in kept.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        assert!(
+            a[2].min(b[2]) >= 10.0 + avoid.axial || a[1].min(b[1]) >= -edge - 1e-6 || a[1].max(b[1]) <= -40.0 - 5.0,
+            "{a:?} to {b:?} crosses the jaw"
+        );
+    }
 }
 
 #[test]
