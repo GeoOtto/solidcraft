@@ -363,3 +363,19 @@ fn editing_keeps_what_the_form_does_not_show() {
     let fresh = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
     assert_eq!(fresh.command(&app.session.doc).unwrap().1["kind"]["passes"]["helix_diameter"], Value::Null);
 }
+
+#[test]
+fn air_through_the_tool_is_a_coolant_choice_that_saves_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.coolant = 5;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["coolant"], "air_through_tool");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let saved = &p["setups"][0]["operations"][0];
+    assert_eq!(saved["coolant"], "air_through_tool");
+    let back = OperationForm::edit(&app.session.doc, &p, saved["id"].as_str().unwrap()).unwrap();
+    assert_eq!(back.coolant, 5);
+}
