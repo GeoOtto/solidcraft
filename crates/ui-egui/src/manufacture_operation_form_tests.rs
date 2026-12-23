@@ -1366,11 +1366,13 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
     form.from_stock = true;
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
+    assert!(form.stock_alone(), "and the form says so, not that nothing is picked");
     let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
     form.probe_kind = kind(ProbeKind::WebX);
     assert!(form.command(&app.session.doc).is_ok(), "nor does its width");
     form.probe_kind = kind(ProbeKind::SurfaceX);
     assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
+    assert!(!form.stock_alone());
     form.probe_kind = kind(ProbeKind::SurfaceZ);
     form.from_stock = false;
     let st = app.session.world_state().unwrap();
