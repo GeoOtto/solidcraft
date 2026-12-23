@@ -3041,3 +3041,96 @@ fn a_cleared_box_is_not_filled_again_until_it_is_left() {
     frame(&mut form, vec![]);
     assert_eq!(form.stepdown, filled);
 }
+
+/// George (2026-12-23): "rgh stratigies should already have stock to leave". Only a new roughing
+/// type opens with it, by its tool's size; a typed amount stays, and another type starts at 0.
+#[test]
+fn a_new_roughing_operation_leaves_stock_by_its_tool() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let shown = |mm: f64| crate::length_input::shown(doc, mm);
+    let tool = doc.manufacture.tools[0].clone();
+    let leaves = shown(rough_leaves(tool.diameter));
+    let none = shown(0.0);
+    assert_ne!(leaves, none);
+    for &choice in StrategyChoice::ALL {
+        let mut form = OperationForm::new(doc, &p, &setup, choice);
+        form.tool = tool.id.clone();
+        form.drive_defaults(doc);
+        let want = if matches!(choice, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d) { &leaves } else { &none };
+        assert_eq!((&form.radial_stock, &form.axial_stock), (want, want), "{choice:?}");
+    }
+
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
+    form.tool = tool.id.clone();
+    form.drive_defaults(doc);
+    form.switch_strategy(doc, Some(&tool), StrategyChoice::Pocket);
+    form.drive_defaults(doc);
+    assert_eq!((form.radial_stock.clone(), form.axial_stock.clone()), (shown(0.0), shown(0.0)));
+
+    // Typed, 0 too, it stays with any type.
+    form.switch_strategy(doc, Some(&tool), StrategyChoice::Adaptive);
+    form.drive_defaults(doc);
+    form.radial_stock = "0".into();
+    form.axial_stock = "0.3 mm".into();
+    form.drive_defaults(doc);
+    form.switch_strategy(doc, Some(&tool), StrategyChoice::Pocket);
+    form.drive_defaults(doc);
+    assert_eq!((form.radial_stock.as_str(), form.axial_stock.as_str()), ("0", "0.3 mm"));
+
+    // An operation opened to edit keeps what it was saved with.
+    let mut saved = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive);
+    saved.tool = tool.id.clone();
+    saved.editing = Some("op".into());
+    saved.drive_defaults(doc);
+    assert_eq!(saved.radial_stock, shown(0.0));
+}
+
+#[test]
+fn a_roughing_operation_leaves_four_percent_of_its_tool_within_limits() {
+    // Diameter and what is left, both in inches.
+    for (d, leaves) in [(0.5, 0.020), (0.375, 0.015), (0.25, 0.010), (0.2, 0.008), (0.0625, 0.005), (2.0, 0.020), (0.0, 0.020), (f64::NAN, 0.020)] {
+        assert!((rough_leaves(d * 25.4) - leaves * 25.4).abs() < 1e-9, "{d}: {}", rough_leaves(d * 25.4) / 25.4);
+    }
+}
+
+/// Enter with the cursor still in a box saves the values that follow it too: a new Bottom is
+/// still one full-depth pass (Verify Vera, 2026-12-23).
+#[test]
+fn enter_in_a_box_saves_what_follows_it() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let edge = level_edges(&app, &setup).remove(0);
+    form.geometry = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs
+    };
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        let (mut run, mut error) = (None, None);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            show(&mut app, ui, &p, form, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+        assert_eq!(error, None);
+        run
+    };
+    let press = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    for _ in 0..60 {
+        frame(&mut form, vec![press(egui::Key::Tab, true), press(egui::Key::Tab, false)]);
+        frame(&mut form, vec![]);
+        if ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(&ctx, id).is_some()) {
+            break;
+        }
+    }
+    form.top = "21 mm".into();
+    form.bottom = "2 mm".into();
+    let (_, params) = frame(&mut form, vec![press(egui::Key::Enter, true)]).expect("Enter saves");
+    let passes = &params["kind"]["passes"];
+    assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(19.0)), "{params}");
+}
