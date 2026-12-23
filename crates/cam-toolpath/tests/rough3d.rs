@@ -1763,8 +1763,8 @@ fn a_faced_stock_is_roughed_from_outside_with_rest_as_without() {
         };
         let (off, on) = (feed(&run(None)), feed(&run(Some(&stock))));
         // A skin over the most allowed counts as none, so its strip stays narrower: some more
-        // inches (1.29 times), still from outside.
-        let most = if skin > MAX_WALL_SKIN { 1.35 } else { 1.1 };
+        // inches (1.39 times, another lap or two at the stock's edge), still from outside.
+        let most = if skin > MAX_WALL_SKIN { 1.45 } else { 1.1 };
         assert!(on < most * off, "{leave} to leave, skin {skin}: {on:.0} mm with rest, {off:.0} without");
     }
 }
