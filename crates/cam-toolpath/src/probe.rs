@@ -27,8 +27,10 @@
 //!   each end. A wall too short for two touches more than a ball apart is left out
 //!   ([`ProbeLeftOut::TooNarrow`]). The post leaves the cycle out until the manual's P9843 page
 //!   is cited.
-//! - **A pocket or bore** starts at its centre at the measuring height. One narrower than the
-//!   ball plus twice the overtravel is left out ([`ProbeLeftOut::TooNarrow`]).
+//! - **A pocket or bore** starts at its centre at the measuring height. One with less than
+//!   [`WALL_MARGIN`] across to spare round the ball is left out ([`ProbeLeftOut::TooNarrow`]).
+//!   The overtravel runs past the wall into the material, so it needs no room inside: the shop
+//!   probes a .5 in bore with a 6 mm ball and Q.4 (`G65 P9814 D0.5 Q0.4`, trial part 2-10865).
 //!
 //! Moves per cycle: a rapid at the clearance height over the start, a protected move
 //! (`ProbeMove`) down to it, the cycle (`MoveKind::Probe`), a protected move back up. Each is
@@ -55,6 +57,22 @@ use crate::offset::{offset_regions, segment_band};
 /// How far a wall must run below the ball's equator, and how far below the top edge the ball's
 /// top stays, mm (plan).
 pub const WALL_MARGIN: f64 = 1.0;
+
+/// Room round the ball, mm, under which a bore or pocket is probed but called tight. After the
+/// first touch the cycle backs off toward the opposite wall before it touches again slowly.
+/// Renishaw Inspection Plus manual H-2000-6222 (2008): P9812 (pp. 7-6..7-8) and P9814
+/// (pp. 7-10..7-12) set no back-off of their own; both move by basic move P9726, whose back-off
+/// is #562 "Basic move control factor" (p. I-3: "A default value of 0.2 is installed by the
+/// software"), a factor tuned per machine at install (O9836 into #168, O9724), also depending on
+/// the fast feed #169 (p. 9-36); the one figure in mm is p. K-4's example, an optimised back-off
+/// under 0.5 mm (0.020"). The back-off runs across the bore, so it needs the room across
+/// (`diameter - 2r`): [`WALL_MARGIN`] covers the example's 0.5 mm; past that the real value is
+/// the machine's, so under 2 mm the first run is checked. Verify Vera on #531, read by Bill.
+pub const TIGHT_ROOM: f64 = 2.0;
+
+/// The note on a bore or pocket with under [`TIGHT_ROOM`] to spare round the ball; `{}` is the
+/// room left.
+pub const TIGHT_NOTE: &str = "Tight for the probe: only {} to spare round the stylus; check the first run";
 
 /// How close a move may come to an obstacle and still be clear, mm.
 const CLEAR: f64 = 1e-4;
@@ -248,7 +266,6 @@ fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<O
 
 /// The cycles `settings` asks for, on `targets`.
 fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f64) -> Result<Vec<Step>, ToolpathError> {
-    let q = settings.overtravel;
     let rc = settings.clearance;
     let equator_under = |top: f64| top - r - WALL_MARGIN;
     let mut steps = Vec::new();
@@ -319,7 +336,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 )));
             }
             for &axis in axes {
-                steps.push(pair(&sides(axis), axis, external, r, q, rc)?);
+                steps.push(pair(&sides(axis), axis, external, r, rc)?);
             }
         }
         ProbeKind::Bore | ProbeKind::Boss => {
@@ -339,7 +356,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 let tip = equator - r;
                 let at = [center.x, center.y, equator];
                 let names = t.name.clone();
-                if internal && diameter < 2.0 * r + 2.0 * q {
+                if internal && diameter < 2.0 * r + WALL_MARGIN {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
                 } else if bottom > equator - WALL_MARGIN || (internal && bottom > tip) {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::WallTooShort });
@@ -408,7 +425,7 @@ pub fn top_of(f: &ProbeFeature) -> f64 {
 }
 
 /// A web (two walls facing away from each other) or a pocket (two facing each other) on `axis`.
-fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64, rc: f64) -> Result<Step, ToolpathError> {
+fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, rc: f64) -> Result<Step, ToolpathError> {
     let mut w: Vec<(f64, f64, (f64, f64), f64, f64)> = walls
         .iter()
         .filter_map(|t| match t.feature {
@@ -443,7 +460,7 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, q: f64,
     let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
     let at = point(centre, equator);
     let bottom = bottom_lo.max(bottom_hi);
-    if !external && width < 2.0 * r + 2.0 * q {
+    if !external && width < 2.0 * r + WALL_MARGIN {
         return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
     }
     if bottom > equator - WALL_MARGIN || (!external && bottom > tip) {
@@ -633,6 +650,14 @@ pub fn probe<K: Regions>(
                 continue;
             }
         };
+        let across = match p.cycle {
+            ProbeCycle::Bore { diameter } => Some(diameter),
+            ProbeCycle::Pocket { width, .. } => Some(width),
+            _ => None,
+        };
+        if let Some(w) = across.filter(|w| *w < 2.0 * r + TIGHT_ROOM) {
+            findings.push(Finding { at: p.at, kind: FindingKind::note(TIGHT_NOTE, &[w - 2.0 * r]) });
+        }
         let over = [p.start[0], p.start[1], safe];
         let expanded = p.cycle.expanded(p.start, r, q, rc, feed).map_err(ToolpathError::Probe)?;
         let mut left_out =
