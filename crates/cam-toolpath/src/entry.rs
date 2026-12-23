@@ -104,42 +104,68 @@ impl ClearEntry {
         let share = step * std::f64::consts::FRAC_1_SQRT_2;
         let disc = self.radius + ENTRY_ROOM + share;
         let n = (disc / step).ceil() as i32;
+        let in_stock =
+            |q: Vec2| self.stock.is_none_or(|([x0, y0], [x1, y1])| q.x > x0 - share && q.x < x1 + share && q.y > y0 - share && q.y < y1 + share);
         let mut points: Vec<(Vec2, f64)> = (-n..=n)
             .flat_map(|i| (-n..=n).map(move |j| Vec2::new(f64::from(i) * step, f64::from(j) * step)))
             .filter(|d| d.length() <= disc)
             .map(|d| (p + d, if opening { self.top } else { f64::INFINITY }))
+            .filter(|(q, _)| opening || in_stock(*q))
             .collect();
+        let reach = self.radius - share;
+        if points.is_empty() {
+            return Some(self.top);
+        }
         let near = disc + self.radius;
-        let mut from = moves.first()?.to;
-        for m in moves {
-            let (a, b, top) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]), from[2].max(m.to[2]));
-            from = m.to;
-            let Some(cut) = plan_of(m, a, b) else { continue };
-            // Away from the tool altogether: an arc lies within its own circle.
-            let away = match cut {
-                Seg2::Arc { center, radius, .. } => (center.dist(p) - radius).abs() > near,
-                _ => p.x < a.x.min(b.x) - near || p.x > a.x.max(b.x) + near || p.y < a.y.min(b.y) - near || p.y > a.y.max(b.y) + near,
-            };
-            if away {
-                continue;
+        // Where no pass can be deeper than the flutes are long, the order they were cut in says
+        // nothing: read from the latest, the deepest so far, and each point only until it is
+        // found cut. That is never lower than it was cut.
+        let deepest = moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        if !opening || self.top - deepest <= self.flutes + TOL {
+            let mut floor = f64::NEG_INFINITY;
+            for w in moves.windows(2).rev() {
+                let [from, m] = w else { continue };
+                let Some((cut, a, b, top)) = Self::cut_near(from, m, p, near).filter(|c| !opening || c.3 < self.top) else { continue };
+                let left = points.len();
+                points.retain(|(q, _)| !passes_over(&cut, a, b, *q, reach));
+                if points.len() < left {
+                    floor = floor.max(top);
+                }
+                if points.is_empty() {
+                    return (!opening || floor + full_at >= self.lowest).then_some(floor + full_at);
+                }
             }
+            return None;
+        }
+        for w in moves.windows(2) {
+            let [from, m] = w else { continue };
+            let Some((cut, a, b, top)) = Self::cut_near(from, m, p, near) else { continue };
             for (q, low) in &mut points {
-                if top < *low {
-                    let off = if a.dist(b) > TOL || matches!(cut, Seg2::Arc { .. }) { cut.distance_to(*q) } else { q.dist(b) };
-                    if off <= self.radius - share {
-                        *low = if opening { self.opened(*low, top) } else { top };
-                    }
+                if top < *low && passes_over(&cut, a, b, *q, reach) {
+                    *low = self.opened(*low, top);
                 }
             }
         }
         let floor = points.iter().map(|(_, low)| *low).fold(f64::NEG_INFINITY, f64::max);
-        if !opening {
-            let in_stock =
-                |q: Vec2| self.stock.is_none_or(|([x0, y0], [x1, y1])| q.x > x0 - share && q.x < x1 + share && q.y > y0 - share && q.y < y1 + share);
-            let floor = points.iter().filter(|(q, _)| in_stock(*q)).map(|(_, low)| *low).fold(f64::MIN, f64::max);
-            return floor.is_finite().then_some(floor);
-        }
         (floor < self.top && floor + full_at >= self.lowest).then_some(floor + full_at)
+    }
+
+    /// The feed `m` from the end of `from` as seen from above, its ends and its highest point,
+    /// unless it stays more than `near` from `p`.
+    fn cut_near(from: &Move, m: &Move, p: Vec2, near: f64) -> Option<(Seg2, Vec2, Vec2, f64)> {
+        let (a, b) = (Vec2::new(from.to[0], from.to[1]), Vec2::new(m.to[0], m.to[1]));
+        // Most are away from the tool altogether: an arc lies on its own circle.
+        let away = match &m.kind {
+            MoveKind::Arc { center, .. } => {
+                let c = Vec2::new(center[0], center[1]);
+                (c.dist(p) - c.dist(a)).abs() > near
+            }
+            _ => p.x < a.x.min(b.x) - near || p.x > a.x.max(b.x) + near || p.y < a.y.min(b.y) - near || p.y > a.y.max(b.y) + near,
+        };
+        if away {
+            return None;
+        }
+        Some((plan_of(m, a, b)?, a, b, from.to[2].max(m.to[2])))
     }
 }
 
@@ -165,6 +191,16 @@ pub fn rapids_down(moves: &[Move], entry: &ClearEntry) -> Vec<Move> {
         out.push(m.clone());
     }
     out
+}
+
+/// Whether the cut `cut` from `a` to `b` passes within `reach` of `q`.
+fn passes_over(cut: &Seg2, a: Vec2, b: Vec2, q: Vec2, reach: f64) -> bool {
+    match cut {
+        // An arc is never nearer than its own circle: most are read off that alone.
+        Seg2::Arc { center, radius, .. } => (center.dist(q) - radius).abs() <= reach && cut.distance_to(q) <= reach,
+        _ if a.dist(b) > TOL => cut.distance_to(q) <= reach,
+        _ => q.dist(b) <= reach,
+    }
 }
 
 /// A feed move from `a` to `b` as seen from above.
