@@ -498,14 +498,18 @@ fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
 /// 2026-12-20). Each edge lies on a flat face at right angles to the tool axis, as for
 /// [`edge_loops`]; the edges picked on one loop of that face are joined end to end into runs.
 /// Picks covering a whole loop give that loop's area (cut round as a closed contour, with a
-/// note). The side of each run that is air at its height is read exactly from the bodies' sections
+/// note), read for its air side like a run: a hole is cut from inside, an outline from outside,
+/// in one operation. The side of each run that is air at its height is read exactly from the bodies' sections
 /// just above and just below it: the air side meets less material. A run whose sides read the
 /// same (both air, both metal), a run on a mesh body, or a fork (three or more ends at one point)
 /// is left out with the reason. `side` then places the tool: `Outside` on the air side, `On`
 /// on the edge; `Inside` (the metal side, which is the part) leaves every run out red.
 pub(crate) struct EdgeChains {
     pub chains: Vec<solidcraft_cam_toolpath::open_chain::OpenChain>,
+    /// The whole loops picked whose air is outside them (or cut on the line).
     pub closed: Vec<Region2>,
+    /// The whole loops picked whose air is inside them: holes and pocket walls.
+    pub closed_openings: Vec<Region2>,
     pub used: Vec<String>,
     pub z: Option<f64>,
     /// Picks left out, with why.
@@ -594,7 +598,7 @@ pub(crate) fn edge_chains(
 ) -> std::result::Result<EdgeChains, String> {
     use solidcraft_cam_toolpath::open_chain::OpenChain;
     use solidcraft_math::prelude::*;
-    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), used: Vec::new(), z: None, left_out: Vec::new(), notes: Vec::new() };
+    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), closed_openings: Vec::new(), used: Vec::new(), z: None, left_out: Vec::new(), notes: Vec::new() };
     // Per loop: where it was read (its body, the face or which section, and its height), the area
     // it encloses (on the left of its segments), its height, and the edges picked on it.
     let mut loops: Vec<((String, usize, u64, usize, usize), Region2, f64, Vec<ChainPick>)> = Vec::new();
@@ -677,19 +681,17 @@ pub(crate) fn edge_chains(
     if out.z.is_none() {
         return Ok(out);
     }
-    // Runs of picked segments, end to end along each loop, with the picks they hold.
-    let mut runs: Vec<(Region2, Vec<Seg2>, Vec<String>, f64, String)> = Vec::new();
+    // Runs of picked segments, end to end along each loop, with the picks they hold. The last
+    // field: the whole loop is picked.
+    let mut runs: Vec<(Region2, Vec<Seg2>, Vec<String>, f64, String, bool)> = Vec::new();
     for ((body, ..), area, z, picks) in &loops {
         let segs = cut_at_picks(&area.outer.segs, picks);
         let picked: Vec<bool> = segs.iter().map(|g| picks.iter().any(|p| p.covers(g))).collect();
         let n = segs.len();
         let is = |i: usize| picked[i % n];
         if (0..n).all(is) {
-            out.closed.push(area.clone());
-            out.notes.push(Finding {
-                at: [segs[0].start().x, segs[0].start().y, *z],
-                kind: FindingKind::note("The picked edges close a whole loop, so it is cut all the way round as a closed contour", &[]),
-            });
+            let names = picks.iter().map(|p| p.reference.clone()).collect();
+            runs.push((area.clone(), segs, names, *z, body.clone(), true));
             continue;
         }
         // Start just after an unpicked segment, so no run wraps round the loop's first one.
@@ -712,11 +714,11 @@ pub(crate) fn edge_chains(
                 }
                 k += 1;
             }
-            runs.push((area.clone(), run, names, *z, body.clone()));
+            runs.push((area.clone(), run, names, *z, body.clone(), false));
         }
     }
     // A fork: three or more run ends at one point.
-    let ends: Vec<Vec2> = runs.iter().flat_map(|r| [r.1[0].start(), r.1[r.1.len() - 1].end()]).collect();
+    let ends: Vec<Vec2> = runs.iter().filter(|r| !r.5).flat_map(|r| [r.1[0].start(), r.1[r.1.len() - 1].end()]).collect();
     let forked = |p: Vec2| ends.iter().filter(|q| near(**q, p)).count() >= 3;
     // The bodies' sections `up` above (below, when negative) height `z`.
     let mut solids: Vec<&ModelBody> = Vec::new();
@@ -747,20 +749,20 @@ pub(crate) fn edge_chains(
             .map(|r| !r.is_empty())
             .map_err(|e| format!("the open contour's sides: {e}"))
     };
-    for (area, segs, names, z, body) in runs {
+    for (area, segs, names, z, body, whole) in runs {
         let leave = |out: &mut EdgeChains, why: &str| {
             for n in &names {
                 out.left_out.push((n.clone(), why.to_string()));
             }
         };
         let (s, e) = (segs[0].start(), segs[segs.len() - 1].end());
-        if forked(s) || forked(e) {
+        if !whole && (forked(s) || forked(e)) {
             leave(&mut out, "this pick meets two other picked edges at one corner, so the open contour cannot tell which way to run");
             continue;
         }
         // Metal is read from the part, so the metal side of a part edge is the part itself: an
         // offset there would cut into it (Verify Vera on #577: Inside is left out red).
-        if side == Side::Inside {
+        if side == Side::Inside && !whole {
             leave(&mut out, "Inside puts the tool in the part on an open chain: pick Outside or On");
             continue;
         }
@@ -824,6 +826,21 @@ pub(crate) fn edge_chains(
             }
             let air_outside = right < left;
             outside_area = air_outside;
+        }
+        if whole {
+            // Inside asks for the inside of the loop: right for a hole, in the part for an outline.
+            if side == Side::Inside && outside_area {
+                leave(&mut out, "Inside puts the tool in the part here, as the air is outside this loop: pick Outside or On");
+                continue;
+            }
+            let text = if outside_area || on {
+                "The picked edges close a whole loop, so it is cut all the way round as a closed contour"
+            } else {
+                "The picked edges close a whole loop, so it is cut all the way round, inside it where the air is"
+            };
+            out.notes.push(Finding { at: [s.x, s.y, z], kind: FindingKind::note(text, &[]) });
+            if outside_area { out.closed.push(area) } else { out.closed_openings.push(area) }
+            continue;
         }
         out.chains.push(OpenChain { area, chain: segs, outside_area, on });
     }
@@ -1387,6 +1404,7 @@ fn geometry(
             }
             g.open_chains = read.chains;
             g.regions = read.closed;
+            g.openings = read.closed_openings;
             g.top = read.z;
             left.extend(read.notes);
             used.extend(read.used);
