@@ -1066,7 +1066,7 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     let st = s.world_state().unwrap();
     let su = &s.doc.manufacture.setups[0];
     let frame = Frame::of_wcs(&su.wcs).unwrap();
-    let strategy = Strategy::Drill { holes, cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 1.0 };
+    let strategy = Strategy::Drill { holes, cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 1.0, to_stock_bottom: false, feed_height: None };
     let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
     assert!(left.is_empty(), "{left:?}");
     let floors: Vec<f64> = g.holes.iter().map(|h| ((h.top - h.depth) * 1e9).round() / 1e9).collect();
@@ -1094,6 +1094,8 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
         tip_through: false,
         break_through: 0.0,
+        to_stock_bottom: false,
+        feed_height: None,
     };
     let (g, used, left) = geometry(&st, su, &frame, &strategy)?;
     assert!(used.iter().all(|b| b == "Part"));

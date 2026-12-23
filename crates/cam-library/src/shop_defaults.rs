@@ -38,6 +38,8 @@ pub struct ShopDefaults {
     pub finish_stepover: f64,
     /// How far past the chamfer a chamfer runs the tool's point.
     pub chamfer_tip_offset: f64,
+    /// A drilling cycle's feed height (its R plane) above each hole's top (0.3 in).
+    pub drill_feed_above: f64,
     /// Seconds a plain drilling cycle waits at the bottom.
     pub drill_dwell: f64,
     /// Tapping cycles tap rigid.
@@ -83,6 +85,7 @@ impl Default for ShopDefaults {
             ramp_angle: 3.0,
             finish_stepover: 0.254,
             chamfer_tip_offset: 0.5,
+            drill_feed_above: 0.3 * 25.4,
             drill_dwell: 0.0,
             rigid_tap: true,
             heavy_bite: 0,
@@ -147,6 +150,7 @@ impl ShopDefaults {
         check("ramp_angle", self.ramp_angle, 0.0, true, 90.0);
         check("finish_stepover", self.finish_stepover, 0.0, true, MAX_LENGTH);
         check("chamfer_tip_offset", self.chamfer_tip_offset, 0.0, false, MAX_LENGTH);
+        check("drill_feed_above", self.drill_feed_above, 0.0, true, MAX_LENGTH);
         check("drill_dwell", self.drill_dwell, 0.0, false, 60.0);
         check("steep_angle", self.steep_angle, 0.0, true, 89.999);
         check("probe_clearance", self.probe_clearance, 0.0, true, MAX_LENGTH);
@@ -205,6 +209,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         ramp_angle,
         finish_stepover,
         chamfer_tip_offset,
+        drill_feed_above,
         drill_dwell,
         steep_angle,
         probe_clearance,
@@ -253,6 +258,7 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         ramp_angle,
         finish_stepover,
         chamfer_tip_offset,
+        drill_feed_above,
         drill_dwell,
         rigid_tap,
         heavy_bite,
