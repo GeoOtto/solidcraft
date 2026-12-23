@@ -669,7 +669,7 @@ fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(
             if !(c > LEVEL && c < 1.0 - LEVEL) {
                 return None;
             }
-            c.clamp(-1.0, 1.0).asin()
+            c.clamp(-1.0, 1.0).det_asin()
         }
         FaceSurface::Cone { axis, half_angle, .. } if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => {
             if !faces_tool(b, f, face) {

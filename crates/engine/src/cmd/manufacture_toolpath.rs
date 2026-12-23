@@ -17,6 +17,7 @@
 //! bare name is looked up on the setup's part bodies and refused when more than one has it. A
 //! hole is named by its cylindrical wall face.
 
+use cad_geom::det::DetMath;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -269,8 +270,10 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
 fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
     use solidcraft_math::prelude::*;
     let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
-    let Ok(plane) = frame.plane_at(frame.height(point) + CLOSED_IN_ABOVE) else { return false };
-    let Ok(section) = resolve::section_regions(&Solidcore, &b.body, &plane) else { return false };
+    let floor = frame.height(point);
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    let heights = [floor + up, floor + 3.0 * up, floor + 10.0 * up];
+    let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     !points.is_empty()
         && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
@@ -709,7 +712,7 @@ fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bo
     };
     let o = frame.point_in(arr(origin));
     let along = dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9;
-    (along && ((o[0] - at.x).powi(2) + (o[1] - at.y).powi(2)).sqrt() < 1e-6).then_some(cylinder)
+    (along && ((o[0] - at.x).det_powi(2) + (o[1] - at.y).det_powi(2)).sqrt() < 1e-6).then_some(cylinder)
 }
 
 /// The faces of `b` that share an edge with `face`, with that edge's points.
@@ -855,6 +858,52 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
     }
 }
 
+/// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
+/// read it: twice the body's tolerance (its points that close are one point). The kernel refuses
+/// a plane within the tolerance of an edge's height as a section that does not close: the
+/// MD995101S plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
+/// mm from its top or bottom was refused (its probes and its inside contour, 2026-12-22; a
+/// look-alike plate written with that uncertainty is refused at 0.001 and 0.003, read at 0.01).
+fn section_clearance(b: &ModelBody) -> f64 {
+    let t = b.body.tolerance();
+    if t.is_finite() && t > 0.0 { 2.0 * t } else { 0.0 }
+}
+
+/// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
+/// from the face below it. The first refusal is kept for when none reads.
+fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    let mut first = None;
+    for &z in heights {
+        match frame
+            .plane_at(z)
+            .map_err(|e| e.to_string())
+            .and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| e.to_string()))
+        {
+            Ok(regions) => return Ok(regions),
+            Err(e) => {
+                first.get_or_insert((z, e));
+            }
+        }
+    }
+    // Said with the height and the frame, so a refusal on a part that can't leave the shop can
+    // be found from the message alone (the MD995101S plate, 2026-12-22).
+    let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
+    Err(match first {
+        Some((z, e)) => format!(
+            "body {:?}: {e} (section {z:.9} mm up the work frame, origin {:?}, X {:?}, Z {:?}; tried {})",
+            b.name,
+            frame.origin,
+            frame.x,
+            frame.z,
+            tried.join(", ")
+        ),
+        None => format!("body {:?}: no height to read", b.name),
+    })
+}
+
+/// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
+const THIN_SLAB: f64 = 1e-4;
+
 /// A body as a stack of prisms in `frame`, each a **superset** of the body over its slab's
 /// heights, so a move clear of the prisms is clear of the body. The slabs are cut at every height
 /// a flat face lies at (square to the tool axis) and at the top and bottom of every sloped face's
@@ -906,16 +955,49 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     }
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
-    levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    // Levels closer than THIN_SLAB are one level (a face box read a hair loose, a STEP's noise):
+    // a slab that thin would put its end sections within `resolve::ON_PLANE` of a flat face, which
+    // the kernel then takes whole beside the side faces' own section curves and refuses as a
+    // section that does not close (the MD995101S plate's probes and inside contours, 2026-12-22).
+    // The highest level is kept, so the stack still reaches the body's top.
+    let mut kept: Vec<f64> = Vec::with_capacity(levels.len());
+    for z in levels {
+        match kept.last_mut() {
+            Some(last) if z - *last < THIN_SLAB => {
+                if z >= hi {
+                    *last = z;
+                }
+            }
+            _ => kept.push(z),
+        }
+    }
+    let levels = kept;
+    let clear = section_clearance(b);
     let mut out = Vec::new();
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
-        // Just inside each end, so a flat face at the level is not cut edge-on.
-        let inset = ((top - bottom) * 1e-3).min(1e-3);
+        // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
+        // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
+        // body's section clearance when that is more (a STEP's tolerance, see
+        // `section_clearance`).
+        let inset = ((top - bottom) * 0.25).min(1e-3_f64.max(clear));
         let mut regions = Vec::new();
+        // An end the kernel refuses (a plane a hair from an edge, see `section_clear`) is read
+        // at the slab's middle instead, else a quarter or three quarters up: any height inside
+        // the slab holds all of it but the sloped faces (in their boxes, added below), since a
+        // vertical line between two heights inside a slab leaves the body only through a sloped
+        // face (no flat face lies inside a slab, and an upright face runs along the line).
+        let mut refused = None;
         for z in [bottom + inset, top - inset] {
-            let plane = frame.plane_at(z)?;
-            regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+            match section_clear(frame, b, &[z]) {
+                Ok(r) => regions.extend(r),
+                Err(e) => refused = Some(e),
+            }
+        }
+        if let Some(e) = refused {
+            let span = top - bottom;
+            let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
+            regions.extend(section_clear(frame, b, &inside).map_err(|_| e)?);
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
         if !regions.is_empty() {
@@ -1438,7 +1520,7 @@ fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
     let short = match tool.kind {
         ToolKind::Drill | ToolKind::Reamer => {
             let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
-            r / half.tan()
+            r / half.det_tan()
         }
         ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
         // A ball is round to its whole radius, whatever corner radius it was saved with.
