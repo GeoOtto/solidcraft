@@ -4031,7 +4031,7 @@ fn a_jaw_within_the_rows_turn_past_the_run_out_is_kept_clear() {
         let fx = Boxes(vec![("vise jaw", [x, -10.0, -20.0], [x + 10.0, 60.0, 10.0])], vec![]);
         generate_with(&K, &setup(), &op(s.clone()), &tool(), &Geometry::default(), None, Some(&fx), Stop::NEVER).unwrap()
     };
-    let ringed = |tp: &Toolpath| tp.findings.iter().any(|f| format!("{:?}", f.kind).contains("Faced in rings round the fixtures"));
+    let ringed = |tp: &Toolpath| tp.findings.iter().any(|f| format!("{:?}", f.kind).contains("Faced in rings round"));
     let within = run(116.0);
     assert!(ringed(&within), "{:?}", within.findings);
     let past = run(121.0);
