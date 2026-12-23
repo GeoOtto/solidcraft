@@ -3765,6 +3765,23 @@ fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
         let after = first(&mut app, &ctx, vec![]);
         assert!((after - alone).abs() < 0.5, "{command} opened at {after}, not {alone}");
     }
+    // The same kind twice, the first one closed with the panel's X or replaced while open: the
+    // form is not drawn in between.
+    for command in ["cam.setup.create", "cam.operation.adaptive3d", "cam.operation.contour"] {
+        for close in [true, false] {
+            let ctx = new();
+            app.start(command);
+            let top = first(&mut app, &ctx, vec![]);
+            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+            assert!(end < top, "{command} scrolled: {top} to {end}");
+            if close {
+                crate::manufacture_window::close_form(&mut app);
+            }
+            app.start(command);
+            let again = first(&mut app, &ctx, vec![]);
+            assert!((again - top).abs() < 0.5, "{command} opened again at {again}, not {top} (closed: {close})");
+        }
+    }
 }
 
 /// George's screenshot (2026-12-23): "Add tools first" stayed under a form that had its tool.

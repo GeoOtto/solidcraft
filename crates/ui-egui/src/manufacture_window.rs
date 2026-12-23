@@ -80,18 +80,6 @@ pub enum Form {
     Manual(Box<crate::manufacture_manual_form::ManualForm>),
 }
 
-impl Form {
-    /// What the form changes, by id; `None` for a new one.
-    fn editing(&self) -> Option<&str> {
-        match self {
-            Form::Setup(f) => f.editing.as_deref(),
-            Form::Operation(f) => f.editing.as_deref(),
-            Form::Manual(f) => f.editing.as_deref(),
-            Form::SaveTemplate(_) | Form::Fixtures(_) => None,
-        }
-    }
-}
-
 /// The open window.
 pub struct ManufactureWindow {
     document: String,
@@ -104,6 +92,8 @@ pub struct ManufactureWindow {
     pub feed_colours: bool,
     /// A Generate being made off the window's thread, with its progress and Stop.
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
+    /// Whether `form` was opened since it was last drawn: it then starts at its top.
+    opened: bool,
     /// How many operations the last Generate's Stop left unmade.
     stopped: usize,
     /// A Generate asked from a menu, started on the worker once none is being made.
@@ -155,6 +145,7 @@ impl ManufactureWindow {
     fn open_form(&mut self, form: Form) {
         self.error = None;
         self.form = Some(form);
+        self.opened = true;
     }
 }
 
@@ -200,6 +191,7 @@ pub fn open(app: &mut SolveApp) {
         drag: None,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
@@ -1107,7 +1099,6 @@ fn side_space() -> f32 {
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let Some(mut w) = app.manufacture.take() else { return };
     if w.document != app.session.document_id || w.form.is_none() {
-        ui.ctx().data_mut(|d| d.remove::<FormShown>(form_shown_id()));
         app.manufacture = Some(w);
         return;
     }
@@ -1146,9 +1137,8 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     }
     // Every form scrolls in the same place: another one opens at its top, not where the last was left.
-    let now = w.form.as_ref().map(|f| (std::mem::discriminant(f), f.editing().map(str::to_owned)));
-    let was = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<FormShown>(form_shown_id()), now.clone()));
-    let pressed = with_pinned_checks(ui, "cam_form", was != now, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
+    let top = std::mem::take(&mut w.opened);
+    let pressed = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
         let icons = crate::manufacture_label_icons::for_label;
         // A box keeps the cursor and what is typed in it until the person leaves it, whatever
@@ -1177,8 +1167,6 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some(Then::Nothing) | None => {}
     }
     if w.form.is_none() {
-        // The next one is newly opened, also when it is of the same kind.
-        ui.ctx().data_mut(|d| d.remove::<FormShown>(form_shown_id()));
         w.error = None;
     }
     let ctx = ui.ctx().clone();
@@ -1647,11 +1635,15 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             let shop = shop_defaults(app);
             w.error = None;
             // A Manual NC entry has its own short form.
-            w.form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
+            let form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
                 Some(f) => Some(Form::Manual(Box::new(f))),
                 None => crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id)
                     .map(|f| Form::Operation(Box::new(f.with_shop(shop)))),
             };
+            match form {
+                Some(form) => w.open_form(form),
+                None => w.form = None,
+            }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
@@ -2745,13 +2737,6 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         run,
         error,
     )
-}
-
-/// The kind of form drawn last, and the id of what it changes: another one opens at its top.
-type FormShown = Option<(std::mem::Discriminant<Form>, Option<String>)>;
-
-fn form_shown_id() -> egui::Id {
-    egui::Id::unique("cam_form_shown")
 }
 
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].

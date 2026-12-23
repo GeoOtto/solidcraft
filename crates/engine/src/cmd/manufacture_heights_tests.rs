@@ -652,11 +652,25 @@ mod raw_stock {
         assert!(named, "{found}");
     }
 
+    /// The lowest a rapid of `m` goes across, in inches. A canned cycle's place is the hole's top;
+    /// the control leaves the tool at its R plane.
+    fn lowest_across(m: &[Move]) -> f64 {
+        let end = |q: &Move| if let MoveKind::Cycle { retract, .. } = q.kind { retract } else { q.to[2] };
+        let across = m.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]) > 1e-6);
+        across.map(|w| w[1].to[2].min(end(&w[0])) / IN).fold(f64::INFINITY, f64::min)
+    }
+
+    /// Every operation is gone through, and every miss said at once.
     #[test]
     fn stock_faced_off_first_changes_no_height() {
         let face = json!({"kind": "three_axis", "strategy": "face", "passes": heights(1.5, 1.0, 0.25, 2.2)});
-        let milling = operations(&job(0.0).0).into_iter().filter(|o| o.3.is_some());
-        for (name, tool, kind, _) in milling {
+        let mut missed: Vec<String> = Vec::new();
+        let mut check = |ok: bool, what: String| {
+            if !ok {
+                missed.push(what);
+            }
+        };
+        for (name, tool, kind, first_pass) in operations(&job(0.0).0) {
             let ((mut a, on_flush), (mut b, on_raw)) = (job(0.0), job(0.5));
             // The one made last cut the stock it is about: gone before the next.
             let drop_last = |b: &mut Session| {
@@ -666,24 +680,37 @@ mod raw_stock {
             let mut kind = kind;
             let first = add(&mut b, &on_raw, "fm", &face);
             generated(&mut b, &first);
+            // Moves across stay over .050 in over the faced stock. A straight way down may rapid
+            // nearer, to where it feeds from: a contour's stops .039 over the part it stands by.
+            let clear = |m: &[Move], low: f64| (lowest_across(m) > 1.05 && low > 1.01, format!("across at {}, down to {low}", lowest_across(m)));
+            let (faced, low, deep, said) = made(&mut b, &on_raw, tool, &kind, 1.0);
+            check(deep.is_none(), format!("{name}: a deep first pass, {deep:?}"));
+            let (ok, runs) = clear(&faced, low);
+            check(ok, format!("{name}: {runs}"));
+            // What makes no passes of its own (a bore, a chamfer, the holes, a text) ends here.
+            if first_pass.is_none() {
+                continue;
+            }
             let (plain, _, none, _) = made(&mut a, &on_flush, tool, &kind, 1.0);
-            let (faced, _, deep, said) = made(&mut b, &on_raw, tool, &kind, 1.0);
-            assert_eq!((none, deep, said), (None, None, false), "{name}");
+            check(none.is_none() && !said, format!("{name}: {none:?} on flush stock, heights lifted {said}"));
             // The way in and out is over the raw stock's top; every move between is the same.
-            assert!(near(faced[0].to[2] / IN, 1.9) && near(faced[faced.len() - 1].to[2] / IN, 1.9), "{name}");
+            check(near(faced[0].to[2] / IN, 1.9) && near(faced[faced.len() - 1].to[2] / IN, 1.9), format!("{name}: in and out"));
             let between = |m: &[Move]| m[1..m.len() - 1].to_vec();
-            assert_eq!(between(&plain), between(&faced), "{name}: the same moves as on stock with nothing over it");
+            check(between(&plain) == between(&faced), format!("{name}: not the same moves as on stock with nothing over it"));
             drop_last(&mut b);
             // Rows that stop right at the plate's edge leave nothing standing there either.
             let mut edge = face.clone();
             edge["passes"]["stepover"] = json!(2.0 * IN);
             run(&mut b, "cam.operation.update", json!({"operation": first, "kind": edge}));
-            assert_eq!(made(&mut b, &on_raw, tool, &kind, 1.0).2, None, "{name}");
+            let deep = made(&mut b, &on_raw, tool, &kind, 1.0).2;
+            check(deep.is_none(), format!("{name}: rows to the edge leave {deep:?}"));
             drop_last(&mut b);
             // A height typed under the faced stock's top is lifted too.
             kind["passes"]["retract_height"] = json!(IN);
-            let (_, low, _, said) = made(&mut b, &on_raw, tool, &kind, 1.0);
-            assert!(said && low > 1.05, "{name}: typed at the part's top, it runs at {low}");
+            let (moves, low, _, said) = made(&mut b, &on_raw, tool, &kind, 1.0);
+            let (ok, runs) = clear(&moves, low);
+            check(said && ok, format!("{name}: typed at the part's top, {runs}, heights lifted {said}"));
         }
+        assert!(missed.is_empty(), "{missed:#?}");
     }
 }

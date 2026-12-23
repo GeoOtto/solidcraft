@@ -461,6 +461,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         drag: None,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
