@@ -833,6 +833,7 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
+    crate::frame_watch::step(app, "Manufacture form");
 }
 
 /// A refusal as the Manufacture panels show it: what went wrong, without the engine's
