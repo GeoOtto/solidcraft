@@ -1812,7 +1812,7 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
 #[test]
 fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     let (mut app, setup) = job();
-    app.session.doc.units = "in".into();
+    run(&mut app, "document.units", json!({"units": "in"}));
     let mut drill = end_mill();
     drill["id"] = json!("dr8");
     drill["number"] = json!(5);
