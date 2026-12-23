@@ -325,6 +325,7 @@ pub mod manufacture_face_spots;
 mod manufacture_feeds;
 pub use manufacture_feeds::keep_shop_feeds;
 mod manufacture_filing;
+pub mod manufacture_finish_after;
 pub mod manufacture_fixture_edit;
 pub mod manufacture_fixture_files;
 pub mod manufacture_fixture_keepout;
