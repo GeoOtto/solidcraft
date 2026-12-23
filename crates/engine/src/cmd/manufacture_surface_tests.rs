@@ -625,9 +625,24 @@ fn steep_and_shallow_contours_the_boss_and_links_over_a_fixture_taller_than_the_
     // The same with a clamp 40 high beside the plate as a fixture body of the setup.
     run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 40, "corner": [44, 0, 0], "operation": "new", "body_name": "Clamp"}));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
-    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    // As the toolpath is made: the fixtures keep it out, and a hop between two passes that stays
+    // under the clamp's top is a feed beside it, never a rapid.
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let t: Toolpath = serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
     let low = lowest_crossing(&t).expect("links");
-    assert!(low >= 40.0, "a link crosses at {low}, below the clamp's top (40)");
+    assert!(low >= 40.0, "a rapid crosses at {low}, below the clamp's top (40)");
+    let mut at: Option<[f64; 3]> = None;
+    // (An arc is looked at along its chord: here they are only the short turns round the boss.)
+    for m in t.moves.iter().filter(|m| !m.kind.is_marker()) {
+        if let Some(p) = at.filter(|p| p[2].min(m.to[2]) < 40.0) {
+            for k in 0..=20 {
+                let on = |i: usize| p[i] + (m.to[i] - p[i]) * f64::from(k) / 20.0;
+                let off = (44.0 - on(0)).max(on(0) - 50.0).max(0.0).hypot((-on(1)).max(on(1) - 40.0).max(0.0));
+                assert!(off >= 5.0 - 1e-6, "the tool's center comes {off} from the clamp on the way to {:?}", m.to);
+            }
+        }
+        at = Some(m.to);
+    }
 }
 
 #[test]
@@ -1403,6 +1418,8 @@ fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
     assert!(t.findings.iter().find(unread).is_none(), "{:?}", t.findings);
     let (mut downs, mut fed, mut lowest) = (0, 0.0, f64::INFINITY);
     let mut at: Option<[f64; 3]> = None;
+    // Whether the move before was a rapid: one way down can be fed in two moves.
+    let mut rapid = false;
     // The ways down onto the blank's own front, that nothing has cut: a tool's width clear of the
     // step. A blank can stand proud of its size, so the rapid stops a tenth of an inch over it.
     let onto_blank = |to: [f64; 3]| {
@@ -1418,7 +1435,7 @@ fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
         {
             if onto_blank(m.to) {
                 raw += 1;
-                assert!(p[2] >= PLUNGE_FROM - 1e-6, "a rapid stops {} in over the blank's own face", p[2] / IN);
+                assert!(!rapid || p[2] >= PLUNGE_FROM - 1e-6, "a rapid stops {} in over the blank's own face", p[2] / IN);
             } else if m.to[2] < -0.02 * IN {
                 downs += 1;
                 fed += p[2] - m.to[2];
@@ -1427,6 +1444,7 @@ fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
         if m.kind == MoveKind::Rapid {
             lowest = f64::min(lowest, m.to[2]);
         }
+        rapid = m.kind == MoveKind::Rapid;
         at = Some(m.to);
     }
     assert!(downs > 0 && lowest < 0.5 * wall, "it comes down at a rapid into the step: {downs} ways down, lowest rapid {} in", lowest / IN);
