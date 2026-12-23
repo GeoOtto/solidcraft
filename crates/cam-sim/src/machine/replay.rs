@@ -730,7 +730,7 @@ mod tests {
     }
 
     fn program(motions: Vec<NcMotion>) -> NcReadBack {
-        NcReadBack { motions, findings: Vec::new(), resolution: 0.0 }
+        NcReadBack { motions, findings: Vec::new(), resolution: 0.0, sections: Vec::new() }
     }
 
     fn opts(offsets: Vec<(WorkOffset, Vec3)>, length: f64) -> ReplayOptions {
@@ -1067,6 +1067,7 @@ mod tests {
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
             resolution: 0.0,
+            sections: Vec::new(),
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 100.0));
         assert_eq!(r.samples.iter().map(|s| s.line).collect::<Vec<_>>(), vec![1, 4]);
@@ -1229,6 +1230,7 @@ mod tests {
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
             resolution: 0.0,
+            sections: Vec::new(),
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0));
         assert_eq!(lines_and_runs(&r), vec![(1, true), (3, true)]);
@@ -1242,6 +1244,7 @@ mod tests {
             ],
             findings: vec![NcFinding::Unread { line: 2, text: "G12 I0.5 D1".into(), why: "not known".into() }],
             resolution: 0.0,
+            sections: Vec::new(),
         };
         assert_eq!(lines_and_runs(&run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0))), vec![(1, true), (3, true)]);
         let p = program(vec![

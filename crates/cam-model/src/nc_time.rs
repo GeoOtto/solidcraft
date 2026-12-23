@@ -58,6 +58,8 @@ pub enum NotTimedKind {
     HandToolChange,
     /// Moves that turn a rotary axis, on a machine whose rotary speed is not known.
     Rotary,
+    /// The table's turn in a cut outside `G234`: how the control splits the feed over it is not known.
+    TurningCut,
     /// Moves to or from a place the program does not give (machine home to the part, when the
     /// work offset's place on the machine is not known).
     Travel,
@@ -92,6 +94,7 @@ impl NotTimed {
             NotTimedKind::ToolChange => count("tool change (time not known for this machine)", "tool changes (time not known for this machine)"),
             NotTimedKind::HandToolChange => count("tool loaded by hand", "tools loaded by hand"),
             NotTimedKind::Rotary => count("table turn (speed not known for this machine)", "table turns (speed not known for this machine)"),
+            NotTimedKind::TurningCut => count("cut that turns the table (its turn)", "cuts that turn the table (their turns)"),
             NotTimedKind::Travel => count("move between home and the part", "moves between home and the part"),
             NotTimedKind::Probing => count("probing cycle", "probing cycles"),
             NotTimedKind::Engraving => count("line of engraved text", "lines of engraved text"),
@@ -114,6 +117,22 @@ pub struct NcTime {
 }
 
 impl NcTime {
+    /// Gives each section its operation's id. The program carries only the operation's comment, so
+    /// sections are matched in order to `posted` (id and comment of each operation in the program,
+    /// in the order posted), and a name used twice goes to the next operation of that name.
+    pub fn name_operations(&mut self, posted: &[(&str, String)]) {
+        let mut next = 0;
+        for s in &mut self.sections {
+            let Some(name) = &s.name else { continue };
+            // From after the last one found, else (a hand-loaded tool's own program) from the start.
+            let at = (next..posted.len()).chain(0..next.min(posted.len())).find(|i| posted.get(*i).is_some_and(|(_, c)| c == name));
+            if let Some((id, _)) = at.and_then(|i| posted.get(i)) {
+                s.operation = Some((*id).to_string());
+                next = at.map_or(next, |i| i + 1);
+            }
+        }
+    }
+
     /// Adds another program's time after this one's (a hand-loaded tool's own program).
     pub fn join(&mut self, o: NcTime) {
         self.total.add(&o.total);
