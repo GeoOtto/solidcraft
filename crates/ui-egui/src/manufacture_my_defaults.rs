@@ -52,6 +52,9 @@ const MAX_ROWS: usize = 2000;
 const MAX_LENGTH: f64 = 254.0;
 /// The loosest tolerance taken, mm (the shop file's own limit).
 const MAX_TOLERANCE: f64 = 1.016;
+/// The most a probed size may be off by, as a default, mm (0.099 in): the correction limit must
+/// stay under the toolpath's own `MAX_CORRECTION_LIMIT`.
+const MAX_SIZE_ERROR: f64 = 2.5146;
 
 /// The rows that read. A row this version can't read is left out on its own, never the others or
 /// the rest of the preferences; one it can read but does not know the box of is kept, for the
@@ -139,6 +142,8 @@ pub(crate) enum Field {
     Spiral,
     ProbeClearance,
     Overtravel,
+    SizeTolerance,
+    CorrectionLimit,
     LetterHeight,
     EngraveDepth,
     EngraveClearance,
@@ -196,6 +201,8 @@ impl Field {
         F::Spiral,
         F::ProbeClearance,
         F::Overtravel,
+        F::SizeTolerance,
+        F::CorrectionLimit,
         F::LetterHeight,
         F::EngraveDepth,
         F::EngraveClearance,
@@ -251,6 +258,8 @@ impl Field {
             F::Spiral => "spiral",
             F::ProbeClearance => "probe_clearance",
             F::Overtravel => "overtravel",
+            F::SizeTolerance => "size_tolerance",
+            F::CorrectionLimit => "correction_limit",
             F::LetterHeight => "letter_height",
             F::EngraveDepth => "engrave_depth",
             F::EngraveClearance => "engrave_clearance",
@@ -305,6 +314,8 @@ impl Field {
             F::Spiral => tr!("ui.cam_op_spiral"),
             F::ProbeClearance => tr!("ui.cam_op_probe_clearance"),
             F::Overtravel => tr!("ui.cam_op_overtravel"),
+            F::SizeTolerance => tr!("ui.cam_op_probe_size_tolerance"),
+            F::CorrectionLimit => tr!("ui.cam_op_probe_limit"),
             F::LetterHeight => tr!("ui.cam_op_letter_height"),
             F::EngraveDepth => tr!("ui.cam_op_depth"),
             F::EngraveClearance => tr!("ui.cam_op_engrave_clearance"),
@@ -334,6 +345,7 @@ impl Field {
             F::Clearance | F::Retract | F::TenonHeight => over(0.0),
             F::StockRoundTo | F::ParallelsHeight => from(0.0),
             F::Tolerance => Measure::Length { zero: false, most: MAX_TOLERANCE, share: 0.0 },
+            F::SizeTolerance | F::CorrectionLimit => Measure::Length { zero: false, most: MAX_SIZE_ERROR, share: 0.0 },
             F::RampAngle => Measure::Angle(0.1, 90.0),
             F::Slope => Measure::Angle(1.0, 89.0),
             F::ParallelAngle => Measure::Angle(-360.0, 360.0),
@@ -403,6 +415,7 @@ impl Field {
             F::CoverUndrilled | F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow),
             F::Spiral => matches!(s, S::SteepShallow | S::Contour3d),
             F::ProbeClearance | F::Overtravel => s.is_probe(),
+            F::SizeTolerance | F::CorrectionLimit => s == S::ProbeGeometry,
             F::LetterHeight | F::EngraveDepth | F::EngraveClearance | F::SharpCorners => s == S::Engrave,
             F::TenonHeight | F::StockRoundTo | F::ParallelsHeight => false,
         }
@@ -438,6 +451,8 @@ impl Field {
             F::CapWidth => &mut f.cap_width,
             F::ProbeClearance => &mut f.probe_clearance,
             F::Overtravel => &mut f.overtravel,
+            F::SizeTolerance => &mut f.probe_size_tolerance,
+            F::CorrectionLimit => &mut f.probe_limit,
             F::LetterHeight => &mut f.letter_height,
             F::EngraveDepth => &mut f.depth,
             F::EngraveClearance => &mut f.engrave_clearance,
@@ -1218,7 +1233,7 @@ pub(crate) fn shop_words(doc: &Document, group: Group, field: Field, shop: Optio
     };
     // Roughing's stock to leave is rounded and capped: its rule is said, not one tool's amount.
     if matches!(field, F::WallStock | F::FloorStock) && strategy.roughs() {
-        return words(doc, field, &Amount::OfDiameter(crate::manufacture_operation_form::ROUGH_LEAVES_OF_DIAMETER));
+        return words(doc, field, &Amount::OfDiameter(solidcraft_engine::doc::manufacture::model::ROUGH_LEAVES_OF_DIAMETER));
     }
     let mut form = plain(doc, strategy, shop.cloned());
     if field.every() {

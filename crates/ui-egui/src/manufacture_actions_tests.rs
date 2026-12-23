@@ -636,6 +636,44 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     assert!(h.app.manufacture_actions.check.done.is_none());
 }
 
+/// A check running when a toolpath starts being made gives way to it, and starts again once it is
+/// made (ShopPC-01, 2026-12-23: 92 s instead of 26 s beside the check of the old one).
+#[test]
+fn a_background_check_gives_way_to_a_toolpath_being_made() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = (h.app.session.uid, h.app.session.doc_revision());
+    crate::manufacture_window::open(&mut h.app);
+    let start = |h: &mut crate::scenario::Harness| {
+        let (run, tx) = waiting("cam.simulate");
+        h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+        tx
+    };
+    let running = |h: &mut crate::scenario::Harness| {
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+        h.app.manufacture_actions.check.running.is_some()
+    };
+    let _tx = start(&mut h);
+    assert!(running(&mut h), "nothing is being made: it goes on");
+    // The open form's toolpath.
+    h.app.manufacture.as_mut().unwrap().live.pretend_generating(true);
+    assert!(!running(&mut h));
+    assert!(h.app.manufacture_actions.check.done.is_none(), "not checked: it is due again");
+    h.app.manufacture.as_mut().unwrap().live.pretend_generating(false);
+    // A Generate's.
+    let _tx = start(&mut h);
+    assert!(running(&mut h));
+    let (_made, job) = crate::manufacture_generate::Generating::pretend(&["op1"], 0.5);
+    h.app.manufacture.as_mut().unwrap().generating = Some(job);
+    assert!(!running(&mut h));
+    // One a person asked for goes on, with the switch off too (Check now is offered then).
+    let _tx = start(&mut h);
+    h.app.manufacture_actions.check.asked = true;
+    h.app.manufacture_actions.check.off = true;
+    assert!(running(&mut h));
+}
+
 /// A post that carried the background check's red lines says them once, under the check
 /// (George, 2026-12-22: the same summary lines showed twice).
 #[test]

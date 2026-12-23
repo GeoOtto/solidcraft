@@ -169,6 +169,17 @@ fn a_probe_between_two_contours_takes_nothing_from_the_stock_and_puts_no_red_lin
     for op in [&ops[1], &ops[3]] {
         assert!(r["unchecked_operations"].as_array().unwrap().iter().any(|u| u["operation"] == json!(op)), "{r}");
     }
+
+    // A probe with no toolpath was checked against nothing: its own red line says it has none, and
+    // the line that says what the probes were checked against leaves it out.
+    let kind = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": []});
+    let none = json!({"setup": setup, "tool": "P", "name": "Probe nothing", "kind": kind,
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    run(&mut s, "cam.operation.create", none);
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let says = |key: &str, what: &str| r[key].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains(what)).count();
+    assert_eq!((says("warnings", "Probing ("), says("warnings", "Probe nothing")), (1, 0), "{r}");
+    assert!(says("alerts", "Probe nothing has no toolpath") == 1, "{r}");
 }
 
 #[test]

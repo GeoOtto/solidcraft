@@ -354,6 +354,18 @@ impl PartSolid {
         near.distance.is_finite().then_some(near.distance)
     }
 
+    /// [`PartSolid::member_distance`] of each of `points`, through one set-up of the solve.
+    pub(crate) fn member_distances(&self, member: usize, faces: &[usize], points: &[Vec3]) -> Vec<Option<f64>> {
+        let together = || -> Option<Vec<Option<f64>>> {
+            let m = self.members.get(member)?;
+            let at: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+            let near = self.lease().ok()?.body(member, m).closest_to_points(faces, &[], &at).ok()?;
+            (near.len() == points.len()).then(|| near.into_iter().map(|c| c.map(|c| c.distance).filter(|d| d.is_finite())).collect())
+        };
+        // One point the solve fails on fails them all: then each is asked alone.
+        together().unwrap_or_else(|| points.iter().map(|&p| self.member_distance(member, faces, p)).collect())
+    }
+
     /// The part as if its bodies were modelled to `mm` (an imported STEP's tolerance), its
     /// faces meeting at their edges only to within that: tests only.
     #[cfg(test)]

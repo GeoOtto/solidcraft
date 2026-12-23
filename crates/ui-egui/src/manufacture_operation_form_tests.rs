@@ -575,6 +575,165 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here
+/// round the inside of an 8 mm hole with a 10 mm end mill, off the same picks Generate reads.
+#[test]
+fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let rims = level_edges(&app, &setup);
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "nothing picked");
+    let said = |form: &OperationForm| tool_fit_lines(&app.session.doc, form).into_iter().map(|(line, _)| line).collect::<Vec<_>>();
+    let shut: Vec<Vec<String>> = rims
+        .iter()
+        .filter_map(|e| {
+            form.geometry = refs(e);
+            refresh_tool_fit(&app, None, &mut form);
+            form.tool_fit.read.is_some_and(|f| f.shut.is_some()).then(|| said(&form))
+        })
+        .collect();
+    let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
+    assert!(!shut.is_empty() && shut.iter().all(|l| *l == [line.clone()]), "{shut:?}");
+    // Round the block from outside its corners stand out: nothing to say.
+    form.side = 0;
+    refresh_tool_fit(&app, None, &mut form);
+    assert!(said(&form).is_empty(), "{:?}", form.tool_fit.read);
+    form.geometry.clear();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "no answer of the picks before");
+}
+
+/// A finish offers to have the toolpath before it leave stock (Verify Vera, 2026-12-23): the tick
+/// changes nothing until Save, goes when it no longer holds, and is never saved unchecked.
+#[test]
+fn a_finish_has_the_toolpath_before_it_leave_stock_only_once_it_is_saved() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    // The four edges round the block at the bottom, of which one names the loop.
+    let round = level_edges(&app, &setup)
+        .iter()
+        .map(|e| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs)
+        .collect::<Vec<_>>();
+    let form_on = |app: &SolveApp, edge: &[String]| {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.geometry = edge.to_vec();
+        (form.top, form.bottom) = ("21 mm".into(), "0 mm".into());
+        form
+    };
+    let walls = |app: &SolveApp, i: usize| match &app.session.doc.manufacture.setups[0].operations[i].kind {
+        OperationKind::ThreeAxis(Strategy::Contour2d { passes, .. }) => passes.radial_stock_to_leave,
+        k => panic!("{k:?}"),
+    };
+    let save = |app: &mut SolveApp, form: &OperationForm| {
+        let (id, params) = form.save_command(&app.session.doc).unwrap();
+        run(app, id, params)
+    };
+    let edge = &round[0];
+    let first = form_on(&app, edge);
+    let rough = save(&mut app, &first)["operation"].as_str().unwrap().to_string();
+    assert_eq!(walls(&app, 0), 0.0);
+
+    let mut form = form_on(&app, edge);
+    refresh_finish_after(&app, None, &mut form);
+    let offered = form.finish_after.read.clone().unwrap().before;
+    assert_eq!(offered.iter().map(|c| c.operation.as_str()).collect::<Vec<_>>(), [rough.as_str()]);
+    form.leave_on.push(rough.clone());
+    assert_eq!(walls(&app, 0), 0.0, "a tick alone changes nothing");
+    // The answer not in yet: Save says so rather than leave stock on a guess.
+    let ctx = egui::Context::default();
+    form.bottom = "1 mm".into();
+    refresh_finish_after(&app, Some(&ctx), &mut form);
+    assert!(form.finish_after.read.is_none() && form.leave_on.len() == 1);
+    assert_eq!(form.save_command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_leave_on_wait"));
+    // Not as deep as the one before it any more: the tick goes with the offer.
+    let since = std::time::Instant::now();
+    while form.finish_after.job.is_some() {
+        assert!(since.elapsed().as_secs() < 60, "the read never ended");
+        refresh_finish_after(&app, Some(&ctx), &mut form);
+    }
+    assert!(form.leave_on.is_empty());
+
+    form.bottom = "0 mm".into();
+    form.leave_on.push(rough);
+    form.finish_after = PartRead::default();
+    refresh_finish_after(&app, None, &mut form);
+    save(&mut app, &form);
+    assert!((walls(&app, 0) - offered[0].leaves).abs() < 1e-9 && walls(&app, 1) == 0.0);
+    run(&mut app, "edit.undo", json!({}));
+    assert_eq!((walls(&app, 0), app.session.doc.manufacture.setups[0].operations.len()), (0.0, 1));
+}
+
+/// The picks are read on a worker thread, so the form never waits on a big part (Verify Vera,
+/// 2026-12-23): no line until the answer for the picks as they are now is in, and an answer for
+/// picks taken back never shows, whether it lands before or after the change.
+#[test]
+fn an_answer_about_other_picks_never_shows_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    // The hole's rim, which the tool doesn't go into, and the picks it has nothing to say of.
+    let mut read = |g: Vec<String>| {
+        form.geometry = g;
+        refresh_tool_fit(&app, None, &mut form);
+        form.tool_fit.read.is_some_and(|f| f.shut.is_some())
+    };
+    let (shut, other): (Vec<_>, Vec<_>) = level_edges(&app, &setup).iter().map(refs).partition(|g| read(g.clone()));
+    let (hole, block) = (shut[0].clone(), other[0].clone());
+    let ended = |form: &OperationForm| {
+        let since = std::time::Instant::now();
+        while form.tool_fit.job.as_ref().is_some_and(|j| j.answer.get().is_none()) {
+            assert!(since.elapsed().as_secs() < 60, "the read never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    for lands_first in [true, false] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.side = 1;
+        form.bottom = "12 mm".into();
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none() && form.tool_fit.job.is_some(), "read on the window's thread");
+        if lands_first {
+            ended(&form);
+        }
+        form.geometry = block.clone();
+        for _ in 0..3 {
+            refresh_tool_fit(&app, Some(&ctx), &mut form);
+            assert!(form.tool_fit.read.is_none_or(|f| f.shut.is_none()), "the hole's answer for the block");
+            ended(&form);
+        }
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.is_none_or(|f| f.shut.is_none()));
+        // And back: the hole's own answer comes, once.
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none(), "an answer before it was read");
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_some_and(|f| f.shut.is_some()));
+        // Taken back while it is read: nothing said, whatever lands.
+        form.geometry = block.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        form.geometry.clear();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none());
+    }
+}
+
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
 /// follows the heights, a bore's pitch shows 10% of the tool and is saved as the tool's own, the
 /// hole size range shows the tool's diameter. A typed value stays.
