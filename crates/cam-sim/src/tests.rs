@@ -4878,6 +4878,38 @@ fn a_sloping_stock_is_shaded_as_its_slope_without_lines_on_it() {
     assert!(p.lines.iter().any(|l| near((l[1][1] - l[0][1]).abs(), 40.0, 1e-6) && near(l[0][0], 80.0, 1.0) && near(l[0][2], 20.0, 1.0)), "{:?}", p.lines);
 }
 
+/// Vera, 2026-12-23: the material George looks for in this view is often .010 high.
+#[test]
+fn small_steps_and_engraving_in_a_flat_are_drawn_as_lines() {
+    let ten_thou = 0.254;
+    let between = |p: &StockPicture, x0: f64, x1: f64| p.lines.iter().filter(|l| l.iter().all(|q| q[0] > x0 && q[0] < x1)).count();
+    // Half the top faced .010 lower than the other half: one line across, where they meet.
+    let mut s = block();
+    let mill = flat(30.0);
+    simulate(&path(vec![rapid([80.0, -20.0, 20.0 - ten_thou]), line([80.0, 60.0, 20.0 - ten_thou])]), &mill, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    assert_eq!((between(&p, 64.0, 66.0), between(&p, 1.0, 64.0)), (1, 0), "{:?}", p.lines);
+    // A V groove .010 deep, a column wide, along Y: a line all round it.
+    let mut s = block();
+    let point = tool(ToolKind::ChamferMill, 6.0, 0.0, 10.0, 30.0, 6.0);
+    s.cut_span(&Cutter::from_tool(&point).unwrap(), &motion::spans(&path(vec![rapid([30.25, 10.1, 20.0 - ten_thou]), line([30.25, 30.1, 20.0 - ten_thou])]), None, 0.01).unwrap()[0]);
+    let p = s.picture(1_000_000).unwrap();
+    let (all, _) = drawn_length(&p);
+    assert!(near(all - 640.0, 41.0, 2.0) && between(&p, 29.0, 32.0) >= 4, "down both sides and across both ends: {:?}", p.lines);
+    // A floor cut by a ball in passes 1 mm apart has no flat, so no line on it.
+    let mut s = block();
+    let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
+    let mut moves = Vec::new();
+    for k in 0..=44 {
+        let (y, x) = (f64::from(k) - 2.0, [40.0, 110.0]);
+        moves.extend([rapid([x[0], y, 25.0]), line([x[0], y, 19.0]), line([x[1], y, 19.0]), rapid([x[1], y, 25.0])]);
+    }
+    simulate(&path(moves), &ball, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let on_the_floor = |l: &&[[f64; 3]; 2]| l.iter().all(|q| q[0] > 41.0 && q[0] < 99.0 && q[1] > 1.0 && q[1] < 39.0);
+    assert_eq!(p.lines.iter().filter(on_the_floor).count(), 0, "{:?}", p.lines);
+}
+
 #[test]
 fn a_stock_s_picture_is_the_same_on_any_core_count_and_moves_with_its_frame() {
     use solidcraft_cam_par::with_threads;

@@ -7,6 +7,9 @@
 //! along, at most a cell from where it was, and shaded by that surface's direction; lines are
 //! drawn only where the material has a real edge:
 //! - round a flat (at least [`FLAT`] columns wide) with a wall at least [`LEDGE`] high beside it;
+//! - round a flat with a lower wall beside it, down to [`FINE`], where the material is flat on the
+//!   wall's other side too (a small step between two floors) or the same flat goes on across a
+//!   narrow groove or rib (engraving): a slope's steps have neither;
 //! - up a corner between two walls that each run straight for [`LEG`] columns.
 //!
 //! An edge between sloping faces (a 45° chamfer's) shows by its shading, not by a line.
@@ -21,6 +24,10 @@ use crate::{ClosedMesh, DexelStock, SimError};
 const FLAT: i64 = 3;
 /// The lowest wall whose rim is drawn, mm (0.02 in).
 const LEDGE: f64 = 0.508;
+/// The lowest step or groove between flats that is drawn, mm (0.001 in).
+const FINE: f64 = 0.0254;
+/// A groove or rib in a flat is this many columns wide, or less.
+const GROOVE: i64 = 8;
 /// How far both walls of a corner run straight, columns.
 const LEG: i64 = 4;
 /// A wall straight for this many columns is a flat wall; a shorter one may be a step of a curve.
@@ -382,9 +389,13 @@ impl<'a> Columns<'a> {
                 for (z0, z1) in only_in(from, to) {
                     // The wall's top ends at its own top or at the other side's ceiling, its foot
                     // at the other side's floor or its own underside.
+                    let flat = |z: f64, own_top: bool| self.flat_at(own.0, own.1, z, own_top) || self.flat_at(other.0, other.1, z, !own_top);
+                    let step = z1 - z0 >= FINE && flat(z1, true) && flat(z0, false);
                     for (z, up) in [(z1, 1.0), (z0, -1.0)] {
                         let rim = |flat: (i64, i64), away: (i64, i64), top: bool| {
-                            self.flat_at(flat.0, flat.1, z, top) && (z1 - z0 >= LEDGE || self.falls_away(flat, away, z, up, top))
+                            // A small step is one line, not two on top of each other.
+                            let edge = z1 - z0 >= LEDGE || (step && up > 0.0) || self.falls_away(flat, away, z, up, top);
+                            (edge && self.flat_at(flat.0, flat.1, z, top)) || self.goes_on(flat, away, z, up, top)
                         };
                         if rim(own, other, up > 0.0) || rim(other, own, up < 0.0) {
                             rims.entry(z.to_bits()).or_default().push(at);
@@ -411,11 +422,33 @@ impl<'a> Columns<'a> {
     /// chamfer: [`LEDGE`] and half a column a column or more within [`LEG`] columns. `up` is +1
     /// where the wall ends at `z`, -1 where it starts there; `top` is the flat's side.
     fn falls_away(&self, flat: (i64, i64), away: (i64, i64), z: f64, up: f64, top: bool) -> bool {
-        let step = (away.0 - flat.0, away.1 - flat.1);
-        let z = z - up * LEDGE.max(LEG as f64 * self.cell / 2.0);
-        // Beside a top's edge the material has gone at that depth; beside a floor's it has come.
-        (0..LEG).any(|k| self.solid(away.0 + step.0 * k, away.1 + step.1 * k, z) != (top == (up > 0.0)))
-            && self.solid(flat.0, flat.1, z) == (top == (up > 0.0))
+        let (dx, dy) = (away.0 - flat.0, away.1 - flat.1);
+        let depth = LEDGE.max(LEG as f64 * self.cell / 2.0);
+        self.solid(flat.0, flat.1, z - up * depth) == (top == (up > 0.0))
+            && (0..LEG).any(|k| self.left((away.0 + dx * k, away.1 + dy * k), z, up, top, depth))
+    }
+
+    /// Whether column `flat`, ending at `z`, is beside a groove or a rib in a flat at that height:
+    /// from `away` the flat is there again within [`GROOVE`] columns, across the groove or on
+    /// both sides of its end, with the material between [`FINE`] lower or higher. `flat` itself
+    /// may be too narrow for a flat, as inside an engraved 8.
+    fn goes_on(&self, flat: (i64, i64), away: (i64, i64), z: f64, up: f64, top: bool) -> bool {
+        if self.ending(flat.0, flat.1, z, top).is_none() || self.ending(away.0, away.1, z, top).is_some() {
+            return false;
+        }
+        let there = |dx: i64, dy: i64| {
+            let at = |k: i64| (away.0 + dx * k, away.1 + dy * k);
+            let back = (1..=GROOVE).find(|&k| self.flat_at(at(k).0, at(k).1, z, top));
+            back.is_some_and(|back| (0..back).any(|k| self.left(at(k), z, up, top, FINE)))
+        };
+        let (dx, dy) = (away.0 - flat.0, away.1 - flat.1);
+        there(dx, dy) || there(dx + dy, dy + dx) || there(dx - dy, dy - dx) || (there(dy, dx) && there(-dy, -dx))
+    }
+
+    /// Whether column `at` has left the surface of a flat at `z` by `depth`: beside a top's edge
+    /// the material has gone there, beside a floor's it has come.
+    fn left(&self, at: (i64, i64), z: f64, up: f64, top: bool, depth: f64) -> bool {
+        self.solid(at.0, at.1, z - up * depth) != (top == (up > 0.0))
     }
 
     /// Where a grid corner at `z` is drawn.
