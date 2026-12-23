@@ -1,7 +1,7 @@
 //! What holds the stock: jaw tops, held and open sides, one stock in several vises, and what is
 //! said when there is no answer or a doubtful one.
 
-use solidcraft_cam_fixture::holding::{HoldNote, StockHolding, stock_holding};
+use solidcraft_cam_fixture::holding::{HoldNote, JawsAbove, JawsOver, StockHolding, stock_holding};
 use solidcraft_cam_fixture::place;
 use solidcraft_cam_model::{
     FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, QuarterTurn, Seat, Slide, Stock, StockAxis, Tenon,
@@ -237,4 +237,19 @@ fn a_dovetail_and_gripper_lips_are_closed_on_what_they_grip() {
     let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [400.0, 60.0, 0.0], tenon: Some(tenon) };
     let h = holding(&[used("", vise(), FixtureConfig { grip: None, ..config(1.0) }, None)], &stock);
     assert!(near(h.jaw_top_z().unwrap(), -28.0) && near(h.holds[0].width, tenon.far_width()), "{h:?}");
+}
+
+#[test]
+fn jaws_above_the_stock_or_the_part_are_named_with_how_much() {
+    let stock = long_stock();
+    let over = |grip: f64, part: Option<f64>| holding(&[used("", vise(), config(grip), None)], &stock).jaws_above(0.0, part);
+    // Stock 30 tall from z -30: jaws 10 deep on it stand well under it and the part.
+    assert!(over(10.0, Some(-1.0)).is_empty());
+    let by = |got: Vec<JawsAbove>, over: JawsOver, by: f64| {
+        assert!(matches!(&got[..], [a] if a.fixture == "vise" && a.over == over && near(a.by, by)), "{got:?}");
+    };
+    by(over(36.0, Some(-1.0)), JawsOver::Stock, 6.0);
+    by(over(28.0, Some(-5.0)), JawsOver::Part, 3.0);
+    assert!(over(28.0, None).is_empty(), "no part to stand above");
+    assert!(over(30.05, None).is_empty(), "level, within the tolerance");
 }

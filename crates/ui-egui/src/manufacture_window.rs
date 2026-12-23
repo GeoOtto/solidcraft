@@ -2279,7 +2279,7 @@ fn stock_size(p: &solidcraft_engine::cmd::manufacture_pick::Preview) -> Option<[
 }
 
 /// A length to show only: to 0.0001 in the design's unit, the shop's tenth in inches.
-fn tenths(doc: &solidcraft_engine::doc::Document, mm: f64) -> String {
+pub(crate) fn tenths(doc: &solidcraft_engine::doc::Document, mm: f64) -> String {
     let scale = solidcraft_engine::doc::expr::unit_info(length_input::unit(doc)).map_or(1.0, |(_, scale)| scale);
     length_input::shown(doc, (mm / scale * 1e4).round() / 1e4 * scale)
 }
@@ -2288,6 +2288,9 @@ fn tenths(doc: &solidcraft_engine::doc::Document, mm: f64) -> String {
 /// is ready. With it, everything to look at, for the list Show opens.
 fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> (Checks, Vec<crate::manufacture_warnings::Line>) {
     let mut items = crate::manufacture_workholding::missing(&f.workholding);
+    if let Some((_, Some(drawn))) = f.preview.as_ref().filter(|(was, _)| !was.is_null()) {
+        items.extend(crate::manufacture_workholding::jaws_above(doc, &f.workholding, &drawn.jaws_above));
+    }
     // What Save would stop on comes first: the rest is only to look at.
     let line = if let Err(why) = setup_params(doc, f) {
         items.insert(0, why.clone());
@@ -2553,7 +2556,12 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     }
     // Not from an old drawing: parallels ticked now keep the height they get.
     let drawn = f.preview.as_ref().filter(|(was, _)| !was.is_null()).and_then(|(_, p)| p.as_ref());
-    f.workholding.stock_height = drawn.and_then(stock_size).map(|s| s[2]);
+    f.workholding.stock_height = drawn.and_then(stock_size).map(|s| s[2]).or_else(|| {
+        // A body as the stock is not drawn again; its box is known once a fixture is in.
+        let (min, max) = drawn?.made.as_ref()?.1?;
+        Some(max[2] - min[2])
+    });
+    crate::manufacture_workholding::follow_stock(&app.session.doc, &mut f.workholding);
     let empty = crate::manufacture_workholding::nothing_holds(&f.workholding);
     let summary = fixture_summary(&f.workholding);
     crate::manufacture_on_machine::refresh(app, &mut f.workholding, f.machine.as_deref().filter(|m| !m.is_empty()));
