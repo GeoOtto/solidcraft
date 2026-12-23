@@ -25,6 +25,21 @@ pub fn contour<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
+    every_depth(kernel, regions, cutter, side, passes, feeds, ROUND_AND_DOWN, stop)
+}
+
+/// [`contour`], going from one depth to the next round the lead circle when `round` ([`round_and_down`]).
+#[allow(clippy::too_many_arguments)]
+fn every_depth<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    side: Side,
+    passes: &Passes,
+    feeds: &Feeds,
+    round: bool,
+    stop: Stop,
+) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -47,7 +62,7 @@ pub fn contour<K: Regions>(
                     path.segs_at(&rest, z);
                 }
                 (None, Some((lead_in, lead_out))) => {
-                    if !round_and_down(&mut path, &paths, &lead_in, &lead_out, z) {
+                    if !(round && round_and_down(&mut path, &paths, &lead_in, &lead_out, z)) {
                         path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                     }
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -1174,7 +1189,7 @@ fn helix_entry(path: &Path, drop: f64, angle: f64, lap: f64) -> Option<(f64, f64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solidcraft_cam_model::Coolant;
+    use solidcraft_cam_model::{Coolant, MoveKind};
     use solidcraft_kernel::backend::Solidcore;
 
     #[test]
@@ -1185,8 +1200,7 @@ mod tests {
             let island = Region2 { outer: Loop2::circle(Vec2::new(x, 0.0), 10.0), holes: Vec::new() };
             centre_loops(&Solidcore, &[island], Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, left, Stop::NEVER).unwrap()
         };
-        let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Off, feed_plane: None };
-        let mut path = Path::new(feeds);
+        let mut path = Path::new(feeds());
         let out = split_full_circles(ring(0.0, 8.0).loops[0].segs.clone());
         path.retract_and_enter(out[0].start(), -3.0, 5.0, 15.0);
         path.segs_at(&out, -3.0);
@@ -1197,5 +1211,77 @@ mod tests {
         assert!(into(&ring(0.0, 4.0)), "the pass beside it");
         assert!(!into(&ring(0.0, 0.0)), "over a pass left out");
         assert!(!into(&ring(40.0, 4.0)), "the other island");
+    }
+
+    fn feeds() -> Feeds {
+        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Off, feed_plane: None }
+    }
+
+    fn box_of(w: f64, h: f64) -> Region2 {
+        let at = |x: f64, y: f64| Vec2::new(x, y);
+        let segs = [(at(0.0, 0.0), at(w, 0.0)), (at(w, 0.0), at(w, h)), (at(w, h), at(0.0, h)), (at(0.0, h), at(0.0, 0.0))];
+        Region2 { outer: Loop2 { segs: segs.map(|(a, b)| Seg2::Line { a, b }).to_vec() }, holes: Vec::new() }
+    }
+
+    /// The moves from the end of one depth's lead-out to the start of the next depth's lead-in,
+    /// at the height each ends, for a contour of `r` in inches.
+    fn between_depths(r: Region2, side: Side, lead: f64) -> (Vec<Move>, [f64; 3]) {
+        const INCH: f64 = 25.4;
+        let p = Passes {
+            top: 0.0,
+            bottom: -0.5 * INCH,
+            stepdown: 0.25 * INCH,
+            stepover: 0.1 * INCH,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 15.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: lead * INCH,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
+        };
+        let moves =
+            every_depth(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), true, Stop::NEVER).unwrap();
+        let cut: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
+        let last = cut.iter().rposition(|m| (m.to[2] + 0.25 * INCH).abs() < 1e-9).unwrap();
+        let next = (last + 1..cut.len()).find(|&i| (cut[i].to[2] + 0.5 * INCH).abs() < 1e-9).unwrap();
+        (cut[last + 1..=next].iter().map(|m| (*m).clone()).collect(), cut[last].to)
+    }
+
+    #[test]
+    fn a_contour_goes_round_and_down_to_its_next_depth_off_the_part() {
+        // Outside a 4 x 2 in block, two depths .25 in apart, a .1 in lead: from the end of the
+        // lead-out the tool goes half way round the lead circle and .25 in down in one arc.
+        const INCH: f64 = 25.4;
+        let block = || box_of(4.0 * INCH, 2.0 * INCH);
+        let (down, from) = between_depths(block(), Side::Outside, 0.1);
+        assert_eq!(down.len(), 1, "{down:?}");
+        let MoveKind::Arc { center, .. } = down[0].kind else { panic!("{down:?}") };
+        let (to, r) = (down[0].to, 0.1 * INCH);
+        assert!(((from[0] - center[0]).hypot(from[1] - center[1]) - r).abs() < 1e-6);
+        assert!((from[0] + to[0] - 2.0 * center[0]).abs() < 1e-6 && (from[1] + to[1] - 2.0 * center[1]).abs() < 1e-6);
+        // The circle is clear of the block by the tool's radius everywhere.
+        let outside = |c: f64, hi: f64| (-c).max(c - hi).max(0.0);
+        assert!(outside(center[0], 4.0 * INCH).hypot(outside(center[1], 2.0 * INCH)) >= 0.25 * INCH + r - 1e-6);
+        // Never down faster than the plunge feed, never along faster than the cutting feed.
+        let (f, len) = (feeds(), std::f64::consts::PI * r);
+        let drop = 0.25 * INCH;
+        assert!(down[0].feed <= f.cutting + 1e-9 && down[0].feed * drop / len.hypot(drop) <= f.plunge + 1e-9, "{}", down[0].feed);
+    }
+
+    #[test]
+    fn a_contour_lifts_between_depths_where_there_is_no_way_round() {
+        const INCH: f64 = 25.4;
+        // In a slot .7 in wide the .5 in tool has .2 in of room: the way round a .15 in lead circle
+        // would cut the far wall, so the tool lifts and goes straight down as before.
+        let slot = box_of(4.0 * INCH, 0.7 * INCH);
+        let (down, _) = between_depths(slot, Side::Inside, 0.15);
+        assert!(down.iter().any(|m| m.to[2] > -0.25 * INCH + 1e-6), "{down:?}");
+        // With no lead there is no circle to go round.
+        let (down, _) = between_depths(box_of(4.0 * INCH, 2.0 * INCH), Side::Outside, 0.0);
+        assert!(down.iter().any(|m| m.to[2] > -0.25 * INCH + 1e-6), "{down:?}");
     }
 }
