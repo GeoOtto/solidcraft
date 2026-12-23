@@ -260,6 +260,14 @@ impl StrategyChoice {
         })
     }
 
+    /// The type of a saved operation, if it has one with a form.
+    pub(crate) fn of_kind(kind: &OperationKind) -> Option<StrategyChoice> {
+        match kind {
+            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => StrategyChoice::of(s),
+            OperationKind::MultiAxis(_) => None,
+        }
+    }
+
     fn of(s: &Strategy) -> Option<StrategyChoice> {
         Some(match s {
             Strategy::Face { .. } => StrategyChoice::Face,
@@ -2843,9 +2851,8 @@ impl OperationForm {
         if let (Some(folder), false, Some(p)) = (self.shop_feeds.folder(), fill.is_empty(), p.as_object_mut()) {
             p.insert("feeds_folder".into(), json!(folder));
             // The window never waits on the drive for the numbers it already shows.
-            if self.shop_feeds.unreachable() {
-                p.insert("feeds_folder_away".into(), json!(true));
-            }
+            let how = if self.shop_feeds.unreachable() { "feeds_folder_away" } else { "feeds_folder_as_read" };
+            p.insert(how.into(), json!(true));
             p.insert("fill".into(), json!(fill));
         }
         Ok((id, p))
@@ -5547,9 +5554,13 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         StrategyChoice::Contour => {
             let one_pass = one_pass_hint(doc, form);
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown_contour"), &one_pass);
-            if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
-                let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
-                ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+            match (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
+                (true, Some((count, _)), Some(flutes)) => {
+                    let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
+                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+                }
+                // A typed stepdown or height brings the line up or takes it away.
+                _ => note_room(ui),
             }
         }
         StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
@@ -5866,27 +5877,33 @@ pub(crate) fn off_shop(doc: &Document, form: &OperationForm) -> Vec<(Rare, Strin
     off
 }
 
-/// The "not the shop default" note under `rare`'s row, when it is off.
+/// The "not the shop default" note under `rare`'s row, when it is off. The row keeps its room
+/// when it is not, so typing a value never moves the rows under it.
 fn shop_note(ui: &mut egui::Ui, off: &[(Rare, String)], rare: Rare) {
-    if let Some((_, shop)) = off.iter().find(|(r, _)| *r == rare) {
-        ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
+    match off.iter().find(|(r, _)| *r == rare) {
+        Some((_, shop)) => {
+            ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
+        }
+        None => note_room(ui),
     }
+}
+
+/// The room of a one-line note there is nothing to say in now.
+fn note_room(ui: &mut egui::Ui) {
+    let font = egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label);
+    let tall = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    ui.allocate_exact_size(egui::vec2(0.0, tall), egui::Sense::hover());
 }
 
 /// The rarely changed rows of the strategy, in the More fold, each with a "not the shop default"
 /// note when it differs.
 fn rare_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {
-    let note = |ui: &mut egui::Ui, rare: Rare| {
-        if let Some((_, shop)) = off.iter().find(|(r, _)| *r == rare) {
-            ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
-        }
-    };
     match form.strategy {
         StrategyChoice::Chamfer => {
             my_defaults::row(doc, ui, form, Own::TipOffset, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_tip_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset))
             });
-            note(ui, Rare::TipOffset);
+            shop_note(ui, off, Rare::TipOffset);
         }
         StrategyChoice::Drill => match CYCLES.get(form.cycle).copied() {
             Some("peck" | "chip_break") => {}
@@ -5894,7 +5911,7 @@ fn rare_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Oper
                 my_defaults::row(doc, ui, form, Own::RigidTap, |ui, form| {
                     tip(ui, tr!("ui.cam_op_tip_rigid"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid))
                 });
-                note(ui, Rare::RigidTap);
+                shop_note(ui, off, Rare::RigidTap);
             }
             // The dwell is with the speeds.
             _ => {}
@@ -5909,11 +5926,11 @@ fn rare_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Oper
             my_defaults::row(doc, ui, form, Own::BoreFinish, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_bore_finish"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_bore_finish"), &mut form.bore_finish, ""))
             });
-            note(ui, Rare::BoreFinish);
+            shop_note(ui, off, Rare::BoreFinish);
             my_defaults::row(doc, ui, form, Own::SpringPass, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass))
             });
-            note(ui, Rare::SpringPass);
+            shop_note(ui, off, Rare::SpringPass);
         }
         _ => {}
     }
