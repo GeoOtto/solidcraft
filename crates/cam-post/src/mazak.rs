@@ -100,8 +100,8 @@ const MAX_ADDITIONAL_OFFSET: u16 = 300;
 const MAX_DWELL_MS: f64 = 99_999_999.0;
 /// The largest block the control reads, characters (HA12PB0013E 3-1).
 const MAX_BLOCK: usize = 248;
-/// Why a Manual NC entry is refused here.
-const MANUAL_NOT_YET: &str = "this post does not write Manual NC entries (stops, dwells, comments, typed lines) yet";
+/// Why a Manual NC tool break check is left out here (plan "Manual NC finish": not guessed).
+const BREAK_CHECK_NOT_YET: &str = "the Mazak post does not write a tool break check yet";
 
 /// Post `job` for a Mazak Smooth control as one program. A job with a hand-loaded tool makes
 /// several programs and is refused here: use [`post_programs`].
@@ -468,9 +468,8 @@ impl<'a> Mazak<'a> {
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map(|o| o.compensation);
                 let posted = match (tool, &offset) {
                     _ if crate::haas::has_no_moves(tp) => Err(crate::haas::no_moves_why(crate::op_name(&job.setups, &tp.operation))),
-                    // Needs a Mazak manual page for each code first: left out, and a stop says the
-                    // program does not stop there.
-                    _ if crate::haas::is_manual(tp) => Err(crate::haas::left_out_why(tp, MANUAL_NOT_YET)),
+                    // A Manual NC entry has no tool (plan "Manual NC finish").
+                    _ if crate::haas::is_manual(tp) => self.manual_or_leave_out(tp).map_err(|why| crate::haas::left_out_why(tp, &why)),
                     (None, _) => Err(format!("its tool `{}` is not in the job's tool list", tp.tool)),
                     (_, Err(why)) => Err(why.clone()),
                     _ if comp.is_some_and(|c| c != Compensation::Computer) => Err(format!(
@@ -516,11 +515,101 @@ impl<'a> Mazak<'a> {
         result
     }
 
+    /// A Manual NC entry between two operations (plan "Manual NC finish"), or nothing, with why,
+    /// when it is a tool break check (not cited for this control yet) or doesn't check.
+    ///
+    /// A comment is written where it stands and changes nothing. Every other entry first finishes
+    /// the operation before it (cycle off, coolant off, `M05`, Z to machine home, `G69`), writes
+    /// itself, then forgets the modal state: the next operation writes its whole start again from
+    /// Z home (work offset, table, `S M03`, `G43 H`, coolant), since the operator may jog or
+    /// change things at a stop. After typed lines the tool in the spindle is forgotten too (a
+    /// typed `M06` may have changed it), the table is no longer known to be square, and the safe
+    /// line goes again. Codes: `M00`/`M01` from HA12PB0013E 3-2's M-code list (this post's `M01`
+    /// before a tool change already is), `G04 P<whole thousandths>` (HT14PB0100E 8-1, as `G82`).
+    fn manual_or_leave_out(&mut self, tp: &Toolpath) -> Result<(), String> {
+        use solidcraft_cam_model::ManualAction;
+        validate(tp)?;
+        let Some(action) = tp.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Manual { action } => Some(action),
+            _ => None,
+        }) else {
+            return Err("a Manual NC entry with no entry in it".into());
+        };
+        solidcraft_cam_model::ManualNc { action: action.clone() }.check()?;
+        let dwell_ms = match action {
+            ManualAction::Comment { text } => {
+                self.w.comment(text);
+                return Ok(());
+            }
+            ManualAction::BreakCheck { .. } => return Err(BREAK_CHECK_NOT_YET.into()),
+            ManualAction::Dwell { seconds } => {
+                let ms = (seconds * 1000.0).round().max(1.0);
+                if !(ms.is_finite() && ms <= MAX_DWELL_MS) {
+                    return Err(format!("a dwell of {seconds} s is longer than the control's dwell word holds"));
+                }
+                ms
+            }
+            _ => 0.0,
+        };
+        self.cancel_cycle();
+        self.coolant_off();
+        self.w.block(&["M05"]);
+        self.shape_mode(false);
+        self.retract_z();
+        let typed = matches!(action, ManualAction::PassThrough { .. });
+        if typed {
+            self.flat_plane();
+        }
+        match action {
+            ManualAction::Stop { text } => {
+                self.w.comment(text);
+                self.w.block(&["M00"]);
+            }
+            ManualAction::OptionalStop => self.w.block(&["M01"]),
+            ManualAction::Dwell { .. } => self.w.block(&["G04".to_string(), format!("P{dwell_ms:.0}")]),
+            ManualAction::PassThrough { lines } => {
+                self.w.comment(&format!("MANUAL NC - {} LINES AS TYPED", lines.len()));
+                for line in lines {
+                    self.w.typed(line.trim());
+                }
+                self.tool = None;
+                self.square = false;
+                self.angles = None;
+            }
+            ManualAction::Comment { .. } | ManualAction::BreakCheck { .. } => {}
+        }
+        if typed {
+            self.w.block(&["G00", "G17", "G40", "G49", "G64", "G69", "G80", "G90", "G94", "G98"]);
+            self.inclined = false;
+        }
+        // Forget the modal state: the next operation states it all again.
+        self.motion = if typed { Some("G00") } else { None };
+        self.lin = [None, None, None];
+        self.feed = None;
+        self.cycle = None;
+        self.coolant = Coolant::Off;
+        self.pos = None;
+        self.parked = false;
+        // The operator may jog Z during a stop, and typed lines may move it: Z home is written
+        // again before the next operation. A dwell moves nothing.
+        self.retracted = matches!(action, ManualAction::Dwell { .. });
+        Ok(())
+    }
+
     /// One warning, listed once however many times it comes up.
     fn warn(&mut self, operation: Option<&str>, text: &str) {
         let w = PostWarning { operation: operation.map(str::to_string), text: text.to_string(), left_out: false };
         if !self.warnings.contains(&w) {
             self.warnings.push(w);
+        }
+    }
+
+    /// Back to `G17` when an upright arc left `G18` or `G19` on. Every operation starts in it, and
+    /// canned cycles, `G68.2` and typed lines are never run in another plane.
+    fn flat_plane(&mut self) {
+        if self.plane_code != "G17" {
+            self.w.block(&["G17"]);
+            self.plane_code = "G17";
         }
     }
 
@@ -540,6 +629,7 @@ impl<'a> Mazak<'a> {
                 self.w.comment(&format!("PUT T{n} BACK BEFORE THE NEXT PROGRAM"));
             }
         }
+        self.flat_plane();
         self.w.block(&["M30"]);
     }
 
@@ -585,6 +675,7 @@ impl<'a> Mazak<'a> {
         }
         self.w.comment(crate::op_name(&self.job.setups, &tp.operation));
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.flat_plane();
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
         let lead = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
@@ -816,7 +907,7 @@ impl<'a> Mazak<'a> {
                 return Err(err("this post does not write probing yet".into()));
             }
             // Refused by `post_one` before any line is written.
-            MoveKind::Manual { .. } => return Err(err(MANUAL_NOT_YET.into())),
+            MoveKind::Manual { .. } => return Err(err("a Manual NC entry must be its toolpath's only move".into())),
             MoveKind::Section { name, finishing } => {
                 self.w.comment(name);
                 self.shape_mode(*finishing);
@@ -929,6 +1020,7 @@ impl<'a> Mazak<'a> {
                         ),
                     );
                 }
+                self.flat_plane();
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
                 let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));

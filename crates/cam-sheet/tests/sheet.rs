@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
-    SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, ManualAction, ManualNc, Move, MoveKind, Operation,
+    OperationKind, Passes, SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
@@ -374,6 +374,7 @@ fn machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -420,7 +421,7 @@ fn a_setup_sheet_from_a_document() {
         machines: Vec::new(),
     };
     let program =
-        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
+        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()), try_mark: None };
     let extras = BTreeMap::from([(
         "s1".to_string(),
         SetupExtras { picture: Some("OP50.png".into()), plan_picture: Some("OP50 plan.png".into()), ..SetupExtras::default() },
@@ -521,6 +522,39 @@ fn an_engraving_is_named_on_the_sheet() {
     assert_eq!(sheet.setups[0].operations.last().map(|o| o.strategy.as_str()), Some("Engrave"));
 }
 
+/// A Manual NC entry has no tool: the sheet doesn't warn that its tool is missing, and the tool
+/// that cuts on both sides of it is not changed.
+#[test]
+fn a_manual_nc_entry_is_no_missing_tool_and_no_tool_change() {
+    let (mut setups, tools, mut paths, _) = sample();
+    let sheet = |setups: &[Setup], paths: &[Toolpath]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Millimetres,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let before = sheet(&setups, &paths);
+    let stop = ManualNc { action: ManualAction::Stop { text: "flip part".into() } };
+    setups[0].operations.insert(2, op("stop", "Flip", "", Strategy::ManualNc(stop)));
+    paths.push(path("stop", "", Vec::new()));
+    let with = sheet(&setups, &paths);
+    assert_eq!(with.warnings, before.warnings);
+    assert_eq!((with.setups[0].tool_changes, before.setups[0].tool_changes), (1, 1));
+    assert_eq!(with.setups[0].tools, before.setups[0].tools);
+    assert_eq!(with.setups[0].operations[2].tool_number, None);
+}
+
 #[test]
 fn suppressed_operations_and_unknown_machines() {
     let (mut setups, tools, paths, _) = sample();
@@ -593,6 +627,10 @@ fn setup_findings_reach_the_sheet() {
     assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
     let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 2.54, min: 5.08 }, DisplayUnits::Inches);
     assert!(grip.text.contains("0.1000\"") && grip.text.contains("0.2000\""), "{}", grip.text);
+    // A zero that followed another setup's, in the design's units (George, 2026-12-21).
+    let followed = setup_finding(&SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 }, DisplayUnits::Inches);
+    assert_eq!(followed.kind, "zero_followed");
+    assert!(followed.text.contains("Zero followed OP 50's") && followed.text.contains("0.0100\""), "{}", followed.text);
 }
 
 /// A cylinder's box is worked out (its coordinates are WCS); a body stock takes the caller's box;

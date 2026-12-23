@@ -742,3 +742,28 @@ fn probing_is_refused_on_the_mazak_until_its_cycles_are_cited() {
     let r = run_setup(&mill(), &setup(54), &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), Some(&TestTable));
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe top" && why.contains("move 2 is a probe move")), "{r:?}");
 }
+
+#[test]
+fn g17_is_back_before_anything_that_follows_an_upright_arc_on_the_mazak() {
+    let hole = |c| cycle(p(1.0, 1.0, 0.0), c, 0.5, 0.1, 10.0);
+    let paths = [
+        upright("Round A"),
+        path("Drill", "drill", 3000.0, vec![hole(DrillCycle::Drill { dwell_s: 0.0 })]),
+        upright("Round B"),
+        path("Tap", "tap", 500.0, vec![hole(DrillCycle::Tap { rigid: true })]),
+    ];
+    let (text, warnings) = posted(&mill(), &paths, PostOptions::default(), None);
+    assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
+    assert_order(&text, &["(ROUND A)", "G18 G03", "T2 ", "(DRILL)", "G17", "G43", "G98 G81"]);
+    assert_order(&text, &["(ROUND B)", "G18 G03", "T3 ", "(TAP)", "G17", "G43", "G98 G84"]);
+    assert_eq!(g17s(&text), 2, "{text}");
+    // Inside one operation.
+    let mut moves = upright("x").moves;
+    moves.push(hole(DrillCycle::Drill { dwell_s: 0.0 }));
+    let (text, _) = posted(&mill(), &[path("Mixed", "em", 5000.0, moves)], PostOptions::default(), None);
+    assert_order(&text, &["G18 G03", "G17", "G98 G81"]);
+    // Before typed lines; the arc after them writes its own plane again.
+    let typed = manual_nc("Typed", solidcraft_cam_model::ManualAction::PassThrough { lines: vec!["G04 P1000".into()] });
+    let (text, _) = posted(&mill(), &[upright("Round A"), typed, upright("Round B")], PostOptions::default(), None);
+    assert_order(&text, &["G18 G03", "G17", "(MANUAL NC", "G04 P1000", "G00 G17 G40", "G18 G03"]);
+}
