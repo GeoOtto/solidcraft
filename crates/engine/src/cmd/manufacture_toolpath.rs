@@ -2975,21 +2975,28 @@ fn reads_earlier(setup: &Setup, oi: usize) -> bool {
     setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. }))
 }
 
+/// How far (mm) above a drill's or reamer's tip it first cuts its whole diameter (90° assumed when
+/// the tool gives no angle, which over-states the point of any wider tip); 0 for any other tool.
+fn drill_point(tool: &Tool) -> f64 {
+    use solidcraft_doc::manufacture::model::ToolKind;
+    if !matches!(tool.kind, ToolKind::Drill | ToolKind::Reamer) {
+        return 0.0;
+    }
+    let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
+    tool.diameter / 2.0 / half.tan()
+}
+
 /// The depth below a cycle's top where `tool` still cuts its whole diameter, from the cycle's
 /// depth to its tip: a drill's or reamer's point (90° assumed when the tool gives none, which
 /// over-states the point of any wider tip), an end mill's corner. `None` for a tool whose hole
 /// is not trusted as a pilot (spot and centre drills, countersinks, taps and the rest).
 fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
     use solidcraft_doc::manufacture::model::ToolKind;
-    let r = tool.diameter / 2.0;
     let short = match tool.kind {
-        ToolKind::Drill | ToolKind::Reamer => {
-            let half = tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or(std::f64::consts::FRAC_PI_2) / 2.0;
-            r / half.tan()
-        }
+        ToolKind::Drill | ToolKind::Reamer => drill_point(tool),
         ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
         // A ball is round to its whole radius, whatever corner radius it was saved with.
-        ToolKind::BallEndMill => tool.corner_radius.max(r),
+        ToolKind::BallEndMill => tool.corner_radius.max(tool.diameter / 2.0),
         _ => return None,
     };
     Some(depth - short).filter(|d| d.is_finite() && *d > 0.0)
@@ -4879,7 +4886,9 @@ fn holes_not_open(
 /// they cut all round at that radius at both ends, not only down the middle (a pilot the tool
 /// won't go in). From one side the lower end is reached through the upper, two sides may each open
 /// their half, and different operations may each cut some of the way round. A cutter counts by its
-/// cutting diameter: a small drill's thicker shank opens nothing. Stock that comes with the hole
+/// cutting diameter: a small drill's thicker shank opens nothing, and a drill only down to where
+/// its point starts, for the cone it leaves is metal the thread mill can't come down through
+/// (Verify Vera). `ends` are on the hole's middle, where a thread mill always comes down. Stock that comes with the hole
 /// in it (a casting) has no operation that opened it, so a narrow one reads as not opened. `true`
 /// too when `stop` stopped it.
 #[allow(clippy::too_many_arguments)]
@@ -4895,12 +4904,12 @@ fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: 
             return true;
         }
         let Some((f, (toolpath, _, _))) = read else { continue };
-        let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter / 2.0);
+        let (cutter, point) = program.tool(&earlier.tool).map_or((0.0, 0.0), |t| (t.diameter / 2.0, drill_point(t)));
         for (end, open) in ends.iter().zip(&mut open) {
             for (k, open) in open.iter_mut().enumerate().filter(|(_, open)| !**open) {
                 let (y, x) = (std::f64::consts::TAU * k as f64 / ROUND as f64).sin_cos();
                 let p = f.point_in(frame.point_out([end[0] + radius * x, end[1] + radius * y, end[2]]));
-                *open = solidcraft_cam_toolpath::bore::reaches(&toolpath.moves, cutter, [p[0], p[1], p[2] + UNDER_FLOOR], UNDER_FLOOR);
+                *open = solidcraft_cam_toolpath::bore::reaches(&toolpath.moves, cutter, [p[0], p[1], p[2] - point + UNDER_FLOOR], UNDER_FLOOR);
             }
         }
         if open == [[true; ROUND]; 2] {
