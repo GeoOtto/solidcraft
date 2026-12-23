@@ -510,3 +510,30 @@ fn a_setup_changed_with_the_folder_away_keeps_the_shops_numbers_for_the_same_mat
         assert_ne!(steel["spindle_rpm"], shops["spindle_rpm"]);
     }
 }
+
+/// A form that keeps the shop's file read beside its window saves a setup from that reading: the
+/// folder isn't looked at again, so a drive that hangs at Save holds nothing.
+#[test]
+fn a_setup_saved_from_the_last_reading_does_not_look_in_the_folder() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-feeds-setup-read-{}", std::process::id()));
+    let folder = dir.to_string_lossy().into_owned();
+    // Another test may read its own folder in between, so this is tried a few times.
+    let from_reading = (0..20).any(|_| {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shop-feeds.json"), MADE_UP).unwrap();
+        let mut s = session();
+        let setup = setup_id(&s);
+        let id = create(&mut s, json!({"feeds_folder": folder.clone()}));
+        let there = keep_shop_feeds(&folder);
+        std::fs::remove_dir_all(&dir).unwrap();
+        run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": setup, "material_text": "Steel 1018", "feeds_folder": folder.clone(), "feeds_folder_as_read": true}),
+        );
+        let o = op(&mut s, &id);
+        there && from(&o, "spindle_rpm").as_deref() == Some("shop_row")
+    });
+    assert!(from_reading);
+    assert!(!keep_shop_feeds(&folder), "the folder is gone");
+}
