@@ -197,6 +197,13 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
                 .unwrap_or_default()
         })
     };
+    // A row's picture shows under its line once it is opened.
+    assert!(pictures().is_empty(), "nothing is drawn for a closed row");
+    let plane = CARD.with(|c| c.borrow().as_ref().and_then(|k| k.reply.as_ref().ok()?["prints"][0]["plane"].as_u64())).unwrap();
+    for row in &scanned {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, row["number"].as_u64().unwrap())));
+        h.frames(2);
+    }
     let shown = pictures();
     assert_eq!(shown.len(), scanned.len(), "{shown:?}");
     assert!(shown.iter().all(|p| p.as_ref().is_ok_and(|[w, hh]| *w > 0 && *w < 400 && *hh > 0 && *hh < 200)), "{shown:?}");
