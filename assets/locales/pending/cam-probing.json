@@ -1,3 +1,26 @@
 {
-  "en": { "ui.cam.finding.probe_cycle_left_out": "Probe cycle not posted at {feature}: the work offset is not checked there." }
+  "en": {
+    "ui.cam.finding.probe_cycle_left_out": "Probe cycle not posted at {feature}: the work offset is not checked there."
+  },
+  "ar": {
+    "ui.cam.finding.probe_cycle_left_out": "لم تُنشر دورة المجس عند {feature}: لا يُفحص إزاحة الشغل هناك."
+  },
+  "de": {
+    "ui.cam.finding.probe_cycle_left_out": "Antastzyklus bei {feature} nicht ausgegeben: der Werkstücknullpunkt wird dort nicht geprüft."
+  },
+  "he": {
+    "ui.cam.finding.probe_cycle_left_out": "מחזור הגישוש לא פורסם ב-{feature}: היסט העבודה לא נבדק שם."
+  },
+  "ja": {
+    "ui.cam.finding.probe_cycle_left_out": "{feature} のプローブサイクルは出力されていません: そこではワークオフセットが確認されません。"
+  },
+  "ko": {
+    "ui.cam.finding.probe_cycle_left_out": "{feature}의 프로브 사이클을 출력하지 않았습니다: 그곳에서 작업 좌표를 확인하지 않습니다."
+  },
+  "vi": {
+    "ui.cam.finding.probe_cycle_left_out": "Chu trình dò không được xuất tại {feature}: gốc phôi không được kiểm tra ở đó."
+  },
+  "zh": {
+    "ui.cam.finding.probe_cycle_left_out": "{feature} 处的探测循环未输出：那里不检查工件偏置。"
+  }
 }

@@ -1240,6 +1240,53 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
 }
 
 #[test]
+fn an_out_of_date_toolpath_stays_drawn_until_its_new_one_is_made_but_never_a_drafts() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    assert!(out_of_date_toolpaths(&s).is_empty(), "never generated: nothing to draw");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let old = shown_toolpaths(&s);
+    assert!(out_of_date_toolpaths(&s).is_empty(), "current: drawn as usual");
+    // An open form's draft with other values is made, then the saved operation goes out of date:
+    // the last saved toolpath is the one drawn, faded, never the draft's.
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1100.0;
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    assert!(shown_toolpaths(&s).is_empty());
+    let stale = out_of_date_toolpaths(&s);
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].operation == op && Arc::ptr_eq(&stale[0].paths, &old[0].paths), "the saved toolpath, not the draft's");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(out_of_date_toolpaths(&s).is_empty(), "made again: drawn as usual");
+}
+
+#[test]
+fn a_draft_that_ok_saved_is_the_toolpath_drawn_once_out_of_date() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1100.0;
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    let drafted = shown_draft(&s, &setup, &draft).unwrap();
+    // OK saves the form's values: the draft's toolpath is the operation's.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1100.0}));
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && Arc::ptr_eq(&t.paths, &drafted.paths)));
+    // Out of date again: the OK'd toolpath is the one drawn faded, not the one before it.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    let stale = out_of_date_toolpaths(&s);
+    assert_eq!(stale.len(), 1);
+    assert!(Arc::ptr_eq(&stale[0].paths, &drafted.paths), "the OK'd draft's toolpath");
+}
+
+#[test]
 fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
@@ -1613,4 +1660,34 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     let found = blocked(&mut s);
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
+}
+
+#[test]
+fn each_drawn_move_says_what_it_does_for_its_colour() {
+    use solidcraft_doc::manufacture::model::MoveRole;
+    let m = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: MoveRole::Auto };
+    let line = |to: [f64; 3]| m(MoveKind::Linear, to);
+    // Untagged: straight down the tool axis a plunge, straight up a retract, any other feed line a cut.
+    assert_eq!(piece_role(&line([1.0, 2.0, 0.0]), false, [1.0, 2.0, 5.0]), ShownRole::Plunge);
+    assert_eq!(piece_role(&line([1.0, 2.0, 5.0]), false, [1.0, 2.0, 0.0]), ShownRole::Retract);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 5.0]), ShownRole::Cut);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 0.0]), ShownRole::Cut);
+    // A tilted tool's axis is its own: down it is a plunge.
+    let tilted = Move { axis: [0.0, 1.0, 0.0], ..line([0.0, 1.0, 0.0]) };
+    assert_eq!(piece_role(&tilted, false, [0.0, 4.0, 0.0]), ShownRole::Plunge);
+    // What the strategy tagged wins (George: links, leads, ramps each their own colour).
+    let tagged = |role| piece_role(&line([3.0, 0.0, 0.0]).with_role(role), false, [0.0; 3]);
+    assert_eq!(tagged(MoveRole::Link), ShownRole::Link);
+    assert_eq!(tagged(MoveRole::LeadIn), ShownRole::LeadIn);
+    assert_eq!(tagged(MoveRole::LeadOut), ShownRole::LeadOut);
+    assert_eq!(tagged(MoveRole::Ramp), ShownRole::Ramp);
+    assert_eq!(tagged(MoveRole::Cut), ShownRole::Cut);
+    assert_eq!(piece_role(&m(MoveKind::Rapid, [0.0, 0.0, 9.0]), true, [0.0; 3]), ShownRole::Rapid);
+    // A piece the drawing makes a rapid is one, whatever its tag.
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]).with_role(MoveRole::Link), true, [0.0; 3]), ShownRole::Rapid);
+    assert_eq!(piece_role(&m(MoveKind::ProbeMove, [1.0, 0.0, 0.0]), false, [0.0; 3]), ShownRole::Probe);
+    // Every role has its place in the key, once.
+    for (i, r) in ShownRole::ALL.iter().enumerate() {
+        assert_eq!(r.index(), i);
+    }
 }

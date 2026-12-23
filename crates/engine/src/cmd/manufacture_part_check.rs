@@ -65,7 +65,11 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     };
     let three_d = matches!(
         st,
-        Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::Scallop3d { .. } | Strategy::Pencil3d { .. } | Strategy::Contour3d { .. }
+        Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
     );
     three_d && !op.edits.iter().any(|e| e.on)
 }
@@ -351,12 +355,7 @@ fn check_inner(
         // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
         // of an operation made against the part.
         let trusted = !base.flutes_on_feeds && made_against_the_part(op);
-        let options = PartCheckOptions {
-            radial_stock_to_leave: radial,
-            axial_stock_to_leave: axial,
-            flutes_on_feeds: !trusted,
-            ..base.clone()
-        };
+        let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, flutes_on_feeds: !trusted, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         match check_part_on_cores(
             t,
