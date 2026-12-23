@@ -163,13 +163,16 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             Ok(ZeroRule::Line { point: arr(circle.center), direction: arr(circle.axis.vec()) })
         }
         ZeroGeometry::Point { name } => {
+            // The round edge first: where a full circle closes on itself is a vertex between the
+            // same two faces, so it carries the edge's own name and would win over the center.
+            if let Some(center) = round_edge_center(b, name) {
+                return Ok(ZeroRule::Point(center));
+            }
             if let Some(i) = solidcraft_doc::naming::vertex_names(b).iter().position(|n| n == name) {
                 return b.body.vertex_point(i).map(|p| ZeroRule::Point(arr(p))).ok_or_else(|| format!("corner {name:?} has no point"));
             }
-            if let Some(i) = edge(name) {
-                return solidcraft_kernel::edge_circle(&b.body, i)
-                    .map(|c| ZeroRule::Point(arr(c.center)))
-                    .ok_or_else(|| "pick a corner or a round edge: a straight edge has no one point".to_string());
+            if edge(name).is_some() {
+                return Err("pick a corner or a round edge: a straight edge has no one point".into());
             }
             Err(format!("no corner or round edge {name:?} on body {:?}", b.name))
         }
@@ -182,6 +185,12 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         }
         ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
     }
+}
+
+/// The center of the round edge named `name` on `b`; `None` when that name is no round edge's.
+pub(super) fn round_edge_center(b: &ModelBody, name: &str) -> Option<[f64; 3]> {
+    let i = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name)?;
+    solidcraft_kernel::edge_circle(&b.body, i).map(|c| arr(c.center))
 }
 
 /// A spot clicked on face `face` of `b`, while it still lies on that face: measured to the
@@ -692,13 +701,14 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
 
 /// What a click for a zero spot gives, snapped as the shop expects (Verify Vera on #630): on an
 /// edge, a round edge gives its center and a straight edge the end nearer the click (a corner);
-/// on the wall of a bore or boss, its axis (the hole's center: George, 2026-12-22); on any other
-/// face, the spot clicked, kept while it stays on that face. The body and the geometry, by names
-/// that survive edits.
+/// on the wall of a bore or boss, its axis (the hole's center: George, 2026-12-22) when that runs
+/// square to every one of `axes`, the setup axes the click sets; on any other face, and on a wall
+/// that can not set them (a fillet along X for X, a cross hole), the spot clicked, kept while it
+/// stays on that face. The body and the geometry, by names that survive edits.
 ///
 /// # Errors
 /// In words, when the click is on nothing a spot can be kept by.
-pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64; 3]) -> Result<(String, ZeroGeometry), String> {
+pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64; 3], axes: &[[f64; 3]]) -> Result<(String, ZeroGeometry), String> {
     use super::manufacture_pick::Clicked;
     let (Clicked::Face { body, .. } | Clicked::Edge { body, .. }) = clicked;
     let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
@@ -708,9 +718,11 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
             if !at.iter().all(|v| v.is_finite()) {
                 return Err("the click has no usable point".into());
             }
-            match solidcraft_kernel::face_surface(&b.body, index) {
-                Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. }) => ZeroGeometry::Axis { name },
-                _ => ZeroGeometry::OnFace { name, at },
+            let wall = ZeroGeometry::Axis { name: name.clone() };
+            if on_body(b, &wall).is_ok_and(|rule| axes.is_empty() || zero::on_axes(rule, axes).is_ok()) {
+                wall
+            } else {
+                ZeroGeometry::OnFace { name, at }
             }
         }
         Clicked::Edge { index, near, .. } => {
@@ -738,6 +750,47 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
         }
     };
     Ok((body.to_string(), geometry))
+}
+
+/// What `pick`, on a design body or on the design's own reference geometry, gives as it stands.
+///
+/// # Errors
+/// In words, when it is gone, or on something else (the stock, a fixture, another setup).
+pub fn click_rule(s: &Session, pick: &ZeroPick) -> Result<ZeroRule, String> {
+    if let Some((_, rule)) = design_rules(s, std::slice::from_ref(pick)).pop() {
+        return rule;
+    }
+    Err("pick a construction point, axis or plane, or a sketch point or circle".into())
+}
+
+/// Whether `rule` sets every one of the setup axes `axes`.
+///
+/// # Errors
+/// In words, when it can not.
+pub fn sets_axes(rule: &ZeroRule, axes: &[[f64; 3]]) -> Result<(), String> {
+    axes.iter().try_for_each(|a| zero::on_axes(*rule, &[*a]).map(|_| ()))
+}
+
+/// Which of the setup's X, Y and Z (`axes`) one plain origin click on `rule` sets: a point all
+/// three, a line along the tool axis (a hole's) X and Y, a plane square to it Z.
+///
+/// # Errors
+/// In words, for a line or plane that lies any other way: it would leave zero half set.
+pub fn origin_axes(rule: &ZeroRule, axes: &[[f64; 3]; 3]) -> Result<[bool; 3], String> {
+    match axes.map(|a| zero::on_axes(*rule, &[a]).is_ok()) {
+        set @ ([true, true, _] | [false, false, true]) => Ok(set),
+        _ if matches!(rule, ZeroRule::Line { .. }) => {
+            Err("that hole, boss or axis does not run along the tool axis: pick one that does to put zero at its center".into())
+        }
+        _ => Err("that plane is not square to the tool axis: pick one that is to put zero on its height".into()),
+    }
+}
+
+/// What a click on the wall of a bore or boss gives, its axis; `None` for any other face.
+pub fn wall_axis(st: &ModelState, body: &str, face: usize) -> Option<(ZeroGeometry, ZeroRule)> {
+    let b = st.body(body)?;
+    let geometry = ZeroGeometry::Axis { name: solidcraft_doc::naming::face_names(b).get(face)?.clone() };
+    on_body(b, &geometry).ok().map(|rule| (geometry, rule))
 }
 
 /// How far, mm, a clicked corner's drawn point may be from the exact vertex it stands for.

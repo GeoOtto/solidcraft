@@ -800,6 +800,36 @@ fn no_column_of_a_body_stock_loses_material() {
     }
 }
 
+/// The plate and its boss as STLs would bring them in: mesh bodies, `missing` triangles left out
+/// of each.
+fn plate_as_a_mesh(chord: f64, missing: usize) -> PartSolid {
+    let mesh = |m: &crate::Member| {
+        let mesh = m.body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
+        solidcraft_kernel::mesh_body(&mesh.positions, &mesh.triangles[missing..]).unwrap()
+    };
+    PartSolid::for_stock(plate_with_a_boss().members.iter().map(mesh).collect()).unwrap()
+}
+
+/// A mesh body as stock (an STL) is read on its own triangles, not asked point by point, and is
+/// the same stock as the body it was made from.
+#[test]
+fn an_stl_body_as_stock_is_read_on_its_own_triangles() {
+    let facets = crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 0), 0.01).unwrap();
+    assert!(facets.proud() > 0.0 && facets.proud() < 0.1, "{}", facets.proud());
+    let solid = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    let made = [&facets, &solid].map(|f| as_stock(f, Some(2.0), &|| false));
+    let [stl, body] = made.each_ref().map(|m| m.start("op50").unwrap().view(&solidcraft_math::Rigid3::IDENTITY));
+    for k in 0..400 {
+        let f = |n: f64| (f64::from(k) * n).fract();
+        let p = Vec3::new(114.0 * f(0.618_034), 113.0 * f(0.754_878), 32.0 * f(0.569_840));
+        let near = solid.exact().signed_distance(p).unwrap().abs();
+        assert!(near < 1.5 || stl.contains(p) == body.contains(p), "{p:?}");
+    }
+    // A part to check keeps to the mesh as it is, and one with a hole in it is not read as solid.
+    assert!(crate::FacetSolid::from_part(plate_as_a_mesh(0.01, 0), 0.01, 0.01).is_err());
+    assert!(crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 1), 0.01).is_err());
+}
+
 #[test]
 #[ignore = "timing, run by hand"]
 fn time_a_body_stock_on_the_exact_part_and_on_facets() {
@@ -808,9 +838,15 @@ fn time_a_body_stock_on_the_exact_part_and_on_facets() {
         let made = as_stock(part, cell, &|| t.elapsed().as_secs_f64() > most);
         eprintln!("{name}, cell {cell:?}: {:?}, finished: {}", t.elapsed(), made.complete);
     };
+    let t = std::time::Instant::now();
     let facets = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    eprintln!("the body made ready and its facets made in {:?}", t.elapsed());
     timed("facets", &facets, None, 60.0);
     solidcraft_cam_par::with_threads(1, || timed("facets, one core", &facets, None, 60.0));
+    let t = std::time::Instant::now();
+    let stl = crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 0), 0.01).unwrap();
+    eprintln!("an STL's own triangles ({}) read in {:?}", stl.triangles(), t.elapsed());
+    timed("STL", &stl, None, 60.0);
     timed("exact", &plate_with_a_boss(), Some(4.0), 20.0);
     timed("exact", &plate_with_a_boss(), None, 20.0);
 }
