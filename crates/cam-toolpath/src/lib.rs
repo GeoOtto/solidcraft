@@ -610,6 +610,12 @@ fn made<K: Regions>(
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
+            // A load past the most the passes can take without leaving stock standing is cut at that
+            // and said, never refused (George's go-through rule; his .600 in on a .75 in tool is it).
+            let most = adaptive::most_load(style) * cutter.radius;
+            let over = optimal_load.is_finite() && *optimal_load > most + geom2::TOL;
+            // (A load typed as exactly the most can come out a rounding past it.)
+            let load = if optimal_load.is_finite() && *optimal_load > most { most } else { *optimal_load };
             // From outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
             // George, 2026-12-09: "2d as well"): the picks are the part, and what is cleared is
             // the stock round it, past its edge by the run-out, entered straight down in the air
@@ -649,7 +655,7 @@ fn made<K: Regions>(
                                 &floor,
                                 cutter,
                                 &lifted,
-                                *optimal_load,
+                                load,
                                 &feeds,
                                 style,
                                 rem,
@@ -658,7 +664,7 @@ fn made<K: Regions>(
                                 stop,
                             )?
                         }
-                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, *optimal_load, &feeds, style, rem, None, Some(&beside), stop)?,
+                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
                     // No vise or fixture to check the open sides against: entered from outside
                     // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
@@ -680,11 +686,11 @@ fn made<K: Regions>(
                     let (moves, mut found) = match (*rest, remaining) {
                         (rest, rem) if fixtures.is_some() => {
                             let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
-                            let how = Around::Adaptive { ae: *optimal_load, style };
+                            let how = Around::Adaptive { ae: load, style };
                             clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
                         }
-                        (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
-                        _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+                        (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, load, &feeds, style, rem, stop)?,
+                        _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, load, &feeds, style, stop)?,
                     };
                     // Stock given as a body (or carried from a setup) has no box to enter beside
                     // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
@@ -702,6 +708,11 @@ fn made<K: Regions>(
                 }
             };
             findings = found;
+            if over {
+                let at =
+                    moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
+                findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_MOST_NOTE, &[*optimal_load, most]) });
+            }
             moves
         }
         Strategy::ThreadMill {
@@ -1100,6 +1111,10 @@ fn strategy_words(s: &Strategy) -> &'static str {
 fn preset_stepover(op: &Operation, tool: &Tool) -> Option<f64> {
     op.preset.and_then(|i| tool.presets.get(i)).and_then(|p| p.stepover).filter(|v| v.is_finite() && *v > 0.0)
 }
+
+/// The note on a 2D adaptive whose optimal load is more than its passes take
+/// ([`adaptive::most_load`]): its lengths are the load asked for and the load it was cut at.
+pub const LOAD_OVER_MOST_NOTE: &str = "The optimal load {} is more than this tool can take without leaving stock standing: cut at {}";
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
 /// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.
