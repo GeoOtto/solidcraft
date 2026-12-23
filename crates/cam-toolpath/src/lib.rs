@@ -796,7 +796,7 @@ fn made<K: Regions>(
                 // meant that is cut as it was, never twice as wide, and shown red until saved.
                 let whole = solidcraft_cam_model::chamfer_whole_width(*width, *modelled, *past_model);
                 if !*past_model && *modelled > 0.0 {
-                    let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first()).map(|g| solidcraft_math::Seg2Geom::start(g));
+                    let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first()).map(solidcraft_math::Seg2Geom::start);
                     if let Some(p) = at {
                         findings.push(Finding {
                             at: [p.x, p.y, *top],
