@@ -373,3 +373,23 @@ fn a_tap_never_takes_the_materials_files_speed_and_a_reamer_takes_half() {
     assert_eq!(drill, 752.0);
     assert_eq!(reamer, 376.0);
 }
+
+/// A tap's own preset may hold any feed: what is offered is one pitch a turn at its speed. A tap
+/// with no pitch keeps the preset's feed.
+#[test]
+fn a_taps_own_preset_feeds_one_pitch_a_turn() {
+    let mut s = session();
+    let setup = setup_id(&s);
+    let none = folder("tap-preset", None);
+    let mut ask = |pitch: Option<f64>| -> [f64; 3] {
+        let preset = json!([{"name": "own", "material": null, "spindle_rpm": 500.0, "ramp_spindle_rpm": null, "cutting_feed": 900.0, "entry_feed": 900.0, "exit_feed": 900.0, "ramp_feed": 300.0, "plunge_feed": 300.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"}]);
+        let mut tool = end_mill("tap", 7, 0.5, preset);
+        tool["kind"] = json!("tap");
+        tool["thread_pitch"] = json!(pitch);
+        let told = run(&mut s, "cam.feeds.suggest", json!({"folder": none, "setup": setup, "tool": tool, "strategy": "drill"}));
+        ["spindle_rpm", "cutting_feed", "plunge_feed"]
+            .map(|f| num(&told["values"].as_array().unwrap().iter().find(|v| v["field"] == f).unwrap()["value"]))
+    };
+    assert_eq!(ask(Some(1.25)), [500.0, 625.0, 625.0]);
+    assert_eq!(ask(None), [500.0, 900.0, 300.0]);
+}

@@ -55,6 +55,28 @@ pub(super) fn folder_path(cmd: &str, folder: &str) -> Result<PathBuf> {
 /// record, and the shop's materials, starting values, and speeds and feeds.
 const NOT_LIBRARIES: [&str; 4] = ["manifest", "materials", "shop-defaults", "shop-feeds"];
 
+/// The `format` a file in the library folder says it has, read from its first few kilobytes (the
+/// folder is on a shared drive, and a library is megabytes); `None` when it says none there.
+fn said_format(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    let head = String::from_utf8_lossy(&head);
+    let (_, after) = head.split_once("\"format\"")?;
+    let (word, _) = after.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?.split_once('"')?;
+    Some(word.to_string())
+}
+
+/// Whether a `*.json` in the library folder is one of its libraries: what the file says it is,
+/// else its name. A damaged library is still one, so it is listed and its fault is shown.
+fn is_library(dir: &Path, name: &str) -> bool {
+    match said_format(&dir.join(format!("{name}.json"))) {
+        Some(f) if f.starts_with(library::FAMILY.prefix) => true,
+        Some(f) if f.starts_with("solidcraft-") => false,
+        _ => !NOT_LIBRARIES.iter().any(|other| name.eq_ignore_ascii_case(other)),
+    }
+}
+
 /// The library names in a folder: each `*.json` whose name passes the library name check.
 fn list(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -62,7 +84,7 @@ fn list(dir: &Path) -> Vec<String> {
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string))
-        .filter(|n| mfg::library_file_name(n).is_ok() && !NOT_LIBRARIES.iter().any(|other| n.eq_ignore_ascii_case(other)))
+        .filter(|n| mfg::library_file_name(n).is_ok() && is_library(dir, n))
         .take(MAX_LISTED)
         .collect();
     names.sort();

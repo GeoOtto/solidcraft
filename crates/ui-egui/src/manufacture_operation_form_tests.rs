@@ -432,7 +432,7 @@ fn a_bore_and_a_trace_save_and_read_back() {
     }
     // The number All takes is read for the picked holes, whatever number is typed, and only holes
     // have the row.
-    bore.bore_passes = "1".into();
+    bore.bore_passes = "100".into();
     refresh_bore_count(&app, &mut bore);
     assert_eq!(bore.bore_count.read.unwrap().all, None, "a 10 mm tool in the 8 mm hole");
     let mut small = end_mill();
@@ -2472,6 +2472,67 @@ fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
     saved.shop_feeds = held;
     saved.take_shop(doc);
     assert_eq!((saved.spindle_rpm.clone(), saved.stepdown.clone()), before, "a saved operation keeps its own");
+}
+
+/// A spindle speed typed on the form moves the feeds the form filled, so the chip stays the same
+/// (half the speed at the full feed is twice the chip), says so, and goes back with the speed. A
+/// feed the person typed stays.
+#[test]
+fn a_typed_speed_moves_the_feeds_nobody_typed() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, ShopField, read_once, why_text};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    let mut held = Held::default();
+    read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool);
+    let value = |field: &str, v: f64| json!({"field": field, "value": v, "from": {"kind": "shop_row"}});
+    held.set_answer(ShopFeeds::read(&json!({"values": [value("spindle_rpm", 8000.0), value("cutting_feed", 1500.0), value("plunge_feed", 600.0)]})));
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    form.shop_feeds = held;
+    form.take_shop(doc);
+    form.follow_speed(doc);
+    // Typed a digit at a time, the feeds never drift.
+    for typed in ["3", "33", "333", "3333", "", "4000"] {
+        form.spindle_rpm = typed.into();
+        form.follow_speed(doc);
+    }
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("750", "300"));
+    let (moved, shown) = form.shop_value(doc, ShopField::CuttingFeed).unwrap();
+    assert!(form.holds_shop(doc, ShopField::CuttingFeed, &shown), "still the shop's, for this speed: {shown}");
+    assert!(why_text(doc, &moved).contains(&tr!("ui.cam_shop_feeds_moved", rpm = "4000").to_string()));
+    form.plunge_feed = "123".into();
+    form.spindle_rpm = "8000".into();
+    form.follow_speed(doc);
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("1500", "123"));
+    let (own, _) = form.shop_value(doc, ShopField::CuttingFeed).unwrap();
+    assert!(!why_text(doc, &own).contains("8000"));
+}
+
+/// A tap's program feeds one pitch a turn: another feed typed is said not to be used, and a tap
+/// with no pitch asks for one.
+#[test]
+fn a_tap_says_when_its_feed_is_not_its_pitch() {
+    crate::i18n::install();
+    let (mut app, setup) = job();
+    let tap = |id: &str, number: u32, pitch: Option<f64>| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["thread_pitch"]) = (json!(id), json!(number), json!("tap"), json!(pitch));
+        t
+    };
+    run(&mut app, "cam.tools.add", json!({"tools": [tap("tap", 7, Some(1.25)), tap("bare", 8, None)]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Drill);
+    form.cycle = CYCLES.iter().position(|c| *c == "tap").unwrap();
+    form.tool = "tap".into();
+    (form.spindle_rpm, form.plunge_feed) = ("400".into(), "500".into());
+    assert_eq!(form.tap_feed_note(doc), None);
+    form.plunge_feed = "900".into();
+    let said = form.tap_feed_note(doc).unwrap();
+    assert!(said.contains("500"), "{said}");
+    form.tool = "bare".into();
+    assert_eq!(form.tap_feed_note(doc).as_deref(), Some(tr!("ui.cam_op_tap_no_pitch")));
 }
 
 /// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's

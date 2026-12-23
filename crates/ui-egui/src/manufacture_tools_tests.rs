@@ -424,6 +424,8 @@ fn the_tools_dock_in_a_panel_that_resizes() {
         let (_, now) = placed(&h).expect("still docked");
         assert!((now.width() - width as f32).abs() < 2.0, "asked {width}, got {now:?}");
     }
+    let narrower = json!({"target": {"type": "instance", "id": "manufacture-tools"}, "size": {"width": 300, "height": 400}, "thickness_only": true});
+    assert!(h.app.run_panel_command("panel.resize", &narrower).is_err(), "never so narrow that the buttons and diameters are cut off");
     if let Some(w) = h.app.manufacture_tools.as_mut() {
         w.filter = list::Filter::Holes;
     }
