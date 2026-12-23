@@ -55,6 +55,8 @@ macro_rules! unpaged_preferences {
             cam_fixture_opacity: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
             /// The see-through opacity the Solid button goes back to, percent (below 100).
             cam_fixture_see_through: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
+            /// The Manufacture panel's Live toolpath updates, as last set there.
+            cam_live_toolpaths: bool = true;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.
@@ -119,12 +121,6 @@ macro_rules! unpaged_preferences {
             /// [`migrate`] reads that as Modeled once and sets this, so a later Themed stays.
             #[serde(default)]
             navigator_texture_migrated: bool = true;
-            /// Read with the shop's build showing the selection's size by default. Missing (false) only
-            /// in preferences saved before that, which all carry `quick_measure: false` whether it was
-            /// chosen or not: [`migrate`] turns it on once in the shop's build and sets this, so turning
-            /// it off in Preferences stays.
-            #[serde(default)]
-            quick_measure_migrated: bool = true;
             /// The Parameters dialog applies an expression as soon as its field is left (#9279). Off: the
             /// edits wait in the dialog until Apply or OK sets them together, in one rebuild and one undo
             /// step. Its checkbox is in the dialog itself.
@@ -148,6 +144,12 @@ macro_rules! unpaged_preferences {
             /// Importer options, by plugin id and entry name: each entry's own "Remember these options"
             /// choice and its last-run values. Bookkeeping, never design data.
             plugin_importer_options: std::collections::BTreeMap<String, std::collections::BTreeMap<String, crate::plugin_menu::ImporterMemory>> = std::collections::BTreeMap::new();
+            /// Read with the shop's build showing the selection's size by default. Missing (false) only
+            /// in preferences saved before that, which all carry `quick_measure: false` whether it was
+            /// chosen or not: [`migrate`] turns it on once in the shop's build and sets this, so turning
+            /// it off in Preferences stays.
+            #[serde(default)]
+            quick_measure_migrated: bool = true;
             /// Resource identities and history belong to the user, never the design.
             render_library_favorites: std::collections::BTreeSet<(String, String)> = Default::default();
             render_library_recent: std::collections::VecDeque<(String, String)> = Default::default();

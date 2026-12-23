@@ -285,6 +285,13 @@ impl LibraryPicker {
             self.take(&read);
         }
         if self.waiting.is_some() {
+            // The copy kept on this PC, while the shared drive is looked at.
+            if self.tools.is_empty() && self.folder.as_deref() == Some(app.preferences.cam_tool_library.trim()) {
+                let from = shelf::ReadFrom { jobs: self.jobs.clone(), ..shelf::place(app, ctx) };
+                if let Some(read) = shelf::last(ctx, &from) {
+                    self.take(&read);
+                }
+            }
             return;
         }
         if self.reload {

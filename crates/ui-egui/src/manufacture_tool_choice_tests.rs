@@ -97,3 +97,38 @@ fn an_operation_starts_with_no_tools_and_takes_one_from_the_shop() {
     assert_eq!(job[0].source.as_ref().map(|s| s.library.as_str()), Some("500 - In Machine - 500 long"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The list opened while the libraries were still being read grows when they come in: it stayed as
+/// low as it opened, with only a heading in it, as if there were no tools.
+#[test]
+fn an_open_tool_list_grows_when_the_shops_tools_come_in() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1366, "height": 768}));
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.run("cam.setup.create", json!({})).unwrap();
+    h.app.start("cam.operation.create");
+    h.frames(20);
+    let at = solidcraft_ui_registry::rect_of("cam:op-tool").unwrap().center();
+    h.step(&json!({"click": [at.x, at.y]})).unwrap();
+    h.frames(10);
+    let tools: Vec<Value> = (1..=30).map(|n| tool(&format!("t{n}"), n, "flat_end_mill")).collect();
+    match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(crate::manufacture_window::Form::Operation(f)) => f.library.tools = Shelf::of("500", &tools).tools,
+        _ => panic!("the form is open"),
+    }
+    h.frames(10);
+    let layer = |h: &crate::scenario::Harness, n: u32| {
+        let row = solidcraft_ui_registry::rect_of(&format!("dialog:list:cam_op_tool_t{n}")).unwrap_or_else(|| panic!("tool {n} is not in the list"));
+        h.ctx.layer_id_at(row.center())
+    };
+    assert_eq!(layer(&h, 1).map(|l| l.order), Some(egui::Order::Foreground));
+    assert_eq!(layer(&h, 8), layer(&h, 1), "eight tools show at once");
+    // The find box still has the keyboard: less asked for shows less, and all of it comes back.
+    h.step(&json!({"text": "t30"})).unwrap();
+    h.frames(5);
+    h.step(&json!({"key": "Backspace"})).unwrap();
+    h.step(&json!({"key": "Backspace"})).unwrap();
+    h.frames(10);
+    assert_eq!(layer(&h, 8), layer(&h, 1), "and again after a find");
+}

@@ -292,7 +292,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.template_replace", "cam_template"),
     ("ui.cam_op_colour_only", "appearance"),
     ("ui.cam_op_hole_chamfer", "chamfer"),
-    ("ui.cam_op_probe_from_stock", "cam_stock"),
+    ("ui.cam_op_probe_on", "cam_stock"),
     ("ui.cam_op_ramp", "plane_angle"),
     ("ui.cam_op_rigid", "thread"),
     ("ui.cam_op_sharp_corners", "corner_join"),

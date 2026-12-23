@@ -13694,6 +13694,9 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_setup::paint(app, &painter, &proj);
     #[cfg(not(target_arch = "wasm32"))]
     crate::manufacture_print_on_part::paint(app, &painter, &proj);
+    // Not the click that closes a menu lying over the view, nor one on the view's own controls.
+    let probe_click = (resp.clicked() && inside && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
+    crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
     crate::manufacture_height_view::show(app, ui, &painter, &proj);

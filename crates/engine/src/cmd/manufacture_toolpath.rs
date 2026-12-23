@@ -1448,7 +1448,7 @@ fn same_cone(a: &BoreHole, b: &BoreHole) -> bool {
 }
 
 /// Whether two features a probe measures are the same bore or boss.
-fn same_bore(a: &ProbeFeature, b: &ProbeFeature) -> bool {
+pub(super) fn same_bore(a: &ProbeFeature, b: &ProbeFeature) -> bool {
     let sizes = |f: &ProbeFeature| match f {
         ProbeFeature::Cylinder { center, diameter, internal, bottom, top } => Some((*internal, (*center, [*diameter, *bottom, *top]))),
         _ => None,
@@ -1654,7 +1654,7 @@ pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &s
 /// A picked face as a probing target in `frame` (`cam_toolpath::probe`): a flat face facing up
 /// the tool axis, a flat wall square to the frame's X or Y, or a cylinder along the tool axis
 /// (a bore when its outward normal points at its axis).
-fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
+pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
     let points = face_edge_points(&b.body, face);
     let (bottom, top) = span(points.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
     match solidcraft_kernel::face_surface(&b.body, face) {
@@ -1662,6 +1662,9 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
             let n = arr(normal.vec());
             if dot(n, frame.z) > 1.0 - 1e-9 {
                 return Ok(ProbeFeature::Top { z: frame.height(point), outline: floor(frame, b, face, reference)? });
+            }
+            if dot(n, frame.z) < -1.0 + 1e-9 {
+                return Err(format!("`{reference}` faces down, so the probe can't reach it"));
             }
             let at = frame.point_in(arr(point));
             for (axis, i, along_i, dir) in [(ProbeAxis::X, 0, 1, frame.x), (ProbeAxis::Y, 1, 0, frame.y)] {
@@ -1765,7 +1768,7 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
 
 /// [`prisms`], without the slabs that end at `floor` or below it (a height in `frame`): each slab
 /// costs two sections of the body, and a tool that stays above `floor` never meets those.
-fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
+pub(super) fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
     prisms_read(frame, b, kind, floor, |heights| section_clear(frame, b, heights))
 }
 
@@ -2601,8 +2604,8 @@ fn geometry(
                 }
             }
             // Every move of every cycle is checked against the part and the setup's fixture
-            // bodies. Fixtures from the fixture library are not read here yet: the simulation
-            // checks them on the program.
+            // bodies. `manufacture_probe_picks` adds the fixtures from the fixture library, and
+            // reads the picks on the stock and the fixtures with what stands round those.
             // Only what stands above the lowest the tip goes: the rest is never met. A cycle off
             // the stock is checked against the stock, not the part, and planned later.
             let floor = if p.from_stock {
@@ -2613,7 +2616,7 @@ fn geometry(
             };
             let floor = floor.unwrap_or(f64::NEG_INFINITY);
             for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
-                for name in names {
+                for name in names.iter().filter(|_| p.picks.is_empty()) {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
@@ -3634,6 +3637,20 @@ fn own_key(s: &Session, op_id: &str) -> Option<u64> {
     key_with(s, &s.doc.manufacture, op_id, false).map(|(k, _)| k)
 }
 
+/// `op` with only what its strategy's toolpath is made from: its hand edits left out, and what
+/// cuts nothing: what it is called, and which of its speeds the shop's table filled in. A new
+/// operation's form makes its toolpath before it has a name ([`adopt_draft`]).
+fn what_it_cuts(op: &Operation) -> Operation {
+    let mut op = op.clone();
+    op.edits.clear();
+    op.id.clear();
+    op.name.clear();
+    op.preset = None;
+    op.feeds_source = Default::default();
+    op.feeds_filled.clear();
+    op
+}
+
 /// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock.
 fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str, stock_ops: bool) -> Option<(u64, String)> {
     #[cfg(test)]
@@ -3646,8 +3663,7 @@ fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: 
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut bare = setup.clone();
     bare.operations.clear();
-    let mut op = op.clone();
-    op.edits.clear();
+    let op = what_it_cuts(op);
     let mut h = DefaultHasher::new();
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
@@ -3706,7 +3722,11 @@ fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: 
         && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
     {
         let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, None, &frame).hash(&mut h);
+        // A jaw a probe touches or passes stands where the stock's box puts it, also for stock from
+        // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
+        let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
+        let stock_box = if probing { fixture_stock_box(s, setup) } else { None };
+        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, stock_box, &frame).hash(&mut h);
     }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.
@@ -4302,13 +4322,13 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 }
 
 /// What a stopped generate answers (never kept: a failure is never cached).
-const STOPPED: &str = "stopped";
+pub(super) const STOPPED: &str = "stopped";
 
 /// The share of a rest operation's progress bar spent on the stock its earlier operations leave.
 const STOCK_SHARE: f64 = 0.3;
 
 /// Whether `stop` asks the work to stop.
-fn stopped(stop: Stop<'_>) -> bool {
+pub(super) fn stopped(stop: Stop<'_>) -> bool {
     stop.flag().is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
@@ -4850,6 +4870,10 @@ fn strategy_toolpath(
                 if stopped(stop) {
                     return Err(STOPPED.into());
                 }
+                let probed = match strategy {
+                    Strategy::Probe(p) => super::manufacture_probe_picks::read(s, st, setup, frame, p, tool, &mut geometry, &mut used, stop)?,
+                    _ => Vec::new(),
+                };
                 if let Strategy::Bore { passes, .. } = strategy {
                     cone_reaches(st, &setup.part_bodies, frame, tool, passes, stop, &mut geometry);
                 }
@@ -4905,6 +4929,7 @@ fn strategy_toolpath(
                 raw.findings.extend(floors_not_cut(st, setup, frame, strategy, tool, &raw));
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
+                raw.findings.extend(probed);
                 raw.findings.extend(not_kept);
                 raw.findings.extend(lift_notes);
                 // Before the ways down are fed: a lifted move down starts from the new height.
@@ -5291,7 +5316,7 @@ const LIBRARY_HITS: usize = 200;
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
-fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+pub(super) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
     match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
@@ -6199,6 +6224,67 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
     let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, dependents: false, also: Vec::new() };
     Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()], first: None, beside: false })
+}
+
+/// The id an open form gives a new operation, which has none until it is saved.
+pub const NEW_OPERATION: &str = "draft";
+
+/// The saved operation whose toolpath is the one made (or being made) for an open form's `draft`
+/// in `setup`: the same operation, or the one a new operation's form was saved as. `None` when
+/// the form was closed without saving what it held.
+pub fn saved_as(s: &Session, setup: &str, draft: &Operation) -> Option<String> {
+    let mfg = &s.doc.manufacture;
+    // The operations themselves first: a key reads the vises' model files, and a form cancelled
+    // over a long program would work out one after another on the window's thread (Verify Vera).
+    let wanted = what_it_cuts(draft);
+    if let Some((si, oi)) = mfg.find_operation(&draft.id) {
+        if what_it_cuts(mfg.setups.get(si)?.operations.get(oi)?) != wanted {
+            return None;
+        }
+        let is = key_of(s, &draft.id)?;
+        return (key_in(s, &with_draft(mfg, setup, draft)?, &draft.id)? == is).then(|| draft.id.clone());
+    }
+    // The newest first: a copy of an earlier one is keyed the same.
+    let saved = mfg.setup(setup)?.operations.iter().rev().filter(|o| what_it_cuts(o) == wanted);
+    saved.map(|o| o.id.clone()).find(|id| {
+        let mut before = solidcraft_doc::manufacture::Manufacture::clone(mfg);
+        for su in &mut before.setups {
+            su.operations.retain(|o| o.id != *id);
+        }
+        let made = with_draft(&before, setup, draft).and_then(|m| key_in(s, &m, &draft.id));
+        made.is_some() && made == key_of(s, id)
+    })
+}
+
+/// Takes the toolpath a new operation's form made ([`NEW_OPERATION`]) as `op_id`'s, the operation
+/// it was saved as, when nothing it was made from is different (its place in the setup and what
+/// comes before it too). Whether it did.
+pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
+    let (Some((key, setup)), Some(edits), Ok(st)) = (key_of(s, op_id), edits_of(s, op_id), s.world_state()) else { return false };
+    let mut kept = store();
+    let Some(k) = kept.iter().rposition(|e| {
+        e.session == s.uid
+            && e.draft
+            && e.operation == NEW_OPERATION
+            && e.key == key
+            && e.edits == edits
+            && e.setup == setup
+            && bodies_unchanged(&st, &e.bodies)
+    }) else {
+        return false;
+    };
+    let mut e = kept.remove(k);
+    let named = |t: &Arc<Toolpath>| Arc::new(Toolpath { operation: op_id.to_string(), ..(**t).clone() });
+    let raw = named(&e.raw);
+    e.toolpath = if Arc::ptr_eq(&e.raw, &e.toolpath) { raw.clone() } else { named(&e.toolpath) };
+    e.raw = raw;
+    e.operation = op_id.to_string();
+    e.made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    e.checked = None;
+    e.draft = false;
+    kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
+    kept.push(e);
+    true
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
