@@ -66,7 +66,7 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     let mut now = PAUSE_S;
     tick_until(&h, &mut live, &draft, &mut now, 0.0, |l| l.shown().is_some_and(|(_, current)| current));
     assert_eq!(live.shown().map(|(t, _)| t.operation.clone()), Some(saved.id.clone()));
-    assert!(live.status().is_none());
+    assert!(live.checks(&h.app.session.doc).is_none_or(|c| !c.bad));
     // Nothing was saved: the design is as it was and the saved operation has no toolpath.
     assert_eq!(h.app.session.doc_revision(), revision);
     assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty());
@@ -106,19 +106,17 @@ fn a_form_that_cannot_be_made_says_why_and_waits_for_a_change() {
     bad.tool = "T9".into();
     let bad = (setup, bad);
     let mut now = 0.0;
-    tick_until(&h, &mut live, &bad, &mut now, PAUSE_S, |l| l.job.is_none() && (l.status().is_some() || l.shown().is_some()));
+    tick_until(&h, &mut live, &bad, &mut now, PAUSE_S, |l| l.job.is_none() && (l.failed.is_some() || l.shown().is_some()));
     // Generate never refuses: the toolpath is made empty and says why, or the form says why.
-    match live.status() {
-        Some((line, bad_line)) => assert!(bad_line && !line.is_empty()),
-        None => assert!(live.shown().is_some()),
-    }
+    let said = live.checks(&h.app.session.doc).expect("something to say");
+    assert!(!said.items.is_empty() && !said.busy, "{said:?}");
     // Ticking on with nothing changed starts nothing.
     now += 10.0;
     tick(&h.app, &h.ctx, &mut live, Some(bad.clone()), now, false);
     assert!(live.job.is_none());
     // Live updates off (or the form closed): everything is forgotten.
     live.clear();
-    assert!(live.shown().is_none() && live.status().is_none());
+    assert!(live.shown().is_none() && live.checks(&h.app.session.doc).is_none());
 }
 
 #[test]
@@ -132,19 +130,20 @@ fn stop_ends_the_forms_toolpath_and_a_change_starts_it_again() {
     let mut now = PAUSE_S;
     tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), 0.0, false);
     tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), now, false);
-    assert!(live.generating(), "started after the pause");
+    assert!(live.checks(&h.app.session.doc).is_some_and(|c| c.busy), "started after the pause");
     live.stop();
-    assert!(!live.generating());
-    assert!(live.status().is_some_and(|(line, _)| line.contains(&tr!("ui.cam.draft_stopped").to_string())));
+    assert!(live.job.is_none());
+    assert!(live.checks(&h.app.session.doc).is_some_and(|c| !c.bad && c.line == *tr!("ui.cam.draft_stopped")));
     // Not started again while nothing changes.
     now += 10.0;
     tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), now, false);
-    assert!(!live.generating());
+    assert!(live.job.is_none());
     // A change starts it again after the pause, and it is made.
     let mut changed = draft.clone();
     changed.1.cutting_feed = 1600.0;
     tick_until(&h, &mut live, &changed, &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
-    assert!(live.status().is_none());
+    let done = live.checks(&h.app.session.doc).expect("how long it took, or what to check");
+    assert!(!done.bad && !done.busy, "{done:?}");
 }
 
 #[test]

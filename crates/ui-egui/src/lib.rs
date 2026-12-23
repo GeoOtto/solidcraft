@@ -217,6 +217,7 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_casting_form;
+mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
 mod manufacture_fixture_build;
@@ -231,6 +232,7 @@ mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_operation_layout;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 #[cfg(not(target_arch = "wasm32"))]
