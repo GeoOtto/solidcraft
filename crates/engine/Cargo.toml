@@ -180,6 +180,8 @@ quick-xml = { workspace = true }
 zip = { workspace = true }
 # A temporary folder per test, removed when the test ends, a failure included.
 tempfile = "3.27"
+# print.read tests write a small synthetic print PDF to read.
+pdf-writer = { workspace = true }
 
 [[example]]
 name = "render_resource_workflow"

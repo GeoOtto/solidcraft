@@ -951,7 +951,7 @@ fn strategy_words(op: &Operation) -> String {
 }
 
 /// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
-/// "Comment: ...", "Typed NC lines (3)".
+/// "Comment: ...", "Typed NC lines (3)", "Tool break check".
 fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
     use solidcraft_cam_model::ManualAction as A;
     match a {
@@ -961,6 +961,7 @@ fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
         A::OptionalStop => "Optional stop".to_string(),
         A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
         A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+        A::BreakCheck { .. } => "Tool break check".to_string(),
     }
 }
 

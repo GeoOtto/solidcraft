@@ -715,7 +715,7 @@ impl<'a> Haas<'a> {
                 }
                 // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
                 if is_manual(tp) {
-                    order.push(validate(tp).map(|()| None));
+                    order.push(validate(tp).and_then(|()| break_check_tool(job.tools, tp)).map(|()| None));
                     continue;
                 }
                 let Ok(tool) = find_tool(job.tools, tp) else {
@@ -855,7 +855,7 @@ impl<'a> Haas<'a> {
                     Some(Ok(None)) => {
                         index += 1;
                         if let Some(MoveKind::Manual { action }) = tp.moves.iter().map(|m| &m.kind).find(|k| matches!(k, MoveKind::Manual { .. })) {
-                            self.manual(action);
+                            self.manual(&tp.operation, action);
                         }
                         continue;
                     }
@@ -1283,7 +1283,7 @@ impl<'a> Haas<'a> {
     /// from machine Z home, since the operator may jog, unclamp or change things during a stop.
     /// After typed lines the tool in the spindle is forgotten too (a typed `M06` or a macro may
     /// have changed it), so the next operation always writes `T M06`.
-    fn manual(&mut self, action: &ManualAction) {
+    fn manual(&mut self, operation: &str, action: &ManualAction) {
         if let ManualAction::Comment { text } = action {
             self.w.comment(text);
             return;
@@ -1297,7 +1297,7 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
-        if matches!(action, ManualAction::PassThrough { .. }) {
+        if matches!(action, ManualAction::PassThrough { .. } | ManualAction::BreakCheck { .. }) {
             self.flat_plane();
         }
         match action {
@@ -1313,6 +1313,30 @@ impl<'a> Haas<'a> {
             }
             // Always with a decimal point, so the control reads seconds, never milliseconds.
             ManualAction::Dwell { seconds } => self.w.block(&["G04".to_string(), format!("P{}", num(*seconds, 3))]),
+            // Renishaw H-2000-6223 (Haas VF controls), p. 6-2: `G65 P9853 B T H`, `B1.` the
+            // length (pp. 5-10 to 5-12), `H` the breakage tolerance in program units; no `M`, so
+            // a broken tool raises alarm 1099 BROKEN TOOL and stops the program (p. 7-3). The
+            // cycle takes the tool from the changer (p. 5-9) and ends in a G28 that cancels the
+            // length offset (p. 3-7): the tool is forgotten, so the next operation writes
+            // `T M06` and `G43 H` again. The tool was found before anything was written.
+            ManualAction::BreakCheck { tool, tolerance } => {
+                // "Probe cycles cannot be used while co-ordinate rotation is in force"
+                // (H-2000-6222, as for P9843): the next operation turns again from #520.
+                self.rotation_off();
+                // O9850 homes only Z and Y (H-2000-6223 p. 5-9): the table stays where the last
+                // operation left it, and a tilted table or part can be in the tool's way to the
+                // setter. Said, never moved on our own guess (Vera on #604).
+                if self.angles.as_deref().is_some_and(|a| a.iter().any(|v| v.abs() > 1e-6)) {
+                    let text = "the table is tilted when the tool goes to the tool setter; check the path";
+                    self.warnings.push(crate::PostWarning::about(operation, text));
+                }
+                if let Some(t) = tool.as_deref().and_then(|id| self.job.tools.iter().find(|t| t.id == id)) {
+                    self.w.comment(&format!("BREAK CHECK T{}", t.number));
+                    self.w.block(&["G65".to_string(), "P9853".into(), "B1.".into(), format!("T{}.", t.number), format!("H{}", self.len(*tolerance))]);
+                }
+                self.tool = None;
+                self.stopped = false;
+            }
             ManualAction::PassThrough { lines } => {
                 // Typed lines run unrotated; the next operation turns the program again.
                 self.rotation_off();
@@ -1328,7 +1352,7 @@ impl<'a> Haas<'a> {
         }
         // Typed lines may leave units, plane, comp, length offset, cycle, absolute/incremental,
         // feed mode or return plane changed: the safe-start block goes again.
-        let typed = matches!(action, ManualAction::PassThrough { .. });
+        let typed = matches!(action, ManualAction::PassThrough { .. } | ManualAction::BreakCheck { .. });
         // Forget everything modal: the next operation states it all again.
         self.motion = None;
         self.lin = [None, None, None];
@@ -2506,6 +2530,34 @@ pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3
         return Err("the work plane's origin is not a number".into());
     }
     Ok((o, x, y, z))
+}
+
+/// A tool break check's tool, as the job has it: why it is left out when it names none (no tool
+/// before it, plan "Manual NC finish"), one the job doesn't have, a probe (never sent to the
+/// tool setter) or a hand-loaded tool (the cycle's O9850 takes the tool from the changer,
+/// H-2000-6223 p. 5-9). Any other toolpath passes.
+pub(crate) fn break_check_tool(tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
+    for m in &tp.moves {
+        if let MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } = &m.kind {
+            match tool {
+                None => return Err("the tool break check has no tool before it to check".into()),
+                Some(id) => match tools.iter().find(|t| &t.id == id) {
+                    None => return Err(format!("the tool break check's tool `{id}` is not in the job's tools")),
+                    Some(t) if t.kind == ToolKind::Probe => {
+                        return Err(format!("the tool break check can't check a probe (T{}): a probe never goes to the tool setter", t.number));
+                    }
+                    Some(t) if t.manual_tool_change => {
+                        return Err(format!(
+                            "the tool break check can't check a hand-loaded tool (T{}): the cycle takes the tool from the tool changer",
+                            t.number
+                        ));
+                    }
+                    Some(_) => {}
+                },
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every number a toolpath carries is finite and every feed move has a feed.

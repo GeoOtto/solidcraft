@@ -812,7 +812,7 @@ pub(crate) fn shop_error(error: &str) -> &str {
 
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
-fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let side = solidcraft_theme::Tokens::get().space_8 as i8;
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
 }
@@ -1313,6 +1313,7 @@ fn program_view(
             ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
         }
     });
+    crate::manufacture_print_rows::panel_section(app, ui);
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));

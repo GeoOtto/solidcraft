@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::features::{
     self as fl, Feature, FeatureKind, FeatureList, FeatureSource, FeatureStatus, PartId, PrintFile, PrintPlace, PrintUnits,
 };
+use solidcraft_doc::manufacture_print::UnitsFrom;
 
 use super::CommandSpec;
 use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, callout_scale, print_match};
@@ -66,11 +67,30 @@ struct Row {
     notes: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct Cand {
-    what: String,
-    size: f64,
-    within: bool,
+#[derive(Debug, Default, Clone, Deserialize)]
+pub(super) struct Cand {
+    pub(super) what: String,
+    pub(super) size: f64,
+    pub(super) within: bool,
+    /// The model faces it was measured on, `{body, index, name?}`.
+    #[serde(default)]
+    pub(super) faces: Vec<Value>,
+    /// Where a position or a length starts, model mm.
+    #[serde(default)]
+    pub(super) at: Vec<[f64; 3]>,
+}
+
+/// Most candidates a matched row keeps for a person to pick from.
+pub(super) const MAX_KEPT_CANDIDATES: usize = 8;
+
+/// A row the match found on the model: its status (`matched`, `several`, `outside`), the sizes it
+/// could be (best first), and the print's value and limits in model mm (degrees for an angle).
+#[derive(Debug, Clone)]
+pub(super) struct Matched {
+    pub(super) status: String,
+    pub(super) candidates: Vec<Cand>,
+    pub(super) value_mm: Option<f64>,
+    pub(super) limits_mm: Option<[f64; 2]>,
 }
 
 /// A note whose every word is a tag ("A1", "X0 Y0") names a place; it is not a balloon.
@@ -119,12 +139,28 @@ fn view_letters(callouts: &[Value]) -> Vec<String> {
 }
 
 /// Round to 6 places, so a value in the print's unit reads as it was written (.5 not .49999999).
-fn tidy(v: f64) -> f64 {
+pub(super) fn tidy(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
 fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "print.features";
+    let (list, ..) = feature_list(s, p, "print.features")?;
+    let part = list.part.clone();
+    let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
+    let reply = PrintFeatures {
+        file_name: fl::file_name(&part),
+        rows: list.features.len(),
+        needs_review: count(FeatureStatus::NeedsReview),
+        unmatched: count(FeatureStatus::Unmatched),
+        list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
+    };
+    serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}
+
+/// The numbered feature list from `print.features`' parameters, and beside each row the
+/// model size it was matched to (the first candidate of a matched, several or outside row), then
+/// how the print's units were told.
+pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(FeatureList, Vec<Option<Matched>>, Option<UnitsFrom>)> {
     let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.part.number.trim().is_empty() {
         return Err(bad(cmd, "`part.number` is empty"));
@@ -138,6 +174,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let matched = print_match(s, &mp)?;
     let units = if matched["units"] == "mm" { PrintUnits::Millimetres } else { PrintUnits::Inches };
+    let units_from = serde_json::from_value(matched["units_from"].clone()).ok();
     let scale = if units == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
     let rows: Vec<Row> = matched["rows"].as_array().into_iter().flatten().map(|r| serde_json::from_value(r.clone()).unwrap_or_default()).collect();
 
@@ -158,6 +195,7 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let letters = view_letters(&params.callouts);
     let mut number = 0u32;
+    let mut chosen_sizes = Vec::new();
     for (raw, row) in params.callouts.iter().zip(&rows) {
         let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
         let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
@@ -188,7 +226,15 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
         let angle = kind == FeatureKind::Angle;
         // A callout in the other unit ("Ø6.0 MM" on an inch print) is written in the print's.
         let to_print = if angle { 1.0 } else { callout_scale(&c, scale) / scale };
-        let value = if angle { c.degrees.or(c.value) } else { c.value.or(c.radius) };
+        // A thread's size is its designation's (M6x1: 6), never the depth read beside it
+        // ("M6x1 TAP DEPTH 12.0").
+        let value = if angle {
+            c.degrees.or(c.value)
+        } else if c.kind == "thread" {
+            row.value_mm.map(|mm| mm / scale)
+        } else {
+            c.value.or(c.radius)
+        };
         // A zero ordinate is the origin of the others, not a size to inspect.
         if kind == FeatureKind::Linear && c.kind == "dimension" && value == Some(0.0) && c.deviations.is_none() {
             continue;
@@ -265,19 +311,17 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
             source: if c.scan { FeatureSource::Scan } else { FeatureSource::Text },
             accepted_by_person: false,
             operation: None,
+            final_inspection: false,
             picture: None,
         });
+        chosen_sizes.push(matches!(row.status.as_str(), "matched" | "several" | "outside").then(|| Matched {
+            status: row.status.clone(),
+            candidates: row.candidates.iter().take(MAX_KEPT_CANDIDATES).cloned().collect(),
+            value_mm: row.value_mm,
+            limits_mm: row.limits_mm,
+        }));
     }
-    let list = fl::checked(list);
-    let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
-    let reply = PrintFeatures {
-        file_name: fl::file_name(&part),
-        rows: list.features.len(),
-        needs_review: count(FeatureStatus::NeedsReview),
-        unmatched: count(FeatureStatus::Unmatched),
-        list: serde_json::to_value(&list).map_err(|e| crate::EngineError::Other(e.to_string()))?,
-    };
-    serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+    Ok((fl::checked(list), chosen_sizes, units_from))
 }
 
 /// The callout's lines as one line of print text, spaces tidied inside brackets.

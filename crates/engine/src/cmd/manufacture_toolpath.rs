@@ -1646,6 +1646,12 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     // The heights links clear: the setup's part, fixture bodies and stock, and for stock left by
     // an earlier setup that setup's stock and zero, down its chain (Verify Vera on #365).
     super::manufacture_ceiling::hash_ceiling_inputs(&mfg.setups, setup, &mut h);
+    // A tool break check reads the tool of the operation before it.
+    if is_break_check(&op) {
+        let before = tool_before(mfg, setup, oi);
+        before.hash(&mut h);
+        serde_json::to_string(&before.and_then(|t| mfg.tool(t))).ok()?.hash(&mut h);
+    }
     // The library fixtures it keeps out of: the folder, the library file and the model files as
     // they are now (the setup and the operation's frame are hashed above; the design's fixture
     // bodies are among the bodies read).
@@ -1663,6 +1669,52 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
         serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(&mut h);
     }
     Some((h.finish(), setup.id.clone()))
+}
+
+/// Whether `op` is a Manual NC tool break check.
+fn is_break_check(op: &Operation) -> bool {
+    use solidcraft_doc::manufacture::model::ManualAction;
+    matches!(
+        &op.kind,
+        OperationKind::ThreeAxis(Strategy::ManualNc(m)) | OperationKind::Positional { strategy: Strategy::ManualNc(m), .. }
+            if matches!(m.action, ManualAction::BreakCheck { .. })
+    )
+}
+
+/// The tool of the nearest operation before operation `oi` in `setup` that runs and has a tool:
+/// the one a tool break check with no tool of its own checks (plan "Manual NC finish"). Probe
+/// operations are passed over: a probe is never sent to the tool setter (Vera on #604).
+pub(crate) fn tool_before<'a>(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &'a Setup, oi: usize) -> Option<&'a str> {
+    setup
+        .operations
+        .iter()
+        .take(oi)
+        .rev()
+        .filter(|o| !o.suppressed && !solidcraft_doc::manufacture::is_manual_nc(o) && !o.tool.is_empty() && !is_probe_op(mfg, o))
+        .map(|o| o.tool.as_str())
+        .next()
+}
+
+/// Whether `op` probes: a probe operation, or any operation whose tool is a probe.
+fn is_probe_op(mfg: &solidcraft_doc::manufacture::Manufacture, op: &Operation) -> bool {
+    matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
+        || mfg.tool(&op.tool).is_some_and(|t| t.kind == solidcraft_doc::manufacture::model::ToolKind::Probe)
+}
+
+/// A tool break check naming a tool the program doesn't have: a finding, so Post leaves the entry
+/// out with it (George's go-through rule).
+fn break_check_tool_known(mfg: &solidcraft_doc::manufacture::Manufacture, tp: &mut Toolpath) {
+    use solidcraft_doc::manufacture::model::ManualAction;
+    let missing = tp.moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Manual { action: ManualAction::BreakCheck { tool: Some(t), .. } } if mfg.tool(t).is_none() => Some(t.clone()),
+        _ => None,
+    });
+    if let Some(t) = missing {
+        tp.findings.push(Finding {
+            at: [0.0; 3],
+            kind: FindingKind::NotMade { why: format!("The tool break check's tool {t:?} is not in the program"), lengths: Vec::new() },
+        });
+    }
 }
 
 /// Hash of operation `op_id`'s hand edits.
@@ -2314,7 +2366,15 @@ fn strategy_toolpath(
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
                 // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
-                Strategy::ManualNc(_) => solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?,
+                // A tool break check takes the tool of the operation before it (plan "Manual NC
+                // finish").
+                Strategy::ManualNc(_) => {
+                    let mut tp = solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?;
+                    let before = setup.operations.iter().position(|o| o.id == op.id).and_then(|oi| tool_before(&s.doc.manufacture, setup, oi));
+                    solidcraft_doc::manufacture::model::ManualNc::with_tool_before(&mut tp, before);
+                    break_check_tool_known(&s.doc.manufacture, &mut tp);
+                    tp
+                }
                 // Contract only so far (plan "Dovetail pre-op OP 40"): nothing cut yet, said so.
                 Strategy::DovetailFlanks { .. } => not_generated(op, "dovetail flanks are not made yet".into()),
                 // So has scribing: imported curves followed on the part's exact faces.
