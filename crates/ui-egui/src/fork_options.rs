@@ -138,8 +138,9 @@ pub(crate) const MEASURE_DUAL_UNITS: bool = SHOP_BUILD;
 /// to automatically open in inches"; the shop works in inches only. The geometry never changes:
 /// `document.units` keeps every length, writing old bare numbers out in their own unit. The design
 /// is not marked changed by it, and it is saved in inches the next time it is saved. New designs
-/// start in them too until Preferences says otherwise (`default_units`). Preferences saved before
-/// this get them once (`prefs::migrate`); another unit chosen from then on stays.
+/// start in them too until Preferences says otherwise (`default_units`), which is also the unit the
+/// Manufacture panels read and show. Preferences saved before this get them once
+/// (`prefs::migrate`); another unit chosen from then on stays.
 pub(crate) const OPEN_IN_UNITS: Option<&str> = if SHOP_BUILD { Some("in") } else { None };
 
 /// The unit masses are shown in on a new install; the shop weighs in pounds.

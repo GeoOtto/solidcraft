@@ -144,12 +144,11 @@ impl ManufactureWindow {
     }
 }
 
-/// The unit Manufacture reads and shows lengths in: the open design's, so its forms, warnings and
-/// Simulate agree with the rest of the window. The shop's build opens every file in inches
-/// (`fork_options::OPEN_IN_UNITS`), so a metric customer model is still programmed in inches. A
-/// unit typed with a value ("6 mm") still counts.
+/// The unit Manufacture reads and shows lengths in: the shop's (Preferences, units for new
+/// designs), not the model's, so a metric customer model is still programmed in inches. A unit
+/// typed with a value ("6 mm") still counts.
 pub(crate) fn shop_unit(app: &SolveApp) -> String {
-    app.session.doc.units.clone()
+    app.preferences.default_units.clone()
 }
 
 /// Run `f` with every length field in [`shop_unit`]. Each Manufacture surface (the panel, the

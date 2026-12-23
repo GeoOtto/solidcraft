@@ -30,7 +30,7 @@ fn harness(root: &std::path::Path) -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     // The form's numbers are checked in mm, which the shop's build doesn't start in.
-    h.app.run("document.units", json!({"units": "mm"})).unwrap();
+    h.app.preferences.default_units = "mm".into();
     h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     h
