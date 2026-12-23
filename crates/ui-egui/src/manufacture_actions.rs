@@ -958,10 +958,9 @@ fn since_id() -> egui::Id {
     egui::Id::unique("sc_cam_output_since")
 }
 
-/// Draws the two buttons for `setup`, what the background check found, and the last post's
-/// answer under them. With no setup picked (several setups, none chosen) the buttons are greyed
-/// and say to pick one, and a Post already running still shows its line and Stop.
-pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
+/// Draws the two buttons for `setup`; [`show`] draws the lines that go under them. With no setup
+/// picked (several setups, none chosen) the buttons are greyed and say to pick one.
+pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let found = setup.and_then(|id| app.session.doc.manufacture.setup(id));
     let setup_name = found.map(|s| s.name.clone()).unwrap_or_default();
     let has_operations = found.is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
@@ -995,6 +994,12 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
             post(app, id, &setup_name);
         }
     });
+}
+
+/// Draws what goes under [`buttons`]: a running Simulate or Post with its Stop (also with no
+/// setup picked), what the background check found on `setup`, and the last post's answer.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
+    let has_operations = setup.and_then(|id| app.session.doc.manufacture.setup(id)).is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
     if let Some(r) = app.manufacture_actions.running.as_ref() {
         // Asked again while it runs, so the answer shows as soon as it comes.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
