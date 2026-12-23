@@ -286,6 +286,80 @@ fn save_in_a_new_operations_form_keeps_its_toolpath() {
     assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()), "nothing made again");
 }
 
+/// A new operation saved while its form is making the toolpath, in the window: the setup, the
+/// operation, and the form's work that goes on as its own.
+fn saved_while_made(h: &mut Harness) -> (String, String, solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, std::sync::mpsc::Sender<solidcraft_engine::cmd::manufacture_toolpath::GenerateDone>) {
+    use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let (setup, saved) = faced(h);
+    h.app.run("cam.operation.generate", json!({"operation": saved.id})).unwrap();
+    crate::manufacture_window::open(&mut h.app);
+    let draft = Operation { id: mt::NEW_OPERATION.into(), name: String::new(), cutting_feed: 1200.0, ..saved };
+    let mut live = Live::default();
+    tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.0, None);
+    let work = mt::begin_generate_draft(&h.app.session, &setup, &draft).unwrap();
+    let (tx, pretend) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
+    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), work: pretend });
+    let made = json!({"setup": setup, "tool": draft.tool, "name": "Face it", "kind": draft.kind, "spindle_rpm": draft.spindle_rpm,
+        "cutting_feed": draft.cutting_feed, "plunge_feed": draft.plunge_feed, "coolant": draft.coolant});
+    let id = h.app.run("cam.operation.create", made).unwrap()["operation"].as_str().unwrap().to_string();
+    let w = h.app.manufacture.as_mut().unwrap();
+    (w.live_on, w.form, w.live) = (true, None, live);
+    h.frame();
+    assert_eq!(being_made(h), Some(id.clone()), "goes on as the saved operation");
+    (setup, id, work, tx)
+}
+
+/// The operation the window is making now.
+fn being_made(h: &Harness) -> Option<String> {
+    h.app.manufacture.as_ref().and_then(|w| w.generating.as_ref()).and_then(|g| g.operation().map(str::to_string))
+}
+
+/// Stop pressed on a toolpath carried on from its form holds: live updates don't start it again
+/// until something changes. An edit to the design stops it by itself.
+#[test]
+fn stop_holds_on_a_toolpath_carried_on_from_its_form() {
+    let mut h = Harness::new();
+    let (_, id, _work, tx) = saved_while_made(&mut h);
+    let stopped = solidcraft_engine::cmd::manufacture_toolpath::GenerateDone { answer: Ok(json!({})), stopped: vec![id.clone()] };
+    h.app.manufacture.as_ref().unwrap().generating.as_ref().unwrap().stop();
+    tx.send(stopped).unwrap();
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    assert_eq!(being_made(&h), None);
+    assert!(!solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == id), "not made");
+
+    let mut h2 = Harness::new();
+    let (setup2, _, _work, _tx) = saved_while_made(&mut h2);
+    let flag = h2.app.manufacture.as_ref().unwrap().generating.as_ref().unwrap().stop_flag();
+    h2.app.run("cam.setup.update", json!({"setup": setup2, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
+    h2.frame();
+    assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "an edit starts it over");
+}
+
+/// Generate pressed while a saved form's toolpath is still being made waits for it and takes it.
+#[test]
+fn generate_after_save_takes_the_toolpath_being_made() {
+    use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let mut h = Harness::new();
+    let (_, id, work, tx) = saved_while_made(&mut h);
+    assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"operation": id})));
+    h.frame();
+    let flag = h.app.manufacture.as_ref().unwrap().generating.as_ref().unwrap().stop_flag();
+    assert!(!flag.load(std::sync::atomic::Ordering::Relaxed) && being_made(&h) == Some(id.clone()), "not stopped");
+    tx.send(work.run(&std::sync::atomic::AtomicBool::new(false), &|_, _| {})).unwrap();
+    h.frame();
+    let made = || mt::shown_toolpaths(&h.app.session).into_iter().find(|t| t.operation == id).map(|t| t.paths);
+    let first = made().expect("its own as soon as it is done");
+    for _ in 0..500 {
+        h.frame();
+        if h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none() && w.queued_generate.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let now = mt::shown_toolpaths(&h.app.session).into_iter().find(|t| t.operation == id).map(|t| t.paths).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &now), "taken, not made again");
+}
+
 /// Save starts over when anything the form's toolpath was made from is no longer what is saved:
 /// each value of the operation, its tool, its setup, and the part.
 #[test]

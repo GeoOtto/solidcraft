@@ -873,15 +873,25 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
             w.stopped = 0;
+            // The toolpath a saved form was making: its own now, before a Generate waiting for it
+            // is run. Whatever else the save made out of date is looked for next, unless this was
+            // stopped: then nothing starts again until the next change.
+            if let Some(op) = w.adopt.take() {
+                solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, &op);
+                if stopped.is_empty() {
+                    w.live_saved = crate::manufacture_live::Saved::default();
+                }
+            }
         } else {
             w.stopped = stopped.len();
             w.error = result.err();
         }
     }
     // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
-    // for the one being made.
+    // for the one being made, as for the toolpath a form was making when it was saved.
     if w.queued_generate.is_some()
         && w.live_generating
+        && w.adopt.is_none()
         && let Some(job) = &w.generating
     {
         job.stop();
@@ -919,25 +929,22 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             }
             // Saved as it stood: the toolpath made for the form, or still being made, is the
             // operation's. Live updates' own run gives way to it and is looked at again after;
-            // one a person asked for goes on, and makes it in its turn.
+            // one a person asked for goes on, and this is made again after it.
             if w.form.is_none() && w.live.has_work() {
                 let free = w.generating.is_none() || w.live_generating;
                 if let Some(job) = w.live.hand_over(app).filter(|_| free) {
                     w.adopt = job.operation().map(str::to_string);
                     w.generating = Some(job);
                     w.live_generating = true;
-                    w.live_saved = crate::manufacture_live::Saved::default();
+                    // As live updates' own run of this revision: an edit stops it and starts
+                    // over, a Stop pressed holds.
+                    w.live_saved = crate::manufacture_live::Saved::made_for(app.session.doc_revision(), ctx.input(|i| i.time));
                 }
             }
             let waits = w.live.took_over.take();
             w.live.clear();
             w.live.took_over = waits;
         }
-    }
-    // A new operation's toolpath, finished after its form closed, joins it here.
-    if let Some(op) = w.adopt.as_ref().filter(|_| w.generating.is_none()) {
-        solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, op);
-        w.adopt = None;
     }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over.

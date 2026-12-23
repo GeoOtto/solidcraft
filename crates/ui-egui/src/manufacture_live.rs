@@ -277,6 +277,11 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    /// The saved operations of `revision` are being made, since `now`.
+    pub(crate) fn made_for(revision: u64, now: f64) -> Self {
+        Saved { seen: Some((revision, now)), tried: Some(revision) }
+    }
+
     /// Whether the design changed since `revision` was seen: work started for an older revision is
     /// stopped and started again from the newest.
     pub(crate) fn changed_since_tried(&self, revision: u64) -> bool {

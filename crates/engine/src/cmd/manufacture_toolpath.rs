@@ -3634,6 +3634,20 @@ fn own_key(s: &Session, op_id: &str) -> Option<u64> {
     key_with(s, &s.doc.manufacture, op_id, false).map(|(k, _)| k)
 }
 
+/// `op` with only what its strategy's toolpath is made from: its hand edits left out, and what
+/// cuts nothing: what it is called, and which of its speeds the shop's table filled in. A new
+/// operation's form makes its toolpath before it has a name ([`adopt_draft`]).
+fn what_it_cuts(op: &Operation) -> Operation {
+    let mut op = op.clone();
+    op.edits.clear();
+    op.id.clear();
+    op.name.clear();
+    op.preset = None;
+    op.feeds_source = Default::default();
+    op.feeds_filled.clear();
+    op
+}
+
 /// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock.
 fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str, stock_ops: bool) -> Option<(u64, String)> {
     #[cfg(test)]
@@ -3646,15 +3660,7 @@ fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: 
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut bare = setup.clone();
     bare.operations.clear();
-    let mut op = op.clone();
-    op.edits.clear();
-    // What it is called, and which of its speeds the shop's table filled in, cut nothing: a new
-    // operation's form knows it before it has a name ([`adopt_draft`]).
-    op.id.clear();
-    op.name.clear();
-    op.preset = None;
-    op.feeds_source = Default::default();
-    op.feeds_filled.clear();
+    let op = what_it_cuts(op);
     let mut h = DefaultHasher::new();
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
@@ -6216,12 +6222,18 @@ pub const NEW_OPERATION: &str = "draft";
 /// the form was closed without saving what it held.
 pub fn saved_as(s: &Session, setup: &str, draft: &Operation) -> Option<String> {
     let mfg = &s.doc.manufacture;
-    if mfg.find_operation(&draft.id).is_some() {
+    // The operations themselves first: a key reads the vises' model files, and a form cancelled
+    // over a long program would work out one after another on the window's thread (Verify Vera).
+    let wanted = what_it_cuts(draft);
+    if let Some((si, oi)) = mfg.find_operation(&draft.id) {
+        if what_it_cuts(mfg.setups.get(si)?.operations.get(oi)?) != wanted {
+            return None;
+        }
         let is = key_of(s, &draft.id)?;
         return (key_in(s, &with_draft(mfg, setup, draft)?, &draft.id)? == is).then(|| draft.id.clone());
     }
     // The newest first: a copy of an earlier one is keyed the same.
-    let saved = mfg.setup(setup)?.operations.iter().rev();
+    let saved = mfg.setup(setup)?.operations.iter().rev().filter(|o| what_it_cuts(o) == wanted);
     saved.map(|o| o.id.clone()).find(|id| {
         let mut before = solidcraft_doc::manufacture::Manufacture::clone(mfg);
         for su in &mut before.setups {
