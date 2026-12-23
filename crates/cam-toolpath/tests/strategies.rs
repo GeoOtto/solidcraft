@@ -1004,10 +1004,14 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
     let plan = adaptive::plan(&K, &floor, Cutter { radius: r, centre_cutting: None }, 0.0, ae, None, Stop::NEVER).unwrap();
     let piece = &plan.pieces[0];
     assert!(piece.unreached.is_none() && plan.no_entry.is_empty());
-    // The finish ring is the tool-centre square's boundary once round.
-    assert!((piece.ring.iter().flat_map(|c| &c.segs).map(|s| s.length()).sum::<f64>() - 120.0).abs() < 1e-9);
     let corners = adaptive::corners(&piece.region);
     assert_eq!(corners.len(), 4);
+    // The finish ring goes into the four corners alone: the passes ran along the rest of the
+    // walls, and end against them where they cut a corner's stock.
+    assert_eq!(piece.ring.len(), 4);
+    for (c, _) in &corners {
+        assert_eq!(piece.ring.iter().filter(|r| r.segs.iter().any(|s| s.distance_to(*c) < 1e-9)).count(), 1, "{c:?}");
+    }
     for (c, turn) in &corners {
         assert!((turn - PI / 2.0).abs() < 1e-9 && [c.x, c.y].iter().all(|u| (u - 5.0).abs() < 1e-9 || (u - 35.0).abs() < 1e-9), "{c:?}");
     }
@@ -4518,8 +4522,17 @@ fn pocket_rings_with_radial_stock_never_close_over_a_thin_finger() {
 fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
     let geo = Geometry::default();
     let fx = Boxes(vec![("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0])], vec![]);
-    let tp =
-        generate_with(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let tp = generate_with(
+        &K,
+        &setup(),
+        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }),
+        &tool(),
+        &geo,
+        None,
+        Some(&fx),
+        Stop::NEVER,
+    )
+    .unwrap();
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("face mill can't"))), "{:?}", tp.findings);
 }
 
@@ -6346,7 +6359,16 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
+    let bore = |x: f64| BoreHole {
+        at: v(x, 25.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        cone: None,
+    };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
@@ -7820,6 +7842,48 @@ fn a_contour_lifts_over_a_pass_that_was_left_out() {
 fn poly(p: &[(f64, f64)]) -> Loop2 {
     let q: Vec<Vec2> = p.iter().map(|&(x, y)| v(x, y)).collect();
     Loop2 { segs: (0..q.len()).map(|i| Seg2::Line { a: q[i], b: q[(i + 1) % q.len()] }).collect() }
+}
+
+#[test]
+fn an_adaptive_goes_round_a_wall_its_passes_ran_along_no_second_time() {
+    // The Fusion comparison of 2026-12-23: with one or two passes of stock round the part, the
+    // finish ring nearly doubled the length cut. Now a block takes as many laps as its stock is
+    // passes thick, and the corners, which stand out farther than the sides: a square corner past
+    // the round the tool's middle turns on is (sqrt(2) - 1) of what is behind it, r + the stock,
+    // and is cut in passes across it. Under .6 of a lap for all of it (a lap more before). Every
+    // bit of the wall is still cut.
+    let r = tool().diameter / 2.0;
+    let half_turns = |w: f64, h: f64| 2.0 * (w + h) + TAU * r;
+    let block = |m: f64| region(rect(m, m, 100.0 - m, 50.0 - m), vec![]);
+    for (margin, passes_taken) in [(2.0, 1.0), (4.0, 2.0), (3.5, 2.0), (8.0, 4.0)] {
+        let picked = block(margin);
+        let wall = half_turns(100.0 - 2.0 * margin, 50.0 - 2.0 * margin);
+        let o = outside_op(passes(0.0, -3.0, 3.0, 0.0));
+        let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
+        let cuts = level_cuts(&tp.moves, -3.0);
+        let cut: f64 = tp
+            .moves
+            .windows(2)
+            .filter(|w| w[1].role == solidcraft_cam_model::MoveRole::Cut && w.iter().all(|m| (m.to[2] + 3.0).abs() < 1e-9))
+            .map(|w| level_cuts(w, -3.0).iter().map(|s| s.length()).sum::<f64>())
+            .sum();
+        let most = passes_taken * half_turns(100.0, 50.0) + 0.6 * wall;
+        assert!(cut <= most, "margin {margin}: {cut} over {most}");
+        // The wall at the tool's middle, looked at every .5 mm.
+        for (a, b, out) in [
+            (v(margin, margin), v(100.0 - margin, margin), v(0.0, -r)),
+            (v(100.0 - margin, margin), v(100.0 - margin, 50.0 - margin), v(r, 0.0)),
+            (v(100.0 - margin, 50.0 - margin), v(margin, 50.0 - margin), v(0.0, r)),
+            (v(margin, 50.0 - margin), v(margin, margin), v(-r, 0.0)),
+        ] {
+            let n = (a.dist(b) / 0.5) as usize;
+            for i in 0..=n {
+                let p = a + (b - a) * (i as f64 / n as f64) + out;
+                let off = cuts.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+                assert!(off < 1e-6, "margin {margin}: the wall at {p:?} is {off} off the nearest cut");
+            }
+        }
+    }
 }
 
 /// A point of stock 3 deep a tool of radius `r` could reach and `tp` leaves, looked for every
