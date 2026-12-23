@@ -113,6 +113,45 @@ fn beside<K: Regions>(kernel: &K, oc: &OpenChain, d: f64, stop: Stop) -> Result<
 pub const PICKS_ALONE_NOTE: &str =
     "The pass beside this open edge was worked out from the picked edges alone: check it where it comes near the rest of the outline";
 
+/// Said in red where such a pass comes nearer an edge that was not picked than it should.
+pub const PICKS_ALONE_NEAR: &str =
+    "The pass beside this open edge comes too near an edge that was not picked and may cut into it: pick that edge too, or use a smaller tool";
+
+/// The point of `area`'s outline that `path` comes nearest, where that is nearer than `d`.
+fn too_near(path: &[Seg2], area: &Region2, d: f64) -> Option<Vec2> {
+    let outline = || area.loops().flat_map(|l| &l.segs);
+    let pairs = path.iter().flat_map(|p| outline().map(move |s| (seg_gap(p, s), p, s)));
+    let (gap, p, s) = pairs.min_by(|a, b| a.0.total_cmp(&b.0))?;
+    (gap < d.abs() - PART_TOUCH).then(|| s.point_at(s.closest_param(p.mid())))
+}
+
+/// Whether `f` is about a pass worked out from the picks alone.
+fn of_picks_alone(f: &Finding) -> bool {
+    match &f.kind {
+        FindingKind::Note { text, .. } => text == PICKS_ALONE_NOTE,
+        FindingKind::PartNotKept { why, .. } => why == PICKS_ALONE_NEAR,
+        _ => false,
+    }
+}
+
+/// A pass with what was said while it was made; `None` where the tool has no room for it.
+type Pass = Option<(ChainPath, Vec<Finding>)>;
+
+/// What is said of one chain's passes. The run-out notes are the same on every pass: kept from the
+/// first one cut. Those of a pass worked out from the picks alone are kept whichever pass it was,
+/// each once, from the pass nearest the edge (Verify Vera, 2026-12-23).
+fn said_of(roughs: &[Pass], finishes: &[Pass]) -> Vec<Finding> {
+    let first = roughs.iter().flatten().next().map(|(_, said)| said.as_slice()).unwrap_or_default();
+    let mut out: Vec<Finding> = first.iter().filter(|f| !of_picks_alone(f)).cloned().collect();
+    let all = roughs.iter().chain(finishes).rev().flatten().flat_map(|(_, said)| said);
+    for f in all.filter(|f| of_picks_alone(f)) {
+        if !out.iter().any(|a| a.kind == f.kind) {
+            out.push(f.clone());
+        }
+    }
+    out
+}
+
 /// [`beside`] from the picked edges alone, for an outline whose offset the kernel refuses: each
 /// moved `d` toward the tool's side, joined round an outside corner by an arc about it and cut back
 /// to where they meet in an inside one. `None` where two do not meet, or the path would come nearer
@@ -258,6 +297,11 @@ pub fn chain_path<K: Regions>(
             let Some(alone) = beside_alone(oc, d) else { return Err(refused) };
             let at = oc.chain.first().map(|s| s.start()).unwrap_or_default();
             notes.push(Finding { at: [at.x, at.y, run.floor], kind: FindingKind::note(PICKS_ALONE_NOTE, &[]) });
+            // The outline's edges that were not picked: this path was never kept off them.
+            if let Some(near) = too_near(&alone, &oc.area, d) {
+                let body = run.part.first().map_or_else(String::new, |o| o.name.clone());
+                notes.push(Finding { at: [near.x, near.y, run.floor], kind: FindingKind::PartNotKept { body, why: PICKS_ALONE_NEAR.to_string() } });
+            }
             alone
         }
         made => made?,
@@ -563,8 +607,7 @@ pub fn open_chain_passes<K: Regions>(
         if roughs.iter().all(Option::is_none) {
             roughs = finishes.iter().find(|c| c.is_some()).cloned().into_iter().collect();
         }
-        // The run-out notes are the same on every pass: kept from the first one cut.
-        notes.extend(roughs.iter().flatten().next().map(|(_, said)| said.clone()).unwrap_or_default());
+        notes.extend(said_of(&roughs, &finishes));
         rough_paths.extend(roughs.into_iter().flatten().map(|(cp, _)| cp));
         finish_paths.extend(finishes.into_iter().flatten().map(|(cp, _)| cp));
     }
@@ -695,6 +738,38 @@ mod tests {
         // A tool wider than the inside corner's arm is refused, never run into the other edge.
         let oc = OpenChain { area, chain, outside_area: false, on: false };
         assert!(beside_alone(&oc, 40.0).is_none());
+    }
+
+    /// One wall of a slot `width` wide and 30 deep into a 100 x 60 block, picked alone.
+    fn slot_edge(width: f64) -> OpenChain {
+        let pts = [(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (40.0 + width, 30.0), (40.0 + width, 0.0), (100.0, 0.0), (100.0, 60.0), (0.0, 60.0)];
+        let area = Region2 { outer: Loop2::polygon(&pts.map(|(x, y)| Vec2::new(x, y))), holes: Vec::new() };
+        OpenChain { chain: vec![area.outer.segs[1]], area, outside_area: true, on: false }
+    }
+
+    #[test]
+    fn a_pass_from_the_picks_alone_is_measured_against_the_edges_not_picked() {
+        // A 10 mm tool beside one wall of a slot. Down half the wall of one 8 wide it runs into the
+        // wall across; 12 wide it clears that one, but down the whole wall not the slot's end.
+        let near = |oc: &OpenChain| too_near(&beside_alone(oc, 5.0).unwrap(), &oc.area, 5.0);
+        let half = |oc: OpenChain| OpenChain { chain: vec![oc.chain[0].part(0.0, 0.5)], ..oc };
+        assert!((near(&half(slot_edge(8.0))).unwrap().x - 48.0).abs() < 1e-6);
+        assert_eq!(near(&half(slot_edge(12.0))), None);
+        assert!((near(&slot_edge(12.0)).unwrap().y - 30.0).abs() < 1e-6);
+        let narrow = slot_edge(8.0);
+        let side = OpenChain { chain: vec![narrow.area.outer.segs[6]], ..narrow };
+        assert_eq!(near(&side), None);
+        // Said though only the finishing pass came from the picks alone, once, in red.
+        let at = |kind: FindingKind| Finding { at: [0.0; 3], kind };
+        let pass = |said: Vec<Finding>| Some((ChainPath { segs: Vec::new(), stopped: [false; 2] }, said));
+        let (run_out, alone) = (at(FindingKind::note("a run-out", &[])), at(FindingKind::note(PICKS_ALONE_NOTE, &[])));
+        let red = at(FindingKind::PartNotKept { body: String::new(), why: PICKS_ALONE_NEAR.to_string() });
+        assert!(red.kind.holds_post());
+        let roughs = [None, pass(vec![run_out.clone()]), pass(vec![run_out.clone()])];
+        let finishes = [pass(vec![alone.clone(), red.clone()]), pass(vec![alone.clone(), red.clone(), run_out.clone()])];
+        let said = said_of(&roughs, &finishes);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!([&run_out, &alone, &red].iter().all(|f| said.contains(f)), "{said:?}");
     }
 
     #[test]
