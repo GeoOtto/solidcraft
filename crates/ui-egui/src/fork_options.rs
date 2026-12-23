@@ -142,6 +142,13 @@ pub(crate) const MEASURE_DUAL_UNITS: bool = SHOP_BUILD;
 /// Manufacture panels read and show.
 pub(crate) const OPEN_IN_UNITS: Option<&str> = if SHOP_BUILD { Some("in") } else { None };
 
+/// Whether the selection's size shows in the view's bottom right corner without being turned on
+/// first (Preferences > Graphics > Quick measurement). George, 2026-12-23: "something that fusion
+/// has that solidcraft does not is showing the measurement of the slelected geometry in the bottom
+/// right. i would like that in millmold". Preferences saved before this get it on once
+/// (`prefs::migrate`); turned off from then on, it stays off.
+pub(crate) const QUICK_MEASURE: bool = SHOP_BUILD;
+
 /// Show a design just opened in `units`, as if it had been saved so: nothing to undo, and still
 /// saved when it was. A design that can't take them is left as it is.
 pub(crate) fn show_in_units(session: &mut solidcraft_engine::Session, units: &str) {
