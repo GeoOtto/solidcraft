@@ -47,6 +47,7 @@ fn vf2() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -1077,6 +1078,10 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
     assert_eq!(lines.get(g68[0] - 2..g68[0]), Some(&["G90 G54", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"][..]), "{text}");
     assert_eq!(lines.get(g68[1] - 1), Some(&"IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"), "{text}");
     assert!(!text.contains("PROBE THE ANGLE FIRST"), "{text}");
+    // The operator reads the first run's single-block rule in the program, once, before the
+    // first G68 (Iggy, 2026-12-21).
+    assert_eq!(lines.get(g68[0] - 3), Some(&"(SINGLE BLOCK THE FIRST RUN - G68 TURNS BY THE PROBED ANGLE)"), "{text}");
+    assert_eq!(text.matches("SINGLE BLOCK THE FIRST RUN").count(), 1, "{text}");
     assert!(g68[0] < g69[0] && g69[0] < at("(BORE CHECK)") && at("G65 P9814 D0.75 Q0.4 S1.") < g68[1], "{text}");
     // After the setup's last operation the angle is cleared, so no later program turns by it.
     assert!(g68[1] < g69[1] && g69[1] < at("#520=#0") && at("#520=#0") < at("M30"), "{text}");
