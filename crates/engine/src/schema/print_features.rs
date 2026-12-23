@@ -605,6 +605,9 @@ pub struct PrintViewsLaid {
     pub left: Vec<String>,
     /// How many views laid before came off.
     pub replaced: usize,
+    /// Another print's views (an older revision's) on the same sides, now switched off: the side
+    /// and the print, one line each.
+    pub switched_off: Vec<String>,
 }
 
 /// A view of the print on a side of the part.

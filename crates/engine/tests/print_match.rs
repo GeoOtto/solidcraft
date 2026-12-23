@@ -970,15 +970,23 @@ fn synthetic_print(lines: &[(f32, f32, &str)]) -> Vec<u8> {
 
 /// The same sheet with line work, in the page's own drawing operators.
 fn drawn_print(lines: &[(f32, f32, &str)], drawn: &str) -> Vec<u8> {
+    drawn_pages(lines, drawn, 1)
+}
+
+/// The same sheet `count` times over.
+fn drawn_pages(lines: &[(f32, f32, &str)], drawn: &str, count: i32) -> Vec<u8> {
     use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
-    let (catalog, tree, page, font, content) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4), Ref::new(5));
+    let (catalog, tree, font, content) = (Ref::new(1), Ref::new(2), Ref::new(4), Ref::new(5));
+    let pages: Vec<Ref> = (0..count).map(|k| Ref::new(6 + k)).collect();
     let mut doc = Pdf::new();
     doc.catalog(catalog).pages(tree);
-    doc.pages(tree).kids([page]).count(1);
-    let mut p = doc.page(page);
-    p.media_box(Rect::new(0.0, 0.0, 1224.0, 792.0)).parent(tree).contents(content);
-    p.resources().fonts().pair(Name(b"F1"), font);
-    p.finish();
+    doc.pages(tree).kids(pages.iter().copied()).count(count);
+    for page in pages {
+        let mut p = doc.page(page);
+        p.media_box(Rect::new(0.0, 0.0, 1224.0, 792.0)).parent(tree).contents(content);
+        p.resources().fonts().pair(Name(b"F1"), font);
+        p.finish();
+    }
     let mut f = doc.type1_font(font);
     f.base_font(Name(b"Helvetica")).encoding_predefined(Name(b"WinAnsiEncoding"));
     f.first_char(32);
@@ -1012,6 +1020,11 @@ fn circle([x, y]: [f64; 2], r: f64) -> String {
 /// A 17 x 11 print of [`drilled_block`] at 1:1: its top view with the bottom left corner at
 /// (300, 450) pt and its front view at (300, 250) pt, each with a size beside it.
 fn block_print() -> Vec<u8> {
+    block_pages(1, "")
+}
+
+/// [`block_print`] `count` pages long, with `more` drawn on each.
+fn block_pages(count: i32, more: &str) -> Vec<u8> {
     let (w, d, h) = (60.0 * PT, 40.0 * PT, 20.0 * PT);
     let mut drawn = format!("1 w 300 450 {w} {d} re S 300 250 {w} {h} re S ");
     for x in [15.0, 45.0] {
@@ -1023,7 +1036,7 @@ fn block_print() -> Vec<u8> {
     // And the height's, right of the front view.
     let (right, top) = (300.0 + w, 250.0 + h);
     drawn += &format!("{0} 250 m {1} 250 l S {0} {top} m {1} {top} l S {2} 250 m {2} {top} l S ", right + 5.0, right + 24.0, right + 18.0);
-    drawn_print(&[(370.0, 405.0, "2.362"), (490.0, 272.0, ".787")], &drawn)
+    drawn_pages(&[(370.0, 405.0, "2.362"), (490.0, 272.0, ".787")], &format!("{drawn}{more}"), count)
 }
 
 /// The print's outside views are laid over the part (George, 2026-12-22) on the sides they show,
@@ -1765,4 +1778,55 @@ fn a_tagged_copy_of_the_print_has_each_rows_number_beside_its_callout() {
         .to_string();
     assert!(err.contains("not the print the list was read from"), "{err}");
     assert!(!folder.path().join("y.pdf").exists());
+}
+
+/// Only the newest revision's sizes lie on the part: laying another print of the part hides the
+/// first one's views on the same sides, and says so.
+#[test]
+fn a_new_revisions_views_hide_the_old_ones() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    // Two files that differ, as a revision's would: a short line far from the views.
+    let mut prints = Vec::new();
+    for (rev, more) in [("C", ""), ("D", "1100 700 m 1130 700 l S ")] {
+        let path = folder.path().join(format!("2-99997_Rev_{rev}.pdf"));
+        std::fs::write(&path, block_pages(1, more)).unwrap();
+        let pdf = path.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        prints.push((plane, laid));
+    }
+    assert_ne!(prints[0].0, prints[1].0);
+    assert_eq!(prints[0].1["switched_off"], json!([]));
+    let off = &prints[1].1["switched_off"];
+    assert!(off.as_array().unwrap().len() == 2 && off.to_string().contains("top of 2-99997 Rev C"), "{off}");
+    let shown = |s: &Session, laid: &Value| -> Vec<bool> {
+        let ids = laid["views"].as_array().unwrap().iter().map(|v| v["canvas"].as_u64());
+        ids.map(|id| s.doc.canvases.iter().find(|c| c.id.number() == id).unwrap().visible).collect()
+    };
+    assert_eq!((shown(&s, &prints[0].1), shown(&s, &prints[1].1)), (vec![false; 2], vec![true; 2]));
+    // Undone with the views it came with.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(shown(&s, &prints[0].1), [true; 2]);
+}
+
+/// A long print lays no more views than the design keeps, so every one can be taken off again.
+#[test]
+fn a_long_print_lays_no_more_views_than_are_kept() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99997_Rev_E.pdf");
+    // The right side beside the front, in line with it: three views a page.
+    let (x, d, h) = (300.0 + 100.0 * PT, 40.0 * PT, 20.0 * PT);
+    std::fs::write(&print, block_pages(9, &format!("1 w {x} 250 {d} {h} re S "))).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    let canvases = s.doc.canvases.len();
+    let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let most = solidcraft_engine::doc::manufacture_print::MAX_LAID;
+    assert_eq!(laid["views"].as_array().unwrap().len(), most, "{laid}");
+    assert!(laid["left"].to_string().contains("page 9: "), "{laid}");
+    assert_eq!(s.doc.canvases.len(), canvases + most);
+    let off = run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
+    assert_eq!((off["removed"].as_u64(), s.doc.canvases.len()), (Some(most as u64), canvases));
 }

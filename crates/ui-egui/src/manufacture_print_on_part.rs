@@ -247,6 +247,10 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
             for why in &left {
                 text = format!("{text} {why}.");
             }
+            let off: Vec<&str> = v["switched_off"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !off.is_empty() {
+                text = format!("{text} {}", tr!("ui.print_on_part.switched_off", views = &off.join(", ")));
+            }
             app.set_localized_status(text, !left.is_empty());
         }
     }

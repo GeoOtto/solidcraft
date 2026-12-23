@@ -14,7 +14,7 @@ fn picture(lines: &[[[f64; 2]; 2]]) -> PagePicture {
 
 fn found(area: [f64; 4], lines: Vec<usize>) -> FoundView {
     let owned = Owned { lines, ..Owned::default() };
-    FoundView { side: Side::Top, axes: [1, 2], scale: 1.0, origin: [0.0, 0.0], outline: area, area, fit: 1.0, owned }
+    FoundView { side: Side::Top, axes: [1, 2], scale: 1.0, origin: [0.0, 0.0], outline: area, area, fit: 1.0, also: vec![], owned }
 }
 
 /// The colour and alpha the cut shows at a place on the sheet.
