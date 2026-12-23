@@ -444,10 +444,7 @@ fn make_3d(
     // by default by the setup's avoid distances).
     let link_z = match fixtures {
         // Those the operation ignores too: its cuts are not kept off them, its links go over them.
-        Some(f) => {
-            let over = |f, z| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, z);
-            f.ignored().map_or(over(f, link_z), |i| over(i, over(f, link_z)))
-        }
+        Some(f) => solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, link_z),
         None => link_z,
     };
     clock.lap("link height (over stock and fixtures)");
@@ -491,9 +488,10 @@ fn make_3d(
                 .then(|| FindingKind::note(solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE, &[*optimal_load, most]));
             // (A load typed as exactly the most can come out a rounding past it.)
             let ae = if optimal_load.is_finite() && *optimal_load > most && cutter.radius > 0.0 { most } else { *optimal_load };
-            // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
-            let over = fixtures.and_then(|f| f.top().filter(|t| t.is_finite()).map(|t| t + f.avoid().axial));
-            let retract_height = over.map_or(passes.retract_height, |o| passes.retract_height.max(o));
+            // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`), those the
+            // operation ignores included.
+            let retract_height =
+                fixtures.map_or(passes.retract_height, |f| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, passes.retract_height));
             let clearance_height = passes.clearance_height.max(retract_height);
             let s = Rough3d {
                 top: passes.top,
