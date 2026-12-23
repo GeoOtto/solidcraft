@@ -325,6 +325,37 @@ fn an_outside_contour_goes_round_a_boss_picked_with_the_floor_it_stands_on() {
 }
 
 #[test]
+fn a_lead_round_a_boss_keeps_out_of_the_wall_round_its_floor() {
+    // Verify Vera, 2026-12-23: a 40 x 40 floor with a 10 round boss in its middle, both picked, and
+    // a wall all round it. The 10 mm tool goes round the boss with 5 to spare to the wall: a 2 mm
+    // lead goes on and off on arcs, an 8 mm one would cut into the wall, so it is left out and said.
+    let floor = rect(0.0, 0.0, 40.0, 40.0);
+    let boss = Region2 { outer: Loop2::circle(Vec2::new(20.0, 20.0), 5.0), holes: Vec::new() };
+    let wall = region(rect(-30.0, -30.0, 70.0, 70.0), vec![floor.clone()]);
+    let make = |lead: f64| {
+        let own = OwnSection { name: "Part".into(), regions: vec![wall.clone()], bottom: -5.0, top: 0.0, over: None };
+        let geo = Geometry { regions: vec![region(floor.clone(), vec![]), boss.clone()], own_part: vec![own], ..Default::default() };
+        let p = Passes { lead_radius: lead, ..passes(0.0, -5.0, 5.0, 4.0) };
+        generate(&K, &setup(), &op(contour_outside(p)), &tool(), &geo).unwrap()
+    };
+    let leads = |tp: &Toolpath| {
+        use solidcraft_cam_model::MoveRole::{LeadIn, LeadOut};
+        tp.moves.iter().filter(|m| matches!(m.role, LeadIn | LeadOut) && matches!(m.kind, MoveKind::Arc { .. })).count()
+    };
+    let said =
+        |tp: &Toolpath| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("no room for a ramp or lead")));
+    let (short, long) = (make(2.0), make(8.0));
+    assert!(leads(&short) == 2 && !said(&short), "{:?}", short.findings);
+    assert!(leads(&long) == 0 && said(&long), "{:?}", long.findings);
+    for tp in [&short, &long] {
+        let low: Vec<_> = tp.moves.iter().filter(|m| m.to[2] < -4.9).collect();
+        assert!(!low.is_empty(), "the boss is gone round");
+        let out = low.iter().map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(0.0, f64::max);
+        assert!(out <= 15.0 + 0.02, "{} into the wall", out - 15.0);
+    }
+}
+
+#[test]
 fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
     // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts by a corner of
     // the tool centre's rectangle (5..55 x 5..35); with no lead it plunges in the middle of a long
