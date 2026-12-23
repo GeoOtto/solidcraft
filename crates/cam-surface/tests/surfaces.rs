@@ -1451,3 +1451,28 @@ fn smoothed_parallel_passes_take_arcs_on_a_near_flat_and_on_a_thirty_degree_slop
         assert!(arcs > 0, "{what}: no arcs");
     }
 }
+
+/// One upright end face of a bar picked alone (SurfCAM row 260, 2026-12-23: +X was cut, -X never,
+/// with nothing said): the outline that bounds the tool's centre reaches all the places where the
+/// tool touches the face, whichever side it is on and wherever the bar stands on the grid.
+#[test]
+fn the_outline_of_one_end_face_reaches_the_tool_touching_it() {
+    for (long, wide, at) in [(100.0, 20.0, 0.0), (163.7, 41.3, 0.137), (254.0, 63.5, -31.77)] {
+        let bar = ok(solidcraft_kernel::box_solid(Vec3::new(at, at, 0.0), Vec3::new(at + long, at + wide, 12.7)));
+        let whole = Part3d::read(&[bar.record()], &Frame::IDENTITY).unwrap();
+        let grow = 6.35;
+        for (axis, value, out) in [(0, at, -1.0), (0, at + long, 1.0), (1, at, -1.0), (1, at + wide, 1.0)] {
+            let mut face = whole.clone();
+            face.patches.retain(|p| (p.bounds.min[axis] - value).abs() < 1e-6 && (p.bounds.max[axis] - value).abs() < 1e-6);
+            assert_eq!(face.patches.len(), 1);
+            let region = solidcraft_cam_surface::silhouette::outline(&face, grow, Stop::NEVER).unwrap();
+            let (lo, hi) = if axis == 0 { (at, at + wide) } else { (at, at + long) };
+            for k in 0..=200 {
+                let along = lo + (hi - lo) * k as f64 / 200.0;
+                let off = value + out * (grow - 1e-3);
+                let q = if axis == 0 { [off, along] } else { [along, off] };
+                assert!(solidcraft_cam_surface::region::holds(&region, q, q, 1e-9), "bar {long}, face {axis} {out}: {q:?} is outside {region:?}");
+            }
+        }
+    }
+}
