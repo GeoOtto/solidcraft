@@ -2779,7 +2779,7 @@ fn a_drill_chamfer_picked_by_the_rim_plunges_as_deep_as_the_width_needs() {
 }
 
 /// The shop's 6 mm probe, in the CAM model's JSON.
-fn probe_tool(id: &str) -> Value {
+pub(crate) fn probe_tool(id: &str) -> Value {
     json!({
         "id": id, "number": 24, "length_offset": 24, "diameter_offset": 24,
         "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,
