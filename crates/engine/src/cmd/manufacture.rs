@@ -1437,8 +1437,11 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         &s.doc.manufacture.setups[si],
     );
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
-    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    // A Manual NC entry has no tool to check; `check_operation` refuses one given to it.
+    if !mfg::is_manual_nc(&op) {
+        let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
+        mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    }
     let id = op.id.clone();
     // Saving an operation again is the programmer's look at it after the setup turned or moved.
     let flagged = s.doc.manufacture.setups[si]
