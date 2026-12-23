@@ -370,7 +370,10 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         }
         let tool_id = path.map_or(op.tool.as_str(), |t| t.tool.as_str());
         let tool = input.tools.iter().find(|t| t.id == tool_id);
-        if tool.is_none() {
+        // A Manual NC entry has no tool of its own, and changes none.
+        let manual =
+            matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. });
+        if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
@@ -378,7 +381,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
         let spindle = finite(spindle).filter(|v| *v > 0.0);
         let feed = finite(op.cutting_feed).filter(|v| *v > 0.0);
-        if path.is_some() && last_tool.as_deref() != Some(tool_id) {
+        if path.is_some() && !manual && last_tool.as_deref() != Some(tool_id) {
             if last_tool.is_some() {
                 tool_changes += 1;
             }
