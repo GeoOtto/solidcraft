@@ -1705,7 +1705,7 @@ fn step_edge(s: &Session, x: Option<f64>, z: f64, at: f64) -> String {
     let near = |a: f64, b: f64| (a - b * IN).abs() < 1e-6;
     let edges = b.body.edge_faces_and_points();
     let i = edges.iter().position(|(_, pts)| {
-        let along = |p: &solidcraft_doc::Vec3| if x.is_some() { p.y } else { p.x };
+        let along = |p: &Vec3| if x.is_some() { p.y } else { p.x };
         let (lo, hi) = pts.iter().map(along).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
         pts.len() >= 2 && pts.iter().all(|p| near(p.z, z) && x.map_or(near(p.y, 0.0), |x| near(p.x, x))) && lo < at * IN && hi > at * IN
     });
