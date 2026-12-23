@@ -56,7 +56,7 @@ pub const MAX_WALL_SKIN_WITH_SECTION: f64 = 0.6;
 /// The wall skin allowed for: the stock's `own` and the section's `spread` together, or none
 /// when the stock names none, its own is above [`MAX_WALL_SKIN`], or the two together are above
 /// [`MAX_WALL_SKIN_WITH_SECTION`].
-fn wall_skin_allowed(own: f64, spread: f64) -> f64 {
+pub(crate) fn wall_skin_allowed(own: f64, spread: f64) -> f64 {
     if own > 0.0 && own <= MAX_WALL_SKIN && own + spread <= MAX_WALL_SKIN_WITH_SECTION { own + spread } else { 0.0 }
 }
 /// The skin allowed for, of the reader's bound: all of it, or none above [`MAX_SKIN`].

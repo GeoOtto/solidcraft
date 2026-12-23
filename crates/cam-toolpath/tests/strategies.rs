@@ -4691,6 +4691,48 @@ fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_tha
     }
 }
 
+/// A [`Slab`] shown by a reader whose walls stand `.1` out and whose sections add `.14`.
+struct SkinnedSlab(Vec<Region2>);
+
+impl solidcraft_cam_toolpath::remaining::Remaining for SkinnedSlab {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
+        Slab(self.0.clone()).section(low, high, tol)
+    }
+    fn top(&self) -> Option<f64> {
+        Some(0.0)
+    }
+    fn wall_skin(&self) -> f64 {
+        0.1
+    }
+    fn section_spread(&self, _tol: f64) -> f64 {
+        0.14
+    }
+}
+
+#[test]
+fn a_contour_pass_that_only_touches_what_the_stocks_reader_adds_is_left_out() {
+    // Stock 2 mm out, shown 2.2 out: its tips stand 2.83 mm from the part's corners and show at
+    // 3.11, so the pass 3 mm out went down at each corner to cut air. A pass 1.5 out still cuts.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -10.0, 5.0, 1.5),
+        side: Side::Outside,
+        stepovers: 6,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: None,
+        entry: None,
+        open_chain: false,
+    };
+    let made = |stock: &dyn solidcraft_cam_toolpath::remaining::Remaining| {
+        generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, Some(stock), None, Stop::NEVER).unwrap().moves
+    };
+    let shown = SkinnedSlab(vec![region(rect(-2.2, -2.2, 62.2, 42.2), vec![])]);
+    assert_eq!(made(&shown), made(&Slab(vec![region(rect(-2.0, -2.0, 62.0, 42.0), vec![])])));
+    assert!(made(&Slab(shown.0.clone())) != made(&shown), "read as it is shown, the tips are cut");
+}
+
 /// The moves after the first one 5 mm down to the first one 10 mm down, of a contour round a 60 x
 /// 40 block in two depths on 2 mm leads.
 fn between_two_depths(ramp: Option<f64>, chain: bool, fixtures: Option<&Boxes>) -> Vec<Move> {

@@ -507,7 +507,9 @@ const STOCK_TOL: f64 = 0.1;
 const FLOOR_CUT: f64 = 1e-3;
 
 /// The tool centres where a tool of radius `radius` could touch `remaining` in the band
-/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more.
+/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more. Material no
+/// deeper than the stock's own excess (its skin and what a section adds) may not be there, so it is
+/// not a touch: a pass goes round no corner in the air, and the next one takes what there was.
 fn stock_reach<K: Regions>(
     kernel: &K,
     remaining: &dyn Remaining,
@@ -520,7 +522,8 @@ fn stock_reach<K: Regions>(
     if section.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let touch = grown(kernel, &section, radius)?;
+    let skin = crate::rough3d::wall_skin_allowed(remaining.wall_skin(), remaining.section_spread(STOCK_TOL));
+    let touch = grown(kernel, &section, (radius - skin).max(0.5 * radius))?;
     stop.check()?;
     Ok((touch, grown(kernel, &section, radius + STOCK_MARGIN)?))
 }
