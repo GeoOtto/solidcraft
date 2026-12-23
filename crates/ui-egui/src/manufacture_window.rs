@@ -2704,7 +2704,7 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks) -> Option<Then> {
             crate::scenario::publish_target(target, button.rect);
             pressed = button.clicked();
         }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui_kit::status_line(ui, &c.line, c.tone));
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui_kit::status_line_short(ui, &c.line, c.tone));
     });
     pressed.then_some(c.then)
 }
