@@ -630,59 +630,40 @@ fn share_out(page: &PageLines, spans: &[TextSpan], views: &mut [FoundView]) {
     }
     joined.join();
     // What touches the outline, or starts a dimension's gap outside it.
-    let groups: Vec<std::collections::BTreeSet<u32>> = views
-        .iter()
-        .map(|v| {
-            let outline = v.outline;
-            let rings = (0..=GAP_MM).map(f64::from).map(move |g| [outline[0] - g, outline[1] - g, outline[2] + g, outline[3] + g]);
-            rings.fold(std::collections::BTreeSet::new(), |set, [x0, y0, x1, y1]| {
-                let c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-                // A point a millimetre, so no extension line slips between two.
-                let steps = (x1 - x0).max(y1 - y0).clamp(1.0, MAX_SHEET_MM) as u32 + 1;
-                (0..4).flat_map(|k| (0..=steps).map(move |i| (k, f64::from(i) / f64::from(steps)))).fold(set, |mut set, (k, t)| {
-                    let (a, b): ([f64; 2], [f64; 2]) = (c[k], c[(k + 1) % 4]);
-                    if let Some(g) = joined.group([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]) {
-                        set.insert(g);
-                    }
-                    set
-                })
-            })
-        })
-        .collect();
+    let groups: Vec<std::collections::BTreeSet<u32>> = views.iter().map(|v| joined.near(v.outline)).collect();
     let outlines: Vec<[f64; 4]> = views.iter().map(|v| v.outline).collect();
     // The view an item belongs to: of those it is joined to, the one its middle is nearest.
-    let owner = |points: &[[f64; 2]]| -> Option<usize> {
-        let first = *points.first()?;
+    let owner = |points: &[[f64; 2]], joins: &std::collections::BTreeSet<u32>| -> Option<usize> {
         let bounds = points.iter().fold(EMPTY, |b, p| with_point(b, *p));
         let center = middle([[bounds[0], bounds[1]], [bounds[2], bounds[3]]]);
-        let group = joined.group(first);
         let away = |b: &[f64; 4], p: [f64; 2]| sheet_length([(b[0] - p[0]).max(p[0] - b[2]).max(0.0), (b[1] - p[1]).max(p[1] - b[3]).max(0.0)]);
         outlines
             .iter()
             .enumerate()
             .filter(|(k, b)| {
                 let inside = away(b, center) == 0.0;
-                let of_group = group.is_some_and(|g| groups.get(*k).is_some_and(|s| s.contains(&g)));
+                let of_group = groups.get(*k).is_some_and(|s| !s.is_disjoint(joins));
                 (inside || of_group) && points.iter().all(|p| away(b, *p) <= REACH_MM)
             })
             .map(|(k, b)| (k, away(b, center)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(k, _)| k)
     };
-    let mut give = |points: &[[f64; 2]], put: fn(&mut Owned) -> &mut Vec<usize>, index: usize| {
-        if let Some(v) = owner(points).and_then(|k| views.get_mut(k)) {
+    let mut give = |points: &[[f64; 2]], joins: &std::collections::BTreeSet<u32>, put: fn(&mut Owned) -> &mut Vec<usize>, index: usize| {
+        if let Some(v) = owner(points, joins).and_then(|k| views.get_mut(k)) {
             put(&mut v.owned).push(index);
             v.area = points.iter().fold(v.area, |b, p| with_point(b, *p));
         }
     };
     for (i, l) in page.lines.iter().enumerate().filter(|(_, l)| !border(l)) {
-        give(l, |o| &mut o.lines, i);
+        give(l, &joined.of_first(l), |o| &mut o.lines, i);
     }
     for (i, c) in page.curves.iter().enumerate() {
-        give(c, |o| &mut o.curves, i);
+        give(c, &joined.of_first(c), |o| &mut o.curves, i);
     }
     for (i, s) in spans.iter().enumerate() {
-        give(&s.corners, |o| &mut o.spans, i);
+        // A size often stands a little off the dimension line it reads.
+        give(&s.corners, &joined.near(s.corners.iter().fold(EMPTY, |b, p| with_point(b, *p))), |o| &mut o.spans, i);
     }
 }
 
@@ -750,6 +731,27 @@ impl Joined {
             }
             next += 1;
         }
+    }
+
+    /// The groups on a box's edges or up to [`GAP_MM`] outside them.
+    fn near(&self, [x0, y0, x1, y1]: [f64; 4]) -> std::collections::BTreeSet<u32> {
+        let mut found = std::collections::BTreeSet::new();
+        for g in (0..=GAP_MM).map(f64::from) {
+            let c = [[x0 - g, y0 - g], [x1 + g, y0 - g], [x1 + g, y1 + g], [x0 - g, y1 + g]];
+            // A point a millimetre, so no extension line slips between two.
+            let steps = (x1 - x0).max(y1 - y0).clamp(1.0, MAX_SHEET_MM) as u32 + 2 * GAP_MM + 1;
+            for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                for t in (0..=steps).map(|i| f64::from(i) / f64::from(steps)) {
+                    found.extend(self.group([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]));
+                }
+            }
+        }
+        found
+    }
+
+    /// The group a run of line work starts in.
+    fn of_first(&self, points: &[[f64; 2]]) -> std::collections::BTreeSet<u32> {
+        points.first().and_then(|p| self.group(*p)).into_iter().collect()
     }
 
     fn group(&self, p: [f64; 2]) -> Option<u32> {

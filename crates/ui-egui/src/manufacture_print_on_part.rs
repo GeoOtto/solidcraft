@@ -14,7 +14,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use cad_values::{Loop2, Vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::doc::canvas::{Canvas, CanvasCorners};
-use solidcraft_engine::doc::display_units::format_length;
 use solidcraft_engine::doc::manufacture_print::PrintRecord;
 use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
 
@@ -24,8 +23,6 @@ use crate::{SolveApp, manufacture_print_rows, ui_kit};
 const LAY: &str = "print.lay_views";
 const EDIT: &str = "print.edit_views";
 const ROWS: &str = "print.laid_rows";
-/// Decimal places the slider's distance shows, in the shop's unit.
-const PLACES: u8 = 3;
 
 /// A click in the panel, run after it is drawn.
 enum Ask {
@@ -129,32 +126,25 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
     let most = views.iter().map(|(_, _, c)| c.width).fold(1.0, f64::max);
     let now = views.iter().find_map(|(_, _, c)| solidcraft_engine::cmd::print_view_stands_off(&c.plane)).unwrap_or(0.0);
     let dragged = SLIDING.with(|s| s.borrow().as_ref().filter(|(d, p, _)| *d == app.session.document_id && *p == plane).map(|(_, _, mm)| *mm));
-    let mut mm = dragged.unwrap_or(now);
-    ui.horizontal(|ui| {
-        ui_kit::text(ui, tr!("ui.print_on_part.slide"), ui_kit::Text::Cell);
-        let value = format_length(mm, crate::length_input::unit(&app.session.doc), PLACES);
-        let width = (ui.available_width() - 72.0).max(60.0);
-        let slider = ui
-            .allocate_ui(egui::vec2(width, ui_kit::row_height()), |ui| {
-                ui_kit::slider(ui, &mut mm, 0.0..=most, ui_kit::Slider { show_value: false, ..Default::default() })
-            })
-            .inner;
-        ui_kit::text(ui, &value, ui_kit::Text::Cell);
+    // The slider works in the shop's unit, so a distance can be typed beside it.
+    let (format, unit_mm): (fn(f64) -> String, f64) =
+        if crate::length_input::unit(&app.session.doc) == "in" { (|v| format!("{v:.3} in"), 25.4) } else { (|v| format!("{v:.1} mm"), 1.0) };
+    let mut shown = dragged.unwrap_or(now) / unit_mm;
+    let options = ui_kit::Slider { format, ..Default::default() };
+    let slider = ui_kit::row(ui, tr!("ui.print_on_part.slide"), |ui| ui_kit::slider(ui, &mut shown, 0.0..=most / unit_mm, options));
+    if slider.changed() {
         // The first hundredth of the slider is "right on the part".
-        if mm < most * 0.01 {
-            mm = 0.0;
-        }
-        if slider.changed() || slider.dragged() {
-            SLIDING.with(|s| *s.borrow_mut() = Some((app.session.document_id.clone(), plane, mm)));
-            ui.ctx().request_repaint();
-        }
-        if (slider.drag_stopped() || (slider.changed() && !slider.dragged())) && (mm - now).abs() > 1e-9 {
-            ask(Ask::Edit { params: json!({"plane": plane, "stand_off_mm": mm}) });
-        } else if slider.drag_stopped() {
-            SLIDING.with(|s| *s.borrow_mut() = None);
-        }
-        tip(slider, tr!("ui.print_on_part.slide_tip"));
-    });
+        let mm = if shown * unit_mm < most * 0.01 { 0.0 } else { shown * unit_mm };
+        SLIDING.with(|s| *s.borrow_mut() = Some((app.session.document_id.clone(), plane, mm)));
+        ui.ctx().request_repaint();
+    } else if let Some(mm) = dragged
+        && !ui.input(|i| i.pointer.any_down())
+        && !ui.ctx().egui_wants_keyboard_input()
+    {
+        // Let go, or typed and left: one command, one undo step.
+        ask(Ask::Edit { params: json!({"plane": plane, "stand_off_mm": mm}) });
+    }
+    tip(slider, tr!("ui.print_on_part.slide_tip"));
 }
 
 /// The canvas's corners while the slider that moves it is dragged.
@@ -269,6 +259,7 @@ fn read_rows(app: &mut SolveApp) {
     if planes.is_empty() || !manufacture_print_rows::open(app) {
         ROWS_AT.with(|r| *r.borrow_mut() = None);
         HOVERED.with(|h| *h.borrow_mut() = None);
+        SLIDING.with(|s| *s.borrow_mut() = None);
         return;
     }
     let (document, revision) = (app.session.document_id.clone(), app.session.revision);

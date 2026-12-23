@@ -335,10 +335,17 @@ mod desktop {
                 out.left.push(format!("page {n} is a scan or a picture: its views can't be lined up yet"));
                 continue;
             }
-            let found = find_views(&lines, &page.spans, &models, &stated_scales(&page.spans));
+            let stated = stated_scales(&page.spans);
+            let found = find_views(&lines, &page.spans, &models, &stated);
             if found.is_empty() {
                 out.left.push(format!("page {n}: no view of the outside of this part was found"));
                 continue;
+            }
+            // A part brought in in the wrong unit, or another size of it, fits at a scale the sheet
+            // does not name: said, since the callouts will not match either.
+            if let Some(v) = found.iter().find(|v| !stated.is_empty() && stated.iter().all(|s| (v.scale / s - 1.0).abs() > 0.01)) {
+                out.left
+                    .push(format!("page {n}: the views fit the part at {:.4} to 1, which the print does not name: check the part's size", v.scale));
             }
             let picture = page_picture(&bytes, n)?;
             for (k, view) in found.iter().enumerate() {

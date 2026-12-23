@@ -117,7 +117,8 @@ fn a_plates_top_and_front_are_found_with_their_dimensions() {
     let dim = page.lines.len();
     page.lines.extend([[[70.0, 130.0], [70.0, 120.0]], [[146.2, 130.0], [146.2, 120.0]], [[70.0, 122.0], [146.2, 122.0]]]);
     page.lines.extend([[[150.0, 81.0], [162.0, 81.0]], [[150.0, 100.05], [162.0, 100.05]], [[160.0, 81.0], [160.0, 100.05]]]);
-    let spans = vec![text("3.000", 100.0, 118.5), text(".750", 161.0, 89.0), text("NOTES:", 21.0, 40.0), text("SCALE 1:1", 366.0, 12.0)];
+    // The .750 stands 4 mm off its dimension line.
+    let spans = vec![text("3.000", 100.0, 118.5), text(".750", 164.0, 89.0), text("NOTES:", 21.0, 40.0), text("SCALE 1:1", 366.0, 12.0)];
     let found = find_views(&page, &spans, &models, &stated_scales(&spans));
     assert_eq!(sides(&found), [Side::Front, Side::Top], "{found:#?}");
     placed(of(&found, Side::Top), 1.0, top);
