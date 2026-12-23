@@ -1367,9 +1367,10 @@ pub(crate) enum StockTops<'a> {
     /// For tests: [`StockTops::near`] by the first, [`StockTops::near_whole`] by the second.
     #[cfg(test)]
     GivenWhole(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>, Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
-    /// For tests: heights given by hand, for a tool with this corner radius.
+    /// For tests: heights given by hand, every one a face of the blank no tool has cut.
     #[cfg(test)]
     GivenRaw(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
+    /// For tests: heights given by hand, for a tool with this corner radius.
     #[cfg(test)]
     GivenRound(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>, f64),
 }
@@ -1733,7 +1734,9 @@ enum Under {
 /// What stands under a rapid from `p` to `to`. Samples `step` apart each read a disc reaching
 /// half a step along both ways past the tool, so nothing between two is missed, and the tip's
 /// lowest over a whole step: what the tool meets between two places may show at only one of them,
-/// the farther one too ([`round_top`]).
+/// the farther one too ([`round_top`]). Over the whole disc: a crossing has no reason to skim a
+/// standing wall at a rapid, and the wall's skin is only the most it may show too close (Verify
+/// Vera, 2026-12-23); how `deep` leaves a wall's leftover out.
 fn under(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64) -> Under {
     let flat = (to[0] - p[0]).hypot(to[1] - p[1]);
     let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
@@ -1746,7 +1749,7 @@ fn under(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64) -> Under 
     let mut clear = true;
     for q in (0..=n).map(at) {
         let low = q[2] - sink - SIDEWAYS_CLEAR;
-        match tops.near(q[0], q[1], reach.enough(low)) {
+        match tops.near_whole(q[0], q[1], reach.enough(low)) {
             Some(top) => clear &= top.is_none_or(|t| t <= low),
             None => return Under::Unknown,
         }
