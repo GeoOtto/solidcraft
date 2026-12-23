@@ -211,6 +211,17 @@ fn the_file_adds_to_the_flags_and_must_agree_with_them() {
 }
 
 #[test]
+fn a_partial_size_and_a_fixture_link_that_is_not_text_are_noted() {
+    let read = |rest: &str| from_json(&head(rest)).unwrap();
+    let part = read(r#", "length_unit": "in", "stock": [{"size": {"x": 1, "y": 2, "z": 3}}, {"size": {"x": 1, "z": null}}]"#);
+    assert_eq!(part.stock[1].size, None);
+    assert_eq!(part.notes, ["stock row 2: size needs x, y and z, so it is left out"]);
+    let link = read(r#", "fixtures": [{"id": "FX-1", "link": 7}]"#);
+    assert_eq!(link.fixtures[0].link, None);
+    assert_eq!(link.notes, ["fixture FX-1's link is not text, so it is left out"]);
+}
+
+#[test]
 fn a_file_written_long_ago_or_at_no_time_may_be_out_of_date() {
     let at = |written: &str, now: Option<i64>| {
         let mut job = JobContext::default();

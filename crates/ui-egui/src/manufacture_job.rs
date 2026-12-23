@@ -265,13 +265,23 @@ fn names_card(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// The job's line for the head of the setup tree: what the design is being programmed for, and an
 /// Open Work Order button when the job came with its link (its hover names the link's host).
-/// Under it, in red, what the job file left out or doubted. Draws nothing for a design opened
-/// without a job.
+/// Under it, in red, what the job file left out or doubted, also when the job has no title.
+/// Draws nothing for a design opened without a job.
 pub fn job_line(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let Some(title) = app.session.cam_job.title() else { return };
+    if let Some(title) = app.session.cam_job.title() {
+        title_line(app, ui, &title);
+    }
+    // What the job file left out, or a file that may be out of date: in red, under the job.
+    for note in &app.session.cam_job.notes {
+        ui_kit::status_line(ui, note, ui_kit::StatusTone::Error);
+    }
+}
+
+/// The job's title and its Open Work Order button.
+fn title_line(app: &mut SolveApp, ui: &mut egui::Ui, title: &str) {
     let host = app.session.cam_job.link_host().map(str::to_string);
     ui.horizontal(|ui| {
-        ui_kit::status_line(ui, &title, ui_kit::StatusTone::Dim);
+        ui_kit::status_line(ui, title, ui_kit::StatusTone::Dim);
         let hover = match &host {
             Some(h) => tr!("manufacture.job.work_order_hover", host = h).to_string(),
             None => tr!("manufacture.job.no_link").to_string(),
@@ -283,10 +293,6 @@ pub fn job_line(app: &mut SolveApp, ui: &mut egui::Ui) {
             start(app, WORK_ORDER);
         }
     });
-    // What the job file left out, or a file that may be out of date: in red, under the job.
-    for note in &app.session.cam_job.notes {
-        ui_kit::status_line(ui, note, ui_kit::StatusTone::Error);
-    }
 }
 
 #[cfg(test)]

@@ -150,13 +150,19 @@ pub struct JobFile {
 /// Reads the job file at `path`: a regular file of at most [`MAX_JOB_FILE_BYTES`] (the cap is
 /// enforced while reading), then [`from_json`].
 pub fn read_job_file(path: &str) -> Result<JobFile, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("the job file {path} could not be read: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("the job file {path} is not a file"));
+    let unread = |e: std::io::Error| format!("the job file {path} could not be read: {e}");
+    let not_a_file = || format!("the job file {path} is not a file");
+    // Looked at before it is opened, since opening a pipe can wait for ever, and again once open,
+    // so one swapped in between is refused too.
+    if !std::fs::metadata(path).map_err(unread)?.is_file() {
+        return Err(not_a_file());
     }
-    let file = std::fs::File::open(path).map_err(|e| format!("the job file {path} could not be read: {e}"))?;
+    let file = std::fs::File::open(path).map_err(unread)?;
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Err(not_a_file());
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_JOB_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("the job file {path} could not be read: {e}"))?;
+    file.take(MAX_JOB_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(unread)?;
     from_bytes(&bytes)
 }
 
@@ -228,7 +234,7 @@ pub fn from_json(text: &str) -> Result<JobFile, String> {
     if let Some(rows) = list(root, "stock", MAX_STOCK_ROWS, notes) {
         let mut lengths_dropped = false;
         for (i, row) in rows.iter().enumerate() {
-            match stock_row(row, unit, &mut lengths_dropped, notes) {
+            match stock_row(i + 1, row, unit, &mut lengths_dropped, notes) {
                 Some(r) => out.stock.push(r),
                 None => notes.push(format!("stock row {} is not an object, so it is left out", i + 1)),
             }
@@ -548,9 +554,15 @@ fn op_list(v: Option<&Value>) -> Vec<u32> {
     out
 }
 
-fn stock_row(row: &Value, unit: Option<f64>, lengths_dropped: &mut bool, notes: &mut Vec<String>) -> Option<StockRow> {
+fn stock_row(n: usize, row: &Value, unit: Option<f64>, lengths_dropped: &mut bool, notes: &mut Vec<String>) -> Option<StockRow> {
     let m = row.as_object()?;
     let mut bad = false;
+    let given = |s: &Map<String, Value>, k: &str| s.get(k).is_some_and(|v| !v.is_null());
+    if let Some(s) = m.get("size").and_then(Value::as_object)
+        && (1..3).contains(&["x", "y", "z"].iter().filter(|k| given(s, k)).count())
+    {
+        notes.push(format!("stock row {n}: size needs x, y and z, so it is left out"));
+    }
     let size = m.get("size").and_then(Value::as_object).and_then(|s| {
         let x = length(s.get("x"), unit, lengths_dropped, &mut bad)?;
         let y = length(s.get("y"), unit, lengths_dropped, &mut bad)?;
@@ -625,7 +637,10 @@ fn fixture(row: &Value, notes: &mut Vec<String>) -> Option<JobFixture> {
                 None
             }
         },
-        Some(_) => None,
+        Some(_) => {
+            notes.push(format!("fixture {id}'s link is not text, so it is left out"));
+            None
+        }
     };
     Some(JobFixture { id, ops: op_list(m.get("ops")), link })
 }
