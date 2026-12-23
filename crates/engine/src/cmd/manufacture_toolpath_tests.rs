@@ -3327,7 +3327,12 @@ fn plate_from_step(uncertainty: f64) -> solidcraft_doc::ModelBody {
     let b = solidcraft_kernel::fillet(&b, &[Vec3::new(-47.0, 25.5, 8.0), Vec3::new(-47.0, -25.5, 8.0)], 20.0).unwrap();
     let hole = solidcraft_kernel::cylinder(Vec3::new(-27.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 9.5, 18.0).unwrap();
     let b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
-    let text = solidcraft_kernel::step_export(&[&b], "look-alike").unwrap();
+    through_step(&b, uncertainty)
+}
+
+/// `b` read back from a STEP whose stated uncertainty is `uncertainty` mm.
+fn through_step(b: &solidcraft_kernel::Body, uncertainty: f64) -> solidcraft_doc::ModelBody {
+    let text = solidcraft_kernel::step_export(&[b], "look-alike").unwrap();
     let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
     let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
     let end = start + line[start..].find(')').unwrap();
@@ -3347,7 +3352,7 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let part = plate_from_step(0.01);
     assert!((part.body.tolerance() - 0.01).abs() < 1e-12, "{}", part.body.tolerance());
     // The cause, as the kernel stands: refused 0.001 up, read 0.02 up.
-    assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("does not close"));
+    assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("could not be read at one height"));
     assert!(section_clear(&frame, &part, &[0.02]).is_ok());
     let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
     assert_eq!(p.len(), 1, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
@@ -3363,6 +3368,37 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let up = OPEN_PROBE.max(section_clearance(&part));
     assert!((up - 0.02).abs() < 1e-12);
     assert!(section_clear(&frame, &part, &[up]).is_ok());
+}
+
+#[test]
+fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    // George's bar, 2026-12-23: one slab of a part refused at every height left the whole part
+    // out of what a contour keeps off. A 40 x 30 x 10 block, a step 20 wide and 0.015 mm high on
+    // it and a boss 10 wide and 5 high on that, from a STEP 0.01 mm loose: every height of the
+    // step lies within 0.01 mm of a flat face, where the kernel reads no section.
+    let block = |x: f64, lo: f64, hi: f64| solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, lo), Vec3::new(x, 30.0, hi)).unwrap();
+    let join = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let stepped = join(&block(40.0, 0.0, 10.0), &block(20.0, 5.0, 10.015));
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, 15.0), Vec2::new(x + 0.1, 15.0), Vec2::new(x + 0.1, 15.1), Vec2::new(x, 15.1)]),
+        holes: vec![],
+    };
+    for (body, boss) in [(join(&stepped, &block(10.0, 5.0, 15.0)), true), (stepped, false)] {
+        let part = through_step(&body, 0.01);
+        assert!(section_clear(&frame, &part, &[10.0075, 10.00375, 10.01125]).is_err(), "the step is read after all");
+        let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
+        let ends: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+        assert_eq!(p.len(), if boss { 3 } else { 2 }, "{ends:?}");
+        let step = &p[1];
+        assert!((step.bottom - 10.0).abs() < 1e-9 && (step.top - 10.015).abs() < 1e-9, "{ends:?}");
+        let holds = |x: f64| step.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x), r, 1e-9) != Some(false));
+        // All of the step, under the boss and beside it, and none of the block's lower top.
+        assert!(holds(5.0) && holds(15.0) && holds(19.5), "{:?}", step.regions);
+        assert!(!holds(21.0) && !holds(30.0), "{:?}", step.regions);
+    }
 }
 
 #[test]
