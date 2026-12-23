@@ -612,7 +612,7 @@ fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) ->
     levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     let slabs: Vec<[f64; 2]> = levels.windows(2).map(|w| [w[0], w[1]]).filter(|[_, top]| *top > floor).collect();
     // Each slab on its own, so they are read on every core.
-    let read = solidcraft_cam_par::try_map(slabs.len(), |i| {
+    let read = solidcraft_cam_par::try_map(slabs.len(), |i| -> std::result::Result<_, String> {
         let Some(&[bottom, top]) = slabs.get(i) else { return Ok(None) };
         // Just inside each end, so a flat face at the level is not cut edge-on.
         let inset = ((top - bottom) * 1e-3).min(1e-3);
