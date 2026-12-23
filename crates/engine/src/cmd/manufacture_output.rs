@@ -153,18 +153,31 @@ const MAX_PATH_BYTES: usize = 1024;
 use super::manufacture_stock_check::{StockCheck, earlier_toolpaths, stock_check};
 /// What an event is called in `cam.simulate`'s `issues`, and in words.
 pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units: impl Into<SheetUnits>) -> SimulationIssue {
-    let units = units.into();
     use cam_sim::{EventKind as K, ToolPart};
+    // The flutes are in the part as a collision only on a rapid (at feed that is a gouge).
+    let rapid = matches!(e.kind, K::RapidIntoStock { .. } | K::PartCollision { part: ToolPart::Flutes });
+    issue_on(operation, name, e, rapid, units)
+}
+
+/// What a red line of a hit on a rapid starts with, so it stands out from every other.
+pub(crate) const RAPID: &str = "RAPID ";
+
+/// [`issue_of`], told whether the move is a `rapid`: the words then say so first.
+pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid: bool, units: impl Into<SheetUnits>) -> SimulationIssue {
+    use cam_sim::{EventKind as K, ToolPart};
+    let units = units.into();
     let part = |p: ToolPart| match p {
         ToolPart::Flutes => "the flutes",
         ToolPart::Shank => "the shank",
         ToolPart::Holder => "the holder",
     };
     let (kind, what) = match e.kind {
-        K::RapidIntoStock { part: p } => ("rapid_into_stock", format!("a rapid move takes {} through material", part(p))),
+        K::RapidIntoStock { part: p } => ("rapid_into_stock", part(p).to_string()),
         K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
         K::Gouge => ("gouge", "the tool cuts into the part".to_string()),
+        K::PartCollision { part: p } if rapid => ("part_collision", part(p).to_string()),
         K::PartCollision { part: p } => ("part_collision", format!("{} hits the part", part(p))),
+        K::FixtureCollision { part: p } if rapid => ("fixture", part(p).to_string()),
         K::FixtureCollision { part: p } => ("fixture", format!("{} hits a fixture", part(p))),
         K::OutOfTravel { axis, value } => {
             // A linear axis in the design's units, a rotary one in degrees (its joint value is radians).
@@ -179,16 +192,27 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };
+    let into = match kind {
+        "rapid_into_stock" => "through stock",
+        "fixture" => "into a fixture",
+        _ => "into the part",
+    };
+    let message = if rapid {
+        format!("{RAPID}{into}: {name}, move {}, {what}, {amount}", e.move_index + 1)
+    } else {
+        format!("{name}, move {}: {what}, {amount}", e.move_index + 1)
+    };
     SimulationIssue {
         operation: operation.into(),
         kind: kind.into(),
-        message: format!("{name}, move {}: {what}, {amount}", e.move_index + 1),
+        message,
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
         depth: e.depth.is_finite().then_some(e.depth),
         design_at: None,
         move_index: Some(e.move_index),
         also_at: Vec::new(),
         may_touch: false,
+        rapid,
     }
 }
 
@@ -198,8 +222,8 @@ pub const MAX_PART_HITS: usize = 50;
 /// What the part check found on a setup's toolpaths.
 #[derive(Default)]
 struct PartIssues {
-    /// Each place a tool meets the part or a fixture, deepest first, at most [`MAX_PART_HITS`]
-    /// and past them only each operation's deepest.
+    /// Each place a tool meets the part or a fixture, those on a rapid first, then the deepest;
+    /// at most [`MAX_PART_HITS`] and past them only each operation's worst of each kind.
     hits: Vec<SimulationIssue>,
     /// Notes that hold nothing back (how many more hits there are).
     notes: Vec<String>,
@@ -272,16 +296,30 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     };
     let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
-    let mut hits = check.hits;
-    hits.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    let on_rapid = |h: &super::manufacture_part_check::PartHit| {
+        matches!(h.kind, cam_sim::EventKind::PartCollision { part: cam_sim::ToolPart::Flutes })
+            || toolpaths
+                .iter()
+                .find(|(op, _)| *op == h.operation)
+                .and_then(|(_, t)| t.moves.get(h.move_index))
+                .is_some_and(|m| matches!(m.kind, model::MoveKind::Rapid))
+    };
+    let mut hits: Vec<(bool, super::manufacture_part_check::PartHit)> = check.hits.into_iter().map(|h| (on_rapid(&h), h)).collect();
+    hits.sort_by(|(ra, a), (rb, b)| rb.cmp(ra).then(b.depth.total_cmp(&a.depth)));
     let total = hits.len();
-    // Past the most listed, still each operation's deepest, so none goes unsaid.
+    // Past the most listed, still each operation's worst of each kind, so none goes unsaid: a
+    // fixture hit or a gouge never behind fifty deeper hits of the holder.
+    let kind_of = |k: &cam_sim::EventKind| match k {
+        cam_sim::EventKind::Gouge => 0u8,
+        cam_sim::EventKind::PartCollision { .. } => 1,
+        _ => 2,
+    };
     let mut said = std::collections::BTreeSet::new();
     let issues: Vec<SimulationIssue> = hits
         .iter()
         .enumerate()
-        .filter(|(k, h)| said.insert(h.operation.as_str()) || *k < MAX_PART_HITS)
-        .map(|(_, h)| {
+        .filter(|(k, (rapid, h))| said.insert((h.operation.as_str(), *rapid, kind_of(&h.kind))) || *k < MAX_PART_HITS)
+        .map(|(_, (rapid, h))| {
             let design = [h.at.x, h.at.y, h.at.z];
             let event = cam_sim::SimEvent {
                 move_index: h.move_index,
@@ -291,7 +329,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 within_erosion: false,
                 in_cut_skin: false,
             };
-            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, units);
+            let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
@@ -565,6 +603,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             move_index: None,
             also_at: Vec::new(),
             may_touch: false,
+            rapid: false,
         });
     }
     if toolpaths.is_empty() {
@@ -816,36 +855,44 @@ pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(Str
     Ok((made, left_out))
 }
 
-/// `hits` with the worst first: every plain hit before any that only may touch, each kind the
-/// deepest first (one whose depth is not known counts as the deepest), else as they came.
+/// `hits` with the worst first: every plain hit before any that only may touch, in each those on a
+/// rapid before those at feed, however deep, then the deepest first (one whose depth is not known
+/// counts as the deepest), else as they came.
 pub(crate) fn worst_first(mut hits: Vec<SimulationIssue>) -> Vec<SimulationIssue> {
     let depth = |i: &SimulationIssue| i.depth.unwrap_or(f64::INFINITY);
-    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(depth(b).total_cmp(&depth(a))));
+    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(b.rapid.cmp(&a.rapid)).then(depth(b).total_cmp(&depth(a))));
     hits
 }
 
-/// One line for each operation in `hits`, the operation with the worst hit first: its worst hit
-/// in words and how many it stands for. Whether the line is only of moves that may touch goes
-/// with it. (Ten drill rapids into solid plate were missed on 2026-12-22 behind "15 places (the
-/// first: ... may touch)": the count and the first of them hid the worst.)
-fn hit_lines(hits: &[SimulationIssue]) -> Vec<(bool, String)> {
-    let hits = worst_first(hits.to_vec());
-    let mut seen: Vec<&str> = Vec::new();
+/// One line for each operation and kind of hit in `hits`, in [`worst_first`]'s order: the worst of
+/// that kind in words and how many it stands for. Whether the line is only of moves that may
+/// touch goes with it. A kind never stands behind another: "the shank rubs, 0.2223 in deep (the
+/// worst of at least 104 hits)" hid two rapids through stock in the same operation (Fusion part 5
+/// op 50, 2026-12-23), as ten drill rapids into solid plate were missed on 2026-12-22 behind "15
+/// places (the first: ... may touch)".
+fn hit_lines(hits: Vec<SimulationIssue>, cut_short: bool) -> Vec<(bool, String)> {
+    let hits = worst_first(hits);
+    let kind_of = |h: &SimulationIssue| (h.operation.clone(), h.kind.clone(), h.rapid);
+    let mut counts: std::collections::BTreeMap<_, (usize, usize)> = std::collections::BTreeMap::new();
+    for h in &hits {
+        let (firm, may) = counts.entry(kind_of(h)).or_default();
+        // A folded line says its own count of moves; it is one line here.
+        *(if h.may_touch { may } else { firm }) += 1;
+    }
     let mut out = Vec::new();
     for worst in &hits {
-        if seen.contains(&worst.operation.as_str()) {
-            continue;
-        }
-        seen.push(&worst.operation);
-        // A folded line says its own count of moves; it is one line here.
-        let of_it = |may: bool| hits.iter().filter(|h| h.operation == worst.operation && h.may_touch == may).count();
-        let (firm, may) = (of_it(false), of_it(true));
+        // The first of its kind is its worst; the rest are in its count.
+        let Some((firm, may)) = counts.remove(&kind_of(worst)) else { continue };
         let mut line = worst.message.clone();
         if !worst.may_touch {
             if firm > 1 {
                 // A long list is cut short, so its count is only a least one.
-                let least = if hits.len() >= MAX_PART_HITS { "at least " } else { "" };
-                line.push_str(&format!(" (the worst of {least}{firm} hits in this operation)"));
+                let least = if cut_short { "at least " } else { "" };
+                line.push_str(&match (worst.rapid, worst.kind.as_str()) {
+                    (true, _) => format!(" (the deepest of {least}{firm} rapids like it in this toolpath)"),
+                    (false, "holder_hits_stock") => format!(" (the worst of {least}{firm} rubs in this toolpath)"),
+                    (false, _) => format!(" (the worst of {least}{firm} like it in this toolpath)"),
+                });
             }
             if may > 0 {
                 line.push_str("; other moves of it may touch");
@@ -859,7 +906,8 @@ fn hit_lines(hits: &[SimulationIssue]) -> Vec<(bool, String)> {
 /// The red lines at the top of a Simulate or Post result and of the setup sheet: everything that
 /// once held a post (hits, what was not checked, operations left out). Nothing is held for them
 /// any more (George, 2026-12-08); they are said first, in red, so they are read: the hits first,
-/// one line for each operation with its worst, and what only may touch last of all.
+/// one line for each operation and kind with its worst, rapids before the rest, and what only may
+/// touch last of all.
 pub(crate) fn alerts_of(
     part_hits: &[SimulationIssue],
     stock_hits: &[SimulationIssue],
@@ -867,8 +915,10 @@ pub(crate) fn alerts_of(
     left_out: &[String],
     post_notes: &[String],
 ) -> Vec<String> {
-    // The part and the stock apart: a hit on one never folds away behind the other's.
-    let (may, firm): (Vec<_>, Vec<_>) = hit_lines(part_hits).into_iter().chain(hit_lines(stock_hits)).partition(|(may, _)| *may);
+    // One list, so that a rapid through stock comes before a gouge at feed; a hit on the part never
+    // folds away behind one on the stock, as they are of other kinds.
+    let cut_short = part_hits.len() >= MAX_PART_HITS || stock_hits.len() >= MAX_PART_HITS;
+    let (may, firm): (Vec<_>, Vec<_>) = hit_lines([part_hits, stock_hits].concat(), cut_short).into_iter().partition(|(may, _)| *may);
     let mut out: Vec<String> = firm.into_iter().map(|(_, line)| line).collect();
     out.extend(left_out.iter().cloned());
     out.extend(post_notes.iter().cloned());

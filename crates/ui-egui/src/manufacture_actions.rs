@@ -215,6 +215,8 @@ pub(crate) struct Hit {
     pub(crate) design_at: Option<[f64; 3]>,
     /// It may be no hit at all: listed after every plain one.
     pub(crate) may_touch: bool,
+    /// It is on a rapid: listed before every hit at feed.
+    pub(crate) rapid: bool,
 }
 
 /// The hits listed under the buttons; the rest are counted.
@@ -265,6 +267,7 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
                 at: point(i.get("at")),
                 design_at: point(i.get("design_at")),
                 may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
+                rapid: i.get("rapid").and_then(Value::as_bool).unwrap_or(false),
             }
         })
         .collect()
@@ -343,7 +346,7 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     hits.extend(hits_of(v.get("stock_hits")));
     // Only the first few are shown: the worst of both, and what may touch after every plain hit.
     let depth = |h: &Hit| h.depth.unwrap_or(f64::INFINITY);
-    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(depth(b).total_cmp(&depth(a))));
+    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(b.rapid.cmp(&a.rapid)).then(depth(b).total_cmp(&depth(a))));
     let warnings = strings(v, "warnings");
     let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {

@@ -4401,3 +4401,24 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
         assert_eq!(run(cores), one, "{cores} cores");
     }
 }
+
+#[test]
+fn a_shallow_rapid_is_listed_however_many_deeper_rubs_there_are() {
+    // The shank rubs a slot's wall 1200 times at feed, then a rapid clips a corner by .5.
+    let mut moves = vec![rapid([-20.0, 10.0, 30.0]), rapid([-20.0, 10.0, 2.0])];
+    moves.extend((0..1200).map(|k| line([if k % 2 == 0 { 40.0 } else { 41.0 }, 10.0, 2.0])));
+    moves.push(rapid([-20.0, 10.0, 2.0]));
+    moves.push(rapid([-20.0, 30.0, 30.0]));
+    moves.push(rapid([50.0, 30.0, 30.0]));
+    let last = moves.len();
+    moves.push(rapid([50.0, 30.0, 19.5]));
+    let t = path(moves);
+    // Flutes 3 long under a shank as wide: 18 deep, the shank is in the stock on every move.
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 3.0, 30.0, 14.0);
+    let mut stock = DexelStock::boxed([0.0; 3], [100.0, 40.0, 20.0], 1.0).unwrap();
+    let options = SimOptions { max_events: 3, ..SimOptions::default() };
+    let r = simulate(&t, &short, &mut stock, &options).unwrap();
+    assert!(r.truncated && r.events.len() == 3, "{:?}", r.events);
+    let clip = r.events.iter().find(|e| e.move_index == last);
+    assert!(clip.is_some_and(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }) && e.depth < 1.0), "{:?}", r.events);
+}

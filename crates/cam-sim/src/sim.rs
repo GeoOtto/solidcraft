@@ -118,22 +118,39 @@ impl Events {
         }
     }
     /// The events to report, at most `cap`, in move order, and whether any were left out. Past the
-    /// cap a plain hit is kept before one within the erosion, and that before one in a cut's skin;
-    /// among like ones the deepest, then the earliest (Verify Vera, 2026-12-23: a thousand
-    /// brushes of the skin must never crowd out a rapid into solid stock).
-    fn listed(self, cap: usize) -> (Vec<SimEvent>, bool) {
+    /// cap the worst of each kind stays whatever the others are; then a hit on a rapid (`rapid`
+    /// says which moves are) before one at feed, and a gouge or a fixture hit before a shank or
+    /// holder rubbing stock; a plain hit before one within the erosion, and one in a cut's skin,
+    /// which is no hit, last of all. Among like ones the deepest, then the earliest (Verify Vera,
+    /// 2026-12-23: a thousand rubs must never crowd out a rapid through stock).
+    fn listed(self, cap: usize, rapid: &dyn Fn(usize) -> bool) -> (Vec<SimEvent>, bool) {
         let mut events: Vec<SimEvent> = self.found.into_values().collect();
         if events.len() <= cap {
             return (events, false);
         }
         events.sort_by(|a, b| {
-            let light = |e: &SimEvent| (e.within_erosion, e.in_cut_skin);
+            let light = |e: &SimEvent| {
+                let on_rapid = matches!(e.kind, EventKind::RapidIntoStock { .. }) || rapid(e.move_index);
+                let rub = matches!(e.kind, EventKind::StockCollision { .. });
+                (e.in_cut_skin, !on_rapid, rub, e.within_erosion)
+            };
             light(a).cmp(&light(b)).then(b.depth.total_cmp(&a.depth)).then(a.order().cmp(&b.order()))
         });
-        events.truncate(cap);
+        // The first of each kind, plain and light apart, ahead of the rest (a stable sort).
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut ranked: Vec<(bool, SimEvent)> =
+            events.into_iter().map(|e| (!kinds.insert((e.kind.key(), e.within_erosion, e.in_cut_skin)), e)).collect();
+        ranked.sort_by_key(|(more, _)| *more);
+        ranked.truncate(cap);
+        let mut events: Vec<SimEvent> = ranked.into_iter().map(|(_, e)| e).collect();
         events.sort_by_key(SimEvent::order);
         (events, true)
     }
+}
+
+/// Whether move `m` of `toolpath` is a rapid.
+fn on_rapid(toolpath: &Toolpath, m: usize) -> bool {
+    toolpath.moves.get(m).is_some_and(|m| matches!(m.kind, MoveKind::Rapid))
 }
 
 impl SimEvent {
@@ -446,7 +463,7 @@ pub(crate) fn simulate_asked(
         }
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
     }
-    let (events, truncated) = events.listed(options.max_events);
+    let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
     Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
 }
 
@@ -1521,7 +1538,7 @@ impl PartPlan {
                 break;
             }
         }
-        let (events, truncated) = events.listed(self.cap);
+        let (events, truncated) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
         let left_out = merged(self.left_out.clone(), unanswered);
         PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
     }
