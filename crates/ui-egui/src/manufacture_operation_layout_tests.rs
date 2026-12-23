@@ -208,7 +208,7 @@ fn every_types_form_draws_at_a_narrow_and_a_wide_panel() {
         let program = app.run("cam.program", json!({})).expect("the program")["program"].clone();
         for width in [260.0, 420.0, 700.0] {
             let ctx = egui::Context::default();
-            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.0));
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
             for _ in 0..2 {
                 let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
                 let mut run = None;
@@ -230,7 +230,7 @@ fn things_to_check_never_push_the_buttons_away() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let checks = Checks { line: "40 to check".into(), items: (0..40).map(|i| format!("Tool too long at spot {i}")).collect(), ..Checks::default() };
-    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0));
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 600.0));
     let frame = |events: Vec<egui::Event>| {
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
