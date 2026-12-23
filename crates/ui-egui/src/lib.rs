@@ -225,6 +225,7 @@ mod manufacture_playback_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
+mod manufacture_shop_feeds;
 mod manufacture_stock_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
@@ -7455,6 +7456,9 @@ const STARTED_WITH_VALUES: &[&str] = &[
     "browser.opacity",
     "browser.show_hidden_at",
     "browser.visibility",
+    "cam.operation.create",
+    "cam.setup.from_template",
+    "cam.tools.import",
     "component.move_features",
     "component.relink",
     "drawing.sketch.create",
