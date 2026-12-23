@@ -271,6 +271,87 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
     Ok(regions)
 }
 
+/// The areas a pocket or adaptive clears for the picked `face`: the floor's own, straight across the
+/// holes and lower pockets that open in it. Before those are cut the stock is solid there, and left
+/// round it stands as a post the next tool runs into (SurfCAM round part, 2026-12-23). Only where
+/// the part itself stands above the floor (a boss, an island) is kept. A round hole open at the
+/// floor's edge (half in a wall) is a bite out of the outline: its disc is cleared too, up to the
+/// wall.
+fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
+    let mut regions = floor(frame, b, face, reference)?;
+    // An outline runs with its area on the left, so an arc turning right bites into it.
+    let bites = |r: &Region2| -> Vec<Region2> {
+        let mut found: Vec<Region2> = Vec::new();
+        for s in &r.outer.segs {
+            if let Seg2::Arc { center, radius, sweep, .. } = *s
+                && sweep < 0.0
+            {
+                let disc = Region2 { outer: Loop2::circle(center, radius), holes: Vec::new() };
+                if !found.iter().any(|f| same_loop(f, &disc)) {
+                    found.push(disc);
+                }
+            }
+        }
+        found
+    };
+    if regions.iter().all(|r| r.holes.is_empty() && bites(r).is_empty()) {
+        return Ok(regions);
+    }
+    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return Ok(regions) };
+    let at = frame.height(point);
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    // Nothing of the part above the floor at all reads as an empty section.
+    let above = section_clear(frame, b, &[at + up, at + 3.0 * up, at + 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?;
+    let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
+    let mut out = Vec::with_capacity(regions.len());
+    for mut region in regions.drain(..) {
+        let mut standing = Vec::new();
+        let mut open = bites(&region);
+        if !open.is_empty() && !above.is_empty() {
+            open = cut(&open, &above, solidcraft_kernel_api::BoolOp::Cut)?;
+        }
+        for lp in std::mem::take(&mut region.holes) {
+            let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else {
+                region.holes.push(lp);
+                continue;
+            };
+            let inside = [Region2 { outer: Loop2 { segs }, holes: Vec::new() }];
+            // A wall straight up from the loop leaves nothing between it and the section.
+            if above.is_empty() {
+                continue;
+            }
+            let part = cut(&inside, &above, solidcraft_kernel_api::BoolOp::Intersect)?;
+            if part.is_empty() {
+                continue;
+            }
+            if cut(&inside, &part, solidcraft_kernel_api::BoolOp::Cut)?.is_empty() {
+                region.holes.push(lp);
+            } else {
+                standing.extend(part);
+            }
+        }
+        let mut area = vec![region];
+        if !standing.is_empty() {
+            area = cut(&area, &standing, solidcraft_kernel_api::BoolOp::Cut)?;
+        }
+        for disc in open {
+            area = cut(&area, &[disc], solidcraft_kernel_api::BoolOp::Union)?;
+        }
+        out.extend(area);
+    }
+    Ok(out)
+}
+
+/// Whether `region` lies in `other`: a lower floor picked beside the one it opens in, which already
+/// clears it.
+fn lies_in(region: &Region2, other: &Region2) -> bool {
+    use solidcraft_math::prelude::*;
+    !region.outer.segs.is_empty()
+        && region.outer.segs.iter().all(|s| {
+            [s.start(), s.mid()].iter().all(|p| matches!(Solidcore.region_place(other, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+        })
+}
+
 /// Whether the picked floor `region` (of `face` of `b`) is closed in by the body's own walls: just
 /// above the floor, its outline lies on or inside a hole of the body's section (a counterbore's
 /// or a closed pocket's floor), never out where the part ends.
@@ -329,7 +410,7 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
     for reference in faces {
         // A pick that could not be read is already named in red.
         let Ok((b, face)) = locate(st, &setup.part_bodies, reference, RefKind::Face) else { continue };
-        let Ok(regions) = floor(frame, b, face, reference) else { continue };
+        let Ok(regions) = cleared_floor(frame, b, face, reference) else { continue };
         for region in &regions {
             let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
             if (!left.most && kept_off) || (outside && !walls_beside(frame, b, face, region)) {
@@ -1180,7 +1261,7 @@ fn geometry(
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
             for reference in faces {
-                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b, i))) {
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((cleared_floor(frame, b, i, reference)?, b, i))) {
                     Ok((regions, b, i)) => {
                         // From outside reads the picks as the part that stays: a floor closed in
                         // by the part's own walls (a counterbore's) is no part outline, and the
@@ -1198,6 +1279,17 @@ fn geometry(
                         used.push(b.name.clone());
                     }
                     Err(why) => leave_out(reference, why),
+                }
+            }
+            // A floor opening in another picked one is cleared with it: every pick goes to the one
+            // bottom.
+            let mut i = 0;
+            while i < g.regions.len() {
+                let within = |j: usize| j != i && lies_in(&g.regions[i], &g.regions[j]) && !(j > i && lies_in(&g.regions[j], &g.regions[i]));
+                if (0..g.regions.len()).any(within) {
+                    g.regions.remove(i);
+                } else {
+                    i += 1;
                 }
             }
             // From outside also keeps off the whole part, not only the picks: below a picked top
