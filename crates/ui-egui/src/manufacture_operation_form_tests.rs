@@ -636,7 +636,8 @@ fn a_finish_has_the_toolpath_before_it_leave_stock_only_once_it_is_saved() {
         run(app, id, params)
     };
     let edge = &round[0];
-    let rough = save(&mut app, &form_on(&app, edge))["operation"].as_str().unwrap().to_string();
+    let first = form_on(&app, edge);
+    let rough = save(&mut app, &first)["operation"].as_str().unwrap().to_string();
     assert_eq!(walls(&app, 0), 0.0);
 
     let mut form = form_on(&app, edge);
