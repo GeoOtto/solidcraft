@@ -271,6 +271,9 @@ pub(crate) fn allowance(off: f64) -> f64 {
     off + 2.0 * EDGE_CHORD + SPARE
 }
 
+/// How many of an edge's lines go in one box of [`Seam::runs`].
+const RUN: usize = 16;
+
 /// A body's edges, walked: where its faces meet.
 pub(crate) struct Seams {
     edges: Vec<Seam>,
@@ -280,8 +283,17 @@ struct Seam {
     lo: Vec3,
     hi: Vec3,
     points: Vec<Vec3>,
+    /// The boxes of its lines, [`RUN`] at a time: a tool inside a flange's edge is in that edge's
+    /// box all the way round and near only a few of its thousands of lines.
+    runs: Vec<(Vec3, Vec3)>,
     /// How near this edge's line a boundary of a face on it may be.
     allow: f64,
+}
+
+/// The box round `points`; `None` for none.
+fn box_of(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
+    let first = *points.first()?;
+    Some(points.iter().fold((first, first), |(lo, hi), &p| (lo.min(p), hi.max(p))))
 }
 
 impl Seams {
@@ -294,12 +306,13 @@ impl Seams {
         }
         let mut edges = Vec::with_capacity(lines.len());
         for (points, &off) in lines.into_iter().zip(off) {
-            let first = *points.first()?;
-            let (lo, hi) = points.iter().fold((first, first), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+            let (lo, hi) = box_of(&points)?;
             if !(lo.is_finite() && hi.is_finite() && off.is_finite() && off >= 0.0) {
                 return None;
             }
-            edges.push(Seam { lo, hi, points, allow: allowance(off) });
+            let runs =
+                (0..points.len().saturating_sub(1)).step_by(RUN).filter_map(|i| box_of(points.get(i..(i + RUN + 1).min(points.len()))?)).collect();
+            edges.push(Seam { lo, hi, points, runs, allow: allowance(off) });
         }
         Some(Seams { edges })
     }
@@ -339,7 +352,17 @@ impl Seams {
             }
             match e.points.as_slice() {
                 [only] => c.clear_of_line(*only, *only, e.allow),
-                points => points.windows(2).all(|w| matches!(w, [a, b] if c.clear_of_line(*a, *b, e.allow))),
+                points => {
+                    // Twice the allowance: a box that far clear holds no line `clear_of_line`
+                    // refuses, whichever way the tool leans, so this answers as every line would.
+                    let by = by * 2.0;
+                    e.runs.iter().enumerate().all(|(k, &(lo, hi))| {
+                        c.box_clear_of(lo - by, hi + by)
+                            || points
+                                .get(k * RUN..(k * RUN + RUN + 1).min(points.len()))
+                                .is_some_and(|run| run.windows(2).all(|w| matches!(w, [a, b] if c.clear_of_line(*a, *b, e.allow))))
+                    })
+                }
             }
         })
     }
@@ -389,5 +412,53 @@ impl SurfaceBound {
             SurfaceBound::Patches(_) | SurfaceBound::BoxOnly => return None,
         };
         d.is_finite().then_some(d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edge_in_runs_answers_as_every_line_of_it_would() {
+        // Two circles walked finely, one the edge of a flange and one of a hole in it, and a
+        // slanted one; tools upright and leaning, near and far, just touching and just clear.
+        let ring = |centre: Vec3, r: f64, n: usize, tilt: f64| -> Vec<Vec3> {
+            (0..=n)
+                .map(|k| {
+                    let a = std::f64::consts::TAU * k as f64 / n as f64;
+                    centre + Vec3::new(r * a.cos(), r * a.sin(), tilt * r * a.sin())
+                })
+                .collect()
+        };
+        let lines = vec![
+            ring(Vec3::new(0.0, 0.0, 0.0), 170.0, 2050, 0.0),
+            ring(Vec3::new(140.0, 0.0, 0.0), 8.0, 451, 0.0),
+            ring(Vec3::new(0.0, 60.0, 5.0), 30.0, 16, 0.4),
+            vec![Vec3::new(5.0, 5.0, 0.0)],
+        ];
+        for off in [0.0, 0.01, 2.0] {
+            let seams = Seams::new(lines.clone(), &[off; 4]).unwrap();
+            let (mut clear, mut near) = (0, 0);
+            for i in 0..4000_u32 {
+                let at = |k: u32| f64::from((i * 7919 + k * 104_729) % 10_007) / 10_007.0;
+                let axis = if i % 3 == 0 { Vec3::new(at(1) - 0.5, at(2) - 0.5, 1.0).normalized().unwrap() } else { Vec3::new(0.0, 0.0, 1.0) };
+                let mut base = Vec3::new(at(3) * 380.0 - 190.0, at(4) * 380.0 - 190.0, at(5) * 6.0 - 3.0);
+                if i % 5 == 0 {
+                    // Beside the flange's edge, within a hair of touching it either way.
+                    let a = at(3) * std::f64::consts::TAU;
+                    let r = 170.0 - 12.7 - off + (at(4) - 0.5) * 0.002;
+                    base = Vec3::new(r * a.cos(), r * a.sin(), -1.0);
+                }
+                let c = Cylinder::new(base, axis, 0.0, 30.0, 12.7);
+                let every = lines.iter().all(|points| match points.as_slice() {
+                    [only] => c.clear_of_line(*only, *only, allowance(off)),
+                    points => points.windows(2).all(|w| c.clear_of_line(w[0], w[1], allowance(off))),
+                });
+                assert_eq!(seams.clear_of(&c), every, "off {off}, tool {i}");
+                *if every { &mut clear } else { &mut near } += 1;
+            }
+            assert!(clear > 300 && near > 300, "{clear} clear, {near} near");
+        }
     }
 }
