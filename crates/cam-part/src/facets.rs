@@ -35,7 +35,7 @@ use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{MeshTolerance, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 
-use crate::bound::{Need, box_gap, ray_to_box};
+use crate::bound::{Need, SurfaceBound, box_gap, ray_to_box};
 use crate::whole::{Crossing, Cylinder};
 use crate::{Member, PartSolid};
 
@@ -781,6 +781,30 @@ impl Facets {
         Some(if turned < 0.0 { -d } else { d })
     }
 
+    /// No more than the signed distance from any point of the box `lo..hi` to the body `m`, where
+    /// the box lies along one flat face of it: `None` where it may not.
+    ///
+    /// The face holds the foot of the box's middle and none of its boundary comes within half the
+    /// box's diagonal of that foot, so it holds the foot of every point of the box. A point is no
+    /// further from the body's surface than from its foot, whichever side of it it is on.
+    fn along_a_flat(&self, m: &Member, lo: Vec3, hi: Vec3) -> Option<f64> {
+        let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        let (_, _, t) = self.nearest(mid);
+        let face = *self.on.get(t)? as usize;
+        let SurfaceBound::Plane { origin, normal } = &m.bounds.get(face)?.surface else { return None };
+        let up = normal.dot(mid - *origin);
+        let foot = mid - *normal * up;
+        // The foot is in that facet, not only over the plane of a face that ends short of it.
+        let (on, _) = closest_on_triangle(foot, self.corners(t));
+        let off = on.dist(foot);
+        if !(m.seams.as_ref()?.none_within(foot, half.len() + off + self.slack)) {
+            return None;
+        }
+        let reach = normal.x.abs() * half.x + normal.y.abs() * half.y + normal.z.abs() * half.z;
+        let low = -(up.abs() + reach);
+        low.is_finite().then_some(low)
+    }
+
     /// No more than how far `p` is from the body `m`'s surface.
     fn off(&self, m: &Member, p: Vec3) -> f64 {
         let far = self.nearest(p).0;
@@ -1364,7 +1388,16 @@ impl Obstacle for FacetSolid {
         let centre = (min + max) * 0.5;
         let half = (max - min).len() * 0.5;
         let (at, most) = self.on_facets(centre);
-        let low = at - half;
+        let mut low = at - half;
+        if low < -self.gate {
+            // The flat of a tool a hair past a floor: as deep all over, so its middle less its
+            // reach clears no part of it until the parts are as small as the resolution, 100
+            // times the work. The floor's own plane says at once how deep it can be.
+            low = self.bodies.iter().zip(&self.exact.members).fold(f64::INFINITY, |least, (b, m)| {
+                let own = b.between(m, centre).0 - half;
+                least.min(if own < -self.gate { b.along_a_flat(m, min, max).map_or(own, |flat| own.max(flat)) } else { own })
+            });
+        }
         let low = match self.exact.box_bounds(min, max) {
             Some(Ok((l, _))) => low.max(l),
             _ => low,
