@@ -3782,6 +3782,58 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     }
 }
 
+/// George's rule: every control explains itself on hover. On 2026-12-23 no box of any toolpath form
+/// did, on its label, its picture or the box, with More open or closed.
+#[test]
+fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let mut silent = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+        app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let mut time = 0.0;
+        let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+            time += 0.5;
+            solidcraft_ui_registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), focused: true, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        frame(&mut app, vec![]);
+        let nodes = frame(&mut app, vec![]);
+        let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+        let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(&mut app, vec![button(false), egui::Event::PointerGone]);
+        (0..4).for_each(|_| drop(frame(&mut app, vec![])));
+        let mut places = Vec::new();
+        for part in ["dialog:label:", "dialog:control:", "dialog:widget:"] {
+            places.extend(solidcraft_ui_registry::rects(part).into_iter().filter(|(_, r)| r.is_positive()));
+        }
+        assert!(places.len() > 10, "{kind:?} has rows");
+        for (name, rect) in places {
+            frame(&mut app, vec![egui::Event::PointerGone]);
+            frame(&mut app, vec![egui::Event::PointerMoved(rect.center())]);
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            let shows = ctx.memory(|m| m.layer_ids().any(|l| l.order == egui::Order::Tooltip && m.areas().visible_last_frame(&l)));
+            if !shows {
+                silent.push(format!("{kind:?}: {name}"));
+            }
+        }
+    }
+    assert!(silent.is_empty(), "nothing on hover:\n{}", silent.join("\n"));
+}
+
 /// The wheel turned far enough to reach any form's end.
 fn wheel_down() -> egui::Event {
     egui::Event::MouseWheel {
