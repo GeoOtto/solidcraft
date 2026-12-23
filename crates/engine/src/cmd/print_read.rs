@@ -23,6 +23,7 @@ const CMD: &str = "print.read";
 const CONTRACT: TypedContract<PrintReadParams> = TypedContract::new();
 
 /// The largest print read, bytes (as the CLI).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_PRINT_BYTES: u64 = 256 << 20;
 /// The largest spans file read, bytes.
 #[cfg(not(target_arch = "wasm32"))]
@@ -309,6 +310,7 @@ struct Scanned {
 
 /// The part number and revision a print's file name gives: `<part>_Rev_<rev>.pdf` (the shop's
 /// Approved_Prints names), else the whole name as the part with no revision.
+#[cfg(not(target_arch = "wasm32"))]
 fn part_from_file(file: &str) -> (String, Option<String>) {
     let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
     let lower = stem.to_ascii_lowercase();

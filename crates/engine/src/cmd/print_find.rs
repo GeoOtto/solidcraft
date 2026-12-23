@@ -71,6 +71,7 @@ pub struct FindInput {
 }
 
 /// The input for [`find_print`] as the session holds it now (for the worker).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn find_input(s: &Session, customers_folder: Option<String>) -> FindInput {
     let job = &s.cam_job;
     FindInput {
