@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::adaptive::{Area, Entry, FrontStyle, Kept, clear_level_kept};
 use crate::fixtures::{FIXTURE_SECTION_TOL, Fixtures, avoid_of};
 use crate::link::TOL_LINK;
-use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
+use crate::offset::offset_regions;
 use crate::outline::regions_of;
 use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, ToolpathError};
@@ -1173,7 +1173,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         progress: &(dyn Fn(f64) + Sync),
         seed: Option<&[Region2]>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines, sums, kept, .. } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, pieces, outside, sums, kept, .. } = *self;
         let mut t = Sums::start();
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
@@ -1182,12 +1182,11 @@ impl<K: Regions + Sync> Job<'_, K> {
         stop.check()?;
         let mut out =
             LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false, area: None, quiet: None, missed: None };
-        // Every move in a level's area stands at least `margin` off the part, so the last check, which
-        // resolves to a quarter of the tolerance, can prove it.
-        let margin = 0.5 * s.tolerance;
+        // Every move in a level's area stands at least half the tolerance off the part, so the last
+        // check, which resolves to a quarter of the tolerance, can prove it.
         // The level's outline is fitted with lines and arcs that may take in up to `slack` past it,
         // so it is worked out for the tool widened by that as well: any point within `slack` of a
-        // proved one is still `margin` off the part. The kernel's fronts refuse some outlines; a
+        // proved one is still that far off the part. The kernel's fronts refuse some outlines; a
         // coarser fit, on an outline worked out for a tool widened by more, is then tried.
         let slacks = [s.tolerance, 2.0 * s.tolerance];
         // Cells no finer than the kernel takes, and fine enough that the area stands within about the
@@ -1271,7 +1270,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 let left_out = match whole.map(|w| crate::remaining::meet(kernel, &here, &w)) {
                     Some(Ok(all)) if area.is_empty() => area_of(&all) > WALL_SKIN_NOTE_AREA,
                     Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE)
-                        .map(|near| kernel.region_boolean(&all, &near, BoolOp::Cut, BOOLEAN_TOLERANCE))
+                        .map(|near| crate::remaining::combine(kernel, &all, &near, BoolOp::Cut))
                     {
                         Some(Ok(left)) => area_of(&left) > WALL_SKIN_NOTE_AREA,
                         _ => area_of(&all) - area_of(&area) > WALL_SKIN_NOTE_AREA,
@@ -1492,7 +1491,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             if b.is_empty() {
                 return Ok(if matches!(op, BoolOp::Intersect) { Vec::new() } else { a.to_vec() });
             }
-            kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+            crate::remaining::combine(kernel, a, b, op)
         };
         let band = boolean(area, seed, BoolOp::Cut)?;
         let kept: Vec<Region2> = band
@@ -1845,7 +1844,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             *cover = if cover.is_empty() {
                 grown
             } else {
-                kernel.region_boolean(cover, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+                crate::remaining::combine(kernel, cover, &grown, BoolOp::Union)?
             };
             Ok(())
         };

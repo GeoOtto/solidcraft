@@ -52,7 +52,7 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
     let mut off: Vec<Option<f64>> = Vec::with_capacity(nx * ny);
     for i in 0..nx {
         for j in 0..ny {
-            off.push(matches!(kernel.region_place(floor, point(i, j)), Ok(RegionPlace::Inside)).then_some(f64::INFINITY));
+            off.push(matches!(crate::place::place_of(kernel, floor, point(i, j)), Ok(RegionPlace::Inside)).then_some(f64::INFINITY));
         }
     }
     let reach = PATCH * radius;

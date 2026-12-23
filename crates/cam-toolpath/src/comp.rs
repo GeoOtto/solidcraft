@@ -189,7 +189,7 @@ fn fits<K: Regions>(kernel: &K, p: Vec2, leads: &Leads, keep: &[Region2], place:
     for q in [leads.start, leads.end] {
         let mut inside_any = false;
         for region in keep {
-            inside_any |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+            inside_any |= crate::place::place_of(kernel, region, q)? == RegionPlace::Inside;
         }
         let free = match place {
             RegionPlace::Outside => !inside_any,
