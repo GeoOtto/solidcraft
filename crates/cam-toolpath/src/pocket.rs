@@ -3,7 +3,7 @@
 //! it starts in the middle and works out to the wall. Islands are holes of the region and are
 //! cleared round the same way.
 
-use cad_values::{Loop2, Region2, Vec2};
+use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, Move, Passes};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -414,6 +414,9 @@ pub(crate) fn stay_down_within<K: Regions>(
         });
         return Ok(true);
     };
+    if !split.allows(Vec2::new(at[0], at[1]), &points)? {
+        return Ok(false);
+    }
     for q in points {
         link_to(kernel, path, split, q, z)?;
     }
@@ -428,6 +431,26 @@ pub(crate) struct SweptSplit<'a> {
     pub swept: &'a [Region2],
     pub fast: f64,
     pub cut: f64,
+    /// What the link takes of the stock off that floor; `None` where all of it is cut.
+    pub bite: Option<crate::bite::Bite<'a>>,
+}
+
+impl SweptSplit<'_> {
+    /// Whether the straight links from `a` through `points` may run: see
+    /// [`crate::bite::Bite::steps_in`].
+    pub(crate) fn allows(&self, a: Vec2, points: &[Vec2]) -> Result<bool, ToolpathError> {
+        let Some(bite) = &self.bite else { return Ok(true) };
+        let mut from = a;
+        let way: Vec<Seg2> = points
+            .iter()
+            .map(|&q| {
+                let s = Seg2::Line { a: from, b: q };
+                from = q;
+                s
+            })
+            .collect();
+        bite.steps_in(&way)
+    }
 }
 
 /// A straight link from where `path` is to `to` at `z`: at `split.fast` while the tool's centre
@@ -441,6 +464,12 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
     };
     let a = Vec2::new(at[0], at[1]);
     let t = swept_until(kernel, split.swept, a, to)?;
+    let rest = [Seg2::Line { a: a.lerp(to, t), b: to }];
+    // Into the pass it takes its bite as a pass does: slower where that is more than the load.
+    let slowed = match &split.bite {
+        Some(bite) if t < 1.0 => bite.slowed(&rest)?,
+        _ => Vec::new(),
+    };
     path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
         if t >= 1.0 {
             p.line(v3(to, z), split.fast);
@@ -450,7 +479,11 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
         if t > 0.0 && m.dist(a) > TOL {
             p.line(v3(m, z), split.fast);
         }
-        p.line(v3(to, z), split.cut);
+        if slowed.is_empty() {
+            p.line(v3(to, z), split.cut);
+        } else {
+            p.segs_at_slowed(&rest, z, &slowed);
+        }
     });
     Ok(())
 }
