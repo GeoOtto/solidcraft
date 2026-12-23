@@ -165,6 +165,11 @@ pub enum FindingKind {
     /// material may still stand where it comes down, which it feeds through and can't cut. `at`
     /// is the hole, at the material's top.
     HoleNotOpen { stands: f64 },
+    /// A finishing operation cuts stock no roughing operation took, deep enough and long enough to
+    /// break the tool: at its deepest place (`at`) the stock stands `depth` over the tip, and the
+    /// tool stays in such stock for `length` without a break (mm). Named once an operation. The
+    /// cut is made all the same, so it is red.
+    StockNotRoughed { depth: f64, length: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -326,6 +331,7 @@ impl FindingKind {
             | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::HoleNotOpen { .. }
+            | Self::StockNotRoughed { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::Other => true,

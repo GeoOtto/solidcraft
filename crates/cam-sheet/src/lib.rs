@@ -892,6 +892,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             "hole_not_open",
             format!("Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first", length(*stands, units, true)),
         ),
+        FindingKind::StockNotRoughed { depth, length: run } => (
+            "stock_not_roughed",
+            format!(
+                "Cuts stock no roughing operation took {place}: {} deep for {}. Rough here first",
+                length(*depth, units, true),
+                length(*run, units, true)
+            ),
+        ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))

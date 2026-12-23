@@ -639,6 +639,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &write(*width), model_width = &write(*modelled)).to_string()
         }
         FindingKind::HoleNotOpen { stands } => tr!("ui.cam.finding.hole_not_open", stands = &write(*stands)).to_string(),
+        FindingKind::StockNotRoughed { depth, length } => {
+            tr!("ui.cam.finding.stock_not_roughed", depth = &write(*depth), length = &write(*length)).to_string()
+        }
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
