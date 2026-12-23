@@ -1044,25 +1044,10 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
     let setup = &s.doc.manufacture.setups[i];
-    let rule = setup.stock_rule.ok_or_else(|| bad(CMD, "this setup's stock has fixed sizes: there is nothing to size again"))?;
-    // A tube keeps its bore and a dovetail blank its tenon.
-    let (inner, tenon) = match setup.stock {
-        Stock::Tube { inner_radius, .. } => (Some(inner_radius), None),
-        Stock::Box { tenon, .. } => (None, tenon),
-        _ => (None, None),
-    };
-    let stock = rule
-        .stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon)
-        .map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
-    mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
-    if stock == setup.stock {
+    let Some(stock) = super::manufacture_stock_follow::refitted(CMD, s, setup)? else {
         return Err(bad(CMD, "the stock already fits the part"));
-    }
-    // The setup's fixtures must still hold the new stock.
-    mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
-    // The fixtures hold the new stock elsewhere, so zero is elsewhere on the machine.
-    let mut fitted = Setup { stock, ..setup.clone() };
-    super::manufacture_on_machine::settle(s, &mut fitted, None);
+    };
+    let fitted = super::manufacture_stock_follow::holding(s, setup, stock);
     let id = fitted.id.clone();
     manufacture(s).setups[i] = fitted;
     Ok(json!({ "setup": id }))

@@ -667,6 +667,9 @@ pub enum SetupFinding {
     /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
     /// time the jaws are cut, never stored.
     SoftJaws { fixture: String, what: SoftJawNote },
+    /// The part reaches `by` mm past the setup's stock: a typed size smaller than the part, or one
+    /// the part has outgrown. Worked out each time, never stored.
+    PartPastStock { by: f64 },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -712,6 +715,7 @@ impl SetupFinding {
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
+            | SetupFinding::PartPastStock { .. }
             | SetupFinding::Other => true,
         }
     }

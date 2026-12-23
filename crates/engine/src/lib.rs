@@ -5200,6 +5200,22 @@ impl Session {
         }
     }
 
+    /// Sizes the stock that follows the part again; it changes no geometry.
+    fn follow_part_stock(&mut self) {
+        let previous = self.doc.clone();
+        if cmd::manufacture_stock_follow::follow_part(self) {
+            self.refresh_render(&previous);
+        }
+    }
+
+    /// [`Session::follow_part_stock`] for a finished sketch, once it is evaluated: the stock goes
+    /// into the sketch's own undo step. A design saved in between stays saved.
+    pub(crate) fn follow_finished_sketch(&mut self) {
+        if self.is_dirty() {
+            self.follow_part_stock();
+        }
+    }
+
     /// Only what is shown changed (hidden or shown items, a section or analysis, the selection):
     /// the design and model are untouched, so only the view revision moves and the viewport
     /// redraws. An open feature editor stays valid across it (#10687).
@@ -5776,8 +5792,12 @@ impl Session {
             if reads_model && (self.model.is_stale() || (self.sketch_finish_pending && !leaves_evaluation)) {
                 // Evaluated for the command to read: its checks end before it reads.
                 let background = std::mem::replace(&mut self.background_checks, false);
+                let finished = self.sketch_finish_pending || self.deferred_dirty;
                 self.refresh();
                 self.background_checks = background;
+                if finished {
+                    self.follow_finished_sketch();
+                }
             }
         }
         // Bodies are made with their names trimmed, so a command given one with its spaces finds it.
@@ -6120,6 +6140,13 @@ impl Session {
                         let numbered = self.doc.clone();
                         if cmd::record_item_numbers(self) {
                             self.refresh_render(&numbered);
+                        }
+                        // Stock that follows the part does so in the same undo step. The
+                        // Manufacture commands change no part, and a sketch still to be evaluated
+                        // is followed once it is.
+                        let part_may_change = !render_only && !spec.id.starts_with("cam.");
+                        if part_may_change && !self.sketch_finish_pending && self.replacements == replacements {
+                            self.follow_part_stock();
                         }
                     }
                     if pin {
