@@ -1735,6 +1735,50 @@ fn a_bore_starts_over_a_counterbore_not_cut_yet() {
     assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, the stock's top is 1.04");
 }
 
+/// Stock that is a body, or an earlier setup's result, and can't be read as it is left: hole work
+/// still starts above its box, with a note. With the body gone too, every rapid down is fed and the
+/// operation is red, never silent (Verify Vera).
+#[test]
+fn hole_work_starts_over_a_body_stock_that_could_not_be_read_as_it_is_left() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1.04, "corner": [0, 0, 0], "operation": "new", "body_name": "Blank"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": "Blank"}}));
+    let heights = json!({"top": 0.704 * IN, "bottom": 0.0, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 0.9 * IN, "retract_height": 0.8 * IN, "ramp_angle": null, "lead_radius": 0.0});
+    let op = add_op_with(&mut s, &setup, "mill", json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": heights}));
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let first = mfg.setups[0].clone();
+    let operation = first.operations.iter().find(|o| o.id == op).unwrap();
+    let tool = mfg.tool("mill").unwrap();
+    let frame = Frame::of_wcs(&first.wcs).unwrap();
+    let not_read = HolesOver { ends: Err("no simulation".into()), skipped: Vec::new(), used: Vec::new() };
+    let lift = |setup: &Setup| {
+        let (mut g, _, _) = geometry(&st, setup, &frame, strategy_of(operation).unwrap()).unwrap();
+        let l = start_over_stock(&s, &not_read, setup, operation, tool, &mut g).unwrap();
+        let rapid = |z: f64| Move { kind: MoveKind::Rapid, to: [IN, IN, z * IN], axis: [0.0, 0.0, 1.0], feed: 0.0, role: Default::default() };
+        let mut moves = vec![rapid(2.0), rapid(0.704)];
+        solidcraft_cam_toolpath::finish_feed::feed_down(&mut moves, l.over.tops(), 0.09 * IN, l.over.inside(), 2.54, 250.0);
+        let lowest = moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+        let Some(Strategy::Bore { passes, .. }) = strategy_of(&l.op) else { panic!("a bore") };
+        (passes.top / IN, passes.retract_height / IN, lowest, l.notes)
+    };
+    let mut later = first.clone();
+    later.stock = Stock::FromSetup { setup: setup.clone(), cuts: Vec::new() };
+    for setup in [&first, &later] {
+        let (top, retract, lowest, notes) = lift(setup);
+        assert!((top - 1.04).abs() < 1e-3 && retract >= 1.04 && lowest >= 1.04, "top {top}, retract {retract}, rapid to {lowest}");
+        assert!(notes.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not be read"))), "{notes:?}");
+        assert!(!notes.iter().any(|f| f.kind.holds_post()), "{notes:?}");
+    }
+    let mut gone = first.clone();
+    gone.stock = Stock::Body { body: "Gone".into() };
+    let (_, _, lowest, notes) = lift(&gone);
+    assert!(lowest >= 2.0 - 1e-9, "a rapid goes down to {lowest} over stock nobody could read");
+    assert!(notes.iter().any(|f| matches!(f.kind, FindingKind::HeightUnresolved { .. }) && f.kind.holds_post()), "{notes:?}");
+}
+
 /// A counterbore only a little wider than the drill, in a plate long enough that the stock is
 /// read in coarse cells: the start stays inside the counterbore, or at worst goes back over the
 /// stock's top. It is never between the two, and never under the hole's own top.
