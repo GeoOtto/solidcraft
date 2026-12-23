@@ -2354,6 +2354,48 @@ fn comp_comes_on_in_the_flat_plane_after_an_upright_arc() {
 }
 
 #[test]
+fn a_wear_comp_program_reads_back_to_its_moves_and_a_control_one_is_named() {
+    use crate::haas::{read_back, read_back_posted};
+    use solidcraft_cam_model::{NcFinding, NcMotionKind};
+    let (centre, edge) = rounded_square();
+    let ends = |moves: &[Move]| -> Vec<[f64; 3]> { moves.iter().filter(|m| !m.kind.is_marker()).map(|m| m.to).collect() };
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.0001 * IN);
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let text = post_comp(comp, path("Contour", "em", 5000.0, centre.clone()), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+        let r = read_back_posted(&text, &vf2(), &[("Contour name", comp)]);
+        assert!(r.findings.is_empty(), "{:?}\n{text}", r.findings);
+        // Every move's end is read, in order, the arcs with their centres.
+        let mut read = r.motions.iter().filter_map(|m| m.target.xyz());
+        for end in ends(&centre) {
+            assert!(read.any(|at| near(at, end)), "{end:?} is not read\n{text}");
+        }
+        assert!(r.motions.iter().any(|m| matches!(m.kind, NcMotionKind::Arc { .. })), "{text}");
+        // Not told which operations write the centre, or two of one name that differ: not followed.
+        for r in [
+            read_back(&text, &vf2(), &["Contour name"]),
+            read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Control)]),
+        ] {
+            assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        }
+    }
+    // The part edge: the lead-in to the last move before G40 have no X or Y, and one line says so.
+    let mut tp = path("Contour", "em", 5000.0, centre);
+    tp.control_profile = Some(edge);
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let r = read_back_posted(&text, &vf2(), &[("Contour name", Compensation::Control)]);
+    let line = |word: &str| text.lines().position(|l| l.contains(word)).map(|i| i + 1).unwrap_or_default();
+    assert!(
+        matches!(&r.findings[..], [NcFinding::NotFollowed { line: at, what }] if *at == line("G41") && what.starts_with("G41")),
+        "{:?}",
+        r.findings
+    );
+    for m in r.motions.iter().filter(|m| m.section.is_some() && matches!(m.kind, NcMotionKind::Linear)) {
+        let under = (line("G41")..line("G40 X")).contains(&m.line);
+        assert_eq!(m.target.x.is_none() && m.target.y.is_none(), under, "line {}\n{text}", m.line);
+    }
+}
+
+#[test]
 fn control_comp_ties_each_arc_point_to_its_own_radial() {
     use solidcraft_cam_model::CompSide;
     // A 0.1 in profile round on the corner at (0, 0), split in two at 45 degrees; the centre path
