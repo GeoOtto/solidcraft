@@ -682,6 +682,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::ZeroNotFromTemplate { why } => {
             ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
         }
+        SetupFinding::OffsetPlaceDropped { why } => (
+            "offset_place_dropped",
+            format!("Where the fixture stands on the machine was cleared ({why}): type it again if you want it checked there"),
+        ),
         SetupFinding::PreOpMissing { pre_op } => {
             ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
         }
