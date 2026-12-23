@@ -443,6 +443,8 @@ fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker()
     let (mut h, plane, path) = read_print_on_a_block(&approved);
     let out = tagged_name(&path);
     write_tagged(&mut h.app, plane, &path, &out);
+    // The list closed early: how the copy went is still said.
+    close(&mut h.app);
     let done = (0..1000).any(|_| {
         h.frames(1);
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -450,6 +452,5 @@ fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker()
     });
     assert!(done, "the worker's answer is taken");
     assert!(std::path::Path::new(&out).is_file(), "written: {out}");
-    close(&mut h.app);
     let _ = std::fs::remove_dir_all(&part);
 }
