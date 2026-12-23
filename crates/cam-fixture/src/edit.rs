@@ -258,6 +258,21 @@ pub fn joint_on_face(on: [f64; 3], normal: [f64; 3], middle: [f64; 3], toward: &
     Ok((Frame { origin: arr(origin), x_axis: arr(x), z_axis: arr(z) }, [off.dot(x), off.dot(z.cross(x))]))
 }
 
+/// Where a joint point goes at a hole (or stud): the middle of the end of its round face that
+/// looks back along `seen` (the way the person looked), Z out of it, X `toward`'s as in
+/// [`joint_on_face`]. `ends` are the face's corners; with none, `on` stands in for its end.
+///
+/// # Errors
+/// As [`joint_on_face`].
+pub fn joint_at_hole(hole: &HoleAxis, ends: &[[f64; 3]], on: [f64; 3], seen: [f64; 3], toward: &Frame) -> Result<Frame, String> {
+    let a = unit(hole.axis, "the hole's axis")?;
+    let z = if a.dot(unit(seen, "the view")?) > 0.0 { -a } else { a };
+    let o = point(hole.origin, "the hole")?;
+    let up = |p: &[f64; 3]| (v(*p) - o).dot(z);
+    let end = arr(o + z * ends.iter().map(up).max_by(f64::total_cmp).unwrap_or_else(|| up(&on)));
+    joint_on_face(end, arr(z), end, toward).map(|(frame, _)| frame)
+}
+
 /// `frame` moved `by` along its own X and Y.
 #[must_use]
 pub fn moved_on_face(frame: &Frame, by: [f64; 2]) -> Frame {

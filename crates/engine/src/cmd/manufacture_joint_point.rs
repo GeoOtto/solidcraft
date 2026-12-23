@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use solidcraft_cam_fixture::edit::{joint_on_face, moved_on_face};
+use solidcraft_cam_fixture::edit::{joint_at_hole, joint_on_face, moved_on_face};
 use solidcraft_cam_fixture::place::{frame_of, rigid};
 use solidcraft_cam_fixture::{StockBox, place};
 use solidcraft_doc::manufacture::model::{Frame, Setup, Vec3 as Point, Wcs};
@@ -96,16 +96,7 @@ pub fn joint_from_click(setup: &Setup, stock_box: Option<StockBox>, folder: &Pat
         "round" => {
             let axis = hole_axis(&import, &face, 1)?;
             let d = back.vector(along);
-            let a = Vec3::new(axis.axis[0], axis.axis[1], axis.axis[2]);
-            // Out of the hole, toward whoever clicked it.
-            let z = if a.dot(d) > 0.0 { -a } else { a };
-            let o = Vec3::new(axis.origin[0], axis.origin[1], axis.origin[2]);
-            let ends = face_corners(body, hit.face);
-            let up = |p: &Point| (Vec3::new(p[0], p[1], p[2]) - o).dot(z);
-            let mouth = ends.iter().map(up).max_by(f64::total_cmp).unwrap_or_else(|| up(&hit.point));
-            let p = o + z * mouth;
-            let p = [p.x, p.y, p.z];
-            joint_on_face(p, [z.x, z.y, z.z], p, &toward)?
+            (joint_at_hole(&axis, &face_corners(body, hit.face), hit.point, [d.x, d.y, d.z], &toward)?, [0.0; 2])
         }
         _ => return Err("pick a flat face, or a round hole".into()),
     };
