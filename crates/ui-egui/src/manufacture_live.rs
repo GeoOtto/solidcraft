@@ -83,6 +83,7 @@ impl Live {
         if let Some(job) = &self.job {
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
             let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.work.elapsed()));
+            let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
             return Some(Checks { line, then: Then::Stop, tone: ui_kit::StatusTone::Dim });
         }
         if let Some(why) = self.why_not() {

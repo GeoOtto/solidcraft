@@ -5238,6 +5238,26 @@ fn toolpaths_out_of_date_have_their_key_worked_out_once_per_revision_not_every_r
     assert_eq!(worked_out() - before, 1);
 }
 
+/// Low on memory, only what is quick to do without goes: an open form's older tries. The design's
+/// toolpaths and the form's newest stay, and are taken again, not made again.
+#[test]
+fn letting_go_of_what_is_kept_leaves_every_toolpath_in_use() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = |feed: f64| Operation { id: NEW_OPERATION.into(), cutting_feed: feed, ..saved.clone() };
+    for feed in [1100.0, 1150.0] {
+        assert!(begin_generate_draft(&s, &setup, &draft(feed)).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_some());
+    let_go_of_kept();
+    assert_eq!(shown_toolpaths(&s).len(), 1, "the design's own");
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_none(), "an older try");
+    assert!(shown_draft(&s, &setup, &draft(1150.0)).is_some(), "the form's newest");
+}
+
 /// A new operation's form cancelled over other operations finds none it was saved as without
 /// working out a single key: each reads the vises' model files, on the window's thread.
 #[test]
