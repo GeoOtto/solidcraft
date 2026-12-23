@@ -1657,3 +1657,34 @@ fn a_tagged_copy_of_the_print_has_each_rows_number_beside_its_callout() {
     assert!(err.contains("not the print the list was read from"), "{err}");
     assert!(!folder.path().join("y.pdf").exists());
 }
+
+/// A print that never says its unit is read in the one the model's sizes fit (George's metric
+/// finger, 2026-12-23: read in inches, every callout was "not found on the model").
+#[test]
+fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
+    let mut s = drilled_block();
+    let metric = |stated: &[&str]| {
+        json!([
+            {"number": 1, "kind": "hole", "count": 2, "value": 10.0, "places": 1, "diameter_sign": true, "thru": true},
+            {"number": 2, "kind": "dimension", "value": 60.0, "places": 1},
+            {"number": 3, "kind": "dimension", "value": 40.0, "places": 1},
+            {"number": 4, "kind": "radius", "value": 3.0, "places": 1},
+            {"number": 5, "kind": "note", "lines": stated},
+        ])
+    };
+    let reply = run(&mut s, "print.match", json!({"callouts": metric(&["LH FINGER"])}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("model")), "{reply}");
+    for n in 1..=3 {
+        assert_eq!(row(&reply, n)["status"], "matched", "{reply}");
+    }
+    // What the print says itself is never overruled.
+    let reply = run(&mut s, "print.match", json!({"callouts": metric(&["ALL DIMENSIONS IN INCHES"])}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("note")), "{reply}");
+    // The words George's print has, and no others.
+    let reply = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "note", "lines": ["METRIC LIMITS"]}]}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("note")), "{reply}");
+    // One or two sizes can fit by chance: still inches.
+    let few = json!([{"number": 1, "kind": "dimension", "value": 60.0, "places": 1}, {"number": 2, "kind": "dimension", "value": 40.0, "places": 1}]);
+    let reply = run(&mut s, "print.match", json!({"callouts": few}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("default")), "{reply}");
+}
