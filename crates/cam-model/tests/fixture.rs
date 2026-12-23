@@ -232,7 +232,23 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         spring_pass: false,
         direction: Default::default(),
     });
+    // So do the 3D finishing passes: their heights stay where they were on the part.
+    let finish = |id: &str, strategy: &str, more: &str| {
+        let passes = serde_json::to_string(p).unwrap();
+        let mut o = op.clone();
+        o.id = id.into();
+        let kind = format!(r#"{{"strategy":"{strategy}","faces":["Part::F3"],"passes":{passes}{more}}}"#);
+        o.kind = solidcraft_cam_model::OperationKind::ThreeAxis(serde_json::from_str(&kind).unwrap());
+        o
+    };
+    let finishes = [
+        finish("op3", "parallel3d", r#","angle":0.0"#),
+        finish("op4", "flow3d", ""),
+        finish("op5", "blend3d", ""),
+        finish("op6", "contour3d", ""),
+    ];
     s.operations = vec![op, bore];
+    s.operations.extend(finishes);
     let old = s.wcs.clone();
     s.wcs.origin = [0.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
@@ -240,6 +256,16 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         panic!()
     };
     assert!((bp.top - 25.4).abs() < 1e-9 && (bp.bottom - 20.32).abs() < 1e-9, "{bp:?}");
+    for o in &s.operations[2..] {
+        use solidcraft_cam_model::Strategy;
+        let solidcraft_cam_model::OperationKind::ThreeAxis(
+            Strategy::Parallel3d { passes, .. } | Strategy::Flow3d { passes, .. } | Strategy::Blend3d { passes, .. } | Strategy::Contour3d { passes, .. },
+        ) = &o.kind
+        else {
+            panic!("{:?}", o.kind)
+        };
+        assert!((passes.top - 25.4).abs() < 1e-9 && (passes.bottom - 20.32).abs() < 1e-9, "{}: {passes:?}", o.id);
+    }
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!("{:?}", s.operations[0].kind)
     };
