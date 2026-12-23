@@ -4508,6 +4508,57 @@ fn a_contour_trimmed_to_its_stock_among_jaws_and_tabs_leaves_only_what_full_laps
     assert_eq!(missed, 0, "of {cleared}");
 }
 
+/// The length of the feed moves at depth `z` of a toolpath.
+fn fed_at(tp: &Toolpath, z: f64) -> f64 {
+    let mut at = [f64::NAN; 3];
+    let mut fed = 0.0;
+    for m in tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (at[2] - z).abs() < 1e-9 && (m.to[2] - z).abs() < 1e-9 {
+            fed += move_length(at, m);
+        }
+        at = m.to;
+    }
+    fed
+}
+
+/// A pass goes round the part's square corner on an arc, so it comes nearer the stock's square
+/// corner than its side is to the stock's side. A pass 3 mm out of a stock 2 mm out passes its
+/// corners 0.17 mm clear and is left out, not cut at the corners with the sides fed across in
+/// the air (Bill's engine run, 2026-12-23: 2.7 laps for 2). One 2.6 mm out does cut the corners'
+/// tips, 0.23 mm deep, and is kept there.
+#[test]
+fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_that_cuts_them_is_kept() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let made = |stepover: f64, stepovers: u32, stock: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining>| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -5.0, 5.0, stepover),
+            side: Side::Outside,
+            stepovers,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry: None,
+            open_chain: false,
+        };
+        generate_with(&K, &setup(), &op(s), &tool(), &geo, stock, None, Stop::NEVER).unwrap()
+    };
+    let stock = Slab(vec![region(rect(-2.0, -2.0, 62.0, 42.0), vec![])]);
+    let r = tool().diameter / 2.0;
+    let lap = |out: f64| 200.0 + 2.0 * PI * (r + out);
+    // Passes 7.5, 6, 4.5, 3, 1.5 and 0 out: the last two only, each a whole lap.
+    let tp = made(1.5, 6, Some(&stock));
+    let fed = fed_at(&tp, -5.0);
+    assert!((fed - lap(1.5) - lap(0.0)).abs() < 0.01, "{fed} for {} and {}", lap(1.5), lap(0.0));
+    // Passes 2.6 and 0 out: the first cuts the four tips (2.83 mm out) and is not left out.
+    let (full, tp) = (made(2.6, 2, None), made(2.6, 2, Some(&stock)));
+    assert!(fed_at(&tp, -5.0) > lap(0.0) + 4.0, "{} for a lap of {}", fed_at(&tp, -5.0), lap(0.0));
+    let clears = |tp: &Toolpath, p: Vec2| cut_points_at(&tp.moves, -5.0, 0.05).iter().any(|c| c.dist(p) <= r + 0.001);
+    for p in [Vec2::new(-1.9, -1.9), Vec2::new(61.9, -1.9), Vec2::new(61.9, 41.9), Vec2::new(-1.9, 41.9)] {
+        assert!(clears(&full, p) && clears(&tp, p), "the corner at {p:?}");
+    }
+}
+
 #[test]
 fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
     // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
