@@ -669,6 +669,39 @@ pub fn read_thread(designation: &str) -> Result<ScrewThread, String> {
     kernel_threads::find(text).map(ScrewThread::of).map_err(|why| refusal(text, &why))
 }
 
+/// [`read_thread`], reading an inch number size the way a shop and most CAM systems write it, with
+/// no `#`: `6-32 UNC-3B` is a No. 6 (.138), never a thread 6 inches across.
+pub fn read_shop_thread(designation: &str) -> Result<ScrewThread, String> {
+    let text = designation.trim();
+    if is_bare_number_size(text)
+        && let Ok(read) = read_thread(&format!("#{text}"))
+    {
+        return Ok(read);
+    }
+    read_thread(text)
+}
+
+/// Whether `text` starts with a Unified number size and one of its own threads per inch, its `#`
+/// left out. No inch size has any of these pitches.
+fn is_bare_number_size(text: &str) -> bool {
+    /// Each number size with its coarse, fine and extra-fine threads per inch.
+    const SIZES: [(&str, &[&str]); 10] = [
+        ("0", &["80"]),
+        ("1", &["64", "72"]),
+        ("2", &["56", "64"]),
+        ("3", &["48", "56"]),
+        ("4", &["40", "48"]),
+        ("5", &["40", "44"]),
+        ("6", &["32", "40"]),
+        ("8", &["32", "36"]),
+        ("10", &["24", "32"]),
+        ("12", &["24", "28", "32"]),
+    ];
+    let Some((size, rest)) = text.split_once('-') else { return false };
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    SIZES.iter().any(|(s, per_inch)| *s == size && per_inch.contains(&&rest[..end]))
+}
+
 /// The refusal of a written ISO metric class that is none: the classes each side takes.
 fn not_a_class_why(class: &str) -> String {
     format!(

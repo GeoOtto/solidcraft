@@ -62,8 +62,8 @@ pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
     let Some((first, _)) = over.first() else { return Vec::new() };
     let most = over.iter().map(|(_, d)| *d).fold(0.0, f64::max);
     let text = match over.len() {
-        1 => "Starts {} above the hole's top: that much material still stands over it (a counterbore or face not cut yet)".to_string(),
-        n => format!("{n} holes start up to {{}} above their tops: that much material still stands over them (a counterbore or face not cut yet)"),
+        1 => "Starts {} above the hole's top: that much material may still stand over it (a counterbore or face not cut yet)".to_string(),
+        n => format!("{n} holes start up to {{}} above their tops: that much material may still stand over them (a counterbore or face not cut yet)"),
     };
     vec![Finding { at: [first.at.x, first.at.y, first.top], kind: FindingKind::note(&text, &[most]) }]
 }
@@ -136,17 +136,17 @@ pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workh
 
 /// `hole` drilled on to the stock's bottom when it runs through the part
 /// ([`solidcraft_cam_model::Strategy::Drill`]'s `to_stock_bottom`): the part's air under its floor
-/// (`open_depth`) reaches the stock's bottom, or as far as that air is looked for
-/// ([`OPEN_REACH`]). A blind hole, or one already that deep, is kept as it is.
+/// (`open_depth`) reaches the stock's bottom, or nothing of the part is under it at all
+/// ([`OPEN_ALL`]). A blind hole, one with the part under it further down (another flange), or one
+/// already that deep, is kept as it is.
 pub fn to_stock_bottom(hole: &Hole, stock_bottom: f64) -> Hole {
     let floor = hole.top - hole.depth;
-    let through = hole.open_depth >= OPEN_REACH - THROUGH_TOL || floor - hole.open_depth <= stock_bottom + THROUGH_TOL;
+    let through = floor - hole.open_depth <= stock_bottom + THROUGH_TOL;
     if through && floor > stock_bottom { Hole { depth: hole.top - stock_bottom, ..*hole } } else { *hole }
 }
 
-/// How far under a hole's floor the engine looks for the part, mm: a hole open this far is open
-/// all the way.
-pub const OPEN_REACH: f64 = 25.0;
+/// The `open_depth` of a hole with nothing of the part under it, mm: deeper than any stock.
+pub const OPEN_ALL: f64 = 1e6;
 
 /// How far a hole's floor may sit from the stock's bottom and still count as through (mm).
 pub const THROUGH_TOL: f64 = 1e-3;

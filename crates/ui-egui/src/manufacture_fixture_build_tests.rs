@@ -131,6 +131,18 @@ fn with_nothing_holding_the_stock_the_bottom_piece_stands_at_zero() {
     assert_eq!((r.table, r.table_x.as_str(), r.table_y.as_str(), r.table_z.as_str()), (true, "0", "0", "0"));
 }
 
+#[test]
+fn a_riser_alone_is_said_to_be_a_guess_until_a_vise_is_on_it_or_its_place_is_typed() {
+    assert_eq!(guessed(&WorkholdingFields::default()), None);
+    let mut f = built(&[riser()]);
+    assert_eq!(guessed(&f), Some("RISER"));
+    stand_on_table(&mut f, "riser");
+    f.uses[0].table = true;
+    assert_eq!(guessed(&f), None);
+    assert_eq!(guessed(&built(&[riser(), vise()])), None);
+    assert_eq!(guessed(&built(&[vise()])), None);
+}
+
 /// The pieces of a saved "two vises on a riser", as the engine hands them over.
 fn saved_pieces(group: &str) -> Vec<FixtureUse> {
     let of = |d: FixtureDef, name: &str, idle: bool, at: Option<u32>| FixtureUse {
@@ -163,4 +175,15 @@ fn a_saved_fixture_comes_in_with_its_first_vise_holding_the_stock_and_a_second_s
     assert_eq!(state(&f)[3], ("two-2/riser", None, false, true));
     assert_eq!(f.uses[3].place_beside.as_deref(), Some("two/riser"));
     assert_eq!(f.uses.iter().filter(|u| u.holds()).count(), 1);
+}
+
+#[test]
+fn a_plate_left_without_a_name_is_named_by_its_sizes() {
+    let (doc, mut library) = (Document::default(), vec![riser()]);
+    let plate = NewPlate::new(&doc);
+    let first = plate.auto_name(&doc, &library).unwrap();
+    assert!(first.contains(&plate.length) && first.contains(&plate.thickness), "{first}");
+    library.push(FixtureDef { name: first.clone(), ..riser() });
+    assert_eq!(plate.auto_name(&doc, &library), Some(format!("{first} (2)")));
+    assert_eq!(NewPlate { length: "eight".into(), ..plate }.auto_name(&doc, &library), None);
 }

@@ -978,7 +978,8 @@ fn rib() -> StockTops<'static> {
 #[test]
 fn a_rapid_down_into_stock_is_fed_from_above_it_and_nothing_else_changes() {
     let mut moves = vec![rapid([4.5, 1.0, 20.0]), rapid([4.5, 1.0, 1.0]), rapid([4.5, 1.0, 20.0]), rapid([0.0, 1.0, 20.0]), rapid([0.0, 1.0, 0.5])];
-    feed_down_into_stock(&mut moves, &rib(), 1.0, 300.0);
+    let through = feed_down_into_stock(&mut moves, &rib(), 1.0, 300.0);
+    assert_eq!(through, vec![([4.5, 1.0, 5.0], 4.0)], "where it feeds through stock, and how much stands there");
     let zs: Vec<(bool, f64)> = moves.iter().map(|m| (m.kind == MoveKind::Rapid, m.to[2])).collect();
     assert_eq!(zs, vec![(true, 20.0), (true, 5.0 + PLUNGE_FROM), (false, 1.0), (true, 20.0), (true, 20.0), (true, 0.5)]);
     assert_eq!(moves[2].feed, 300.0);

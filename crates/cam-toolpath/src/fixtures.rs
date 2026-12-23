@@ -78,6 +78,11 @@ pub trait Fixtures {
     fn own_part(&self) -> &[OwnSection] {
         &[]
     }
+    /// How far past the picked part's own walls the operation cuts on purpose (mm, 0 or less:
+    /// negative stock to leave).
+    fn past_own_part(&self) -> f64 {
+        0.0
+    }
     /// The radial stock the operation leaves, left on the other part bodies too (mm).
     fn part_stock(&self) -> f64 {
         0.0
@@ -180,6 +185,9 @@ impl Fixtures for Surroundings<'_> {
     }
     fn own_part(&self) -> &[OwnSection] {
         self.own
+    }
+    fn past_own_part(&self) -> f64 {
+        if self.stock.is_finite() { self.stock.min(0.0) } else { 0.0 }
     }
     fn part_stock(&self) -> f64 {
         if self.stock.is_finite() { self.stock.max(0.0) } else { 0.0 }
@@ -427,7 +435,7 @@ impl<'a> KeepOut<'a> {
         // The material by how far it is grown, so alike radii are grown once.
         let mut by_radius: Vec<(&str, f64, Vec<Region2>)> = Vec::new();
         // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
-        let past = self.fixtures.part_stock().min(0.0);
+        let past = self.fixtures.past_own_part();
         // The edges a chamfer's cut is at: the lowest at or over its tip.
         let own = self.fixtures.own_part();
         let at = own.iter().filter_map(|s| s.over).filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min);

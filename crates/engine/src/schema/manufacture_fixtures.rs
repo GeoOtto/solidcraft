@@ -225,6 +225,28 @@ pub struct FixtureImportModelParams {
     pub kind: solidcraft_doc::manufacture::model::FixtureKind,
 }
 
+/// Make a fixture plate with the shop's pull stud holes in its bottom, in the library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureNewPlateParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// Its name in the library, which no other fixture has.
+    pub name: String,
+    /// Along X, mm.
+    pub length: f64,
+    /// Along Y, mm.
+    pub width: f64,
+    /// Its height, mm: more than the pull stud counterbores, 6.35.
+    pub thickness: f64,
+    /// Pull studs along X, 96 mm apart: 2 to 12. Default: 2.
+    #[serde(default)]
+    pub studs_along: Option<u32>,
+    /// Pull studs along Y, 96 mm apart: 2 to 12. Default: 2.
+    #[serde(default)]
+    pub studs_across: Option<u32>,
+}
+
 /// Work out a fixture's seat from two flat faces of its model.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -288,6 +310,14 @@ pub struct FixtureModelImported {
     pub bodies: Vec<String>,
     /// False when the file was already in the folder (the same bytes) and nothing was copied.
     pub copied: bool,
+}
+
+/// The plate made.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixtureNewPlateMade {
+    /// The library's new fixture.
+    #[schemars(with = "Value")]
+    pub fixture: Value,
 }
 
 /// A seat worked out from faces.

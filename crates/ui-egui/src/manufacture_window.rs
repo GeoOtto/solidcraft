@@ -82,6 +82,8 @@ pub struct ManufactureWindow {
     pub pick: Option<Pick>,
     pub form: Option<Form>,
     pub error: Option<String>,
+    /// Something the last command did that is worth knowing; nothing failed.
+    pub(crate) note: Option<String>,
     /// Toolpaths drawn coloured by feed (off until ticked).
     pub feed_colours: bool,
     /// A Generate being made off the window's thread, with its progress and Stop.
@@ -140,6 +142,7 @@ pub fn open(app: &mut SolveApp) {
         pick: None,
         form: None,
         error: None,
+        note: None,
         feed_colours: false,
         also: Vec::new(),
         drag: None,
@@ -1048,6 +1051,11 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     {
         ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
     }
+    if w.form.is_none()
+        && let Some(note) = &w.note
+    {
+        ui_kit::text(ui, note, ui_kit::Text::Note("cam_note"));
+    }
     // The panel's section headings and check boxes carry their pictures, as the forms' do.
     ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| program_view(app, ui, &program, &mut w, &mut run, &mut import));
     let ctx = ui.ctx().clone();
@@ -1061,6 +1069,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
 /// Run a form's or the tree's command; on success the form closes and what it made is picked.
 fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
     let Some((id, params)) = run else { return };
+    w.note = None;
     // Generate is made off the window's thread (where a thread can start): its answer is taken
     // up by `tick` in `show` once made. One at a time: Stop ends the one being made.
     let result = if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
@@ -1089,7 +1098,8 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     };
     match result {
         Ok(v) => {
-            w.error = kept_feeds(&app.session.doc, &v);
+            w.error = None;
+            w.note = kept_feeds(&app.session.doc, &v);
             w.form = None;
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
@@ -1534,7 +1544,7 @@ fn program_view(
         _ => setups.iter().rev().find_map(last_live),
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
-    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
+    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
     // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
     let selected: Vec<String> = match &w.pick {
         Some(Pick::Setup(id)) => setups

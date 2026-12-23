@@ -1510,6 +1510,8 @@ fn registry() -> PanelResult<PanelRegistry> {
                     Product::History => crate::ui_kit::history_width(false),
                     // Every row keeps its check and its X.
                     Product::PrintCallouts => 340.0,
+                    // Narrower than this cuts off its buttons and the tools' diameters.
+                    Product::ManufactureTools => 320.0,
                     _ => 240.0,
                 },
                 height: match product {

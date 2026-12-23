@@ -502,7 +502,7 @@ fn kind_folder(kind: FixtureKind) -> &'static str {
 
 /// A file name safe on every PC: letters, digits, space, `-`, `_`, `.` and `()`, at most 120
 /// characters, ending `.step` or `.stp`; `None` when nothing is left of it.
-fn safe_file_name(from: &Path) -> Option<String> {
+pub(super) fn safe_file_name(from: &Path) -> Option<String> {
     let name = from.file_name()?.to_string_lossy().to_string();
     let lower = name.to_ascii_lowercase();
     let ext = if lower.ends_with(".step") {
@@ -545,34 +545,53 @@ fn import_model(_s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": false}));
     }
     let name = safe_file_name(&from).ok_or_else(|| bad(CMD, "the model must be a STEP file (.step or .stp)"))?;
-    let sub = kind_folder(r.kind);
-    std::fs::create_dir_all(folder.join(sub)).map_err(|e| bad(CMD, format!("can't make the folder {sub:?}: {e}")))?;
-    // The same file already there is used; a different one is never written over: the copy gets
-    // a number.
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((name.as_str(), "step"));
+    let (path, copied) = keep_model(CMD, folder, r.kind, &name, &bytes)?;
+    Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": copied}))
+}
+
+/// Writes a model file into the library folder's own folder for `kind`, as `name` (from
+/// [`safe_file_name`]): its path there, and whether it was written. The same file already there is
+/// used; a different one is never written over: the new one gets a number.
+pub(super) fn keep_model(cmd: &str, folder: &Path, kind: FixtureKind, name: &str, bytes: &[u8]) -> Result<(String, bool)> {
+    let sha = sha256_hex(bytes);
+    let sub = kind_folder(kind);
+    std::fs::create_dir_all(folder.join(sub)).map_err(|e| bad(cmd, format!("can't make the folder {sub:?}: {e}")))?;
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "step"));
     for n in 1..=99 {
-        let file = if n == 1 { name.clone() } else { format!("{stem} ({n}).{ext}") };
+        let file = if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") };
         let path = format!("{sub}/{file}");
         let target = folder.join(sub).join(&file);
         if target.exists() {
             match crate::slicer_icon::read_capped(&target, MAX_MODEL_TEXT) {
-                Some(there) if sha256_hex(&there) == sha => return Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": false})),
+                Some(there) if sha256_hex(&there) == sha => return Ok((path, false)),
                 _ => continue,
             }
         }
         remove_stale_temps(&target, "copying");
         let tmp = temp_beside(&target, "copying");
-        let copied = std::fs::write(&tmp, &bytes).and_then(|()| {
+        let copied = std::fs::write(&tmp, bytes).and_then(|()| {
             if target.exists() {
                 return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a file of that name appeared meanwhile"));
             }
             std::fs::rename(&tmp, &target)
         });
         let _ = std::fs::remove_file(&tmp);
-        copied.map_err(|e| bad(CMD, format!("can't copy the model to {path:?}: {e}")))?;
-        return Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": true}));
+        copied.map_err(|e| bad(cmd, format!("can't copy the model to {path:?}: {e}")))?;
+        return Ok((path, true));
     }
-    Err(bad(CMD, format!("{sub:?} already has 99 different files named like {name:?}; rename the model first")))
+    Err(bad(cmd, format!("{sub:?} already has 99 different files named like {name:?}; rename the model first")))
+}
+
+/// Adds `def` to the library as a new fixture.
+pub(super) fn add_new(cmd: &str, folder: &str, def: &FixtureDef) -> Result<()> {
+    change_library(cmd, folder, |library| {
+        same_as_listed(&def.id, library.fixtures.iter().find(|f| f.id == def.id), None)?;
+        if library.fixtures.len() >= fixture::MAX_FIXTURES {
+            return Err("the library is full".into());
+        }
+        library.fixtures.push(def.clone());
+        Ok(())
+    })
 }
 
 #[cfg(test)]

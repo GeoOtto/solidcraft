@@ -835,8 +835,10 @@ const WHOLE_POSE_POINTS: usize = 256;
 const WHOLE_POSE_STEP: f64 = 0.02;
 
 /// The shrinks (up from the tip, in from the side, as shares of the tolerance, each pair within
-/// it: 0.4² + 0.9² < 1) [`PartPlan::cleared_whole`] tries cylinders with, in order.
-const WHOLE_POSE_SHRINKS: [(f64, f64); 2] = [(0.4, 0.9), (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2)];
+/// it: 0.4² + 0.9² < 1) [`PartPlan::cleared_whole`] tries cylinders with, in order. The last is
+/// for a tool a little into a floor: a depth typed 0.394 in for 10 mm goes 0.0076 mm in, inside a
+/// 0.01 tolerance.
+const WHOLE_POSE_SHRINKS: [(f64, f64); 3] = [(0.4, 0.9), (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2), (0.9, 0.43)];
 
 /// How many times [`PartPlan::cleared_whole`] halves a band of the flutes a cylinder test did
 /// not clear (up to 16 bands) before it asks points up the axis instead.

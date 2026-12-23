@@ -161,6 +161,10 @@ pub enum FindingKind {
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
     /// opened, its Width checked and saved; it still posts.
     ChamferWidthUnconfirmed { width: f64, modelled: f64 },
+    /// A thread mill comes down in a hole nothing before it has opened: `stands` (mm) of
+    /// material may still stand where it comes down, which it feeds through and can't cut. `at`
+    /// is the hole, at the material's top.
+    HoleNotOpen { stands: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -321,6 +325,7 @@ impl FindingKind {
             | Self::PickLeftOut { .. }
             | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
+            | Self::HoleNotOpen { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::Other => true,

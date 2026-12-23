@@ -48,6 +48,7 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         proshop_resources: vec![],
         tool_library: None,
         tool_setter: None,
+        timing: Default::default(),
         post_defaults: Default::default(),
         home_centre: None,
     }
@@ -114,6 +115,18 @@ fn a_tool_setter_is_saved_only_when_known() {
     m.tool_setter = Some(false);
     let back: Machine = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
     assert_eq!(back.tool_setter, Some(false));
+}
+
+#[test]
+fn a_machines_times_are_saved_only_when_known() {
+    let mut m = machine(vec![platter()]);
+    let v = serde_json::to_value(&m).unwrap();
+    assert!(v.get("timing").is_none());
+    assert!(serde_json::from_value::<Machine>(v).unwrap().timing.is_empty());
+    m.timing.tool_change_s = Some(1.6);
+    let v = serde_json::to_value(&m).unwrap();
+    assert_eq!(v["timing"], serde_json::json!({"tool_change_s": 1.6}));
+    assert_eq!(serde_json::from_value::<Machine>(v).unwrap(), m);
 }
 
 #[test]

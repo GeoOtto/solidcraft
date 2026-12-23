@@ -361,8 +361,9 @@ fn prove(
     if section.is_empty() {
         return Ok(Kept::Nothing);
     }
+    let proved = crate::smooth::Proved::at(check.first().copied().unwrap_or(s.tolerance));
     if let Some(t) = s.smoothing {
-        let guard = crate::smooth::SurfaceGuard { part, stack, region: Some(region), tolerance: check.first().copied().unwrap_or(s.tolerance), stop };
+        let guard = crate::smooth::SurfaceGuard { part, stack, region: Some(region), proved: &proved, stop };
         let cancelled = || stop.check().is_err();
         let smoothed = solidcraft_cam_smooth::smooth(&section, at, t, &guard, &|k| k == cut_from, &cancelled).map_err(|e| match e {
             solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
@@ -373,7 +374,7 @@ fn prove(
     // The last check, at each resolution in turn (a proof at any of them is a proof).
     let mut failed = None;
     for &t in check {
-        match crate::verify::verify(part, stack, Some(region), &section, at, t, stop) {
+        match crate::verify::verify_rest(part, stack, Some(region), &section, at, t, &proved, stop) {
             Ok(()) => return Ok(Kept::Moves(section)),
             Err(SurfaceError::Unsafe { x, y, z, .. }) => failed = Some([x, y, z]),
             Err(e) => return Err(e),

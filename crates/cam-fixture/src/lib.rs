@@ -396,6 +396,9 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(g) = c.grip {
             positive("grip", g)?;
         }
+        if let Some(cut) = &c.cut {
+            check_cut(cut)?;
+        }
         if let Some(p) = &c.parallels {
             check_parallels(p, c.grip)?;
         }
@@ -412,6 +415,19 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         FixtureKind::Plate if def.stations.is_empty() => Err("a plate needs at least one station".into()),
         _ => Ok(()),
     }
+}
+
+/// Jaws cut to the part: how far it goes in and the room round it, each a length of 0 or more.
+///
+/// # Errors
+/// Which one is not, in words.
+pub fn check_cut(cut: &solidcraft_cam_model::JawCut) -> Result<(), String> {
+    for (what, d) in [("how far the part goes into the jaws", cut.into), ("the clearance round the part", cut.clearance)] {
+        if !(d.is_finite() && (0.0..=MAX_LENGTH).contains(&d)) {
+            return Err(format!("{what} must be a length of 0 or more"));
+        }
+    }
+    Ok(())
 }
 
 /// A pair of parallels: lengths above 0, and no typed grip beside them (theirs decides it).
