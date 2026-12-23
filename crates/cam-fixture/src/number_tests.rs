@@ -70,7 +70,7 @@ fn only_an_answer_to_its_own_saves_is_taken() {
     let mut b = stack();
     let old = answered("2026-12-20T080000Z two-vises.json", Some("FX12"), LATER);
     assert_eq!(answer(&b, std::slice::from_ref(&old)), None);
-    b.asked = Some(Asked { existing: None, first: FIRST.into(), since: FIRST.into() });
+    b.asked = Some(Asked { existing: None, first: FIRST.into(), since: FIRST.into(), last: FIRST.into() });
     assert_eq!(answer(&b, std::slice::from_ref(&old)), None);
     let own = answered("2026-12-23T100000Z two-vises.json", Some("FX77"), FIRST);
     let refused = answered("2026-12-23T113000Z two-vises.json", None, LATER);
@@ -102,6 +102,12 @@ fn what_was_asked_is_repeated_and_only_the_answer_to_it_is_taken() {
     let own = answered("2026-12-23T110000Z two-vises.json", Some("FX12"), LATER);
     assert_eq!(answer(&other, &[late.clone()]), None);
     assert_eq!(answer(&other, &[late, own.clone()]), Some(&own));
+    // Saved again after a problem: that problem is not the answer to this save, so it waits again,
+    // and a number given to the save before is still taken.
+    let refused = answered("2026-12-23T110000Z two-vises.json", None, LATER);
+    assert_eq!(answer(&other, std::slice::from_ref(&refused)), Some(&refused));
+    let resaved = saved(&other, None, LATER);
+    assert_eq!((answer(&resaved, &[refused]), answer(&resaved, std::slice::from_ref(&own))), (None, Some(&own)));
     // One linked already can ask for another record; it keeps its number until the answer.
     let mut linked = one;
     assert!(take(&mut linked, &answered("r.json", Some("FX12"), LATER)) && linked.asked.is_none());

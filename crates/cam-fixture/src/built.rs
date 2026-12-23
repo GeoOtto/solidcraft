@@ -70,6 +70,9 @@ pub struct Asked {
     pub first: String,
     /// When this was asked: only the saves from then on ask it, so only their answers are its own.
     pub since: String,
+    /// The last save that asked it. A problem ProShop had with an earlier one is not the answer
+    /// to it: that one is still to come.
+    pub last: String,
 }
 
 /// A fixture built from fixtures, as its file holds it.
@@ -133,7 +136,7 @@ pub fn check(b: &BuiltFixture) -> Result<(), String> {
         named("its fixture number", n)?;
     }
     if let Some(a) = &b.asked {
-        if [&a.first, &a.since].into_iter().any(|t| !crate::saved::is_time(t)) {
+        if [&a.first, &a.since, &a.last].into_iter().any(|t| !crate::saved::is_time(t)) {
             return Err("the time it asked for a number is not written as 2026-12-22T14:05:09Z".into());
         }
         if let Some(n) = &a.existing {

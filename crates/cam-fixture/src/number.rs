@@ -28,7 +28,7 @@ pub fn carry(made: &mut BuiltFixture, old: Option<&BuiltFixture>, wanted: Option
     if let Some(old) = old.filter(|o| made.proshop.is_none() || made.proshop == o.proshop) {
         made.proshop.clone_from(&old.proshop);
         made.number.clone_from(&old.number);
-        made.asked = before.cloned();
+        made.asked = before.map(|a| Asked { last: now.into(), ..a.clone() });
     }
     let existing = match wanted {
         None => return Ok(()),
@@ -39,7 +39,7 @@ pub fn carry(made: &mut BuiltFixture, old: Option<&BuiltFixture>, wanted: Option
         Some(Wanted::Existing(n)) => Some(n.trim().to_string()),
     };
     let first = before.map_or(now, |a| a.first.as_str()).to_string();
-    made.asked = Some(Asked { existing, first, since: now.into() });
+    made.asked = Some(Asked { existing, first, since: now.into(), last: now.into() });
     Ok(())
 }
 
@@ -104,12 +104,16 @@ fn pieces(b: &BuiltFixture, all: &[BuiltFixture], library: &FixtureLibrary) -> V
 }
 
 /// ProShop's answer to what `b` asks: to its saves from that ask on. An answer to an earlier ask,
-/// or to a deleted fixture of the same id, is never taken for it.
+/// or to a deleted fixture of the same id, is never taken for it, nor a problem with a save it has
+/// been saved again since.
 #[must_use]
 pub fn answer<'a>(b: &BuiltFixture, answers: &'a [Answer]) -> Option<&'a Answer> {
     // As `saved::file_name` writes the time.
-    let first: String = b.asked.as_ref()?.since.chars().filter(|c| *c != ':').collect();
-    let own: Vec<String> = answers.iter().filter(|a| a.fixture == b.id && a.record.as_str() >= first.as_str()).map(|a| a.record.clone()).collect();
+    let written = |t: &str| t.chars().filter(|c| *c != ':').collect::<String>();
+    let asked = b.asked.as_ref()?;
+    let (since, last) = (written(&asked.since), written(&asked.last));
+    let ours = |a: &&Answer| a.fixture == b.id && a.record >= *if a.problem.is_some() { &last } else { &since };
+    let own: Vec<String> = answers.iter().filter(ours).map(|a| a.record.clone()).collect();
     latest_for(answers, &b.id, &own)
 }
 
