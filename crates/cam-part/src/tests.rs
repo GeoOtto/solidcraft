@@ -396,7 +396,7 @@ fn a_body_walked_by_clear_stretches_is_the_same_as_one_walked_by_exact_steps() {
         let frame = solidcraft_math::Rigid3::frame(origin, Vec3::X, Vec3::new(0.0, a.cos(), a.sin())).unwrap();
         let g = Grown(&part, grow);
         let (min, max) = ([-1.0, -1.0, -1.0], [118.0, 118.0, 72.0]);
-        let s = DexelStock::from_solid(&g, &frame, min, max, 1.3).unwrap();
+        let s = DexelStock::from_solid(&g, &frame, min, max, 1.3, &|| false).unwrap().unwrap();
         let eps = s.cell() / 100.0;
         let (nx, ny) = s.dims();
         let mut seen = 0;
@@ -1368,4 +1368,77 @@ fn a_seam_is_measured_against_its_one_face() {
     let (_, off) = crate::edges_off(&m.body, &m.bounds, m.tolerance).unwrap();
     let (o, sure) = off[seam];
     assert!(sure && (0.004 - 1e-9..0.004 + crate::whole::EDGE_CHORD).contains(&o), "{o} {sure}");
+}
+
+/// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
+fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -> bool) -> solidcraft_cam_sim::process::ProcessStock {
+    use solidcraft_cam_sim::process::{ProcessOptions, SetupRun, run};
+    let setup = solidcraft_cam_model::Setup {
+        fixture_avoid: None,
+        id: "op50".into(),
+        name: "op50".into(),
+        op_number: None,
+        machine: None,
+        wcs: solidcraft_cam_model::Wcs {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            offset: solidcraft_cam_model::WorkOffset::G54,
+        },
+        stock: solidcraft_cam_model::Stock::Body { body: "blank".into(), also: Vec::new() },
+        stock_rule: None,
+        fixture_bodies: Vec::new(),
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        workholding: Vec::new(),
+        findings: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: Vec::new(),
+        material: None,
+        material_text: None,
+    };
+    let options = ProcessOptions { cell, ..ProcessOptions::default() };
+    run(&[SetupRun { setup: &setup, operations: Vec::new() }], &[("blank", part)], &options, cancel).unwrap()
+}
+
+#[test]
+fn a_stock_read_off_a_bodys_facets_holds_the_whole_body_and_hardly_more() {
+    let exact = plate_with_a_boss();
+    let facets = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    let made = as_stock(&facets, Some(2.0), &|| false);
+    let view = made.start("op50").unwrap().view(&solidcraft_math::Rigid3::IDENTITY);
+    let (lo, hi) = exact.bounds();
+    let mut inside = 0;
+    // Up a few hundred lines, off the grid's own spacing, against the exact body.
+    for k in 0..400 {
+        let f = |n: f64| (f64::from(k) * n).fract();
+        let (x, y) = (lo.x - 1.0 + (hi.x - lo.x + 2.0) * f(0.618_034), lo.y - 1.0 + (hi.y - lo.y + 2.0) * f(0.754_878));
+        let z = lo.z - 0.5 + (hi.z - lo.z + 1.0) * f(0.569_840);
+        let d = exact.signed_distance(Vec3::new(x, y, z)).unwrap();
+        // The grid holds a column by its centre, so only points a cell from the surface can say.
+        if d.abs() > 1.5 {
+            assert_eq!(view.contains(Vec3::new(x, y, z)), d < 0.0, "({x}, {y}, {z}): {d}");
+            inside += usize::from(d < 0.0);
+        }
+    }
+    assert!(inside > 100, "{inside}");
+    // Along Z a column is exact but for the step (a hundredth of a cell) and the facets' slack.
+    let top = view.top().unwrap();
+    assert!(top >= hi.z && top <= hi.z + 2.0 / 100.0 + 0.041 + 2.0, "{top} over {}", hi.z);
+}
+
+#[test]
+#[ignore = "timing, run by hand"]
+fn time_a_body_stock_on_the_exact_part_and_on_facets() {
+    let timed = |name: &str, part: &(dyn Obstacle + Sync), cell: Option<f64>, most: f64| {
+        let t = std::time::Instant::now();
+        let made = as_stock(part, cell, &|| t.elapsed().as_secs_f64() > most);
+        eprintln!("{name}, cell {cell:?}: {:?}, finished: {}", t.elapsed(), made.complete);
+    };
+    let facets = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    timed("facets", &facets, None, 60.0);
+    solidcraft_cam_par::with_threads(1, || timed("facets, one core", &facets, None, 60.0));
+    timed("exact", &plate_with_a_boss(), Some(4.0), 20.0);
+    timed("exact", &plate_with_a_boss(), None, 20.0);
 }

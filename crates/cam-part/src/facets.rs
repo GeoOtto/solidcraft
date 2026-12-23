@@ -114,6 +114,18 @@ impl FacetSolid {
         Ok(FacetSolid { exact, bodies, gate })
     }
 
+    /// The part `exact` measured on its facets alone, for a stock read off a body: the value is
+    /// never above the true one, so the stock is never smaller than the body, and at most twice
+    /// the slack below it (2 × (`chord` + the body's tolerance) each). The exact part is not
+    /// asked anywhere: a stock's columns cross the surface in steps of a hundredth of a cell, and
+    /// asking it at each took hours on an imported body (George, 2026-12-22).
+    ///
+    /// # Errors
+    /// As [`FacetSolid::from_part`].
+    pub fn for_stock(exact: PartSolid, chord: f64) -> Result<FacetSolid, (Box<PartSolid>, String)> {
+        FacetSolid::from_part(exact, chord, f64::MAX)
+    }
+
     /// The exact part behind the facets.
     #[must_use]
     pub fn exact(&self) -> &PartSolid {

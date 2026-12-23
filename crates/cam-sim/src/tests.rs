@@ -532,7 +532,7 @@ fn stock_that_cannot_be_modelled_is_refused() {
     assert!(DexelStock::boxed([0.0; 3], [1.0e6, 1.0e6, 1.0], 0.01).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 0.0], 0.5).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 10.0], f64::NAN).is_err());
-    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into() }, 0.5).is_err());
+    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into(), also: Vec::new() }, 0.5).is_err());
     // A cylinder of radius 10 at 0.1: the columns inside the circle make up π·100 within 1%.
     let c = DexelStock::cylinder([0.0, 0.0, 0.0], 10.0, 0.0, 1.0, 0.1).unwrap();
     assert!((c.volume() - PI * 100.0).abs() / (PI * 100.0) < 0.01, "{}", c.volume());
@@ -1623,7 +1623,7 @@ fn a_band_section_holds_the_material_at_every_height_in_it() {
 fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     // A cylinder body of radius 20, 30 tall, as the stock of a setup whose WCS is the design's.
     let bar = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 20.0, z_min: 0.0, z_max: 30.0 };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into() });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into(), also: Vec::new() });
     let tool = flat(10.0);
     let (a, b) = (slot("a", 0.0, 25.0), slot("b", 0.0, 20.0));
     let runs = [SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
@@ -1631,15 +1631,27 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     let p = process::run(&runs, &[("bar", &bar)], &opts, &|| false).unwrap();
     let v = p.start("op1").unwrap().volume();
     assert!(near(v, PI * 400.0 * 30.0, 0.01 * PI * 400.0 * 30.0), "{v}");
-    // Cancelled after one operation: the first is there, the second is not, and it says so.
+    // Cancelled after one operation: the first is there, the second is not, and it says so. (On a
+    // box: reading a body asks for the stop too, as often as it takes.)
+    let mut boxed = s.clone();
+    boxed.stock = SetupStockKind::Box { min: [-20.0, -20.0, 0.0], max: [20.0, 20.0, 30.0], tenon: None };
+    let runs_boxed = [SetupRun { setup: &boxed, operations: runs[0].operations.clone() }];
     let calls = std::cell::Cell::new(0);
-    let p = process::run(&runs, &[("bar", &bar)], &opts, &|| {
+    let p = process::run(&runs_boxed, &[], &opts, &|| {
         calls.set(calls.get() + 1);
         calls.get() > 2
     })
     .unwrap();
     assert!(!p.complete);
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
+    // A stock of several bodies is found by all their names, never by the first alone.
+    let mut several = s.clone();
+    several.stock = SetupStockKind::Body { body: "bar".into(), also: vec!["tab".into()] };
+    let runs_several = [SetupRun { setup: &several, operations: vec![] }];
+    let p = process::run(&runs_several, &[("bar", &bar)], &opts, &|| false).unwrap();
+    assert!(p.start("op1").is_none(), "{:?}", p.not_run);
+    let p = process::run(&runs_several, &[("bar\ntab", &bar)], &opts, &|| false).unwrap();
+    assert!(p.start("op1").is_some());
     // A body with no solid, and stock from a setup that has not run, do not stop the run: each
     // setup is listed as not run, by name, and the run goes to the end (George's rule).
     let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
@@ -3694,12 +3706,12 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
     let opts = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
     let bar = SetupStockKind::Cylinder { center: [0.0, 0.0, 0.0], radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let tube = SetupStockKind::Tube { center: [0.0, 0.0, 0.0], outer_radius: 10.0, inner_radius: 6.0, z_min: 0.0, z_max: 15.0 };
-    let body = SetupStockKind::Body { body: "b".into() };
+    let body = SetupStockKind::Body { body: "b".into(), also: Vec::new() };
     let solid = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let mut rng = Lcg(3);
     for (stock, hole) in [(bar, 0.0), (tube, 6.0), (body, 0.0)] {
         let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock.clone());
-        let bodies: [(&str, &dyn Obstacle); 1] = [("b", &solid)];
+        let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
         let p = process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, &|| false).unwrap();
         let v = p.start("op1").unwrap().view(&Rigid3::IDENTITY);
         let mut real = 0;
@@ -3726,6 +3738,45 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
 }
 
 #[test]
+fn a_body_stock_reads_the_same_on_any_cores_and_stops_when_asked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A solid that counts how often it is asked.
+    struct Counted(CylinderSolid, AtomicUsize);
+    impl Obstacle for Counted {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.signed_distance(p)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            self.0.bounds()
+        }
+    }
+    let solid = Counted(CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 }, AtomicUsize::new(0));
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    let opts = ProcessOptions { cell: Some(0.2), ..ProcessOptions::default() };
+    let ran = |threads: usize, cancel: &dyn Fn() -> bool| {
+        solidcraft_cam_par::with_threads(threads, || process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, cancel).unwrap())
+    };
+    let one = ran(1, &|| false);
+    let all = solid.1.swap(0, Ordering::Relaxed);
+    assert!(one.complete);
+    assert_eq!(one.start("op1"), ran(4, &|| false).start("op1"));
+    // Stopped once the stock has been begun (the first question is before the setup): it ends
+    // there, not at the next operation, and the setup is not reported as one that failed.
+    for threads in [1, 4] {
+        solid.1.store(0, Ordering::Relaxed);
+        let asked = std::cell::Cell::new(0);
+        let stopped = ran(threads, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        });
+        assert!(!stopped.complete && stopped.not_run.is_empty() && stopped.start("op1").is_none(), "{threads}");
+        assert!(solid.1.load(Ordering::Relaxed) < all / 2, "{threads}: {} of {all}", solid.1.load(Ordering::Relaxed));
+    }
+}
+
+#[test]
 fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
     let c = 0.25;
     let s = conservative_skin(c, true);
@@ -3738,7 +3789,7 @@ fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
 /// run, then OP20 (flipped, sawn at x 70) cuts two slots of its own.
 fn three_setups() -> (Vec<Setup>, Vec<Toolpath>) {
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
-    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into() });
+    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into(), also: Vec::new() });
     let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
     let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
     let paths = vec![slot("a", 12.0, 15.0), slot("b", 26.0, 12.0), slot("c", 8.0, 16.0), slot("d", 30.0, 17.0)];

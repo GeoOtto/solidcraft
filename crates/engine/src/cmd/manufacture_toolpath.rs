@@ -939,7 +939,7 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
     }
     let mut seen: Vec<&String> = Vec::new();
     for name in &setup.part_bodies {
-        let stock = matches!(&setup.stock, Stock::Body { body } if body == name);
+        let stock = matches!(&setup.stock, Stock::Body { body, also } if body == name || also.contains(name));
         if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || seen.contains(&name) {
             continue;
         }
@@ -2163,16 +2163,17 @@ fn stock_before(
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for &k in chain {
-        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            let solid = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
-            solids.push((body.clone(), solid));
-            shapes.push((body.clone(), b.body.clone()));
+        if let Some(su) = mfg.setups.get(k) {
+            solids.extend(super::manufacture_stock_check::stock_solid(st, &su.stock)?);
+            shapes.extend(super::manufacture_stock_check::stock_shapes(st, &su.stock));
         }
     }
-    let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
-        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
+        solids.iter().map(|(n, p)| (n.as_str(), &**p as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
     let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     if stock.after_setup(&asked).is_none() {
         return Err("the simulation did not reach this setup".into());
     }
@@ -2195,7 +2196,7 @@ pub(crate) fn kept_process(
     made: &[(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)],
     skipped: &[(String, String)],
     shapes: &[(String, Body)],
-    bodies: &[(&str, &dyn solidcraft_cam_sim::Obstacle)],
+    bodies: &[(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))],
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
     let mfg = &s.doc.manufacture;
@@ -2633,9 +2634,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     // Made just now (not kept from before): what the heights and the stock read go with it.
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
-        if let Stock::Body { body } = &setup.stock {
-            used.push(body.clone());
-        }
+        used.extend(setup.stock.bodies());
         match unresolved {
             Some(u) => {
                 let mut raw = (*raw).clone();
@@ -2925,9 +2924,7 @@ fn strategy_toolpath(
     for k in chain.iter().flatten() {
         if let Some(su) = mfg.setups.get(*k) {
             used.extend(su.part_bodies.iter().cloned());
-            if let Stock::Body { body } = &su.stock {
-                used.push(body.clone());
-            }
+            used.extend(su.stock.bodies());
         }
     }
     Ok((Arc::new(raw), used, None))

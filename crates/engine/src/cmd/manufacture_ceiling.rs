@@ -88,10 +88,12 @@ pub(crate) fn setup_ceiling(st: &ModelState, setups: &[Setup], setup: &Setup, fr
                     .ok_or_else(|| format!("the stock comes from setup {earlier:?}, which is not in the document"))?;
                 seen.push(earlier.as_str());
             }
-            Stock::Body { body } => {
-                higher(body_top(body)?);
-                if !setup.part_bodies.contains(body) && !read.contains(body) {
-                    read.push(body.clone());
+            stock @ Stock::Body { .. } => {
+                for body in stock.bodies() {
+                    higher(body_top(&body)?);
+                    if !setup.part_bodies.contains(&body) && !read.contains(&body) {
+                        read.push(body);
+                    }
                 }
                 break;
             }

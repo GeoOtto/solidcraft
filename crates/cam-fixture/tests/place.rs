@@ -311,7 +311,7 @@ fn a_tube_is_gripped_across_its_outer_diameter() {
 
 #[test]
 fn a_body_stock_needs_its_box() {
-    let body_stock = Stock::Body { body: "Casting".into() };
+    let body_stock = Stock::Body { body: "Casting".into(), also: Vec::new() };
     assert!(place(&[uses(vise(), config(QuarterTurn::R0, None))], &body_stock, None).is_err());
     let p = place(&[uses(vise(), config(QuarterTurn::R0, None))], &body_stock, Some(([0.0, 0.0, -30.0], [80.0, 60.0, 0.0]))).unwrap();
     assert_frame(&p.fixtures[0].frame, [40.0, 0.0, -80.0], X);

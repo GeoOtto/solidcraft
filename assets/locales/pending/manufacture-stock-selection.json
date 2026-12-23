@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam.pick_stock": "Click a body or component to add it to the stock, or click it again to take it out.",
+    "ui.cam.pick_stock_tip": "Pick the stock by clicking bodies or components, in the view or the Browser. Click this button again when you're done."
+  },
+  "de": {
+    "ui.cam.pick_stock": "Einen Körper oder eine Komponente anklicken, um sie zum Rohteil hinzuzufügen; erneut anklicken, um sie zu entfernen.",
+    "ui.cam.pick_stock_tip": "Das Rohteil durch Anklicken von Körpern oder Komponenten in der Ansicht oder im Browser wählen. Zum Beenden erneut auf diese Schaltfläche klicken."
+  },
+  "ja": {
+    "ui.cam.pick_stock": "ボディまたはコンポーネントをクリックすると素材に追加され、もう一度クリックすると外れます。",
+    "ui.cam.pick_stock_tip": "ビューまたはブラウザーでボディやコンポーネントをクリックして素材を選びます。終わったらもう一度このボタンをクリックしてください。"
+  },
+  "zh": {
+    "ui.cam.pick_stock": "点击实体或组件将其加入毛坯，再次点击可将其移除。",
+    "ui.cam.pick_stock_tip": "在视图或浏览器中点击实体或组件来选择毛坯。完成后再次点击此按钮。"
+  },
+  "ko": {
+    "ui.cam.pick_stock": "바디나 컴포넌트를 클릭하면 소재에 추가되고, 다시 클릭하면 빠집니다.",
+    "ui.cam.pick_stock_tip": "뷰나 브라우저에서 바디 또는 컴포넌트를 클릭해 소재를 고릅니다. 끝나면 이 버튼을 다시 클릭하세요."
+  },
+  "vi": {
+    "ui.cam.pick_stock": "Nhấp một khối hoặc thành phần để thêm vào phôi, nhấp lại để bỏ ra.",
+    "ui.cam.pick_stock_tip": "Chọn phôi bằng cách nhấp các khối hoặc thành phần trong khung nhìn hoặc trong Trình duyệt. Nhấp lại nút này khi xong."
+  },
+  "ar": {
+    "ui.cam.pick_stock": "انقر جسمًا أو مكوّنًا لإضافته إلى الخام، وانقره مرة أخرى لإزالته.",
+    "ui.cam.pick_stock_tip": "اختر الخام بنقر الأجسام أو المكوّنات في العرض أو في المتصفح. انقر هذا الزر مرة أخرى عند الانتهاء."
+  },
+  "he": {
+    "ui.cam.pick_stock": "לחצו על גוף או רכיב כדי להוסיף אותו לחומר הגלם, ולחצו שוב כדי להוציא אותו.",
+    "ui.cam.pick_stock_tip": "בחרו את חומר הגלם בלחיצה על גופים או רכיבים בתצוגה או בדפדפן. לחצו שוב על הכפתור בסיום."
+  }
+}
