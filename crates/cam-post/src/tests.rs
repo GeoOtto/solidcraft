@@ -1174,7 +1174,13 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
                 if !placed {
                     moves.retain(|m| !m.kind.is_marker());
                 }
-                path(id, tool, 5000.0, moves)
+                let mut cut = path(id, tool, 5000.0, moves);
+                if id.starts_with("MIXED") {
+                    // One loop has its markers, another found no room for them.
+                    let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+                    cut.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+                }
+                cut
             });
         }
         let (machine, tools) = (vf2(), probe_tools());
@@ -1193,7 +1199,7 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
         let warnings = programs
             .iter()
             .flat_map(|p| p.warnings.iter())
-            .filter(|w| ops.iter().any(|o| o.1 == "probe" && w.operation.as_deref() == Some(o.0)))
+            .filter(|w| ops.iter().any(|o| (o.1 == "probe" || o.0.starts_with("MIXED")) && w.operation.as_deref() == Some(o.0)))
             .map(|w| w.text.clone())
             .collect();
         (warnings, programs.iter().map(|p| p.text.as_str()).collect())
@@ -1227,6 +1233,13 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
     let fn2 = ("FN2", "em", wear, false, 0.0);
     let (t, program) = post(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", wear, true, 0.0), fn2]);
     assert!(t.len() == 3 && t[1].contains("`SFN`") && t[1].contains("twice") && t[2].contains("not for `FN2`:"), "{t:?}");
+    assert!(program.contains("T1. V0. U0.005"), "{program}");
+    // G41 on one loop of a cut and no room on another: said on the probe and on the cut itself,
+    // whether the cut made the size or takes the correction.
+    let (t, program) = post(&[("MIXED SFN", "em", wear, true, 0.005), probe, ("MIXED FN", "em", wear, true, 0.0)]);
+    let has = |words: &[&str]| t.iter().filter(|w| words.iter().all(|x| w.contains(x))).count();
+    assert_eq!((has(&["corrects T1", "some loops of `MIXED SFN`"]), has(&["corrects T1", "some loops of `MIXED FN`"])), (1, 1), "{t:?}");
+    assert_eq!(has(&["some loops here got G41/G42", "a probe corrects T1"]), 2, "{t:?}");
     assert!(program.contains("T1. V0. U0.005"), "{program}");
     // Inverse wear corrects the wrong way, before the probe and after it.
     let t = texts(&[("SFN", "em", inverse, true, 0.005), probe, ("FN", "em", inverse, true, 0.0)]);

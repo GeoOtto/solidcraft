@@ -191,11 +191,16 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
         Some(Compensation::InverseWear) => FollowsD::Backwards,
         Some(Compensation::Wear | Compensation::Control) => FollowsD::Yes,
     };
+    // A cut with G41/G42 on some of its loops only: which of them the probe measures isn't known.
+    let partly = |s: &crate::PostSetup<'_>, tp: &Toolpath| {
+        matches!(follows_d(s, tp), FollowsD::Yes | FollowsD::Backwards) && solidcraft_cam_model::comp_left_off(&tp.findings)
+    };
     let length = |mm: f64| match job.options.units {
         Units::Inch => format!("{} in", num(mm / MM_PER_INCH, 4)),
         Units::Millimetre => format!("{} mm", num(mm, 3)),
     };
     let mut out = Vec::new();
+    let mut mixed: Vec<(&Toolpath, String)> = Vec::new();
     let mut held = Vec::new();
     for (i, (probe_setup, tp)) in all.iter().enumerate() {
         let Some(id) = corrects(tp) else { continue };
@@ -276,6 +281,23 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
         for (_, name) in after.iter().filter(|(f, _)| *f == FollowsD::Backwards) {
             warn(inverse(name));
         }
+        // The cut that made the size and the cuts it is for, with G41/G42 on only some loops.
+        let some = all.iter().enumerate().filter(|(n, (s, b))| b.tool == id && (Some(*n) == before || *n > i) && partly(s, b));
+        for (_, (_, b)) in some {
+            let name = crate::op_name(&job.setups, &b.operation);
+            warn(format!(
+                "corrects {t}, but some loops of `{name}` got no G41/G42 (its own notes say which): if the size measured is on one of those, the correction is added twice or does nothing. Measure a loop that has G41/G42, or make room for the others"
+            ));
+            if !mixed.iter().any(|(c, _)| std::ptr::eq(*c, *b)) {
+                mixed.push((b, t.clone()));
+            }
+        }
+    }
+    for (cut, t) in mixed {
+        out.push(crate::PostWarning::about(
+            &cut.operation,
+            format!("some loops here got G41/G42 and some didn't, and a probe corrects {t}: only the loops with G41/G42 follow the correction"),
+        ));
     }
     (out, held)
 }
