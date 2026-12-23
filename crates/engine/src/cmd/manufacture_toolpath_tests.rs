@@ -843,7 +843,7 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
     assert!((diameter - 6.0).abs() < 1e-9 && internal && (bottom - 10.0).abs() < 1e-9 && (top - 20.0).abs() < 1e-9);
     // The part: flat faces at Z 0, 10 (the hole's floor), 15 (the pocket's floor) and 20 make three
     // slabs; the top one has the pocket and the hole cut out of it.
-    let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, b, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
     // The heights come from the kernel's face planes, so they are near, not exactly, the numbers.
     let want = [(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)];
@@ -864,7 +864,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     run(&mut s, "solid.sphere", json!({"radius": 6, "center": [30, 20, 14], "operation": "join", "targets": ["Part"]}));
     let st = s.world_state().unwrap();
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let dome = p.iter().find(|o| (o.bottom - 10.0).abs() < 1e-6).expect("a slab from Z10");
     assert!((dome.top - 20.0).abs() < 1e-3, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
     // A point just inside the equator, at X 35.9: inside the slab's regions.

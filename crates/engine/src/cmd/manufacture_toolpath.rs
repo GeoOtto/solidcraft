@@ -566,13 +566,10 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
 /// tool axis, whose trace lies on the end sections' edges) or a sloped face (inside its box).
 /// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
 /// is taken at its box, larger than it is, never smaller.
-fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
-    prisms_above(frame, b, kind, f64::NEG_INFINITY)
-}
-
-/// [`prisms`], without the slabs that end at `floor` or below it (a height in `frame`): each slab
-/// costs two sections of the body, and a tool that stays above `floor` never meets those.
-fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
+///
+/// The slabs that end at `floor` or below it (a height in `frame`) are left out: each costs two
+/// sections of the body, and a tool that stays above `floor` never meets those.
+fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.body.edge_faces_and_points();
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
@@ -641,7 +638,7 @@ fn geometry(
     setup: &Setup,
     frame: &Frame,
     strategy: &Strategy,
-    tool: &Tool,
+    tool: Option<&Tool>,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
     let mut used = Vec::new();
@@ -812,7 +809,7 @@ fn geometry(
             let floor = if p.from_stock {
                 None
             } else {
-                let bands = solidcraft_cam_toolpath::probe::tool_bands(tool).ok();
+                let bands = tool.and_then(|t| solidcraft_cam_toolpath::probe::tool_bands(t).ok());
                 bands.and_then(|bands| solidcraft_cam_toolpath::probe::lowest_tip(&Solidcore, p, &g.probe_targets, &bands))
             };
             let floor = floor.unwrap_or(f64::NEG_INFINITY);
@@ -823,7 +820,7 @@ fn geometry(
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
                     }
                     if !(p.from_stock && kind == ObstacleKind::Part) {
-                        g.obstacles.extend(prisms_above(frame, b, kind, floor)?);
+                        g.obstacles.extend(prisms(frame, b, kind, floor)?);
                     }
                     used.push(b.name.clone());
                 }
@@ -1825,7 +1822,7 @@ fn strategy_toolpath(
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
             // A pick that can't be read is left out and named; the rest is cut.
-            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, need_tool()?)?;
+            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
