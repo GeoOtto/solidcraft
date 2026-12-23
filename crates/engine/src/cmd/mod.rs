@@ -339,6 +339,7 @@ pub mod manufacture_joint_point;
 mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
+pub mod manufacture_memory;
 mod manufacture_new_plate;
 pub mod manufacture_on_machine;
 pub mod manufacture_output;

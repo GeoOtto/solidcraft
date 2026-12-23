@@ -919,7 +919,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
-        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        (Some(Form::Operation(f)), true) => {
+            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            Some(f.draft(&app.session.doc, &program))
+        }
         _ => None,
     };
     match draft {
@@ -1376,6 +1379,7 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
                 ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
             } else if !now.working.is_empty() {
                 let line = crate::manufacture_generate::progress_text(&now, name);
+                let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
                 ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
             }
         });

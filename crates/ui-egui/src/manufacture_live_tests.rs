@@ -451,3 +451,48 @@ fn an_unchanged_form_looks_for_its_toolpath_once_while_a_generate_makes_it() {
     tick(&h.app, &h.ctx, &mut live, Some(same), PAUSE_S * 300.0, Some(&job));
     assert_eq!(live.shown().map(|(_, current)| current), Some(true));
 }
+
+/// Bill, 2026-12-23: Face changed to 2D Adaptive or Drill in the form left the old Face path drawn.
+#[test]
+fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
+    use crate::manufacture_window::Form;
+    let mut h = Harness::new();
+    let (_, op) = faced(&mut h);
+    h.app.run("cam.operation.generate", json!({"operation": op.id})).unwrap();
+    crate::manufacture_window::open(&mut h.app);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = OperationForm::edit(&h.app.session.doc, &program, &op.id).unwrap();
+    let w = h.app.manufacture.as_mut().unwrap();
+    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
+    let wait_shown = |h: &mut Harness| {
+        for _ in 0..3000 {
+            h.frame();
+            if h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some_and(|(_, current)| current)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the Face's toolpath is never shown");
+    };
+    wait_shown(&mut h);
+    let turn_to = |h: &mut Harness, choice| {
+        let doc = h.app.session.doc.clone();
+        match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+            Some(Form::Operation(f)) => f.switch_strategy(&doc, doc.manufacture.tool("T1"), choice),
+            _ => panic!("the form is open"),
+        }
+    };
+    crate::manufacture_toolpath_view::set_selected(&h.ctx, std::slice::from_ref(&op.id));
+    for other in [StrategyChoice::Adaptive, StrategyChoice::Drill] {
+        turn_to(&mut h, other);
+        // Nothing is picked for the new type yet, so nothing can be made for it.
+        h.frame();
+        assert!(h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_none() && !w.live.generating()), "{other:?}");
+        let drawn = crate::manufacture_toolpath_view::drawn_toolpaths(&h.app, &h.ctx);
+        assert!(drawn.iter().all(|t| t.operation != op.id), "{other:?}: the saved Face is not drawn in its place");
+        // Back to a Face, its toolpath is there again.
+        turn_to(&mut h, StrategyChoice::Face);
+        wait_shown(&mut h);
+    }
+}

@@ -703,6 +703,41 @@ impl Surface {
     fn ring_out(r_in: f64, r_out: f64, corner: f64, radial: f64) -> f64 {
         if corner > 0.0 { (r_out + corner * radial).max(r_in).max(0.0) } else { r_out }
     }
+    /// The widest any of `surfaces`, grown by `radial` and `axial` as [`surface_point`] grows
+    /// them, is at or below height `h`: 0 with none of them that low. For surfaces that never
+    /// narrow going up ([`Cutter::flutes_widen`]).
+    fn widest_below(surfaces: &[Surface], h: f64, radial: f64, axial: f64) -> f64 {
+        let h = h + 1e-9;
+        let mut widest = 0.0_f64;
+        for surface in surfaces {
+            let (low, r) = match *surface {
+                Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => {
+                    let (dh, dr) = (h1 - h0, r1 - r0);
+                    let len = dh.hypot(dr).max(1e-300);
+                    let low = h0 - dr / len * axial;
+                    let s = if dh > 0.0 { ((h - low) / dh).clamp(0.0, 1.0) } else { 1.0 };
+                    let start = r0 + dh / len * radial;
+                    (low, start.abs().max((start + dr * s).abs()))
+                }
+                Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
+                    // Its height is hc + (radius + axial) sin φ, no wider than at the cosine there.
+                    let (lo, hi) = (((h0 - hc) / radius).clamp(-1.0, 1.0), ((h1 - hc) / radius).clamp(-1.0, 1.0));
+                    let (low, tall) = (hc + lo * (radius + axial), radius + axial);
+                    let sin = if tall > 1e-9 { ((h - hc) / tall).clamp(lo, hi) } else { hi };
+                    (low.min(hc + hi * tall), (1.0 - sin * sin).max(0.0).sqrt() * (radius + radial))
+                }
+                Surface::Ring { h, r_in, r_out, down, corner } => {
+                    (if down { h - axial } else { h + axial }, Surface::ring_out(r_in, r_out, corner, radial))
+                }
+                Surface::Skirt { h, r, nh, nr } => ((h - axial).min(h + nh * axial), r + nr * radial),
+            };
+            if low <= h {
+                widest = widest.max(r.abs());
+            }
+        }
+        widest
+    }
+
     /// A skirt's height at `s`, and its radius.
     fn skirt_at(h: f64, r: f64, nh: f64, nr: f64, s: f64, radial: f64, axial: f64) -> (f64, f64) {
         let (start, end) = (h - axial, h + nh * axial);
@@ -857,9 +892,17 @@ const WHOLE_POSE_STEP: f64 = 0.02;
 /// 0.01 tolerance.
 const WHOLE_POSE_SHRINKS: [(f64, f64); 3] = [(0.4, 0.9), (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2), (0.9, 0.43)];
 
-/// How many times [`PartPlan::cleared_whole`] halves a band of the flutes a cylinder test did
-/// not clear (up to 16 bands) before it asks points up the axis instead.
+/// How many times [`PartPlan::part_misses_shrunk`] halves a band of the shank or holder a
+/// cylinder test did not clear, and [`PartPlan::cleared_whole`] a band of the flutes no wider at
+/// its top than at its foot (up to 16 bands).
 const WHOLE_POSE_BANDS: u32 = 4;
+
+/// How thin [`PartPlan::cleared_whole`] halves a band of the flutes a cylinder test did not
+/// clear, as a share of the tolerance. A corner radius on a slope touches the part at one height,
+/// and a band is as wide all through as at its top: on a slope near flat only one thinner than
+/// what the flutes are shrunk by clears it. A band the flutes are as wide all through is halved
+/// [`WHOLE_POSE_BANDS`] times at most: thinner gains nothing.
+const WHOLE_FLUTES_BAND: f64 = 0.25;
 
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
@@ -1431,12 +1474,19 @@ impl PartPlan {
         // with up² + inward² ≤ tolerance²: first the one that leaves most room at the side (a
         // finishing pass whose arcs are walked as chords cuts their sag into a wall at no stock
         // to leave), then the even one (a tip a little below a floor).
+        let grown = self.by_part.iter().find(|(k, _)| *k == ToolPart::Flutes).map_or(&[][..], |(_, s)| s.as_slice());
         for (up, inward) in WHOLE_POSE_SHRINKS {
-            let h0 = up * self.tol - axial.abs();
+            let (up, inward) = (up * self.tol, inward * self.tol);
+            let h0 = up - axial.abs();
             if !(top > h0) {
                 continue;
             }
-            match self.cylinders_miss(obstacle, frame, h0, top, &reach(inward * self.tol), cells) {
+            // What is in the band is the grown flutes' surface moved `up`, so a band is as wide as
+            // that surface is `up` lower. Taken as wide as the flutes are the stock to leave
+            // higher, a corner radius reached into every slope it runs along (a 2 in face mill
+            // with .060 corners linking over a hump: 3.98 M cells searched in 1500 moves, 20 s).
+            let within = |hi: f64| Surface::widest_below(grown, hi - up, radial, axial) - inward;
+            match self.cylinders_miss(obstacle, frame, h0, top + up, &within, cells) {
                 Some(true) => return true,
                 Some(false) => {}
                 // The solid cannot say: ask points up the axis.
@@ -1498,8 +1548,8 @@ impl PartPlan {
     }
 
     /// Whether `obstacle` misses the cylinders about the axis at `frame` that cover heights
-    /// `h0..h1` in bands, each as wide as `reach` at its top: a band not missed is halved, up to
-    /// [`WHOLE_POSE_BANDS`] times. `None` when the solid cannot say. Each band asked is counted
+    /// `h0..h1` in bands, each as wide as `reach` at its top: a band not missed is halved, down to
+    /// [`WHOLE_FLUTES_BAND`] where it widens. `None` when the solid cannot say. Each band asked is counted
     /// in `cells`.
     fn cylinders_miss(&self, obstacle: &dyn Obstacle, frame: &Frame, h0: f64, h1: f64, reach: &dyn Fn(f64) -> f64, cells: &mut u64) -> Option<bool> {
         let mut bands = vec![(h0, h1, 0u32)];
@@ -1507,7 +1557,7 @@ impl PartPlan {
             *cells += 1;
             match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, reach(b).max(0.0))? {
                 Ok(true) => {}
-                Ok(false) if depth < WHOLE_POSE_BANDS => {
+                Ok(false) if depth < WHOLE_POSE_BANDS || (b - a > WHOLE_FLUTES_BAND * self.tol && reach(a) < reach(b)) => {
                     let m = (a + b) / 2.0;
                     bands.push((a, m, depth + 1));
                     bands.push((m, b, depth + 1));
