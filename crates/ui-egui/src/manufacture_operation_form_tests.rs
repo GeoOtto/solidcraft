@@ -1230,7 +1230,8 @@ fn an_adaptives_light_cuts_speed_up_until_unticked() {
         back.speed_up_light_cuts = true;
         let (id, params) = back.command(&app.session.doc).unwrap();
         run(&mut app, id, params);
-        assert!(OperationForm::edit(&app.session.doc, &program(&mut app), &op).unwrap().speed_up_light_cuts);
+        let now = program(&mut app);
+        assert!(OperationForm::edit(&app.session.doc, &now, &op).unwrap().speed_up_light_cuts);
     }
     let pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
     assert!(!pocket.strategy.speeds_up_light_cuts(), "no such row on a pocket");
