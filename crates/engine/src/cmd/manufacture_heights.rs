@@ -62,7 +62,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     }
 }
 
-fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
+pub(super) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
     match kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
             Strategy::Face { passes }
