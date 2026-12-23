@@ -791,7 +791,7 @@ impl StockPrism {
             return Some(vec![Region2 { outer: Loop2 { segs: vec![arc] }, holes: Vec::new() }]);
         }
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for q in outer.segs.iter().map(Seg2::start) {
+        for q in outer.segs.iter().map(solidcraft_math::Seg2Geom::start) {
             lo = [lo[0].min(q.x), lo[1].min(q.y)];
             hi = [hi[0].max(q.x), hi[1].max(q.y)];
         }
