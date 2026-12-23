@@ -389,6 +389,7 @@ pub(crate) fn add_pieces(doc: &Document, f: &mut WorkholdingFields, uses: Vec<Fi
     let pieces: Vec<UseFields> = uses.into_iter().map(|u| fields_of(doc, u)).collect();
     let Some(root) = pieces.first().map(|u| u.use_id().to_string()) else { return };
     let holds = pieces.iter().find(|u| first && seated(&u.def)).map(|u| u.use_id().to_string());
+    let ids: Vec<String> = pieces.iter().map(|u| u.use_id().to_string()).collect();
     f.uses.extend(pieces);
     if let Some(u) = find_mut(f, &root)
         && onto.is_none()
@@ -405,6 +406,7 @@ pub(crate) fn add_pieces(doc: &Document, f: &mut WorkholdingFields, uses: Vec<Fi
         Some(id) => take_stock(f, &id),
         None => settle_bottoms(f),
     }
+    crate::manufacture_workholding::give_offsets(f, &ids);
 }
 
 /// Brings saved fixture `k` of the list into the setup.
