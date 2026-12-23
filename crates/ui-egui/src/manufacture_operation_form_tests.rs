@@ -1358,6 +1358,12 @@ fn a_thread_mills_boxes_show_what_it_will_cut() {
     for key in ["major_diameter", "thread_depth", "top", "bottom", "teeth_per_step"] {
         assert_eq!(params["kind"][key], Value::Null, "{key} stays automatic");
     }
+    // Clear takes the hole's numbers with the hole.
+    form.clear_picks();
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.major.as_str(), form.thread_top.as_str(), form.thread_bottom.as_str()), ("", "", ""));
+    form.geometry = holes.clone();
+    measure(&mut app, &mut form);
 
     // A named thread brings its own, and a second one after it; both are saved with the thread.
     for (name, major, depth) in [("1/2-13 UNC-2B", 0.5, 0.5413 / 13.0), ("3/8-16 UNC-2B", 0.375, 0.5413 / 16.0)] {
