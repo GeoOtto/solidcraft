@@ -1845,11 +1845,23 @@ fn a_contour_stepping_in_is_trimmed_to_the_stock_before_it_the_same_on_one_core_
     let trimmed = moves_of(&mut s, &first);
     let cut = cut_length(&trimmed);
     assert!(cut > 1.9 * lap && cut < 2.2 * lap, "{cut} for laps of {lap}");
+    // Those four are left out at each of the 8 depths, and the toolpath says so once.
+    let left_out = |s: &mut Session, op: &str| -> Vec<String> {
+        let t = run(s, "cam.toolpath", json!({"operation": op}));
+        let t: Toolpath = serde_json::from_value(t["toolpath"].clone()).unwrap();
+        let notes = t.findings.iter().map(|f| format!("{:?}", f.kind));
+        notes.filter(|n| n.contains("left out")).collect()
+    };
+    let said = left_out(&mut s, &first);
+    assert!(said.len() == 1 && said[0].contains("32 of 48 roughing passes were left out"), "{said:?}");
+    assert!(left_out(&mut s, &one).is_empty());
     // The same again finds nothing left but its own last lap, and follows the one before it.
     let second = add_op(&mut s, &setup, stepping(6));
     run(&mut s, "cam.operation.generate", json!({"operation": second}));
     let again = cut_length(&moves_of(&mut s, &second));
     assert!((again - lap).abs() < 0.01 * lap, "{again} for a lap of {lap}");
+    let said = left_out(&mut s, &second);
+    assert!(said.len() == 1 && said[0].contains("40 of 48 roughing passes were left out"), "{said:?}");
     let key = key_of(&s, &second).unwrap().0;
     run(&mut s, "cam.operation.update", json!({"operation": first, "kind": stepping(5)}));
     assert_ne!(key_of(&s, &second).unwrap().0, key);
