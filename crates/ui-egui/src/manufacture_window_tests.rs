@@ -655,6 +655,8 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     let inch = |v: f64| length_input::shown(&doc, v * 25.4);
     f.stock.side = "0.1".into();
     f.stock.kind = index_of(StockType::FixedBox);
+    // The form's own 0, in the shop's unit.
+    let no_top = f.stock.fixed_top.clone();
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
     // A typed size stays; only the blank ones are filled.
@@ -671,7 +673,7 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.size[2], inch(0.58));
     // Extra on top around the part stays on top, and the bottom's stays at the bottom.
-    assert_eq!(f.stock.fixed_top, inch(0.0));
+    assert_eq!(f.stock.fixed_top, no_top);
     (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
     f.stock.size[2].clear();
     fill_stock_blanks(&h.app, &mut f);
