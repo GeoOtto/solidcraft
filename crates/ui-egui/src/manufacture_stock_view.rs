@@ -53,8 +53,8 @@ struct State {
 /// re-sorts only every few degrees.
 #[derive(Default)]
 struct Drawn {
-    /// The stock these are for, by its triangles' address.
-    stock: usize,
+    /// The triangles these are for, held so no later stock's can take their address.
+    stock: Option<Arc<[[u32; 3]]>>,
     /// The view direction the order was sorted for.
     eye: Option<Vec3>,
     /// Triangle numbers back to front, each with how squarely it faces the eye.
@@ -254,9 +254,8 @@ const FACE_ALPHA: u8 = 50;
 /// The see-through faces toward the eye as one mesh: the last one when the view hasn't moved, else projected
 /// again in the kept order, sorted afresh only once the view has turned past [`RESORT_COS`].
 fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, accent: Color32) -> Arc<egui::Mesh> {
-    let id = stock.triangles.as_ptr() as usize;
-    if drawn.stock != id {
-        *drawn = Drawn { stock: id, ..Drawn::default() };
+    if !drawn.stock.as_ref().is_some_and(|t| Arc::ptr_eq(t, &stock.triangles)) {
+        *drawn = Drawn { stock: Some(stock.triangles.clone()), ..Drawn::default() };
     }
     if let Some((vp, rect, painted_in, mesh)) = &drawn.painted
         && *vp == proj.vp
@@ -323,8 +322,9 @@ struct ScenePlan {
     document: String,
     /// Changes whenever anything drawn changes; part of the model scene's key.
     key: u64,
-    /// Kept, so that no other stock can take its address while the key is by it.
     stock: Arc<ShownStock>,
+    /// The stock's own number in the key ([`stock_number`]).
+    number: u64,
     colour: Color32,
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
@@ -342,15 +342,26 @@ fn drawn_now(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     if crate::manufacture_playback_view::active(ctx) { crate::manufacture_playback_view::stock(ctx) } else { current(ctx) }
 }
 
+/// The number of the stock the last plan drew when this is still that one, else the next number,
+/// never used before: a later stock can take a dropped one's address, and the scene would then
+/// keep showing the old one.
+fn stock_number(stock: &Arc<ShownStock>) -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SCENE_PLAN
+        .with_borrow(|plan| plan.as_ref().filter(|p| Arc::ptr_eq(&p.stock, stock)).map(|p| p.number))
+        .unwrap_or_else(|| LAST.fetch_add(1, Ordering::Relaxed) + 1)
+}
+
 /// Works out which stock this frame's model scene draws ([`add_to_scene`]); call it before the
 /// model scene's key is taken.
 pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
     use std::hash::{Hash, Hasher};
     let plan = drawn_now(app, ctx).map(|stock| {
         let (colour, ppp) = (crate::prefs::cam_stock_colour(&app.preferences), ctx.pixels_per_point());
+        let number = stock_number(&stock);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (Arc::as_ptr(&stock) as usize, colour, ppp.to_bits()).hash(&mut h);
-        ScenePlan { document: app.session.document_id.clone(), key: h.finish(), stock, colour, ppp }
+        (number, colour, ppp.to_bits()).hash(&mut h);
+        ScenePlan { document: app.session.document_id.clone(), key: h.finish(), stock, number, colour, ppp }
     });
     SCENE_PLAN.set(plan);
 }

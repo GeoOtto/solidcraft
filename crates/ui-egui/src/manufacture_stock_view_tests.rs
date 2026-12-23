@@ -79,3 +79,21 @@ fn the_stock_goes_to_the_graphics_card_whole_and_see_through() {
     assert_eq!(sc.overlay.len(), solidcraft_viewport_gpu::view::LINE_SIZE);
     assert!(sc.tris.is_empty() && sc.glass.is_empty() && sc.lines.is_empty());
 }
+
+#[test]
+fn every_stock_the_scene_draws_has_a_number_of_its_own() {
+    // Three in a row, as while the playback cuts: the third may sit where the first did, and
+    // still must not pass for it.
+    let plan = |stock: &Arc<ShownStock>| {
+        let number = stock_number(stock);
+        SCENE_PLAN.set(Some(ScenePlan { document: String::new(), key: number, stock: stock.clone(), number, colour: Color32::WHITE, ppp: 1.0 }));
+        number
+    };
+    let first = Arc::new(cube());
+    let a = plan(&first);
+    assert_eq!(plan(&first), a, "the same stock again is nothing new to draw");
+    drop(first);
+    let b = plan(&Arc::new(cube()));
+    let c = plan(&Arc::new(cube()));
+    assert!(a < b && b < c, "{a} {b} {c}");
+}
