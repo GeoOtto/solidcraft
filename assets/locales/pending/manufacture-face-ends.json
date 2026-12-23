@@ -6,8 +6,9 @@
     "prefs.manufacture.face_run_out_help": "How far past the stock the edge of the cutter runs at both ends of a new facing operation's passes.",
     "ui.cam_op_face_arc": "Lead arc radius",
     "ui.cam_op_face_run_out": "Run past the stock",
+    "ui.cam_op_face_run_out_least": "no less than {least}, the tool's center on the stock's edge",
     "ui.cam_op_tip_face_arc": "The tool comes down and goes back up on an arc of this radius, out past the stock, so it never feeds straight down beside it. 0 goes straight down.",
-    "ui.cam_op_tip_face_run_out": "How far past the stock the edge of the cutter runs at both ends of a pass. 0 is the cutter just leaving the stock. Another tool keeps this distance."
+    "ui.cam_op_tip_face_run_out": "How far past the stock the edge of the cutter runs at both ends of a pass. 0 is the cutter just leaving the stock. Another tool keeps this distance. Below 0 the cutter comes down over the stock."
   },
   "ar": {
     "prefs.manufacture.face_arc": "قوس دخول التسوية (من القطر)",
@@ -16,8 +17,9 @@
     "prefs.manufacture.face_run_out_help": "المسافة التي تتجاوز بها حافة القاطع الخام عند طرفي تمريرات عملية التسوية الجديدة.",
     "ui.cam_op_face_arc": "نصف قطر قوس الدخول",
     "ui.cam_op_face_run_out": "الامتداد خارج الخام",
+    "ui.cam_op_face_run_out_least": "ليس أقل من {least}، أي مركز الأداة على حافة الخام",
     "ui.cam_op_tip_face_arc": "تنزل الأداة وتصعد على قوس بهذا نصف القطر خارج الخام، فلا تنزل أبدًا مباشرة بجانبه. القيمة 0 تنزل مباشرة.",
-    "ui.cam_op_tip_face_run_out": "المسافة التي تتجاوز بها حافة القاطع الخام عند طرفي التمريرة. القيمة 0 تعني أن القاطع يغادر الخام بالكاد. تبقى هذه المسافة عند تغيير الأداة."
+    "ui.cam_op_tip_face_run_out": "المسافة التي تتجاوز بها حافة القاطع الخام عند طرفي التمريرة. القيمة 0 تعني أن القاطع يغادر الخام بالكاد. تبقى هذه المسافة عند تغيير الأداة. تحت 0 ينزل القاطع فوق الخام."
   },
   "de": {
     "prefs.manufacture.face_arc": "Einfahrbogen beim Planfräsen (vom Durchmesser)",
@@ -26,8 +28,9 @@
     "prefs.manufacture.face_run_out_help": "Wie weit die Schneide an beiden Enden der Bahnen einer neuen Planfräsoperation über das Rohteil hinausläuft.",
     "ui.cam_op_face_arc": "Radius des Einfahrbogens",
     "ui.cam_op_face_run_out": "Überlauf über das Rohteil",
+    "ui.cam_op_face_run_out_least": "nicht unter {least}, der Werkzeugmitte an der Rohteilkante",
     "ui.cam_op_tip_face_arc": "Das Werkzeug fährt außerhalb des Rohteils auf einem Bogen mit diesem Radius ab und auf, also nie gerade daneben hinab. 0 fährt gerade ab.",
-    "ui.cam_op_tip_face_run_out": "Wie weit die Schneide an beiden Enden einer Bahn über das Rohteil hinausläuft. Bei 0 verlässt der Fräser das Rohteil gerade. Ein anderes Werkzeug behält diesen Abstand."
+    "ui.cam_op_tip_face_run_out": "Wie weit die Schneide an beiden Enden einer Bahn über das Rohteil hinausläuft. Bei 0 verlässt der Fräser das Rohteil gerade. Ein anderes Werkzeug behält diesen Abstand. Unter 0 setzt der Fräser über dem Rohteil auf."
   },
   "he": {
     "prefs.manufacture.face_arc": "קשת כניסה בפילוס פנים (מהקוטר)",
@@ -36,8 +39,9 @@
     "prefs.manufacture.face_run_out_help": "כמה שפת הכלי עוברת את חומר הגלם בשני קצות המעברים של פעולת פילוס חדשה.",
     "ui.cam_op_face_arc": "רדיוס קשת הכניסה",
     "ui.cam_op_face_run_out": "יציאה מעבר לחומר הגלם",
+    "ui.cam_op_face_run_out_least": "לא פחות מ-{least}, מרכז הכלי על קצה חומר הגלם",
     "ui.cam_op_tip_face_arc": "הכלי יורד ועולה על קשת ברדיוס הזה, מחוץ לחומר הגלם, ולכן אף פעם לא יורד ישר לידו. 0 יורד ישר.",
-    "ui.cam_op_tip_face_run_out": "כמה שפת הכלי עוברת את חומר הגלם בשני קצות המעבר. 0 פירושו שהכלי בדיוק עוזב את החומר. המרחק נשמר גם עם כלי אחר."
+    "ui.cam_op_tip_face_run_out": "כמה שפת הכלי עוברת את חומר הגלם בשני קצות המעבר. 0 פירושו שהכלי בדיוק עוזב את החומר. המרחק נשמר גם עם כלי אחר. מתחת ל-0 הכלי יורד מעל חומר הגלם."
   },
   "ja": {
     "prefs.manufacture.face_arc": "正面削りの進入円弧（直径比）",
@@ -46,8 +50,9 @@
     "prefs.manufacture.face_run_out_help": "新しい正面削りのパスの両端で、刃先が素材を越える距離。",
     "ui.cam_op_face_arc": "進入円弧の半径",
     "ui.cam_op_face_run_out": "素材からのはみ出し",
+    "ui.cam_op_face_run_out_least": "{least} 以上（工具の中心が素材の端）",
     "ui.cam_op_tip_face_arc": "工具は素材の外側でこの半径の円弧に沿って下降・上昇するため、素材の横でまっすぐ下降することはありません。0 はまっすぐ下降します。",
-    "ui.cam_op_tip_face_run_out": "パスの両端で刃先が素材を越える距離。0 で工具がちょうど素材から離れます。工具を替えてもこの距離は保たれます。"
+    "ui.cam_op_tip_face_run_out": "パスの両端で刃先が素材を越える距離。0 で工具がちょうど素材から離れます。工具を替えてもこの距離は保たれます。0 未満では工具が素材の上に下降します。"
   },
   "ko": {
     "prefs.manufacture.face_arc": "페이싱 진입 원호(직경 비율)",
@@ -56,8 +61,9 @@
     "prefs.manufacture.face_run_out_help": "새 페이싱 작업 경로의 양쪽 끝에서 날 끝이 소재를 벗어나는 거리입니다.",
     "ui.cam_op_face_arc": "진입 원호 반경",
     "ui.cam_op_face_run_out": "소재 밖 연장",
+    "ui.cam_op_face_run_out_least": "{least} 이상(공구 중심이 소재 가장자리에 놓임)",
     "ui.cam_op_tip_face_arc": "공구가 소재 바깥에서 이 반경의 원호를 따라 내려가고 올라가므로 소재 옆에서 곧게 내려가지 않습니다. 0이면 곧게 내려갑니다.",
-    "ui.cam_op_tip_face_run_out": "경로의 양쪽 끝에서 날 끝이 소재를 벗어나는 거리입니다. 0이면 커터가 소재를 막 벗어납니다. 공구를 바꿔도 이 거리는 유지됩니다."
+    "ui.cam_op_tip_face_run_out": "경로의 양쪽 끝에서 날 끝이 소재를 벗어나는 거리입니다. 0이면 커터가 소재를 막 벗어납니다. 공구를 바꿔도 이 거리는 유지됩니다. 0보다 작으면 커터가 소재 위로 내려옵니다."
   },
   "vi": {
     "prefs.manufacture.face_arc": "Cung vào dao phay mặt (theo đường kính)",
@@ -66,8 +72,9 @@
     "prefs.manufacture.face_run_out_help": "Khoảng mép dao chạy quá phôi ở hai đầu đường chạy của nguyên công phay mặt mới.",
     "ui.cam_op_face_arc": "Bán kính cung vào dao",
     "ui.cam_op_face_run_out": "Chạy quá phôi",
+    "ui.cam_op_face_run_out_least": "không nhỏ hơn {least}, tâm dao nằm trên mép phôi",
     "ui.cam_op_tip_face_arc": "Dao đi xuống và đi lên theo cung có bán kính này, ở ngoài phôi, nên không bao giờ đi thẳng xuống sát phôi. 0 là đi thẳng xuống.",
-    "ui.cam_op_tip_face_run_out": "Khoảng mép dao chạy quá phôi ở hai đầu mỗi đường chạy. 0 là dao vừa rời khỏi phôi. Đổi dao khác vẫn giữ khoảng này."
+    "ui.cam_op_tip_face_run_out": "Khoảng mép dao chạy quá phôi ở hai đầu mỗi đường chạy. 0 là dao vừa rời khỏi phôi. Đổi dao khác vẫn giữ khoảng này. Dưới 0 thì dao đi xuống ngay trên phôi."
   },
   "zh": {
     "prefs.manufacture.face_arc": "面铣进刀圆弧（占直径）",
@@ -76,7 +83,8 @@
     "prefs.manufacture.face_run_out_help": "新的面铣工序走刀两端，刀刃超出毛坯的距离。",
     "ui.cam_op_face_arc": "进刀圆弧半径",
     "ui.cam_op_face_run_out": "超出毛坯的距离",
+    "ui.cam_op_face_run_out_least": "不得小于 {least}，即刀具中心位于毛坯边缘",
     "ui.cam_op_tip_face_arc": "刀具在毛坯外侧沿此半径的圆弧下刀和抬刀，不会在毛坯旁直线下刀。0 为直线下刀。",
-    "ui.cam_op_tip_face_run_out": "走刀两端刀刃超出毛坯的距离。0 为刀具刚好离开毛坯。换用其他刀具时保持此距离。"
+    "ui.cam_op_tip_face_run_out": "走刀两端刀刃超出毛坯的距离。0 为刀具刚好离开毛坯。换用其他刀具时保持此距离。小于 0 时刀具会在毛坯上方下刀。"
   }
 }

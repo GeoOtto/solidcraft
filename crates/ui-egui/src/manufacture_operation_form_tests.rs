@@ -2212,6 +2212,35 @@ fn a_faces_boxes_show_and_take_its_run_out_and_arc() {
     }
 }
 
+/// The run past the stock typed right at the tool's center is taken, whatever its last digits, and
+/// generates; further in says the least it may be (Verify Vera).
+#[test]
+fn a_faces_run_out_goes_to_the_tools_center_and_no_further() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let mut tool = end_mill();
+    (tool["id"], tool["number"], tool["diameter"], tool["shaft_diameter"]) = (json!("em750"), json!(9), json!(0.75 * 25.4), json!(0.75 * 25.4));
+    run(&mut app, "cam.tools.add", json!({"tools": [tool]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.tool = "em750".into();
+    form.drive_defaults(&app.session.doc);
+    form.face_run_out = "-.376".into();
+    let error = form.kind(&app.session.doc).unwrap_err();
+    let least = crate::length_input::shown(&app.session.doc, -0.375 * 25.4);
+    assert!(error.contains(&*tr!("ui.cam_op_face_run_out_least", least = &least)), "{error}");
+    for text in ["-.375", "-.37500001", "-(.1 + .275)"] {
+        form.face_run_out = text.into();
+        let saved = form.kind(&app.session.doc).unwrap()["ends"]["extension"].as_f64().unwrap();
+        assert!((0.0..1e-9).contains(&saved), "{text}: {saved}");
+    }
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    run(&mut app, "cam.operation.generate", json!({"operation": op}));
+    let made = run(&mut app, "cam.toolpath", json!({"operation": op}));
+    assert!(made["toolpath"].is_object(), "{made}");
+}
+
 /// A Face saved before it held its ends shows the built-in ones, is saved the same way when
 /// nothing is typed, and holds both once one is.
 #[test]
@@ -2450,6 +2479,13 @@ fn an_edge_of_an_opening_clears_everything_inside_it() {
         click(&mut app, window[2]);
         live_pick(&mut app, &mut form, false);
         assert_eq!(form.geometry.len(), 2);
+        // All four sides selected together are one pick, and once more take it out.
+        let sides: Vec<Value> = window.iter().map(|i| json!({"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]})).collect();
+        for picked in [3, 2] {
+            run(&mut app, "select.set", json!({"items": sides}));
+            live_pick(&mut app, &mut form, false);
+            assert_eq!(form.geometry.len(), picked, "{:?}", form.geometry);
+        }
         // An upright edge says why it is not taken.
         click(&mut app, upright);
         live_pick(&mut app, &mut form, false);

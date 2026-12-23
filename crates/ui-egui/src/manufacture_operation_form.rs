@@ -1110,22 +1110,25 @@ impl OperationForm {
     fn read_face_ends(&self, doc: &Document) -> Result<(Option<FaceEnds>, bool), String> {
         let diameter = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
         let held = self.saved_face_ends(doc);
-        let typed = |text: &str, last: &Option<String>, label: &str, least: f64| -> Result<Option<f64>, String> {
+        // A number typed right at the least one it may be can read a hair under it.
+        const HAIR: f64 = 1e-6;
+        let typed = |text: &str, last: &Option<String>, label: &str, least: f64, too_low: &str| -> Result<Option<f64>, String> {
             if text.trim().is_empty() || last.as_deref() == Some(text) {
                 return Ok(None);
             }
             let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
             let v = self.eval(doc, text, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
-            if v >= least { Ok(Some(v)) } else { Err(bad(text.trim())) }
+            if v >= least - HAIR { Ok(Some(v)) } else { Err(bad(too_low)) }
         };
-        let run_out = typed(&self.face_run_out, &self.filled.face_run_out, tr!("ui.cam_op_face_run_out"), -0.5 * diameter)?;
-        let arc = typed(&self.face_arc, &self.filled.face_arc, tr!("ui.cam_op_face_arc"), 0.0)?;
+        let run_least = tr!("ui.cam_op_face_run_out_least", least = &length_input::shown(doc, -0.5 * diameter));
+        let run_out = typed(&self.face_run_out, &self.filled.face_run_out, tr!("ui.cam_op_face_run_out"), -0.5 * diameter, &run_least)?;
+        let arc = typed(&self.face_arc, &self.filled.face_arc, tr!("ui.cam_op_face_arc"), 0.0, self.face_arc.trim())?;
         if run_out.is_none() && arc.is_none() {
             return Ok((held, false));
         }
         let was = held.unwrap_or_else(|| FaceEnds::for_tool(diameter));
-        let extension = run_out.map_or(was.extension, |v| v + 0.5 * diameter);
-        Ok((Some(FaceEnds { extension, arc_radius: arc.unwrap_or(was.arc_radius) }), true))
+        let extension = run_out.map_or(was.extension, |v| (v + 0.5 * diameter).max(0.0));
+        Ok((Some(FaceEnds { extension, arc_radius: arc.map_or(was.arc_radius, |v| v.max(0.0)) }), true))
     }
 
     /// Keep the facing's boxes at what it would be saved with: a typed one is held with the tool
@@ -2653,6 +2656,8 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
     use solidcraft_engine::doc::naming;
     let st = at.state;
     let mut out = Picked::default();
+    // The openings taken so far, by their edges: two sides of one selected together are one pick.
+    let mut openings: Vec<(&str, Vec<usize>)> = Vec::new();
     for item in selection {
         let named = match (item, want) {
             (Sel::Edge { body, index, .. }, Geometry::Edges) => {
@@ -2675,15 +2680,19 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
             // An edge of an opening stands for its whole closed loop: everything inside it is
             // cleared (George's comparison parts, 2026-12-22: no floor to pick).
             (Sel::Edge { body, index, .. }, Geometry::Floors) => {
+                if openings.iter().any(|(b, edges)| b == body && edges.contains(index)) {
+                    continue;
+                }
                 let round = opening_loop(at, body, *index);
                 if round.is_none() && out.why.is_none() {
                     let level = edge_is_level(st, at.session, at.setup, at.plane, body, *index);
                     out.why = Some(if level { tr!("ui.cam_op_why_edge_no_loop") } else { tr!("ui.cam_op_why_edge_not_level") }.to_string());
                 }
-                st.body(body)
-                    .filter(|_| round.is_some())
-                    .and_then(|b| naming::edge_names(b).get(*index).cloned())
-                    .map(|n| format_geometry_ref(body, &n))
+                round.and_then(|round| {
+                    let name = naming::edge_names(st.body(body)?).get(*index).cloned()?;
+                    openings.push((body.as_str(), round));
+                    Some(format_geometry_ref(body, &name))
+                })
             }
             (Sel::Face { body, index, .. }, Geometry::Surfaces) => {
                 st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
