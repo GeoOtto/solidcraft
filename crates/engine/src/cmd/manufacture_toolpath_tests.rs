@@ -3842,6 +3842,8 @@ fn a_hole_bored_a_hair_smaller_makes_the_cones_bore_again() {
     };
     let before = made(&mut s);
     assert!(Arc::ptr_eq(&before, &made(&mut s)), "nothing changed");
+    run(&mut s, "cam.operation.update", json!({"operation": first, "cutting_feed": 321.0}));
+    assert!(Arc::ptr_eq(&before, &made(&mut s)), "a feed moves no hole");
     run(&mut s, "cam.operation.update", json!({"operation": first, "kind": bore(&hole, 0.0, 0.0005)}));
     assert!(!Arc::ptr_eq(&before, &made(&mut s)));
 }

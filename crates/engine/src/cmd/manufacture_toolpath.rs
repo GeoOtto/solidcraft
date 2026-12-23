@@ -2798,7 +2798,8 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 /// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
 /// left stock) is bored from solid. Outside: the stock round the boss, as the circle round the
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
-/// `false` when a toolpath it needs is not made and `make` is off: what is there is not known.
+/// `false` when a toolpath it needs is not made and `make` is off, or `stop` stopped it: what is
+/// there is not known.
 #[allow(clippy::too_many_arguments)]
 fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry, stop: Stop<'_>) -> bool {
     let op = &setup.operations[oi];
@@ -2851,7 +2852,12 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             continue;
         }
         let toolpath = if make {
-            let Ok((toolpath, _, _)) = toolpath_with(s, st, &earlier.id, only_flag(stop)) else { continue };
+            let made = toolpath_with(s, st, &earlier.id, only_flag(stop));
+            // Stopped, not left out: the caller keeps nothing.
+            if stopped(stop) {
+                return false;
+            }
+            let Ok((toolpath, _, _)) = made else { continue };
             toolpath
         } else {
             let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
@@ -2934,6 +2940,9 @@ fn loosen_cores(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
         let off = if from.id == setup.id { UNDER_FLOOR } else { PICKED_UP_AGAIN };
         let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_with(s, st, &earlier.id, only_flag(stop)).ok());
+        if stopped(stop) {
+            return;
+        }
         let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
         held.retain_mut(|b| {
             b.floor = read.as_ref().is_some_and(|(f, (toolpath, _, _))| {
@@ -3286,18 +3295,22 @@ fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: 
     for named in super::manufacture_zero::setups_named(setup.zero_from.as_deref().unwrap_or_default()) {
         serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
     }
-    // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
+    // What it reads of earlier operations (an inside bore, the holes they left): every earlier
     // operation and its tool, and the whole of each setup its stock comes from: more than it
-    // reads, never less.
+    // reads, never less. Speeds and feeds move none of their holes.
     if reads_earlier(setup, oi) {
+        let slow = |o: &Operation| Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, ..o.clone() };
         for before in setups_before(mfg, setup) {
-            serde_json::to_string(before).ok()?.hash(&mut h);
+            let mut bare = before.clone();
+            bare.operations.clear();
+            serde_json::to_string(&bare).ok()?.hash(&mut h);
             for earlier in &before.operations {
+                serde_json::to_string(&slow(earlier)).ok()?.hash(&mut h);
                 serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
             }
         }
         for earlier in setup.operations.iter().take(oi) {
-            serde_json::to_string(earlier).ok()?.hash(&mut h);
+            serde_json::to_string(&slow(earlier)).ok()?.hash(&mut h);
             serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
         }
     }
@@ -4352,6 +4365,9 @@ fn strategy_toolpath(
                 // Before `start_over_stock`, with the operation's own heights: under a raised top a
                 // hole drilled right through would not count as through (Verify Vera on #689).
                 bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry, stop);
+                if stopped(stop) {
+                    return Err(STOPPED.into());
+                }
                 if let Strategy::Bore { passes, .. } = strategy {
                     cone_reaches(st, &setup.part_bodies, frame, tool, passes, stop, &mut geometry);
                 }
