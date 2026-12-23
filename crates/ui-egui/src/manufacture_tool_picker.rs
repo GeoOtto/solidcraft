@@ -465,8 +465,8 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
     }
     ui_kit::search_field(ui, egui::Id::unique("cam_tools_pick_find"), &mut p.filter, tr!("ui.cam_tools_find_hint"));
     groups(ui, p);
-    range(ui, p);
     let doc = &app.session.doc;
+    range(ui, doc, p);
     let total = p.shown().len();
     let shown = p.found(doc);
     let count = shown.len();
@@ -617,8 +617,8 @@ fn groups(ui: &mut egui::Ui, p: &mut LibraryPicker) {
     });
 }
 
-/// "Diameter from __ to __".
-fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
+/// "Diameter from __ to __ in".
+fn range(ui: &mut egui::Ui, doc: &Document, p: &mut LibraryPicker) {
     let t = Tokens::get();
     line(ui, |ui| {
         for (label, value, help) in [
@@ -630,6 +630,7 @@ fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
                 ui.allocate_ui(egui::vec2(t.control_height * 2.6, ui_kit::row_height()), |ui| ui_kit::text_field_tip(ui, value, "", help));
             });
         }
+        ui.label(egui::RichText::new(crate::length_input::unit(doc)).size(t.font_label).color(t.form_dim));
     });
 }
 
@@ -640,10 +641,12 @@ fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &m
     let side = ui_kit::row_height();
     // A narrow panel keeps the tool's name: its library and stick-out wait in the hover.
     let narrow = ui.available_width() < side * 14.0;
+    // The range above says the unit already where the heading has no room for it.
+    let diameter = if narrow { tr!("ui.cam_tools_column_diameter").to_owned() } else { list::diameter_heading(doc) };
     let mut columns = vec![
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_add"), 0.1).icon_only().min_content_width(side * 0.8),
         ui_kit::Column::new(tr!("ui.cam_tools_column_name"), 1.0).flex().min_content_width(side * 3.0),
-        ui_kit::Column::new(tr!("ui.cam_tools_column_diameter"), 0.1).min_content_width(side * 1.9),
+        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 1.9),
         ui_kit::Column::new(tr!("ui.cam_tools_column_stick_out"), 0.1).min_content_width(side * 1.9),
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_t"), 0.1).min_content_width(side * 2.2),
     ];

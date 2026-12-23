@@ -3078,6 +3078,10 @@ pub(crate) fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool
 /// tool types get icons showing what they are).
 pub(crate) fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
+    // The list grows to its longest line: the library at the end tells two alike tools apart.
+    let side = ui_kit::row_height();
+    let long = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(t.font_label), t.form_ink).size().x.ceil();
+    ui.set_min_width((side + long + t.space_4 * 4.0).min(side * 14.0));
     let line = ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), "", selected);
     let room = line.rect.shrink2(egui::vec2(t.space_4, 0.0));
     let icon = egui::Rect::from_min_size(room.min, egui::Vec2::splat(room.height()));

@@ -883,7 +883,7 @@ pub(crate) fn after_layout_replace(app: &mut crate::SolveApp, reset: bool) -> Pa
     let Some(state) = integration.production.as_ref() else { return Ok(()) };
     let layout = integration.runtime().layout().layout();
     let mut snapshot = state.0.try_borrow_mut().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?;
-    for product in [Product::ManufactureForm, Product::ManufactureTools, Product::PrintCallouts] {
+    for product in [Product::Manufacture, Product::ManufactureForm, Product::ManufactureTools, Product::PrintCallouts] {
         if product.visible(app) && layout.instances.iter().any(|panel| panel.id.0 == product.id() && !panel.requested_open) {
             snapshot.visible[product.index()] = false;
         }

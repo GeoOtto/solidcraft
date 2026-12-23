@@ -436,10 +436,61 @@ fn the_tools_dock_in_a_panel_that_resizes() {
     assert!(read(&h));
     open(&mut h.app);
     assert!(!read(&h), "the libraries are read again when the panel comes back");
-    h.frames(3);
+    for _ in 0..500 {
+        h.frames(1);
+        if read(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     open(&mut h.app);
     assert!(read(&h), "and not again while it stays open");
     assert_eq!(h.app.manufacture_tools.as_ref().map(|w| w.filter), Some(list::Filter::Holes));
+}
+
+/// The job's tools are compared with their libraries on a thread: a frame goes on without the
+/// answer (a shared drive may not give one), only one check runs, and one asked for again while
+/// it runs is not taken from the old answer.
+#[test]
+fn the_panel_never_waits_for_the_library_check() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let ctx = egui::Context::default();
+    let mut w = ToolsWindow::new(&h.app);
+    // A drive that doesn't answer: the check started and nothing came back.
+    let stuck = std::sync::Arc::new(std::sync::OnceLock::new());
+    let folder = h.app.preferences.cam_tool_library.trim().to_string();
+    w.drift_wait = Some(DriftWait { key: 1, folder: folder.clone(), slot: std::sync::Arc::clone(&stuck), again: false });
+    for _ in 0..5 {
+        read_drift(&h.app, &ctx, &mut w);
+    }
+    assert!(w.drift.is_none());
+    assert!(w.drift_wait.as_ref().is_some_and(|d| std::sync::Arc::ptr_eq(&d.slot, &stuck)), "no second check behind a stuck one");
+    // It answers for tools that have changed since: the answer is dropped and a new check starts.
+    stuck.set(DriftRead { libraries: vec!["old".into()], ..Default::default() }).unwrap();
+    let settle = |app: &crate::SolveApp, w: &mut ToolsWindow| {
+        for _ in 0..500 {
+            read_drift(app, &ctx, w);
+            if w.drift.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        w.drift.as_ref().map(|(key, _)| *key)
+    };
+    let key = settle(&h.app, &mut w).expect("a new check answered");
+    assert!(w.libraries.is_empty() && w.drift_wait.is_none());
+    // The right tools, but a library was written meanwhile: read again.
+    let slot = std::sync::Arc::new(std::sync::OnceLock::new());
+    slot.set(DriftRead { libraries: vec!["old".into()], ..Default::default() }).unwrap();
+    w.drift_wait = Some(DriftWait { key, folder: folder.clone(), slot, again: false });
+    w.check_libraries();
+    assert_eq!(settle(&h.app, &mut w), Some(key));
+    assert!(w.libraries.is_empty(), "not the answer from before the write");
+    // Another folder is picked while a check is stuck on the first one's drive: its own check runs.
+    w.drift = None;
+    w.drift_wait = Some(DriftWait { key, folder: folder + "-gone", slot: std::sync::Arc::default(), again: false });
+    assert_eq!(settle(&h.app, &mut w), Some(key));
 }
 
 /// The ribbon's Tools button lands on the library, with the job's own tools above it, and doesn't

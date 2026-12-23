@@ -59,8 +59,8 @@ fn the_found_tools_are_kept_until_the_find_the_type_or_the_tools_change() {
 fn an_operation_starts_with_no_tools_and_takes_one_from_the_shop() {
     let dir = std::env::temp_dir().join(format!("solidcraft-op-shop-tool-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let file = json!({"format": "solidcraft-tool-library/1", "name": "500", "source": null, "tools": [tool("shop", 5, "flat_end_mill")]});
-    std::fs::write(dir.join("500.json"), file.to_string()).unwrap();
+    let file = json!({"format": "solidcraft-tool-library/1", "name": "500 - In Machine - 500 long", "source": null, "tools": [tool("shop", 5, "flat_end_mill")]});
+    std::fs::write(dir.join("500 - In Machine - 500 long.json"), file.to_string()).unwrap();
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
     h.app.preferences.cam_tool_library = dir.to_string_lossy().to_string();
@@ -86,10 +86,13 @@ fn an_operation_starts_with_no_tools_and_takes_one_from_the_shop() {
         h.frames(5);
     };
     click(&mut h, "cam:op-tool");
+    let width = |target: &str| solidcraft_ui_registry::rect_of(target).map_or(0.0, |r| r.width());
+    let line = width("dialog:list:cam_op_tool_shop");
+    assert!(line > width("cam:op-tool") + 20.0, "the list is as wide as its longest line, library and all: {line}");
     click(&mut h, "dialog:list:cam_op_tool_shop");
     assert_eq!(form(&h).map(|(tool, _)| tool).as_deref(), Some("shop"));
     let job = &h.app.session.doc.manufacture.tools;
     assert_eq!(job.len(), 1);
-    assert_eq!(job[0].source.as_ref().map(|s| s.library.as_str()), Some("500"));
+    assert_eq!(job[0].source.as_ref().map(|s| s.library.as_str()), Some("500 - In Machine - 500 long"));
     let _ = std::fs::remove_dir_all(&dir);
 }
