@@ -510,6 +510,7 @@ fn made<K: Regions>(
                     None,
                     None,
                     keep.as_ref(),
+                    remaining,
                     &feeds,
                     stop,
                 )?;
