@@ -794,7 +794,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     };
     match result {
         Ok(v) => {
-            w.error = None;
+            w.error = kept_feeds(&app.session.doc, &v);
             w.form = None;
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
@@ -804,6 +804,16 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         }
         Err(e) => w.error = Some(e),
     }
+}
+
+/// What to say when a setup's new material left operations at their old speeds and feeds, because
+/// the new ones did not fit them (`cam.setup.update`'s `feeds_kept`): their names.
+pub(crate) fn kept_feeds(doc: &solidcraft_engine::doc::Document, answer: &Value) -> Option<String> {
+    let kept = answer["feeds_kept"].as_array().filter(|k| !k.is_empty())?;
+    let setups = &doc.manufacture.setups;
+    let name = |id: &str| setups.iter().flat_map(|s| &s.operations).find(|o| o.id == id).map(|o| o.name.clone());
+    let names: Vec<String> = kept.iter().filter_map(Value::as_str).map(|id| name(id).unwrap_or_else(|| id.to_string())).collect();
+    Some(tr!("ui.cam.setup_feeds_kept", names = &names.join(", ")).to_string())
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
