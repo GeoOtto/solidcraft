@@ -2,6 +2,7 @@
 //! entry, and what is skipped or refused. Expected values are worked in each comment from the
 //! plan (`cam-plan/Plan - Bore and Trace (2026-12-06).md`).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, ToolKind};
 use solidcraft_cam_toolpath::bore::{BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, orbit_ccw, ring_edges, ring_engagement};
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
@@ -75,7 +76,7 @@ fn hole(diameter: f64, start: Option<f64>) -> BoreHole {
 }
 
 fn dist(p: [f64; 3]) -> f64 {
-    ((p[0] - AT.x).powi(2) + (p[1] - AT.y).powi(2)).sqrt()
+    ((p[0] - AT.x).det_powi(2) + (p[1] - AT.y).det_powi(2)).sqrt()
 }
 
 /// The rings: runs of arcs about the hole's centre, as (radius, highest Z, lowest Z, ccw).
@@ -124,7 +125,7 @@ fn one_ring_goes_down_a_helix_then_round_flat_and_never_past_the_wall() {
     for m in moves.iter().filter(|m| m.to[2] < 0.0) {
         assert!(dist(m.to) <= 5.0 + 1e-9, "{m:?}");
         if let MoveKind::Arc { center, .. } = m.kind {
-            let rho = ((m.to[0] - center[0]).powi(2) + (m.to[1] - center[1]).powi(2)).sqrt();
+            let rho = ((m.to[0] - center[0]).det_powi(2) + (m.to[1] - center[1]).det_powi(2)).sqrt();
             assert!(dist(center) + rho <= 5.0 + 1e-9, "{m:?}");
         }
     }
@@ -259,7 +260,7 @@ fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
     let over: Vec<_> = findings.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
     assert_eq!(over.len(), 1, "{findings:?}");
     let FindingKind::EngagementOverLimit { angle, limit, length, .. } = over[0].kind else { unreachable!() };
-    assert!((angle - std::f64::consts::PI).abs() < 1e-12 && (limit - 0.2f64.acos()).abs() < 1e-12);
+    assert!((angle - std::f64::consts::PI).abs() < 1e-12 && (limit - 0.2f64.det_acos()).abs() < 1e-12);
     // The ring's orbit is 7.5 - 5 = 2.5 for 15 turns and the flat one: 2 pi 2.5 x 16.
     assert!((length - 2.0 * std::f64::consts::PI * 2.5 * 16.0).abs() < 1e-9, "{length}");
     // Drilled 12 to 30 by 4 (widths 3, 3, 3): none. With the tool's limit 2.5 all three are named.
@@ -270,9 +271,9 @@ fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
     // The angle for a ring 3 wide from an open 6 (orbit 4, r 5): the edge point at phi from
     // outward is in metal past 6 while 16 + 25 + 40 cos(phi) > 36, cos(phi) > -0.125: 97.18°,
     // more than a straight 3 mm cut's acos(1 - 3 / 5) = 66.42° (the wall curves round the tool).
-    assert!((ring_engagement(true, 4.0, 5.0, Some(6.0)) - (-0.125f64).acos()).abs() < 1e-12);
+    assert!((ring_engagement(true, 4.0, 5.0, Some(6.0)) - (-0.125f64).det_acos()).abs() < 1e-12);
     // Outside, round a boss from an outline of 12 to an edge of 9, orbit 14: metal within 12 while 196 + 25 - 140 cos(phi) < 144, cos(phi) > 0.55.
-    assert!((ring_engagement(false, 14.0, 5.0, Some(12.0)) - 0.55f64.acos()).abs() < 1e-12);
+    assert!((ring_engagement(false, 14.0, 5.0, Some(12.0)) - 0.55f64.det_acos()).abs() < 1e-12);
     for bad in [0.0, -1.0, f64::NAN] {
         let got = bore(&[hole(30.0, None)], &BoreSpec { ae_limit: Some(bad), ..spec(true) }, &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
         assert!(matches!(got, Err(ToolpathError::Parameter { .. })), "{bad}");
@@ -320,7 +321,7 @@ fn a_pilot_smaller_than_the_tool_never_puts_a_ring_past_the_wall() {
                 for m in &moves {
                     assert!(dist(m.to) + 5.0 <= wall + 1e-9, "{hole_d} {pilot} {finishing_passes} {stepover}: {m:?}");
                     if let MoveKind::Arc { center, .. } = m.kind {
-                        let rho = ((m.to[0] - center[0]).powi(2) + (m.to[1] - center[1]).powi(2)).sqrt();
+                        let rho = ((m.to[0] - center[0]).det_powi(2) + (m.to[1] - center[1]).det_powi(2)).sqrt();
                         assert!(dist(center) + rho + 5.0 <= wall + 1e-9, "{m:?}");
                     }
                 }
@@ -393,23 +394,23 @@ fn centres_at(moves: &[Move], z: f64) -> Vec<Vec2> {
             match &m.kind {
                 MoveKind::Arc { center, ccw, .. } => {
                     let c = Vec2::new(center[0], center[1]);
-                    let a0 = (at[1] - center[1]).atan2(at[0] - center[0]);
-                    let mut a1 = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                    let a0 = (at[1] - center[1]).det_atan2(at[0] - center[0]);
+                    let mut a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
                     if *ccw && a1 <= a0 + 1e-12 {
                         a1 += std::f64::consts::TAU;
                     }
                     if !*ccw && a1 >= a0 - 1e-12 {
                         a1 -= std::f64::consts::TAU;
                     }
-                    let rad = ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt();
+                    let rad = ((at[0] - center[0]).det_powi(2) + (at[1] - center[1]).det_powi(2)).sqrt();
                     let n = (((a1 - a0).abs() * rad) / 0.05).ceil().max(1.0) as usize;
                     out.extend((0..=n).map(|i| {
                         let a = a0 + (a1 - a0) * i as f64 / n as f64;
-                        Vec2::new(c.x + rad * a.cos(), c.y + rad * a.sin())
+                        Vec2::new(c.x + rad * a.det_cos(), c.y + rad * a.det_sin())
                     }));
                 }
                 _ => {
-                    let len = ((m.to[0] - at[0]).powi(2) + (m.to[1] - at[1]).powi(2)).sqrt();
+                    let len = ((m.to[0] - at[0]).det_powi(2) + (m.to[1] - at[1]).det_powi(2)).sqrt();
                     let n = (len / 0.05).ceil().max(1.0) as usize;
                     out.extend((0..=n).map(|i| {
                         let t = i as f64 / n as f64;
@@ -437,7 +438,7 @@ fn a_slot_is_ramped_round_on_one_ring_at_the_tool_radius_and_cleared_to_its_wall
     let r = 19.05 / 2.0;
     for c in &bottom {
         // On the ring: 3.81 from the slot's middle line (sides) or round the ends' centres.
-        let off = if c.x.abs() <= 20.0 { c.y.abs() } else { ((c.x.abs() - 20.0).powi(2) + c.y.powi(2)).sqrt() };
+        let off = if c.x.abs() <= 20.0 { c.y.abs() } else { ((c.x.abs() - 20.0).det_powi(2) + c.y.det_powi(2)).sqrt() };
         assert!((off - (26.67 / 2.0 - r)).abs() < 1e-6, "{c:?} {off}");
     }
     // The ramp goes down at 1 mm a lap: never steeper.
@@ -446,11 +447,11 @@ fn a_slot_is_ramped_round_on_one_ring_at_the_tool_radius_and_cleared_to_its_wall
     for m in &moves {
         if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && at[2] > m.to[2] + 1e-9 && at[2] <= 0.0 + 1e-9 {
             // Along the move seen from above: an arc's length, a line's.
-            let chord = ((m.to[0] - at[0]).powi(2) + (m.to[1] - at[1]).powi(2)).sqrt();
+            let chord = ((m.to[0] - at[0]).det_powi(2) + (m.to[1] - at[1]).det_powi(2)).sqrt();
             let run = match &m.kind {
                 MoveKind::Arc { center, .. } => {
-                    let rad = ((at[0] - center[0]).powi(2) + (at[1] - center[1]).powi(2)).sqrt();
-                    2.0 * rad * (chord / (2.0 * rad)).clamp(-1.0, 1.0).asin()
+                    let rad = ((at[0] - center[0]).det_powi(2) + (at[1] - center[1]).det_powi(2)).sqrt();
+                    2.0 * rad * (chord / (2.0 * rad)).clamp(-1.0, 1.0).det_asin()
                 }
                 _ => chord,
             };
@@ -491,7 +492,7 @@ fn a_wide_pocket_is_bored_in_rings_inside_out_never_past_its_walls_and_all_clear
             && walls.iter().all(|(a, b)| {
                 let (dx, dy) = (b.x - a.x, b.y - a.y);
                 let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-                ((a.x + dx * t - p.x).powi(2) + (a.y + dy * t - p.y).powi(2)).sqrt() >= 5.0 - 1e-6
+                ((a.x + dx * t - p.x).det_powi(2) + (a.y + dy * t - p.y).det_powi(2)).sqrt() >= 5.0 - 1e-6
             })
     };
     for c in &bottom {
@@ -507,7 +508,11 @@ fn a_wide_pocket_is_bored_in_rings_inside_out_never_past_its_walls_and_all_clear
             let near_corner =
                 [(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (30.0, 70.0), (0.0, 70.0)].iter().any(|c| (p.x - c.0).abs() < 1.6 && (p.y - c.1).abs() < 1.6);
             let off_walls = p.x >= 0.6 && p.y >= 0.6 && (p.x <= 79.4 || p.y > 30.0) && (p.y <= 29.4 || p.x <= 29.4) && p.y <= 69.4;
-            if in_floor && !near_corner && off_walls && !bottom.iter().any(|c| ((c.x - p.x).powi(2) + (c.y - p.y).powi(2)).sqrt() <= 5.0 + 0.05) {
+            if in_floor
+                && !near_corner
+                && off_walls
+                && !bottom.iter().any(|c| ((c.x - p.x).det_powi(2) + (c.y - p.y).det_powi(2)).sqrt() <= 5.0 + 0.05)
+            {
                 missed.push(p);
             }
         }

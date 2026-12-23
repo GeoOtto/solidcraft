@@ -3,6 +3,7 @@
 //! boundary a point is on (crossing parity, so loops may run either way and holes need no
 //! orientation).
 
+use cad_geom::det::DetMath;
 use std::f64::consts::TAU;
 
 /// Points closer than this are the same point (mm).
@@ -41,7 +42,7 @@ impl Seg {
             Seg::Line { a, b } => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
             Seg::Arc { c, r, a0, sweep } => {
                 let ang = a0 + sweep * t;
-                [c[0] + r * ang.cos(), c[1] + r * ang.sin()]
+                [c[0] + r * ang.det_cos(), c[1] + r * ang.det_sin()]
             }
         }
     }
@@ -95,7 +96,7 @@ impl Seg {
                     return None;
                 }
                 let q = sub(p, c);
-                let ang = q[1].atan2(q[0]);
+                let ang = q[1].det_atan2(q[0]);
                 let along = if sweep > 0.0 { (ang - a0).rem_euclid(TAU) } else { (a0 - ang).rem_euclid(TAU) };
                 let span = sweep.abs();
                 let tol = SAME / r.max(SAME);
@@ -221,7 +222,7 @@ impl Boundary {
     pub fn contains(&self, p: P2) -> bool {
         let far = 1.0e7;
         let a = 35f64.to_radians();
-        let dir = [a.cos(), a.sin()];
+        let dir = [a.det_cos(), a.det_sin()];
         let ray = Seg::Line { a: p, b: [p[0] + dir[0] * far, p[1] + dir[1] * far] };
         let rb = bbox(&ray);
         let mut n = 0usize;

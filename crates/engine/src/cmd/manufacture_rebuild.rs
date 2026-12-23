@@ -8,9 +8,12 @@
 //! Millmold's default, becomes a gap line (a red finding on the toolpath). An operation nothing
 //! it was picked on matches stays a locked toolpath only, with the reason in the report.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind};
+use solidcraft_doc::manufacture::model::{
+    DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
+};
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
@@ -73,7 +76,7 @@ fn square_to(a: P) -> P {
 /// they meet.
 fn sweep(from: P, to: P, center: P, normal: P) -> f64 {
     let (a, b) = (sub(from, center), sub(to, center));
-    let s = dot(cross(a, b), normal).atan2(dot(a, b));
+    let s = dot(cross(a, b), normal).det_atan2(dot(a, b));
     if s.abs() < 1e-12 && len(sub(from, to)) <= MATCH_TOL {
         std::f64::consts::TAU
     } else if s <= 0.0 {
@@ -95,7 +98,7 @@ fn samples(c: &PickCurve) -> Vec<P> {
             (0..=n)
                 .map(|i| {
                     let t = total * i as f64 / n as f64;
-                    add(center, add(mul(a, t.cos()), mul(b, t.sin())))
+                    add(center, add(mul(a, t.det_cos()), mul(b, t.det_sin())))
                 })
                 .collect()
         }
@@ -120,7 +123,7 @@ fn distance(p: P, c: &PickCurve) -> f64 {
                 return (r * r + h * h).sqrt().min(ends);
             }
             let at = sweep(from, add(center, flat), center, normal);
-            if at <= sweep(from, to, center, normal) + 1e-12 { ((len(flat) - r).powi(2) + h * h).sqrt().min(ends) } else { ends }
+            if at <= sweep(from, to, center, normal) + 1e-12 { ((len(flat) - r).det_powi(2) + h * h).sqrt().min(ends) } else { ends }
         }
     }
 }
@@ -138,9 +141,8 @@ fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<
             let Some(curve) = b.body.edge_curve(e) else { continue };
             let [t0, t1] = curve.interval();
             let n = CURVE_SAMPLES - 1;
-            let lies = (0..=n).all(|i| {
-                curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL))
-            });
+            let lies = (0..=n)
+                .all(|i| curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL)));
             if lies {
                 on.push(e);
                 if let Some(n) = names.get(e) {
@@ -180,11 +182,11 @@ fn seg_near(seg: &Seg2, p: [f64; 2]) -> Option<(f64, f64)> {
             let l2 = dx * dx + dy * dy;
             let t = if l2 > 0.0 { (((p[0] - a.x) * dx + (p[1] - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
             let (qx, qy) = (a.x + dx * t, a.y + dy * t);
-            Some((((p[0] - qx).powi(2) + (p[1] - qy).powi(2)).sqrt(), t * l2.sqrt()))
+            Some((((p[0] - qx).det_powi(2) + (p[1] - qy).det_powi(2)).sqrt(), t * l2.sqrt()))
         }
         Seg2::Arc { center, radius, start, sweep } => {
             let (vx, vy) = (p[0] - center.x, p[1] - center.y);
-            let ang = vy.atan2(vx);
+            let ang = vy.det_atan2(vx);
             // How far round from the start, in the arc's own direction.
             let turn = |a: f64| {
                 let d = (a - start) * sweep.signum();
@@ -194,7 +196,7 @@ fn seg_near(seg: &Seg2, p: [f64; 2]) -> Option<(f64, f64)> {
             let r = (vx * vx + vy * vy).sqrt();
             let end = |t: f64| {
                 let a = start + t * sweep;
-                ((p[0] - center.x - radius * a.cos()).powi(2) + (p[1] - center.y - radius * a.sin()).powi(2)).sqrt()
+                ((p[0] - center.x - radius * a.det_cos()).det_powi(2) + (p[1] - center.y - radius * a.det_sin()).det_powi(2)).sqrt()
             };
             if along <= sweep.abs() {
                 Some(((r - radius).abs(), along * radius))
@@ -209,7 +211,7 @@ fn seg_near(seg: &Seg2, p: [f64; 2]) -> Option<(f64, f64)> {
 
 fn seg_length(seg: &Seg2) -> Option<f64> {
     match *seg {
-        Seg2::Line { a, b } => Some(((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()),
+        Seg2::Line { a, b } => Some(((b.x - a.x).det_powi(2) + (b.y - a.y).det_powi(2)).sqrt()),
         Seg2::Arc { radius, sweep, .. } => Some(radius * sweep.abs()),
         _ => None,
     }
@@ -246,7 +248,7 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
                     }));
                 }
                 MoveKind::Arc { center, normal, ccw } if normal[2].abs() > 1.0 - 1e-9 => {
-                    let (a0, a1) = ((from[1] - center[1]).atan2(from[0] - center[0]), (to[1] - center[1]).atan2(to[0] - center[0]));
+                    let (a0, a1) = ((from[1] - center[1]).det_atan2(from[0] - center[0]), (to[1] - center[1]).det_atan2(to[0] - center[0]));
                     let turn = if (normal[2] > 0.0) == ccw { 1.0 } else { -1.0 };
                     let mut sweep = ((a1 - a0) * turn).rem_euclid(std::f64::consts::TAU);
                     if sweep < 1e-12 {
@@ -256,7 +258,7 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
                     let n = ((r * sweep / step).ceil() as usize).clamp(1, 10_000);
                     out.extend((1..=n).map(|i| {
                         let a = a0 + turn * sweep * i as f64 / n as f64;
-                        [center[0] + r * a.cos(), center[1] + r * a.sin()]
+                        [center[0] + r * a.det_cos(), center[1] + r * a.det_sin()]
                     }));
                 }
                 MoveKind::Arc { .. } => out.push([to[0], to[1]]),
@@ -278,9 +280,17 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
 /// that loop in the plane square to the tool axis; it is then inside or outside that loop. Each
 /// loop needs at least [`SIDE_MIN_POINTS`] such points, spread over at least half its length, all
 /// on one side, and every loop the same side. Otherwise `Err` says why.
-fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
+fn side_from_moves(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    edges: &[String],
+    moves: &[Move],
+    offset: f64,
+) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let (regions, _, _) = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
+    let (regions, _, _) =
+        manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
     let mut loops = Vec::new();
     for region in regions {
         let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;
@@ -374,9 +384,9 @@ fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole) -> Option<(Strin
                 continue;
             }
             let mid = sub(h.at, mul(h.axis, h.depth / 2.0));
-            let on_wall = [side, mul(side, -1.0), other, mul(other, -1.0)].into_iter().any(|u| {
-                b.body.faces_within(vec3(add(mid, mul(u, radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| *g == f))
-            });
+            let on_wall = [side, mul(side, -1.0), other, mul(other, -1.0)]
+                .into_iter()
+                .any(|u| b.body.faces_within(vec3(add(mid, mul(u, radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| *g == f)));
             if on_wall {
                 return names.get(f).map(|n| (format_geometry_ref(name, n), radius));
             }
@@ -566,7 +576,9 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
     }
     let kind = match &original.kind {
         OperationKind::ThreeAxis(_) => OperationKind::ThreeAxis(strategy),
-        OperationKind::Positional { origin, x_axis, z_axis, .. } => OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy },
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => {
+            OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy }
+        }
         OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })

@@ -374,6 +374,46 @@ fn operation_line(program: &Value, op: &Value) -> String {
     tr!("ui.cam.operation_line", name = text(&op["name"]), tool = &number).to_string()
 }
 
+/// The icon of an operation, by its strategy (a 3+2 operation's own strategy); one the program
+/// doesn't name shows the plain toolpath picture.
+pub(crate) fn operation_icon(op: &Value) -> &'static str {
+    let kind = &op["kind"];
+    let strategy = match &kind["strategy"] {
+        Value::Object(inner) => inner.get("strategy").and_then(Value::as_str),
+        other => other.as_str(),
+    };
+    strategy_icon(strategy.unwrap_or(""))
+}
+
+/// The icon of a strategy tag (`face`, `pocket2d`, ...).
+pub(crate) fn strategy_icon(tag: &str) -> &'static str {
+    match tag {
+        "face" => "cam_face",
+        "contour2d" => "cam_contour",
+        "pocket2d" => "cam_pocket",
+        "adaptive2d" => "cam_adaptive",
+        "slot" => "cam_slot",
+        "chamfer2d" => "cam_chamfer",
+        "drill" => "cam_drill",
+        "thread_mill" => "cam_thread_mill",
+        "bore" => "cam_bore",
+        "trace" => "cam_trace",
+        "adaptive3d" => "cam_adaptive_3d",
+        "parallel3d" => "cam_parallel",
+        "scallop3d" => "cam_scallop",
+        "pencil3d" => "cam_pencil",
+        "contour3d" => "cam_contour_3d",
+        "steep_shallow3d" => "cam_steep_shallow",
+        "engrave" => "cam_engrave",
+        "probe" => "cam_probe",
+        "scribe" => "cam_scribe",
+        "dovetail_flanks" => "cam_dovetail",
+        "locked" => "cam_locked",
+        "manual_nc" => "cam_manual_nc",
+        _ => "cam_generate",
+    }
+}
+
 /// Every operation of the program with the setup holding it.
 fn operations(program: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     program["setups"].as_array().into_iter().flatten().flat_map(|s| s["operations"].as_array().into_iter().flatten().map(move |o| (s, o)))
@@ -767,7 +807,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
-fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, indent: f32) -> egui::Response {
+fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool, dim: bool, indent: f32) -> egui::Response {
     let style = if picked {
         ui_kit::Text::SelectedNameCell
     } else if dim {
@@ -777,6 +817,12 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
     };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
+        // Each row starts with its picture, so a setup and each kind of operation read at a
+        // glance (George, 2026-12-16: icons help him a lot).
+        let size = ui_kit::row_height() * 0.8;
+        let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        let alpha = if dim { 0.45 } else { 1.0 };
+        crate::icons::paint_icon(ui.painter(), at, icon, alpha);
         ui_kit::text(ui, label, style)
     });
     let rect = response.response.rect.with_max_x(ui.max_rect().right());
@@ -951,7 +997,7 @@ fn program_view(
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, indent);
+        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent);
         // The arrow before a setup folds its operations away and back.
         let open = !w.folded.contains(&id);
         let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
@@ -991,7 +1037,7 @@ fn program_view(
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
-            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent * 2.0);
+            let row = tree_row(ui, &oid, operation_icon(op), &operation_line(program, op), picked, suppressed, indent * 2.0);
             drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
                 // A right-click acts on the row it is on, alone, and shows that by picking it.
@@ -1097,7 +1143,12 @@ fn program_view(
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
-                ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                ui.horizontal(|ui| {
+                    let size = ui_kit::row_height() * 0.8;
+                    let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                    crate::icons::paint_icon(ui.painter(), at, "cam_tool", 1.0);
+                    ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                });
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -1335,7 +1386,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     );
     if let Some(id) = &f.editing
         && f.refit
-        && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()
+        && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "cam_stock", true, false).clicked()
     {
         // Sizes the stock again around the part as it is now.
         *run = Some(("cam.setup.refit_stock", json!({ "setup": id })));

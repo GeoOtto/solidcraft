@@ -16,8 +16,10 @@ use std::sync::Arc;
 use serde_json::Value;
 use solidcraft_cam_sim::sim::{SimOptions, simulate};
 use solidcraft_cam_sim::stock::{DexelStock, MAX_COLUMNS};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, ImportCompare, ImportedFrom, MoveKind, Operation, OperationKind, Setup, Stock, Tool, Toolpath};
 use solidcraft_doc::manufacture::Manufacture;
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, ImportCompare, ImportedFrom, MoveKind, Operation, OperationKind, Setup, Stock, Tool, Toolpath,
+};
 use solidcraft_doc::manufacture_locked as locked;
 
 use super::CommandSpec;
@@ -30,6 +32,7 @@ const COMPARE: TypedContract<CompareImportParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] =
     &[CommandSpec::new("cam.operation.compare_import", "Compare With Original", crate::checked!("cam.operation.compare_import", compare_import))
+        .icon("cam_locked")
         .contract(&COMPARE)
         .output(output_schema_for::<ImportCompared>)
         .params("operation: id of an operation rebuilt from an imported job → deeper, leaves, cell (mm), within_tolerance")];
@@ -69,10 +72,16 @@ pub(super) fn findings(c: &ImportCompare) -> Vec<Finding> {
     let tol = ImportedFrom::COMPARE_TOLERANCE;
     let mut out = Vec::new();
     if c.deeper > tol {
-        out.push(Finding { at: c.deeper_at.unwrap_or([0.0; 3]), kind: FindingKind::ImportCutsDeeper { by: c.deeper, cell: c.cell, at_least: c.deeper_at_least } });
+        out.push(Finding {
+            at: c.deeper_at.unwrap_or([0.0; 3]),
+            kind: FindingKind::ImportCutsDeeper { by: c.deeper, cell: c.cell, at_least: c.deeper_at_least },
+        });
     }
     if c.leaves > tol {
-        out.push(Finding { at: c.leaves_at.unwrap_or([0.0; 3]), kind: FindingKind::ImportLeavesMore { by: c.leaves, cell: c.cell, at_least: c.leaves_at_least } });
+        out.push(Finding {
+            at: c.leaves_at.unwrap_or([0.0; 3]),
+            kind: FindingKind::ImportLeavesMore { by: c.leaves, cell: c.cell, at_least: c.leaves_at_least },
+        });
     }
     if out.is_empty() {
         let kind = if c.cell > tol {
@@ -109,7 +118,13 @@ fn cut_extent(t: &Toolpath) -> Option<([f64; 2], [f64; 2], f64, f64)> {
 /// Runs `rebuilt` with `tool` and `original` with `original_tool` (each its own, Verify Vera on
 /// #350) through the same stock (the setup's `stock` top, or the original's highest cut) and
 /// compares what each leaves. In the operation's frame.
-pub(super) fn compare(stock: &Stock, tool: &Tool, original_tool: &Tool, rebuilt: &Toolpath, original: &Toolpath) -> std::result::Result<ImportCompare, String> {
+pub(super) fn compare(
+    stock: &Stock,
+    tool: &Tool,
+    original_tool: &Tool,
+    rebuilt: &Toolpath,
+    original: &Toolpath,
+) -> std::result::Result<ImportCompare, String> {
     let (alo, ahi, az_lo, _) = cut_extent(rebuilt).ok_or("the rebuilt operation cuts nothing")?;
     let (blo, bhi, bz_lo, bz_hi) = cut_extent(original).ok_or("the original toolpath cuts nothing")?;
     let reach = tool.diameter.max(original_tool.diameter) / 2.0 + 1.0;
@@ -226,12 +241,14 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     let original_tool = s.doc.manufacture.tool(&original.tool).cloned().ok_or_else(|| bad(CMD, "its original's tool is not in the program"))?;
     let st = s.world_state()?;
     let (rebuilt, _, _) = super::manufacture_toolpath::toolpath_of(s, &st, &op.id).map_err(|e| bad(CMD, e))?;
-    let theirs = locked::toolpath(&s.doc.plugin_data, &setup, &original, &original_tool, None).ok_or_else(|| bad(CMD, "its original is not an imported toolpath"))?;
+    let theirs = locked::toolpath(&s.doc.plugin_data, &setup, &original, &original_tool, None)
+        .ok_or_else(|| bad(CMD, "its original is not an imported toolpath"))?;
     if theirs.moves.is_empty() {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
     let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs).map_err(|e| bad(CMD, e))?;
-    result.key = key(&setup, &op, &tool, &original_tool, &rebuilt).ok_or_else(|| bad(CMD, "its original imported toolpath is no longer in the setup"))?;
+    result.key =
+        key(&setup, &op, &tool, &original_tool, &rebuilt).ok_or_else(|| bad(CMD, "its original imported toolpath is no longer in the setup"))?;
     let tol = ImportedFrom::COMPARE_TOLERANCE;
     let out = ImportCompared {
         operation: op.id.clone(),

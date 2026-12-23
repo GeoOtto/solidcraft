@@ -26,7 +26,7 @@ const CHECK: TypedContract<ToolsCheckParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.tools.library", "Machine Tool Library", crate::checked!("cam.tools.library", library_cmd))
-        .icon("list")
+        .icon("cam_tool")
         .contract(&LIBRARY)
         .output(output_schema_for::<ToolLibraryListing>)
         .noundo()
@@ -34,6 +34,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder: the shared tool library folder; name?: a library (a machine's tool_library) → libraries: [name], library?: {name, source, tools, problems, newer, age_seconds}"),
     CommandSpec::new("cam.tools.check", "Check Tools Against Machine", crate::checked!("cam.tools.check", check_cmd))
+        .icon("cam_tool")
         .contract(&CHECK)
         .output(output_schema_for::<ToolsChecked>)
         .noundo()
