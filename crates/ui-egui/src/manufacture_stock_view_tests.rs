@@ -62,3 +62,34 @@ fn only_the_stock_faces_toward_the_eye_are_drawn_so_toolpaths_read_through_one_l
     assert!((2..=6).contains(&triangles), "{triangles} triangles drawn, want the three sides toward the eye at most");
     assert!(mesh.vertices.iter().all(|v| v.color.a() == FACE_ALPHA), "every face is the one light see-through layer");
 }
+
+/// The stock is one color from the setup form to the last cut: the form's live stock is drawn in
+/// the in-process stock's yellow, and in the color Preferences sets for it (George, 2026-12-23).
+#[test]
+fn the_setup_forms_stock_is_drawn_in_the_in_process_stocks_color() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", serde_json::json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = crate::manufacture_window::TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(3);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let cam = solidcraft_viewport::Camera { target: Vec3::new(20.0, 15.0, 10.0), ..Default::default() };
+    let proj = Proj { cam, vp: cam.view_proj(4.0 / 3.0, 200.0), rect, bounds: None };
+    let lines = |h: &crate::scenario::Harness| {
+        let mut out = h.ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            crate::manufacture_setup::paint(&h.app, &ui.painter().clone(), &proj);
+        });
+        out.textures_delta.clear();
+        let line = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::LineSegment { stroke, .. } if stroke.width == 1.5 => Some(stroke.color),
+            _ => None,
+        };
+        out.shapes.iter().filter_map(line).collect::<Vec<_>>()
+    };
+    let yellow = lines(&h);
+    assert!(yellow.len() >= 12, "the box's edges: {yellow:?}");
+    assert!(yellow.iter().all(|c| *c == solidcraft_theme::Tokens::view().cam_stock), "{yellow:?}");
+    h.app.preferences.cam_stock_colour = Some([18, 52, 86]);
+    assert!(lines(&h).iter().all(|c| *c == Color32::from_rgb(18, 52, 86)));
+}

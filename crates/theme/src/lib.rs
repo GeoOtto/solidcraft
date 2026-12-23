@@ -1338,7 +1338,7 @@ pub struct Tokens {
     pub chip: Color32,
     /// Inside of bodies cut by a section.
     pub section_cap: Color32,
-    /// The in-process stock in Manufacture (Show stock, playback): yellow in every theme, so it
+    /// The stock in Manufacture (the setup form, Show stock, playback): yellow in every theme, so it
     /// never reads as the blue toolpath through it (George, 2026-12-09); each theme sets the shade
     /// that reads on its view. Preferences › Graphics › Stock color can replace it.
     pub cam_stock: Color32,
