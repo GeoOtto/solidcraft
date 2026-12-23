@@ -207,7 +207,6 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
         Units::Millimetre => format!("{} mm", num(mm, 3)),
     };
     let mut out = Vec::new();
-    let mut mixed: Vec<(&Toolpath, String)> = Vec::new();
     let mut held = Vec::new();
     for (i, (probe_setup, tp)) in all.iter().enumerate() {
         let Some(id) = corrects(tp) else { continue };
@@ -295,16 +294,7 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
             warn(format!(
                 "corrects {t}, but some loops of `{name}` got no G41/G42 (its own notes say which): if the size measured is on one of those, the correction is added twice or does nothing. Measure a loop that has G41/G42, or make room for the others"
             ));
-            if !mixed.iter().any(|(c, _)| std::ptr::eq(*c, *b)) {
-                mixed.push((b, t.clone()));
-            }
         }
-    }
-    for (cut, t) in mixed {
-        out.push(crate::PostWarning::about(
-            &cut.operation,
-            format!("some loops here got G41/G42 and some didn't, and a probe corrects {t}: only the loops with G41/G42 follow the correction"),
-        ));
     }
     (out, held)
 }
@@ -1360,6 +1350,19 @@ impl<'a> Haas<'a> {
         if off {
             let text = "cut without G41: changing the wear offset won't change its size".to_string();
             self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+        } else if comp != Compensation::Computer && solidcraft_cam_model::comp_left_off(&tp.findings) {
+            // Some of its holes or loops have G41 and some don't: which ones, by place.
+            for f in &tp.findings {
+                if solidcraft_cam_model::comp_left_off(std::slice::from_ref(f)) {
+                    // On a tilted plane the program's X and Y are turned, so the place isn't given.
+                    let one = match tp.work_plane {
+                        None => format!("the one at X{} Y{}", self.len(f.at[0]), self.len(f.at[1])),
+                        Some(_) => "one of its holes or loops".to_string(),
+                    };
+                    let text = format!("{one} is cut without G41: changing the wear offset won't change its size");
+                    self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+                }
+            }
         }
         self.rpm = rpm.round();
         self.clamp_noted = false;
