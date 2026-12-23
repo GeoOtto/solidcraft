@@ -5838,7 +5838,7 @@ pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spac
         *cusp = left_by(spacing);
     }
     let before = cusp.clone();
-    let typing = layout::typed_in(ui, |ui| tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)));
+    let typing = crate::manufacture_page::typed_in(ui, |ui| tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)));
     if *cusp != before {
         *typed = true;
         lead(cusp, spacing);
