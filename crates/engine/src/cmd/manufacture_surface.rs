@@ -1429,7 +1429,8 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
         if low {
             fed.changed += 1;
             fed.through.get_or_insert(p);
-            out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+            // Still the link it was, never drawn as cutting (George, 2026-12-23).
+            out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, role: MoveRole::Link, ..m });
         } else {
             out.push(m);
         }

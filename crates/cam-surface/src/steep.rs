@@ -33,7 +33,7 @@
 //! Each pass with its link is checked by [`crate::verify::verify`] before it is kept; one that
 //! fails is left out and named, so the rest of the toolpath is still made (George, 2026-12-06).
 
-use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole};
 
 use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
@@ -391,19 +391,24 @@ fn apply(kept: Kept, out: &mut Planned, at: &mut Option<[f64; 3]>) {
 
 /// The section for `pts` (a pass, its first point where it starts): the link from `at`, then
 /// the pass at the feed. With where its cut starts.
-fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShallow, how: Link) -> (Vec<Move>, usize) {
+fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShallow, how: &Link) -> (Vec<Move>, usize) {
     let mut section = Vec::new();
     let Some(&first) = pts.first() else { return (section, 0) };
     match (how, at) {
         (Link::Stay, Some(_)) => section.push(mv(MoveKind::Linear, first, s.feed)),
+        (Link::Along(over), Some(_)) => section.extend(over.iter().chain([&first]).map(|&p| mv(MoveKind::Linear, p, s.feed))),
         // At the feed, not a rapid: the roughing may have left stock above the part this
         // close to it, and only the part is proved here.
-        (Link::Low(h), Some(end)) if h < link_z => {
+        (&Link::Low(h), Some(end)) if h < link_z => {
             if end[2] < h {
                 section.push(mv(MoveKind::Linear, [end[0], end[1], h], s.feed));
             }
             section.push(mv(MoveKind::Linear, [first[0], first[1], h], s.feed));
             section.push(mv(MoveKind::Linear, first, s.plunge_feed));
+            // Shown as the links they are, not as cutting (George, 2026-12-23).
+            for m in &mut section {
+                m.role = MoveRole::Link;
+            }
         }
         _ => link(at, first, link_z, s, &mut section),
     }
@@ -415,10 +420,12 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
 }
 
 /// How a pass is reached from where the tool is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Link {
     /// Straight on at the feed (the next pass close by, both ways).
     Stay,
+    /// On at the feed over the part through these points (the next pass a little farther off).
+    Along(Vec<[f64; 3]>),
     /// Up to this height, across and down at the feed: just over both ends.
     Low(f64),
     /// Up to the link height, across and down.
@@ -440,11 +447,46 @@ fn may_stay(region: &[Vec<[f64; 2]>], s: &SteepShallow, at: Option<[f64; 3]>, fi
     s.direction == CutDirection::Both
         && (to[0] - end[0]).hypot(to[1] - end[1]) <= 2.0 * s.stepover.max(s.stepdown)
         && (to[2] - end[2]).abs() <= 2.0 * s.stepdown.max(s.stepover)
-        && crate::parallel::inside(region, [end[0], end[1]], [to[0], to[1]])
+        && within(region, end, *to)
+}
+
+/// Whether the way straight from `a` to `b` stays in the region, along its edge too: rows that end
+/// on a part's straight side are joined along it.
+fn within(region: &[Vec<[f64; 2]>], a: [f64; 3], b: [f64; 3]) -> bool {
+    crate::region::holds(region, [a[0], a[1]], [b[0], b[1]], 1e-9 * (1.0 + b[0].abs().max(b[1].abs())))
+}
+
+/// The way over the part from `at` to a shallow pass starting at `first`, up to the tool's radius
+/// away: rows that end along a wall at an angle to them start more than [`may_stay`]'s reach apart,
+/// and the tool hopped up and down at the foot of the wall once a row (George's part, 2026-12-23).
+/// `None` where it isn't both ways, goes out of the region or climbs or drops on the way.
+fn along_part(
+    part: &dyn Surface,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    s: &SteepShallow,
+    at: Option<[f64; 3]>,
+    first: Option<&[f64; 3]>,
+    stop: Stop,
+) -> Result<Option<Vec<[f64; 3]>>, SurfaceError> {
+    let (Some(end), Some(&to)) = (at, first) else { return Ok(None) };
+    let reach = stack.pieces.first().map_or(0.0, |p| p.radius);
+    let far = (to[0] - end[0]).hypot(to[1] - end[1]);
+    if s.direction != CutDirection::Both || far > reach || far <= s.tolerance || !within(region, end, to) {
+        return Ok(None);
+    }
+    let over = follow(part, stack, [end[0], end[1]], [to[0], to[1]], s.floor, s.tolerance, stop)?;
+    let (low, high) = (end[2].min(to[2]) - s.stepover, end[2].max(to[2]) + s.stepover);
+    if !over.unsettled.is_empty() || over.points.iter().any(|p| p[2] < low || p[2] > high) {
+        return Ok(None);
+    }
+    let apart = |p: &[f64; 3], q: [f64; 3]| (p[0] - q[0]).hypot(p[1] - q[1]) > s.tolerance;
+    Ok(Some(over.points.into_iter().filter(|p| apart(p, end) && apart(p, to)).collect()))
 }
 
 /// The pass `pts` from `at`, proved: staying down onto it where [`may_stay`] allows and the
-/// whole section then proves clear, else up across the link height and down.
+/// whole section then proves clear, else up across the link height and down. `shallow`: a pass of
+/// the shallow side, which may also be reached over the part ([`along_part`]).
 #[allow(clippy::too_many_arguments)]
 fn prove_pass(
     part: &dyn Surface,
@@ -455,29 +497,36 @@ fn prove_pass(
     link_z: f64,
     check: &[f64],
     at: Option<[f64; 3]>,
+    shallow: bool,
     stop: Stop,
 ) -> Result<Kept, SurfaceError> {
     let mut tries = Vec::new();
     if may_stay(region, s, at, pts.first()) {
         tries.push(Link::Stay);
     }
+    if shallow && let Some(over) = along_part(part, stack, region, s, at, pts.first(), stop)? {
+        tries.push(Link::Along(over));
+    }
     // Else, both ways, a hop just over both ends (George: over a hole "staying low", not to
     // the retract).
-    // Only over a short gap (a hole, a slot): a long one goes faster at the rapid up top.
+    // Only over a short gap (a hole, a slot) between two places about as high: a long one, or one
+    // from a low flat to a high one, goes faster at the rapid up top.
+    let rise = s.plunge_from.max(LOW_HOP);
     let reach = stack.pieces.first().map_or(0.0, |p| p.radius);
     if let (Some(end), Some(to)) = (at, pts.first())
         && s.direction == CutDirection::Both
         && (to[0] - end[0]).hypot(to[1] - end[1]) <= LOW_HOP_TOOLS * 2.0 * reach + 2.0 * s.stepover
+        && (to[2] - end[2]).abs() <= rise
     {
-        tries.push(Link::Low(end[2].max(to[2]) + s.plunge_from.max(LOW_HOP)));
+        tries.push(Link::Low(end[2].max(to[2]) + rise));
     }
-    for how in tries {
+    for how in &tries {
         let (section, cut_from) = section_of(at, pts, link_z, s, how);
         if let Kept::Moves(m) = prove(part, stack, region, s, section, cut_from, check, at, stop)? {
             return Ok(Kept::Moves(m));
         }
     }
-    let (section, cut_from) = section_of(at, pts, link_z, s, Link::High);
+    let (section, cut_from) = section_of(at, pts, link_z, s, &Link::High);
     prove(part, stack, region, s, section, cut_from, check, at, stop)
 }
 
@@ -488,7 +537,8 @@ fn prove_pass(
 /// Each pass is worked out on the guess that the one before it was kept and ends where its last
 /// point is; where a guess turns out wrong (a pass left out, or ending elsewhere), the passes
 /// from there are worked out again from where the tool really is. With `nearest`, the next pass
-/// of a group is the one starting nearest the tool (as the guess sees it), else they go in order.
+/// of a group is the one starting nearest the tool (as the guess sees it), as the steep side's do;
+/// else they go in order, as the shallow side's do.
 #[allow(clippy::too_many_arguments)]
 /// Passes [`keep_all`] proves at once for each worker thread.
 const KEEP_WINDOW_PER_THREAD: usize = 4;
@@ -551,7 +601,7 @@ fn keep_all(
         let n = order.len().min(window);
         let made = solidcraft_cam_par::try_map(n, |i| {
             let (Some(pts), Some(&g)) = (order.get(i), guesses.get(i)) else { return Ok(Kept::Nothing) };
-            prove_pass(part, stack, region, s, pts, link_z, check, g, Stop::quiet(flag))
+            prove_pass(part, stack, region, s, pts, link_z, check, g, !nearest, Stop::quiet(flag))
         })?;
         let mut redo = None;
         for (i, kept) in made.into_iter().enumerate() {
@@ -589,11 +639,83 @@ fn keep_all(
             if g.is_empty() {
                 left.pop_front();
             }
-            let kept = prove_pass(part, stack, region, s, &piece, link_z, check, *at, stop)?;
+            let kept = prove_pass(part, stack, region, s, &piece, link_z, check, *at, !nearest, stop)?;
             apply(kept, out, at);
         }
     }
     Ok(())
+}
+
+/// How far apart (in stepovers) [`by_area`] reads a pass.
+const AREA_READ: f64 = 4.0;
+
+/// The shallow passes `runs`, one flat after another: passes a stepover apart at about the same
+/// height are one area's and keep their order, and each area is finished before the next, the one
+/// starting nearest the tool. Laid out row by row over the whole part, a row over a low pad and a
+/// higher flat jumped between the two every time, a slope the steep passes cut standing between
+/// them (George, 2026-12-23: "S&S is doing some weird stuff in the air here").
+fn by_area(runs: Vec<Vec<[f64; 3]>>, stepover: f64, from: Option<[f64; 3]>) -> Vec<Vec<Vec<[f64; 3]>>> {
+    if runs.len() < 2 {
+        return vec![runs];
+    }
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut up: Vec<usize> = (0..runs.len()).collect();
+    // Two passes a stepover apart have points read on them this close, wherever those fall. The
+    // shallow side's slope is under 45 degrees by default: as much up or down as across.
+    let gap = AREA_READ * stepover;
+    let reach = (1.25 * stepover).hypot(0.5 * gap);
+    let mut squares: std::collections::HashMap<(i64, i64), Vec<([f64; 3], usize)>> = std::collections::HashMap::new();
+    for (i, run) in runs.iter().enumerate() {
+        for w in run.windows(2) {
+            let n = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / gap).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                let q = [0, 1, 2].map(|c| w[0][c] + t * (w[1][c] - w[0][c]));
+                let at = ((q[0] / reach).floor() as i64, (q[1] / reach).floor() as i64);
+                for x in -1..=1 {
+                    for y in -1..=1 {
+                        for &(p, j) in squares.get(&(at.0.saturating_add(x), at.1.saturating_add(y))).into_iter().flatten() {
+                            if (p[0] - q[0]).hypot(p[1] - q[1]) <= reach && (p[2] - q[2]).abs() <= reach {
+                                let (a, b) = (root(&mut up, i), root(&mut up, j));
+                                up[a] = b;
+                            }
+                        }
+                    }
+                }
+                let here = squares.entry(at).or_default();
+                if here.last().is_none_or(|&(p, j)| j != i || (p[0] - q[0]).hypot(p[1] - q[1]) > 0.5 * stepover) {
+                    here.push((q, i));
+                }
+            }
+        }
+    }
+    let mut areas: Vec<(usize, Vec<Vec<[f64; 3]>>)> = Vec::new();
+    for (i, run) in runs.into_iter().enumerate() {
+        let r = root(&mut up, i);
+        match areas.iter_mut().find(|(a, _)| *a == r) {
+            Some((_, area)) => area.push(run),
+            None => areas.push((r, vec![run])),
+        }
+    }
+    let mut out = Vec::with_capacity(areas.len());
+    let mut at = from;
+    while !areas.is_empty() {
+        let far = |area: &[Vec<[f64; 3]>]| match (at, area.first().and_then(|r| r.first())) {
+            (Some(p), Some(q)) => (p[0] - q[0]).hypot(p[1] - q[1]),
+            _ => 0.0,
+        };
+        let next = (0..areas.len()).min_by(|&a, &b| far(&areas[a].1).total_cmp(&far(&areas[b].1))).unwrap_or(0);
+        let (_, area) = areas.remove(next);
+        at = area.last().and_then(|r| r.last()).copied().or(at);
+        out.push(area);
+    }
+    out
 }
 
 /// Up from where the tool is, across at the link height and down over `to`, the last stretch at
@@ -689,6 +811,37 @@ fn push(
 /// question was tried: nearly every point asked is near the wall, so it only added work.)
 fn clear_at(part: &dyn Surface, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: Stop) -> Result<bool, SurfaceError> {
     Ok(part.fits(wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
+}
+
+/// The outline `lp` with points added where it goes in or out of what `kept` asks for, and a cell
+/// further in. A straight wall's outline has points at its two ends only: with both past the
+/// boundary, or on ground the shallow side cuts, the wall between them got no contour at all.
+fn with_ends(lp: &[[f64; 2]], cell: f64, kept: &dyn Fn([f64; 2]) -> bool) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(lp.len());
+    for (&a, &b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
+        out.push(a);
+        let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / (0.5 * cell)).ceil() as usize;
+        let on = |k: usize| {
+            let t = k as f64 / n as f64;
+            [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+        };
+        let mut before = kept(a);
+        let mut last = 0;
+        for k in 1..=n {
+            let now = kept(on(k));
+            if now != before {
+                let places = if now { [k, k + 2] } else { [k.saturating_sub(3), k - 1] };
+                for at in places {
+                    if at > last && at < n {
+                        out.push(on(at));
+                        last = at;
+                    }
+                }
+            }
+            before = now;
+        }
+    }
+    out
 }
 
 /// The outward normal of a loop (the allowed side on its left) at each point.
@@ -790,7 +943,13 @@ fn steep_passes(
         let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
         clock.lap("waterline levels");
         let unsettled = level.unsettled.first().map(|&p| Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
-        let loops = level.loops.into_iter().filter(|lp| lp.len() >= 3).map(|lp| (normals(&lp), lp)).collect();
+        let loops = level
+            .loops
+            .into_iter()
+            .filter(|lp| lp.len() >= 3)
+            .map(|lp| with_ends(&lp, sp.cell, &|p| sp.steep_at(p) && inside(p)))
+            .map(|lp| (normals(&lp), lp))
+            .collect();
         outlines.push((z, unsettled, loops));
     }
     let points: Vec<(usize, usize, usize)> = outlines
@@ -1264,18 +1423,77 @@ fn shallow_passes(
     };
     let mut clock = crate::stage_times::Clock::new("shallow passes");
     clock.lap("other");
-    let edge = match &s.edge_band {
-        Some(e) if e.width > 0.0 => match band::plan(region, sp, e, s.stepover, s.tolerance, climb, Some(&steepness), stop)? {
-            band::Planned::Band(b) => Some(b),
-            band::Planned::TooCoarse => {
-                // Never silent: no band was made, so the passes are all parallel.
-                if let Some(k) = sp.shallow.iter().position(|&b| b) {
-                    let c = [sp.origin[0] + ((k / sp.m) as f64 + 0.5) * sp.cell, sp.origin[1] + ((k % sp.m) as f64 + 0.5) * sp.cell];
-                    out.findings.push(Finding { at: [c[0], c[1], s.floor], kind: FindingKind::Other });
-                }
-                None
+    // The steep contours cut so far, to tell how far apart they are beside the shallow side.
+    let widest = BARE * s.stepover.max(s.stepdown);
+    let far = 2.0 * widest;
+    let mut contours = band::SegIndex::new(sp.origin, [sp.origin[0] + sp.n as f64 * sp.cell, sp.origin[1] + sp.m as f64 * sp.cell], far);
+    let mut heights: Vec<f64> = Vec::new();
+    for w in out.moves.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        if w[1].kind != MoveKind::Rapid
+            && w[1].role != MoveRole::Link
+            && !matches!(w[1].kind, MoveKind::Section { .. })
+            && (b[2] - a[2]).abs() <= s.tolerance
+        {
+            contours.add(&[[a[0], a[1]], [b[0], b[1]]], heights.len() as u32);
+            heights.push(b[2]);
+        }
+    }
+    let bare = |on: [f64; 2], up: [f64; 2], stop: Stop| -> Result<Vec<f64>, SurfaceError> {
+        let span = 0.125 * s.stepover;
+        // Up the steep side from the loop: how far over the part each contour crossed is.
+        let mut found: Vec<f64> = Vec::new();
+        let (mut before, mut over) = (None, 0.0);
+        // (seen from above, over the part) at each place, and where the last pass was.
+        let mut way: Vec<(f64, f64)> = Vec::new();
+        let mut last = 0.0;
+        for k in 0..=(2.0 * far / span) as usize {
+            let off = k as f64 * span;
+            let p = [on[0] + off * up[0], on[1] + off * up[1]];
+            let Some(z) = part.drop(stack, p[0], p[1], 0.1 * s.tolerance, stop)?.z else { break };
+            // Not up a wall, nor out of the heights cut.
+            if z <= s.floor || z > s.top || before.is_some_and(|b: f64| (z - b).abs() > 4.0 * span) {
+                break;
             }
-        },
+            over += before.map_or(0.0, |b| span.hypot(z - b));
+            way.push((off, over));
+            // A contour between the last place and this one.
+            let crossed = before.is_some_and(|b| {
+                contours.around(p, span).any(|(a, c, k)| {
+                    let h = heights.get(k as usize).copied().unwrap_or(f64::NAN);
+                    h > b.min(z) - s.tolerance && h <= b.max(z) + s.tolerance && band::to_segment(p, a, c) <= 1.5 * span
+                })
+            });
+            if crossed && over - last > 0.5 * span {
+                if over - last > widest {
+                    let middle = 0.5 * (last + over);
+                    if let Some(&(off, _)) = way.iter().find(|w| w.1 >= middle) {
+                        found.push(off);
+                    }
+                }
+                last = over;
+                if over > far {
+                    break;
+                }
+            }
+            before = Some(z);
+        }
+        Ok(found)
+    };
+    let edge = match &s.edge_band {
+        Some(e) if e.width > 0.0 => {
+            match band::plan(region, sp, e, s.stepover, s.tolerance, climb, s.direction == CutDirection::Both, Some(&steepness), Some(&bare), stop)? {
+                band::Planned::Band(b) => Some(b),
+                band::Planned::TooCoarse => {
+                    // Never silent: no band was made, so the passes are all parallel.
+                    if let Some(k) = sp.shallow.iter().position(|&b| b) {
+                        let c = [sp.origin[0] + ((k / sp.m) as f64 + 0.5) * sp.cell, sp.origin[1] + ((k % sp.m) as f64 + 0.5) * sp.cell];
+                        out.findings.push(Finding { at: [c[0], c[1], s.floor], kind: FindingKind::Other });
+                    }
+                    None
+                }
+            }
+        }
         _ => None,
     };
     clock.lap("Blend band plan");
@@ -1323,7 +1541,7 @@ fn shallow_passes(
             for i in 0..=steps {
                 let x = x0 + (x1 - x0) * i as f64 / steps as f64;
                 let q = back([x, c]);
-                let inn = sp.shallow_at(q) && edge.as_ref().is_none_or(|b| b.parallel_at(q, along, s.stepover));
+                let inn = sp.shallow_at(q) && edge.as_ref().is_none_or(|b| b.parallel_at(region, sp, q, along, s.stepover));
                 match (inn, open) {
                     (true, None) => open = Some(x),
                     (false, Some(a)) => {
@@ -1386,7 +1604,8 @@ fn shallow_passes(
             }
         }
         clock.lap("Blend passes followed over the part");
-        keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
+        let areas = by_area(runs, s.stepover, *at);
+        keep_all(part, stack, region, s, link_z, areas, &[s.tolerance], false, out, at, stop)?;
         clock.lap("link and smooth");
         named(out, from, "Blend passes");
     }
@@ -1423,7 +1642,8 @@ fn shallow_passes(
         }
     }
     clock.lap("parallel passes followed over the part");
-    keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
+    let areas = by_area(runs, s.stepover, *at);
+    keep_all(part, stack, region, s, link_z, areas, &[s.tolerance], false, out, at, stop)?;
     clock.lap("link and smooth");
     named(out, from, "Parallel passes");
     // The safety net: every shallow cell's middle within half a stepover of a pass (a run or a
@@ -1483,6 +1703,10 @@ fn shallow_passes(
 /// The step (mm) of the differences that read the part's slope where the band's edge is placed:
 /// with drops within a twentieth of the tolerance, the slope reads within `tol / (20 h)`.
 const EDGE_STEP: f64 = 0.05;
+
+/// How far apart (in stepovers) over the part two passes beside the steep edge may be before another
+/// goes between them: contours a stepdown apart are on a slope of 45 degrees, asked for as they are.
+const BARE: f64 = 1.45;
 
 /// Most gaps the band's coverage check names (each at least two stepovers from the others).
 const MAX_GAP_FINDINGS: usize = 50;
