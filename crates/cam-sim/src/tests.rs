@@ -4077,6 +4077,100 @@ fn a_cut_from_below_is_the_cut_from_above_upside_down() {
     }
 }
 
+/// How far the point `q` is outside the nearest flute piece of `c`, at its best place on the move
+/// from `a` to `b` along `axis` (0 or less: the tool passes through it). For each piece the
+/// distance is convex along the move, so halving finds its least.
+fn outside_on_the_way(c: &Cutter, a: Vec3, b: Vec3, axis: Vec3, q: Vec3) -> f64 {
+    use crate::cutter::Piece;
+    let mut least = f64::INFINITY;
+    for (_, piece) in c.pieces().iter().filter(|(k, _)| *k == ToolPart::Flutes) {
+        let off = |s: f64| {
+            let w = q - a.lerp(b, s);
+            let h = w.dot(axis);
+            let across = (w.dot(w) - h * h).max(0.0).sqrt();
+            let (h0, h1) = piece.h_range();
+            let side = match *piece {
+                Piece::Frustum { h0, h1, r0, r1 } => across - (r0 + (r1 - r0) * (h - h0) / (h1 - h0)),
+                Piece::Sphere { hc, radius, .. } => (across * across + (h - hc) * (h - hc)).sqrt() - radius,
+            };
+            side.max(h0 - h).max(h - h1)
+        };
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..90 {
+            let (s, t) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if off(s) <= off(t) { hi = t } else { lo = s }
+        }
+        least = least.min(off(0.5 * (lo + hi))).min(off(0.0)).min(off(1.0));
+    }
+    least
+}
+
+/// A tool at any tilt cuts a whole straight move at once, exactly: each end of what it takes from
+/// a column is on the tool somewhere on the move, a hair past it is not, and the tool stood
+/// anywhere on the move reaches nothing more (3+2 stock was cut half a cell at a time: Iggy,
+/// 2026-12-23). Level tools, flat moves, plunges along the axis and standing still among them.
+#[test]
+fn a_tilted_tools_whole_move_is_cut_exactly() {
+    let mut undercut = tool(ToolKind::DovetailMill, 12.7, 0.3, 6.0, 40.0, 6.35);
+    undercut.taper_angle = Some(0.4);
+    undercut.neck_diameter = Some(6.0);
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 50.8, 0.0, 12.0, 40.0, 25.4),
+        tool(ToolKind::Drill, 8.0, 0.0, 30.0, 40.0, 8.0),
+        undercut,
+    ];
+    let mut rng = Lcg(23);
+    let (mut cut, mut ends) = (Vec::new(), 0);
+    for t in &tools {
+        let c = Cutter::from_tool(t).unwrap();
+        for k in 0..160 {
+            let axis = match k % 8 {
+                0 => Vec3::X,
+                1 => Vec3::new(0.0, -1.0, 0.0),
+                2 => Vec3::new(0.0, 0.0, -1.0),
+                3 => Vec3::Z,
+                4 => Vec3::new(1.0, 0.0, 1.0).normalized().unwrap(),
+                _ => Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)).normalized().unwrap(),
+            };
+            let a = Vec3::new(rng.range(-10.0, 10.0), rng.range(-10.0, 10.0), rng.range(-10.0, 10.0));
+            let any = Vec3::new(rng.range(-30.0, 30.0), rng.range(-30.0, 30.0), rng.range(-30.0, 30.0));
+            let b = match k % 5 {
+                0 => a,
+                1 => a + axis * rng.range(-20.0, 20.0),
+                2 => a + (any - axis * any.dot(axis)),
+                3 => Vec3::new(any.x, any.y, a.z),
+                _ => any,
+            };
+            let flutes = |p: ToolPart| p == ToolPart::Flutes;
+            let sweep = crate::cutter::Sweep::new(&c, a, b, axis, flutes);
+            let (lo, hi) = (c.bounds(a, axis, flutes).unwrap(), c.bounds(b, axis, flutes).unwrap());
+            for _ in 0..60 {
+                let (x, y) =
+                    (rng.range(lo.0.x.min(hi.0.x) - 1.0, lo.1.x.max(hi.1.x) + 1.0), rng.range(lo.0.y.min(hi.0.y) - 1.0, lo.1.y.max(hi.1.y) + 1.0));
+                sweep.column(x, y, &mut cut);
+                let off = |z: f64| outside_on_the_way(&c, a, b, axis, Vec3::new(x, y, z));
+                for &(z0, z1) in &cut {
+                    ends += 1;
+                    assert!(off(z0) < 1e-6 && off(z1) < 1e-6, "{:?} {k}: {z0}..{z1} is off the tool by {} and {}", t.kind, off(z0), off(z1));
+                    assert!(off(z0 - 1e-3) > 0.0 && off(z1 + 1e-3) > 0.0, "{:?} {k}: {z0}..{z1} stops short", t.kind);
+                }
+                let mut stood = Vec::new();
+                for i in 0..=40 {
+                    c.line_intervals(a.lerp(b, i as f64 / 40.0), axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut stood);
+                    for &(z0, z1) in &stood {
+                        // A line only grazing the tool may be missed: never more than a hair.
+                        let held = cut.iter().any(|&(c0, c1)| c0 <= z0 + 1e-6 && z1 <= c1 + 1e-6);
+                        assert!(held || z1 - z0 < 1e-3, "{:?} {k}: standing at {i} takes {z0}..{z1}, not in {cut:?}", t.kind);
+                    }
+                }
+            }
+        }
+    }
+    assert!(ends > 10_000, "{ends} ends looked at");
+}
+
 // ---- A 2D chamfer checked against the part less the chamfer asked for ----
 
 /// A 1/4 in 90° chamfer mill.

@@ -841,6 +841,194 @@ impl Cutter {
     }
 }
 
+/// A tool moved along a straight line with its axis held still, ready to be asked which part of a
+/// line parallel to Z it passes through: exact, at any tilt.
+///
+/// Each piece is convex, so where it is over the move is convex too: of the points (z, s), z
+/// along the line and s how far along the move the tool is, those inside the piece are a convex
+/// set, and the line is cut over one interval of z. Its ends are where the piece's side turns back
+/// (`∂/∂s = 0`), at an end of the move, or on one of the piece's two end faces: a few quadratics.
+/// Every end found is a real point of the tool at a real place on the move, so nothing is ever
+/// taken that the tool does not reach.
+pub(crate) struct Sweep {
+    from: Vec3,
+    axis: Vec3,
+    /// The move, and how much of it is along the axis.
+    v: Vec3,
+    vd: f64,
+    pieces: Vec<SweptPiece>,
+    /// The direction in XY square to the move's own, and the least and most of the tool along it
+    /// (`None` for a move with no travel in XY).
+    band: Option<([f64; 2], f64, f64)>,
+}
+
+/// One piece of a [`Sweep`]: inside is `Q ≤ 0` between the heights `h0..h1`, with
+/// `Q = zz z² + 2 zs z s + ss s² + 2 bz z + 2 bs s + c`; the last three depend on the line too.
+struct SweptPiece {
+    h0: f64,
+    h1: f64,
+    /// `ρ² = grow·H² + 2·lin·H + free` is the square of the piece's reach from the tip at height
+    /// `H` along the axis, measured as `|w|²` (so `grow` holds the 1 of `H²` itself).
+    grow: f64,
+    lin: f64,
+    free: f64,
+    zz: f64,
+    zs: f64,
+    ss: f64,
+}
+
+/// Where `a t² + 2 b t + c ≤ 0` within `lo..=hi`, as at most two intervals.
+fn within(a: f64, b: f64, c: f64, lo: f64, hi: f64) -> impl Iterator<Item = (f64, f64)> {
+    let mut sets = [(0.0, 0.0); 2];
+    let n = quadratic_nonpositive(a, 2.0 * b, c, &mut sets);
+    sets.into_iter().take(n).map(move |(p, q)| (p.max(lo), q.min(hi))).filter(|(p, q)| p <= q)
+}
+
+impl Sweep {
+    /// The pieces of `cutter` that `part` accepts, moved from `from` to `to` along `axis` (unit).
+    pub(crate) fn new(cutter: &Cutter, from: Vec3, to: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool) -> Sweep {
+        let v = to - from;
+        let vd = v.dot(axis);
+        let kept: Vec<Piece> = cutter.pieces.iter().filter(|(k, _)| part(*k)).map(|(_, p)| *p).collect();
+        let pieces = kept
+            .iter()
+            .map(|piece| {
+                let (h0, h1) = piece.h_range();
+                let (grow, lin, free) = match *piece {
+                    // |w|² − H² ≤ (c0 + k H)²
+                    Piece::Frustum { h0, h1, r0, r1 } => {
+                        let k = if h1 - h0 > 0.0 { (r1 - r0) / (h1 - h0) } else { 0.0 };
+                        let c0 = r0 - k * h0;
+                        (1.0 + k * k, c0 * k, c0 * c0)
+                    }
+                    // |w|² − 2 hc H + hc² ≤ R²
+                    Piece::Sphere { hc, radius, .. } => (0.0, hc, radius * radius - hc * hc),
+                };
+                SweptPiece { h0, h1, grow, lin, free, zz: 1.0 - grow * axis.z * axis.z, zs: -v.z + grow * axis.z * vd, ss: v.dot(v) - grow * vd * vd }
+            })
+            .collect();
+        let l = (v.x * v.x + v.y * v.y).sqrt();
+        let band = (l > 1e-9).then(|| {
+            let n = [-v.y / l, v.x / l];
+            let na = n[0] * axis.x + n[1] * axis.y;
+            let across = (1.0 - na * na).max(0.0).sqrt();
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for piece in &kept {
+                let (h0, h1) = piece.h_range();
+                let r = piece.max_radius() * across + 1e-9;
+                for h in [h0, h1] {
+                    lo = lo.min(na * h - r);
+                    hi = hi.max(na * h + r);
+                }
+            }
+            (n, lo, hi)
+        });
+        Sweep { from, axis, v, vd, pieces, band }
+    }
+
+    /// The heights of the line through `(x, y)` the pieces pass through on the move, lowest
+    /// first and none touching; `out` is cleared first.
+    pub(crate) fn column(&self, x: f64, y: f64, out: &mut Vec<(f64, f64)>) {
+        out.clear();
+        let (dx, dy) = (x - self.from.x, y - self.from.y);
+        if let Some((n, lo, hi)) = self.band {
+            let off = n[0] * dx + n[1] * dy;
+            if off < lo || off > hi {
+                return;
+            }
+        }
+        // The line's point level with the tip: heights are measured from there.
+        let (az, vd) = (self.axis.z, self.vd);
+        let high = dx * self.axis.x + dy * self.axis.y;
+        let (flat2, along) = (dx * dx + dy * dy, dx * self.v.x + dy * self.v.y);
+        for p in &self.pieces {
+            let bz = -(p.grow * high + p.lin) * az;
+            let bs = -along + (p.grow * high + p.lin) * vd;
+            let c = flat2 - p.grow * high * high - 2.0 * p.lin * high - p.free;
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut take = |z: f64| {
+                if z.is_finite() {
+                    lo = lo.min(z);
+                    hi = hi.max(z);
+                }
+            };
+            // The heights along the axis are high + az·z − vd·s.
+            // At one place on the move, the tool's own interval.
+            let mut stand = |s: f64| {
+                let base = high - vd * s;
+                let (z0, z1) = if az.abs() < 1e-12 {
+                    if base < p.h0 || base > p.h1 {
+                        return;
+                    }
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                } else {
+                    let (a, b) = ((p.h0 - base) / az, (p.h1 - base) / az);
+                    (a.min(b), a.max(b))
+                };
+                for (a, b) in within(p.zz, p.zs * s + bz, (p.ss * s + 2.0 * bs) * s + c, z0, z1) {
+                    take(a);
+                    take(b);
+                }
+            };
+            stand(0.0);
+            stand(1.0);
+            // On an end face.
+            for h in [p.h0, p.h1] {
+                if az.abs() < 1e-12 {
+                    // A level tool: the face meets the line's plane at one place on the move.
+                    if vd.abs() > 1e-12 {
+                        let s = (high - h) / vd;
+                        if s > 0.0 && s < 1.0 {
+                            for (a, b) in within(p.zz, p.zs * s + bz, (p.ss * s + 2.0 * bs) * s + c, f64::NEG_INFINITY, f64::INFINITY) {
+                                take(a);
+                                take(b);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                // z = z0 + m·s on the face.
+                let (z0, m) = ((h - high) / az, vd / az);
+                let qa = (p.zz * m + 2.0 * p.zs) * m + p.ss;
+                let qb = (p.zz * z0 + bz) * m + p.zs * z0 + bs;
+                let qc = (p.zz * z0 + 2.0 * bz) * z0 + c;
+                for (a, b) in within(qa, qb, qc, 0.0, 1.0) {
+                    take(z0 + m * a);
+                    take(z0 + m * b);
+                }
+            }
+            // Where the side turns back within the move: s = −(zs·z + bs) / ss.
+            if p.ss.abs() > 1e-18 {
+                let (r, q) = (p.zs / p.ss, bs / p.ss);
+                let (a, b, c) = (p.zz - p.zs * r, bz - p.zs * q, c - bs * q);
+                let disc = b * b - a * c;
+                if a.abs() > 1e-15 && disc >= 0.0 {
+                    let w = -(b + b.signum() * disc.sqrt());
+                    for z in [w / a, c / w] {
+                        let s = -(r * z + q);
+                        let h = high + az * z - vd * s;
+                        if (0.0..=1.0).contains(&s) && h >= p.h0 && h <= p.h1 {
+                            take(z);
+                        }
+                    }
+                }
+            }
+            if lo <= hi {
+                out.push((lo + self.from.z, hi + self.from.z));
+            }
+        }
+        // Pieces that meet are one cut: no sliver is left where rounding parts them.
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.dedup_by(|next, kept| {
+            let joined = next.0 <= kept.1 + 1e-9;
+            if joined {
+                kept.1 = kept.1.max(next.1);
+            }
+            joined
+        });
+    }
+}
+
 /// How the flutes' bottom rises over a stretch of distance from the axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Rise {
