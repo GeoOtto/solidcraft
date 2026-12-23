@@ -62,6 +62,23 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     assert!(shown.edges.len() >= 12 + 8, "{}", shown.edges.len());
 }
 
+/// Only the stock at the end of the run is kept, so the run has to end at the picked operation.
+#[test]
+fn a_picked_operation_shows_its_own_stock_whatever_comes_after_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = |bottom: f64| json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)});
+    let (half, whole) = (add_op(&mut s, &setup, pocket(18.0)), add_op(&mut s, &setup, pocket(15.0)));
+    let view = |s: &crate::Session, op: &str| begin_stock_view(s, op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    run(&mut s, "cam.operation.generate", json!({"operation": half}));
+    let alone = volume(&view(&s, &half));
+    run(&mut s, "cam.operation.generate", json!({"operation": whole}));
+    assert_eq!(volume(&view(&s, &half)), alone, "the second pocket is not in it");
+    // The rest of the pocket is 3 deep and 20 x 20, less its round corners.
+    let less = alone - volume(&view(&s, &whole));
+    assert!((900.0..1300.0).contains(&less), "{less}");
+}
+
 #[test]
 fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_refused() {
     let (mut s, setup) = plate();
@@ -220,17 +237,17 @@ fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes(
     let su = mfg.setup(&setup).unwrap();
     let tool = mfg.tool(&su.operations[0].tool).unwrap();
     let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
-    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &bad, tool }] }], &[], &opts, &|| false).unwrap();
+    let done = process::run_ends(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &bad, tool }] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains(&format!("move {} could not be followed and is not cut", k + 1)) && notes[0].contains("arc"), "{notes:?}");
     // The good toolpath leaves nothing to say.
-    let done = process::run(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &made, tool }] }], &[], &opts, &|| false).unwrap();
+    let done = process::run_ends(&[SetupRun { setup: su, operations: vec![OperationRun { toolpath: &made, tool }] }], &[], &opts, &|| false).unwrap();
     assert!(super::run_notes(mfg, &done).is_empty());
     // A setup whose stock body is not given is named, and the run goes on.
     let mut gone = su.clone();
     gone.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
-    let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
+    let done = process::run_ends(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
 }

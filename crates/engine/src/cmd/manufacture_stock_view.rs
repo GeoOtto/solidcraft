@@ -1,6 +1,6 @@
 //! The in-process stock after an operation, for the view to draw (George, 2026-12-05: "I'm not
 //! seeing in process stock"; again 2026-12-07). The setups the stock comes from are cut in order
-//! (cam-sim `process::run`) with the operations' toolpaths, made or taken from the session's,
+//! (cam-sim `process::run_ends`) with the operations' toolpaths, made or taken from the session's,
 //! and the material left after the picked operation becomes a shaded mesh in design coordinates,
 //! with lines at the material's own edges (cam-sim `picture`).
 //!
@@ -131,15 +131,17 @@ impl StockViewJob {
         // A stock too fine to draw is worked out again on a grid twice as coarse, twice at most.
         for _ in 0..3 {
             let options = ProcessOptions { cell, ..ProcessOptions::default() };
-            let done = process::run(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())?;
+            let done = process::run_ends(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())?;
             if !done.complete || cancel() {
                 return Err(STOPPED.into());
             }
             let mut these = notes.clone();
             these.extend(run_notes(mfg, &done));
-            // The picked operation itself may have been left out (no toolpath yet): the stock is
-            // then the one after the last operation before it that cut, or the uncut stock.
-            let stock = done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or_else(|| {
+            // Nothing after the picked operation was gathered, so the setup's end is the stock
+            // after it; or, when it was left out (no toolpath yet), after the last one before it
+            // that cut, or uncut. Only the ends are kept: a stock after each of twenty operations
+            // is hundreds of MB on a large grid.
+            let stock = done.after_setup(&setup.id).ok_or_else(|| {
                 let why = done.not_run.iter().find(|n| n.setup == setup.id).map_or("", |n| n.why.as_str());
                 if why.is_empty() {
                     "this setup's in-process stock could not be worked out".to_string()
@@ -163,7 +165,7 @@ impl StockViewJob {
 /// it could not follow (left out, so their cuts are not in the stock), and setups whose stock could
 /// not be made. Nothing a run leaves out may pass without a word (George's go-through rule: the
 /// stock is still shown, and the programmer is told what it lacks).
-pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<String> {
+pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessEnds) -> Vec<String> {
     let op_name = |id: &str| mfg.find_operation(id).map_or(id.to_string(), |(a, b)| mfg.setups[a].operations[b].name.clone());
     let mut out = Vec::new();
     for n in &done.not_run {
