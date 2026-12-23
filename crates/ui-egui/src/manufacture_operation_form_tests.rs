@@ -2112,6 +2112,81 @@ fn a_new_face_takes_the_shops_run_out_and_arc() {
     assert!(ends(&form).is_null(), "a saved operation is left as it is");
 }
 
+/// A Face's two boxes show how far the cutter's edge runs past the stock and the arc's radius,
+/// follow the tool, take what is typed and say what is wrong with a number that can't be used.
+#[test]
+fn a_faces_boxes_show_and_take_its_run_out_and_arc() {
+    let (mut app, setup) = job();
+    let mut big = end_mill();
+    (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
+    app.run("cam.tools.add", json!({"tools": [big]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { face_run_out: 3.0, face_arc_of_diameter: 0.2, ..Default::default() };
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Face).seeded(doc, &p, Some(shop));
+    let small = form.tool.clone();
+    let boxes = |form: &mut OperationForm| {
+        form.drive_defaults(doc);
+        (form.face_run_out.clone(), form.face_arc.clone())
+    };
+    let ends = |form: &OperationForm| {
+        let ends = form.kind(doc).unwrap()["ends"].clone();
+        (ends["extension"].as_f64().unwrap(), ends["arc_radius"].as_f64().unwrap())
+    };
+    let is = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(boxes(&mut form), is("3 mm", "2 mm"), "the shop's, for the 10 mm end mill");
+    form.tool = "em50".into();
+    assert_eq!(boxes(&mut form), is("3 mm", "10 mm"));
+    assert_eq!(ends(&form), (28.0, 10.0));
+    // Typed: saved at once, before the boxes are drawn again, and left as typed.
+    form.face_run_out = "1+1".into();
+    assert_eq!(ends(&form), (27.0, 10.0));
+    assert_eq!(boxes(&mut form), is("1+1", "10 mm"));
+    assert_eq!(ends(&form), (27.0, 10.0));
+    // Another tool: the same run past the stock and the same share of an arc.
+    form.tool = small;
+    assert_eq!(boxes(&mut form), is("1+1", "2 mm"));
+    assert_eq!(ends(&form), (7.0, 2.0));
+    form.face_arc = "0".into();
+    assert_eq!(boxes(&mut form), is("1+1", "0"));
+    assert_eq!(ends(&form), (7.0, 0.0));
+    // Emptied: back to what it held. Further in than the tool's center, or no number: said, not saved.
+    form.face_run_out = String::new();
+    assert_eq!(boxes(&mut form), is("2 mm", "0"));
+    for bad in ["-6 mm", "abc"] {
+        form.face_run_out = bad.into();
+        assert_eq!(boxes(&mut form).0, bad);
+        assert!(form.kind(doc).is_err(), "{bad}");
+    }
+}
+
+/// A Face saved before it held its ends shows the built-in ones, is saved the same way when
+/// nothing is typed, and holds both once one is.
+#[test]
+fn an_older_face_holds_its_ends_only_once_one_is_typed() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let mut kind = new.kind(&app.session.doc).unwrap();
+    kind["ends"] = Value::Null;
+    app.run(
+        "cam.operation.create",
+        json!({"setup": setup, "tool": new.tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+    )
+    .unwrap();
+    let p = program(&mut app);
+    let op = p["setups"][0]["operations"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let doc = &app.session.doc;
+    let mut form = OperationForm::edit(doc, &p, &op).unwrap();
+    form.drive_defaults(doc);
+    let builtin = solidcraft_engine::doc::manufacture::model::FaceEnds::for_tool(10.0);
+    assert_eq!(form.face_run_out, crate::length_input::shown(doc, builtin.extension - 5.0));
+    assert!(form.kind(doc).unwrap()["ends"].is_null());
+    form.face_arc = "1 mm".into();
+    let ends = form.kind(doc).unwrap()["ends"].clone();
+    assert!((ends["extension"].as_f64().unwrap() - builtin.extension).abs() < 1e-9 && ends["arc_radius"] == json!(1.0), "{ends}");
+}
+
 /// Another tool on a saved Face keeps its run past the stock, not the old tool's distance
 /// (Verify Vera): a bigger cutter would come down with its edge over the stock.
 #[test]

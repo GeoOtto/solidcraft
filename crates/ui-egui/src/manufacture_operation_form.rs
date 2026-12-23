@@ -26,8 +26,9 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
-    EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate,
-    Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
+    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer,
+    WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -527,6 +528,10 @@ pub struct OperationForm {
     /// them (`None`: worked out from the tool), and the diameter of the tool they were for.
     pub face_ends: Option<FaceEnds>,
     face_ends_tool: f64,
+    /// Face: the boxes for them: how far the edge of the cutter runs past the stock (not its
+    /// center, which is what is saved), and the arc's radius.
+    pub face_run_out: String,
+    pub face_arc: String,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -704,6 +709,8 @@ pub struct Filled {
     /// The boxes [`OperationForm::drive_defaults`] keeps filled, as it last filled them.
     pub stepdown: Option<String>,
     pub bore_pitch: Option<String>,
+    pub face_run_out: Option<String>,
+    pub face_arc: Option<String>,
     pub hole_from: Option<String>,
     pub hole_to: Option<String>,
 }
@@ -924,6 +931,8 @@ impl OperationForm {
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
             face_ends: None,
             face_ends_tool: 0.0,
+            face_run_out: String::new(),
+            face_arc: String::new(),
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -1086,6 +1095,54 @@ impl OperationForm {
     fn saved_face_ends(&self, doc: &Document) -> Option<FaceEnds> {
         let Some(ends) = self.face_ends else { return self.new_face_ends(doc) };
         Some(doc.manufacture.tool(&self.tool).map_or(ends, |t| ends.for_another_tool(self.face_ends_tool, t.diameter)))
+    }
+
+    /// The ends a facing operation is saved with, as its boxes read, and whether one was typed
+    /// since the form last filled it. A box left blank or as filled is [`Self::saved_face_ends`].
+    fn read_face_ends(&self, doc: &Document) -> Result<(Option<FaceEnds>, bool), String> {
+        let diameter = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
+        let held = self.saved_face_ends(doc);
+        let typed = |text: &str, last: &Option<String>, label: &str, least: f64| -> Result<Option<f64>, String> {
+            if text.trim().is_empty() || last.as_deref() == Some(text) {
+                return Ok(None);
+            }
+            let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
+            let v = self.eval(doc, text, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
+            if v >= least { Ok(Some(v)) } else { Err(bad(text.trim())) }
+        };
+        let run_out = typed(&self.face_run_out, &self.filled.face_run_out, tr!("ui.cam_op_face_run_out"), -0.5 * diameter)?;
+        let arc = typed(&self.face_arc, &self.filled.face_arc, tr!("ui.cam_op_face_arc"), 0.0)?;
+        if run_out.is_none() && arc.is_none() {
+            return Ok((held, false));
+        }
+        let was = held.unwrap_or_else(|| FaceEnds::for_tool(diameter));
+        let extension = run_out.map_or(was.extension, |v| v + 0.5 * diameter);
+        Ok((Some(FaceEnds { extension, arc_radius: arc.unwrap_or(was.arc_radius) }), true))
+    }
+
+    /// Keep the facing's boxes at what it would be saved with: a typed one is held with the tool
+    /// it was typed for, and a box is written over only when another tool changes its number, so
+    /// never while it is being typed in.
+    fn drive_face_ends(&mut self, doc: &Document, diameter: f64) {
+        // A box that doesn't read yet is still being typed; Save says what is wrong with it.
+        let Ok((ends, typed)) = self.read_face_ends(doc) else { return };
+        if typed {
+            (self.face_ends, self.face_ends_tool) = (ends, diameter);
+        }
+        let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(diameter));
+        let run_out = ends.extension - 0.5 * diameter;
+        let stands = |text: &str, value: f64| self.eval(doc, text, ValueKind::Length).is_ok_and(|v| (v - value).abs() < 1e-3);
+        let (run_stands, arc_stands) = (stands(&self.face_run_out, run_out), stands(&self.face_arc, ends.arc_radius));
+        let rows = [
+            (&mut self.face_run_out, &mut self.filled.face_run_out, run_out, run_stands),
+            (&mut self.face_arc, &mut self.filled.face_arc, ends.arc_radius, arc_stands),
+        ];
+        for (text, last, value, stands) in rows {
+            if !stands {
+                *text = length_input::shown(doc, value);
+            }
+            *last = Some(text.clone());
+        }
     }
 
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
@@ -1666,6 +1723,9 @@ impl OperationForm {
             }
         }
         let Some(d) = diameter else { return };
+        if self.strategy == StrategyChoice::Face {
+            self.drive_face_ends(doc, d);
+        }
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE));
         }
@@ -1856,7 +1916,7 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.saved_face_ends(doc) },
+            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.read_face_ends(doc)?.0 },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
@@ -4816,6 +4876,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
             _ => {
                 tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_stepover"), ""));
+                if form.strategy == StrategyChoice::Face {
+                    tip(ui, tr!("ui.cam_op_tip_face_run_out"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_face_run_out"), &mut form.face_run_out));
+                    tip(ui, tr!("ui.cam_op_tip_face_arc"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_face_arc"), &mut form.face_arc));
+                }
                 if form.strategy == StrategyChoice::Bore && form.internal && form.bore_count.read.is_none_or(|c| c.applies) {
                     bore_passes_row(ui, form);
                 }
