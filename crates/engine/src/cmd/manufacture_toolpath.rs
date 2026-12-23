@@ -1227,9 +1227,10 @@ pub(crate) fn edge_chains(
                 leave(&mut out, "this pick is too short to read which side of it is air");
                 continue;
             };
-            let hits =
-                |strip: &[Region2]| -> std::result::Result<u8, String> { Ok(u8::from(meets(strip, above)?) + u8::from(meets(strip, below)?)) };
-            let (mut left, mut right) = (f64::from(hits(&inner)?), f64::from(hits(&outer)?));
+            let hits = |strip: &[Region2], above: &[Region2], below: &[Region2]| -> std::result::Result<f64, String> {
+                Ok(f64::from(u8::from(meets(strip, above)?) + u8::from(meets(strip, below)?)))
+            };
+            let (mut left, mut right) = (hits(&inner, above, below)?, hits(&outer, above, below)?);
             let both_air = left == 0.0;
             let own = |up: f64| sections(z, up, Some(&body));
             // The picked body alone has air above the edge and metal below it on both sides: its
@@ -1261,6 +1262,17 @@ pub(crate) fn edge_chains(
                         }
                         break;
                     }
+                }
+            }
+            // Another body stands against a stretch of the edge: the edge's own body says which side
+            // is out, and the tool is kept off the other body, so the rest of the edge is cut.
+            if left == right && !both_air {
+                let (own_above, own_below) = (own(CHAIN_PROBE)?, own(-CHAIN_PROBE)?);
+                let (l, r) = (hits(&inner, &own_above, &own_below)?, hits(&outer, &own_above, &own_below)?);
+                let out = if r < l { &outer } else { &inner };
+                let free = out.iter().map(region_area).sum::<f64>() * 0.99;
+                if l != r && metal(out, above)? < free && metal(out, below)? < free {
+                    (left, right) = (l, r);
                 }
             }
             if left == right {
