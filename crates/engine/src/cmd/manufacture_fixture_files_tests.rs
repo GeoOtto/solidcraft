@@ -190,12 +190,19 @@ fn a_folder_out_of_reach_holds_live_updates_until_it_is_back() {
     assert!(!fixture_files_ready(&s), "not before the files are read for the change");
     take_read(&s, read_beside(&s));
     assert!(fixture_folder_away(&s) && !fixture_files_ready(&s));
+    assert_eq!(fixture_file_gone(&s), None, "the whole folder is");
     assert!(shown_toolpaths(&s).is_empty() && out_of_date_toolpaths(&s).len() == 1);
     std::fs::rename(&gone, &dir).unwrap();
     assert!(begin_read(&s).is_none(), "read for this revision already");
     take_read(&s, begin_read_again(&s).unwrap().run());
     assert!(fixture_files_ready(&s) && !fixture_folder_away(&s));
     assert!(Arc::ptr_eq(&current_toolpath(&s, &op).unwrap(), &made), "current again, not made again");
+    // One file renamed in a folder within reach is named.
+    std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), b"{}").unwrap();
+    std::fs::remove_file(dir.join("vise.step")).unwrap();
+    take_read(&s, begin_read_again(&s).unwrap().run());
+    assert!(fixture_folder_away(&s));
+    assert_eq!(fixture_file_gone(&s).as_deref(), Some("vise.step"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

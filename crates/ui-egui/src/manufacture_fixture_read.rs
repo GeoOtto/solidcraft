@@ -6,7 +6,7 @@
 use std::sync::mpsc;
 
 use solidcraft_engine::cmd::manufacture_fixture_files::{
-    FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_files_changed, fixture_folder_away, take_read,
+    FixtureRead, FixtureReadDone, begin_read, begin_read_again, fixture_file_gone, fixture_files_changed, fixture_folder_away, take_read,
 };
 
 use crate::SolveApp;
@@ -72,6 +72,15 @@ impl FixtureFiles {
         self.look_again = None;
         begin_read_again(&app.session)
     }
+}
+
+/// The line that says why live updates make nothing: the fixture folder can't be reached, or one of
+/// its files is gone. `None` while all is there.
+pub(crate) fn away_line(s: &solidcraft_engine::Session) -> Option<String> {
+    fixture_folder_away(s).then(|| match fixture_file_gone(s) {
+        Some(name) => tr!("ui.cam.fixture_file_gone", name = &name).to_string(),
+        None => tr!("ui.cam.fixture_folder_away").to_string(),
+    })
 }
 
 #[cfg(test)]

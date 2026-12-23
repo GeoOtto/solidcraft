@@ -197,6 +197,17 @@ pub fn fixture_folder_away(s: &Session) -> bool {
     held().iter().find(|h| h.session == s.uid && h.folder == folder).is_some_and(|h| h.away(&models))
 }
 
+/// With [`fixture_folder_away`], the file that is gone when the folder itself is within reach: another
+/// of its files was read. `None` when none could be.
+pub fn fixture_file_gone(s: &Session) -> Option<String> {
+    let (folder, models) = wanted(s)?;
+    let held = held();
+    let h = held.iter().find(|h| h.session == s.uid && h.folder == folder)?;
+    let reached = !is_blank(&h.stamps.library) || models.iter().any(|m| !is_blank(h.stamps.model(m)));
+    let gone = models.iter().find(|m| h.had.contains(**m) && is_blank(h.stamps.model(m)));
+    reached.then(|| gone.map_or(solidcraft_cam_fixture::LIBRARY_FILE, |m| *m).to_string())
+}
+
 /// Whether live updates can start on the design of `s` as it is now: its files are within reach,
 /// and what the window reads beside itself is in.
 pub fn fixture_files_ready(s: &Session) -> bool {

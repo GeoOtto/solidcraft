@@ -1311,8 +1311,10 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
     } else if w.stopped > 0 {
         ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
     }
-    if w.live_on && solidcraft_engine::cmd::manufacture_fixture_files::fixture_folder_away(&app.session) {
-        ui_kit::text(ui, tr!("ui.cam.fixture_folder_away"), ui_kit::Text::Note("cam_fixture_folder_away"));
+    if w.live_on
+        && let Some(line) = crate::manufacture_fixture_read::away_line(&app.session)
+    {
+        ui_kit::text(ui, &line, ui_kit::Text::Note("cam_fixture_folder_away"));
     }
     if let Some(op) = picked {
         crate::manufacture_toolpath_view::generate_time_line(app, ui, op);

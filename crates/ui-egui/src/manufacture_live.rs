@@ -42,8 +42,8 @@ pub(crate) struct Live {
     looked: Option<(String, u64, bool, u64)>,
     /// How often the fixture files had changed as last seen.
     files: u64,
-    /// The fixture folder can't be reached: nothing is made until it can.
-    away: bool,
+    /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
+    away: Option<String>,
     /// The operation this form stopped a Generate's work on: closed without saving, or with live
     /// updates switched off, that toolpath is due again.
     pub(crate) took_over: Option<String>,
@@ -108,8 +108,10 @@ impl Live {
                 Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), then: Then::Show, tone: ui_kit::StatusTone::Error }
             });
         }
-        if self.away && !self.shown.as_ref().is_some_and(|(_, current)| *current) {
-            return Some(Checks { line: tr!("ui.cam.fixture_folder_away").to_string(), then: Then::Nothing, tone: ui_kit::StatusTone::Warning });
+        if let Some(line) = &self.away
+            && !self.shown.as_ref().is_some_and(|(_, current)| *current)
+        {
+            return Some(Checks { line: line.clone(), then: Then::Nothing, tone: ui_kit::StatusTone::Warning });
         }
         let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
         let red = lines.iter().filter(|l| l.red).count();
@@ -248,7 +250,7 @@ pub(crate) fn tick(
         }
     }
     // With the fixture folder out of reach, or not read yet, it would be made round no vise.
-    live.away = solidcraft_engine::cmd::manufacture_fixture_files::fixture_folder_away(&app.session);
+    live.away = crate::manufacture_fixture_read::away_line(&app.session);
     if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
         return;
     }
