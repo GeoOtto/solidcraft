@@ -54,7 +54,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
-        .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
+        .params("operation?: id; setup?: id (every operation not suppressed); exactly one; also?: [operation id] (more made with it, failures listed) → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup, or also)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
         .icon("cam_generate")
         .contract(&TOOLPATH)
@@ -2116,12 +2116,22 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, prog
 /// The operations a generate asks for: one, or every operation of a setup that is not suppressed.
 fn operations_asked(s: &Session, r: &GenerateParams) -> Result<Vec<String>> {
     const CMD: &str = "cam.operation.generate";
+    super::manufacture::check_also(CMD, &r.also)?;
     match (&r.operation, &r.setup) {
+        (None, Some(_)) if !r.also.is_empty() => Err(bad(CMD, "`also` goes with `operation`, not `setup`")),
         (Some(op), None) => {
             if s.doc.manufacture.find_operation(op).is_none() {
                 return Err(bad(CMD, format!("no operation {op:?}")));
             }
-            Ok(vec![op.clone()])
+            if let Some(gone) = r.also.iter().find(|o| s.doc.manufacture.find_operation(o).is_none()) {
+                return Err(bad(CMD, format!("`also`: no operation {gone:?}")));
+            }
+            let mut ops = vec![op.clone()];
+            ops.extend(r.also.iter().cloned());
+            // In the program's order, each once.
+            ops.sort_by_key(|o| s.doc.manufacture.find_operation(o));
+            ops.dedup();
+            Ok(ops)
         }
         (None, Some(setup)) => {
             let su = s.doc.manufacture.setup(setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
@@ -2131,10 +2141,11 @@ fn operations_asked(s: &Session, r: &GenerateParams) -> Result<Vec<String>> {
     }
 }
 
-/// The command's answer from what was made: a single operation that failed fails it.
+/// The command's answer from what was made: an operation asked for alone that failed fails it.
 fn answer(s: &Session, r: &GenerateParams, made: Made) -> Result<Value> {
     const CMD: &str = "cam.operation.generate";
     if let Some(op) = &r.operation
+        && r.also.is_empty()
         && let Some(f) = made.failed.iter().find(|f| f.operation == *op)
     {
         let name = s.doc.manufacture.find_operation(op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()).unwrap_or_default();
@@ -2319,7 +2330,7 @@ pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<Generate
         return Err(bad(CMD, "no operation to generate"));
     }
     let state = s.world_state()?;
-    let params = GenerateParams { operation: None, setup: None };
+    let params = GenerateParams { operation: None, setup: None, also: Vec::new() };
     Ok(GenerateJob { session: s.scratch(), state, params, operations })
 }
 
@@ -2354,7 +2365,7 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     Arc::make_mut(&mut session.doc).manufacture = Arc::new(mfg);
     // Counted down from the top: [`is_draft`] tells a draft's session by it.
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
-    let params = GenerateParams { operation: Some(draft.id.clone()), setup: None };
+    let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, also: Vec::new() };
     Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })
 }
 
