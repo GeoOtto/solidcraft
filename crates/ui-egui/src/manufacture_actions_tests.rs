@@ -542,7 +542,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
     if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
         d.left = LeftUnchecked::default();
         d.problems.clear();
-        d.left.all = Some("the part check was stopped before every operation was checked".into());
+        d.left.all = Some("the part check was stopped before every toolpath was checked".into());
     }
     assert!(matches!(operation_check(&h.app, "op1"), OpCheck::Unchecked(_)));
     assert!(matches!(operation_check(&h.app, "op2"), OpCheck::Unchecked(_)));
@@ -566,7 +566,7 @@ fn what_simulate_left_unchecked_is_read_per_operation() {
     assert_eq!(left.operations.len(), 1);
     assert!(left.all.is_none());
     // Stopped, failed, or an answer that does not say: nothing is clear.
-    let stopped = left_unchecked(&Ok(json!({"unchecked": ["the part check was stopped before every operation was checked"], "unchecked_whole": true})));
+    let stopped = left_unchecked(&Ok(json!({"unchecked": ["the part check was stopped before every toolpath was checked"], "unchecked_whole": true})));
     assert!(stopped.all.is_some_and(|w| w.contains("stopped")));
     assert!(left_unchecked(&Ok(json!({}))).all.is_some());
     assert!(left_unchecked(&Err("lost".into())).all.is_some());

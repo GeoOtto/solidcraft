@@ -324,7 +324,7 @@ thread_local! {
 pub(crate) fn for_label(text: &str) -> Option<&'static str> {
     SHOWN.with(|shown| {
         let mut shown = shown.borrow_mut();
-        let first = format!("{}:{}", solidcraft_ui_text::language(), solidcraft_ui_text::labels_resolved());
+        let first = format!("{}:{}:{}", solidcraft_ui_text::language(), solidcraft_ui_text::labels_resolved(), solidcraft_ui_text::says_operation());
         if shown.first != first || shown.words.is_empty() {
             let mut fresh = Shown { first, ..Shown::default() };
             for (key, icon) in LABELS {

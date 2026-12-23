@@ -210,7 +210,7 @@ impl FixtureKeepout {
             notes.push(Finding {
                 at,
                 kind: FindingKind::Note {
-                    text: format!("Fixture {shown} is ignored by this operation: the tool is not kept clear of it."),
+                    text: format!("Fixture {shown} is ignored by this toolpath: the tool is not kept clear of it."),
                     lengths: Vec::new(),
                 },
             });
