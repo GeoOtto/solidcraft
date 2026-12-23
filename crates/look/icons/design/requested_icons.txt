@@ -64,6 +64,7 @@ cam_parallel	false
 cam_pocket	false
 cam_post	false
 cam_probe	false
+cam_probe_geometry	false
 cam_program	false
 cam_setup	false
 cam_simulate	false

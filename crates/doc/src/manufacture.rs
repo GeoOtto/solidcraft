@@ -425,6 +425,17 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
             solidcraft_cam_fixture::place::rigid(at, "place on the fixture").map_err(|e| format!("`workholding[{i}].config.on.at`: {e}"))?;
             point("workholding.config.on.at", &at.origin)?;
         }
+        if let Some(j) = &u.joined {
+            j.to.check().map_err(|e| format!("`workholding[{i}].joined.to`: {e}"))?;
+            // A spot on the part or stock, never on a fixture: the vise can't stand on itself.
+            if !matches!(j.to, model::ZeroPick::Part { .. } | model::ZeroPick::Stock { .. } | model::ZeroPick::Unknown) {
+                return Err(format!("`workholding[{i}].joined.to` must be a point of the part or the stock"));
+            }
+            point("workholding.joined.at", &j.at)?;
+            if j.offset.iter().any(|v| !v.is_finite() || v.abs() > solidcraft_cam_fixture::MAX_LENGTH) || !(-1..=1).contains(&j.point.end) {
+                return Err(format!("`workholding[{i}].joined`: its offsets must be lengths, and `point.end` -1, 0 or 1"));
+            }
+        }
         if let Some(g) = &u.group {
             let named = |t: &str| !t.trim().is_empty() && t.chars().count() <= MAX_GROUP_TEXT && !t.chars().any(char::is_control);
             if ![&g.id, &g.assembly, &g.name].into_iter().all(|t| named(t)) {
@@ -911,8 +922,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             p.update.check(p.probe)?;
             p.angle.check()?;
-            if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
-                non_negative_length("update.null_band", *null_band)?;
+            non_negative_length("stock_left", p.stock_left)?;
+            match &p.update {
+                solidcraft_cam_model::ProbeUpdate::WorkOffset => {}
+                solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, limit, .. } => {
+                    non_negative_length("update.null_band", *null_band)?;
+                    length("update.limit", *limit)?;
+                }
+                solidcraft_cam_model::ProbeUpdate::CheckSize { tolerance } => length("update.tolerance", *tolerance)?,
             }
             Ok(())
         }
@@ -1609,8 +1626,10 @@ mod tests {
                 clearance,
                 from_stock: false,
                 picks: Vec::new(),
+                stock_left: 0.0,
                 update: Default::default(),
                 angle: Default::default(),
+                print: Default::default(),
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1653,8 +1672,10 @@ mod tests {
                 clearance: 5.08,
                 from_stock: false,
                 picks: Vec::new(),
-                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                stock_left: 0.0,
+                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 },
                 angle: Default::default(),
+                print: Default::default(),
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
@@ -2104,11 +2125,11 @@ mod tests {
             parallels: None,
             cut: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None, joined: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
-        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }], &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None }], &stock).is_ok());
         // Three vises, one per work offset (a VF-2SS table).
         let three: Vec<FixtureUse> = [(54, None), (55, Some([200.0, 0.0, 0.0])), (56, Some([400.0, 0.0, 0.0]))]
             .into_iter()
@@ -2137,7 +2158,7 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None, idle: false, group: None }],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None, idle: false, group: None, joined: None }],
             vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
             vec![
                 FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
@@ -2147,9 +2168,9 @@ mod tests {
                     ..held(plain(), Some(Frame::IDENTITY)).remove(0)
                 },
             ],
-            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }; MAX_WORKHOLDING + 1],
-            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }],
-            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None }],
             vec![FixtureUse { idle: true, ..held(plain(), None).remove(0) }],
             vec![FixtureUse { group: Some(group("https://shop", "")), ..held(plain(), None).remove(0) }],
             vec![FixtureUse { group: Some(group("http://shop", "Two vises")), ..held(plain(), None).remove(0) }],

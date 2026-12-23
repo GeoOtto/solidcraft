@@ -185,7 +185,12 @@ pub fn of_toolpath(toolpath: &Toolpath) -> Motion {
                     note_z(&mut m, frame.wcs_z(mv.to));
                 }
             },
-            MoveKind::Cycle { .. } | MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
+            MoveKind::Cycle { .. }
+            | MoveKind::Section { .. }
+            | MoveKind::Compensation { .. }
+            | MoveKind::TextEngrave { .. }
+            | MoveKind::Probe { .. }
+            | MoveKind::Manual { .. } => {}
         }
         at = Some(mv.to);
     }

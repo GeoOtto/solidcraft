@@ -409,9 +409,11 @@ fn the_grip_follows_the_stock_height_until_typed_over() {
         (u.grip.clone(), config_of(&doc, u).unwrap().grip.map(|g| (g / 25.4 * 1e4).round() / 1e4))
     };
     assert_eq!(at(&mut u, Some(1.5)), (inch(1.25), Some(1.25)));
+    assert!((above_bed(&doc, &u).unwrap() / 25.4 - 0.485).abs() < 1e-6, "needs parallels this high");
     assert_eq!(at(&mut u, Some(1.75)), (inch(1.5), Some(1.5)), "taller stock");
     assert_eq!(at(&mut u, None), (inch(1.5), Some(1.5)), "a size half typed leaves it");
     assert_eq!(at(&mut u, Some(6.0)), (inch(1.735), None), "never more than the jaws");
+    assert_eq!(above_bed(&doc, &u), None, "on the bed");
     assert_eq!(at(&mut u, Some(0.3)), (inch(0.15), Some(0.15)), "thin stock: half of it, never more than it has");
     u.grip = "1".into();
     assert_eq!(at(&mut u, Some(2.0)), ("1".to_string(), Some(1.0)), "typed: the person's");
@@ -425,7 +427,7 @@ fn opening_a_saved_setup_moves_no_vise() {
     let (tall, short) = (Some(100.0), Some(20.0));
     let saved = |grip: Option<f64>| {
         let config = FixtureConfig { grip, ..plain_config() };
-        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None }];
+        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None }];
         edit_fields(&doc, &json!({ "workholding": uses }))
     };
     let grip = |f: &WorkholdingFields| config_of(&doc, &f.uses[0]).unwrap().grip;

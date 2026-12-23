@@ -402,7 +402,7 @@ impl Field {
             F::CutDirection => s.is_3d() && s != S::Adaptive3d,
             F::CoverUndrilled | F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow),
             F::Spiral => matches!(s, S::SteepShallow | S::Contour3d),
-            F::ProbeClearance | F::Overtravel => s == S::Probe,
+            F::ProbeClearance | F::Overtravel => s.is_probe(),
             F::LetterHeight | F::EngraveDepth | F::EngraveClearance | F::SharpCorners => s == S::Engrave,
             F::TenonHeight | F::StockRoundTo | F::ParallelsHeight => false,
         }
@@ -563,6 +563,7 @@ fn degrees(v: f64) -> String {
 fn word(s: StrategyChoice) -> &'static str {
     match s {
         S::Probe => "probe",
+        S::ProbeGeometry => "probe_geometry",
         S::Engrave => "engrave",
         s => s.model_word().unwrap_or("other"),
     }

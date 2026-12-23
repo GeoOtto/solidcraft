@@ -255,6 +255,7 @@ mod manufacture_setup_art;
 mod manufacture_setup_figure;
 mod manufacture_shop_feeds;
 pub mod manufacture_stock;
+mod manufacture_stock_joint;
 mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;

@@ -359,6 +359,7 @@ pub mod manufacture_soft_jaws;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
 pub mod manufacture_stock_holding;
+pub mod manufacture_stock_joint;
 pub mod manufacture_stock_view;
 pub(crate) mod manufacture_surface;
 mod manufacture_templates;
