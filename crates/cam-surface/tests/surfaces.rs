@@ -517,8 +517,8 @@ fn a_big_area_is_read_in_a_coarser_cell() {
         assert!(!level.loops.is_empty(), "{w} x {h}");
     }
     for bad in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
-        waterline::cell_for([0.0; 2], [bad, 10.0], 0.1);
-        waterline::cell_for([0.0; 2], [10.0, 10.0], bad);
+        let _ = waterline::cell_for([0.0; 2], [bad, 10.0], 0.1);
+        let _ = waterline::cell_for([0.0; 2], [10.0, 10.0], bad);
     }
 }
 

@@ -5124,3 +5124,39 @@ fn time_drilling_a_plate_of_split_holes() {
         timed(&format!("Drill's holes, {what} named"), &|| geometry(&st, su, &frame, &strategy, &tool).unwrap().0.holes.len());
     }
 }
+
+/// The view asks for the current and the out-of-date toolpaths on every repaint. A toolpath that is
+/// out of date, or was made for an open form's older values, has its operation's key worked out once
+/// per revision of the design: each key reads the vises' model files (2026-12-23: the window stood
+/// still while a form was open).
+#[test]
+fn toolpaths_out_of_date_have_their_key_worked_out_once_per_revision_not_every_repaint() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    // Two values typed in an open form, each made and kept, and then a saved change.
+    for feed in [1100.0, 1150.0] {
+        let mut draft = saved.clone();
+        draft.cutting_feed = feed;
+        assert!(begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    let worked_out = || KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    let before = worked_out();
+    for _ in 0..20 {
+        assert!(shown_toolpaths(&s).is_empty());
+        assert_eq!(out_of_date_toolpaths(&s).len(), 1);
+    }
+    assert_eq!(worked_out() - before, 1, "one operation, one revision");
+    // A new revision is looked at afresh: back to the first value, its toolpath is current again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": saved.cutting_feed}));
+    assert_eq!(shown_toolpaths(&s).len(), 1);
+    assert!(out_of_date_toolpaths(&s).is_empty());
+    // So is another fixture library folder.
+    let before = worked_out();
+    s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
+    let _ = (shown_toolpaths(&s), shown_toolpaths(&s));
+    assert_eq!(worked_out() - before, 1);
+}

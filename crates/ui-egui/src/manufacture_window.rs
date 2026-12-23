@@ -892,7 +892,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     match draft {
         Some(draft) => {
             let now = ctx.input(|i| i.time);
+            crate::frame_watch::step(app, "window up to the open form's toolpath");
             crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.as_ref());
+            crate::frame_watch::step(app, "open form's toolpath");
         }
         None => {
             // The form stopped a Generate's work on its operation and is closed: looked at again.
@@ -997,7 +999,9 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
+    crate::frame_watch::step(app, "window up to the Manufacture form");
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
+    crate::frame_watch::step(app, "Manufacture form");
 }
 
 /// A refusal as the Manufacture panels show it: what went wrong, without the engine's
@@ -2609,13 +2613,7 @@ pub(crate) struct Checks {
 /// [`with_pinned_buttons`] with `checks` on one line over the buttons. The things to check open
 /// from it in a list that scrolls, so a long one never pushes the form away or locks it (George,
 /// 2026-12-22).
-pub(crate) fn with_pinned_checks(
-    ui: &mut egui::Ui,
-    salt: &str,
-    error: Option<&str>,
-    checks: Option<&Checks>,
-    add: impl FnOnce(&mut egui::Ui),
-) {
+pub(crate) fn with_pinned_checks(ui: &mut egui::Ui, salt: &str, error: Option<&str>, checks: Option<&Checks>, add: impl FnOnce(&mut egui::Ui)) {
     let full = ui.available_rect_before_wrap();
     let height = ui_kit::row_height() * 1.6;
     let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
