@@ -794,19 +794,34 @@ fn made<K: Regions>(
                 _ => None,
             };
             comp_placed = comp.is_some();
-            let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, comp.as_ref(), stop);
+            let cut = |holes: &[bore::BoreHole], comp: Option<bore::BoreComp<'_>>| bore::bore(holes, &spec, passes, tool, &feeds, comp, stop);
+            // The holes with room beside the fixtures for the cut but not for its compensation
+            // leads, which are longer: cut without them and named, never left out for them.
+            let mut without = Vec::new();
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::new(fx, tool, passes);
-                    holes_clear_of(kernel, &geometry.bores, |h| h.at, |one| cut(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                    let mut clear = |holes: &[bore::BoreHole], comp: Option<bore::BoreComp<'_>>, findings: &mut Vec<Finding>| {
+                        holes_clear_of(kernel, holes, |h| h.at, |one| cut(one, comp).map(|(m, _)| m), &keep, findings, stop)
+                    };
+                    match &comp {
+                        None => clear(&geometry.bores, None, &mut findings)?,
+                        Some(comp) => {
+                            let with = clear(&geometry.bores, Some(bore::BoreComp::all(comp)), &mut Vec::new())?;
+                            let blocked: Vec<_> = geometry.bores.iter().filter(|h| !with.contains(h)).copied().collect();
+                            without = clear(&blocked, None, &mut findings)?;
+                            geometry.bores.iter().filter(|h| with.contains(h) || without.contains(h)).copied().collect()
+                        }
+                    }
                 }
                 None => geometry.bores.clone(),
             };
+            let comp = comp.as_ref().map(|comp| bore::BoreComp { comp, without: &without });
             // Every hole skipped for a fixture: the operation is still made, with no moves.
             let mut moves = if kept.is_empty() {
                 Vec::new()
             } else {
-                let (moves, found) = cut(&kept)?;
+                let (moves, found) = cut(&kept, comp)?;
                 findings.extend(found);
                 moves
             };

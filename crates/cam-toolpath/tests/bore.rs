@@ -5,7 +5,7 @@
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, ToolKind};
 use solidcraft_cam_toolpath::bore::{
-    BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
+    BoreComp, BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
 };
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
@@ -831,7 +831,8 @@ fn only_the_wall_ring_is_compensated_on_level_leads_and_an_arc_bigger_than_the_t
     // The arc is half that, 7.5, over the 5.1 a 5 mm radius tool needs.
     for (climb, side) in [(true, CompSide::Left), (false, CompSide::Right)] {
         let s = BoreSpec { climb, spring_pass: true, ..spec(true) };
-        let (moves, findings) = bore(&[hole(40.0, None)], &s, &passes(), &mill(10.0), &FEEDS, Some(&wear(10.0, 0.0)), Stop::NEVER).unwrap();
+        let (moves, findings) =
+            bore(&[hole(40.0, None)], &s, &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, 0.0))), Stop::NEVER).unwrap();
         assert!(!findings.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{findings:?}");
         let found = spans(&moves);
         assert_eq!(found.len(), 2, "the wall ring and its spring pass, each on its own leads");
@@ -872,7 +873,9 @@ fn a_small_hole_is_entered_square_and_one_barely_bigger_than_the_tool_is_named()
             })
             .collect::<Vec<_>>()
     };
-    let cut = |d: f64, lead: f64| bore(&[hole(d, None)], &spec(true), &passes(), &mill(10.0), &FEEDS, Some(&wear(10.0, lead)), Stop::NEVER).unwrap();
+    let cut = |d: f64, lead: f64| {
+        bore(&[hole(d, None)], &spec(true), &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, lead))), Stop::NEVER).unwrap()
+    };
     // 16 mm: the centre runs at 3, so an arc could be 1.5 at most. Straight from the centre, 3.
     let (moves, findings) = cut(16.0, 0.0);
     let found = spans(&moves);
@@ -890,7 +893,8 @@ fn a_small_hole_is_entered_square_and_one_barely_bigger_than_the_tool_is_named()
     assert!((flat_len(spans(&moves)[0].1) - 15.0).abs() < 1e-9);
     // Beside a core left standing there is no way to the middle.
     let s = BoreSpec { radial_passes: Some(1), ..spec(true) };
-    let (moves, findings) = bore(&[hole(60.0, None)], &s, &passes(), &mill(10.0), &FEEDS, Some(&wear(10.0, 0.0)), Stop::NEVER).unwrap();
+    let (moves, findings) =
+        bore(&[hole(60.0, None)], &s, &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, 0.0))), Stop::NEVER).unwrap();
     assert!(spans(&moves).is_empty() && note(&findings).iter().any(|(t, _)| t == comp_notes::NO_ROOM), "{findings:?}");
 }
 
@@ -899,7 +903,7 @@ fn a_compensated_boss_is_entered_from_outside_its_stock() {
     // A 20 mm boss in 26 mm stock, a 10 mm mill: the wall ring's centre at 15, the leads clear of
     // 13 + 5 = 18 by the clearance, on an arc over the tool's radius.
     let (moves, findings) =
-        bore(&[hole(20.0, Some(26.0))], &spec(false), &passes(), &mill(10.0), &FEEDS, Some(&wear(10.0, 0.0)), Stop::NEVER).unwrap();
+        bore(&[hole(20.0, Some(26.0))], &spec(false), &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, 0.0))), Stop::NEVER).unwrap();
     assert!(!findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_model::comp_notes::NO_ROOM)));
     let found = spans(&moves);
     assert_eq!(found.len(), 1);

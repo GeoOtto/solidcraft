@@ -276,6 +276,21 @@ pub fn passes_in(hole: &BoreHole, spec: &BoreSpec, passes: &Passes, tool: &Tool)
     inside_edges(end, pilot, spec, tool, ring_step(passes, d)).ok()?.map(|e| e.len())
 }
 
+/// Compensation at the control for [`bore`]'s holes.
+#[derive(Clone, Copy, Debug)]
+pub struct BoreComp<'a> {
+    pub comp: &'a Comp,
+    /// The holes cut without it, a fixture being where their leads would go: each is named.
+    pub without: &'a [BoreHole],
+}
+
+impl<'a> BoreComp<'a> {
+    /// On every hole with room for it.
+    pub fn all(comp: &'a Comp) -> Self {
+        Self { comp, without: &[] }
+    }
+}
+
 /// The moves for boring `holes`, and a finding for each hole skipped or assumed.
 pub fn bore(
     holes: &[BoreHole],
@@ -283,7 +298,7 @@ pub fn bore(
     passes: &Passes,
     tool: &Tool,
     feeds: &Feeds,
-    comp: Option<&Comp>,
+    comp: Option<BoreComp<'_>>,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     if holes.is_empty() {
@@ -426,9 +441,9 @@ pub fn bore(
         };
         // Compensation is for the ring that sizes the wall (and its spring pass): the rings before
         // it only clear, so a wear change never moves them.
-        let comped = comp.zip(edges.last().copied()).and_then(|(comp, last)| {
+        let comped = comp.zip(edges.last().copied()).and_then(|(BoreComp { comp, without }, last)| {
             let rc = if spec.internal { last - r } else { last + r };
-            let leads = comp_leads(way, rc, comp);
+            let leads = comp_leads(way, rc, comp).filter(|_| !without.contains(hole));
             if leads.is_none() {
                 findings.push(Finding { at: at3, kind: FindingKind::note(comp_notes::NO_ROOM, &[]) });
             }
