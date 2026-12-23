@@ -3007,6 +3007,8 @@ fn strategy_toolpath(
             }
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
+                // Before `start_over_stock`, with the operation's own heights: under a raised top a
+                // hole drilled right through would not count as through (Verify Vera on #689).
                 bore_starts(s, st, setup, oi, frame, strategy, &mut geometry);
                 let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
                 used.extend(others.iter().map(|o| o.name.clone()));
