@@ -2347,7 +2347,9 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
     form.stepdown = "7 mm".into();
 
     let (id, params) = form.save_command(&app.session.doc).unwrap();
-    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]), "{params}");
+    // The table has no plunge feed, and the app's own guess never replaces the tool's.
+    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "stepover"]), "{params}");
+    assert_eq!(params["plunge_feed"], 500.0);
     let shown = [params["spindle_rpm"].clone(), params["cutting_feed"].clone(), params["plunge_feed"].clone()];
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let saved = |app: &SolveApp| app.session.doc.manufacture.setups[0].operations[0].clone();
@@ -2356,7 +2358,7 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
         let shown = shown.as_f64().unwrap();
         assert!((got - shown).abs() <= 1e-6 * shown, "saved {got}, shown {shown}");
     }
-    assert_eq!(o.feeds_filled.len(), 4, "{:?}", o.feeds_filled);
+    assert_eq!(o.feeds_filled.len(), 3, "{:?}", o.feeds_filled);
 
     // The table changes; the saved operation opens as it was saved, and says what it is now.
     std::fs::write(dir.join("shop-feeds.json"), table(500).to_string() + " ").unwrap();
@@ -2388,7 +2390,7 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
 #[test]
 fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     let (mut app, setup) = job();
-    app.session.doc.units = "in".into();
+    run(&mut app, "document.units", json!({"units": "in"}));
     let mut drill = end_mill();
     drill["id"] = json!("dr8");
     drill["number"] = json!(5);
@@ -2411,7 +2413,7 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     let dir = std::env::temp_dir().join(format!("solidcraft-drill-r-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("r.nc");
-    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
+    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "machine": "haas-vf-2ss", "program_number": 1}));
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     // The setup's zero is the stock's top, 1 mm (.0394 in) over the hole: R is .25 in over the hole.
@@ -2458,7 +2460,12 @@ fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
     let named: Vec<(String, Option<FaceSurface>)> = {
         let st = app.session.world_state().unwrap();
         let b = st.body("Part").unwrap();
-        solidcraft_engine::doc::naming::face_names(b).into_iter().enumerate().map(|(i, n)| (n, solidcraft_kernel::face_surface(&b.body, i))).collect()
+        solidcraft_engine::doc::naming::face_names(b)
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, n)| (n, solidcraft_kernel::face_surface(&b.body, i)))
+            .collect()
     };
     let wall = named.iter().find(|(_, f)| matches!(f, Some(FaceSurface::Cylinder { radius, .. }) if (radius - 2.5).abs() < 1e-9)).unwrap().0.clone();
     // As the form writes it, and as a script may, with no body.

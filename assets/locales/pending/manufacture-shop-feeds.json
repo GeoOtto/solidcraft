@@ -1,5 +1,6 @@
 {
   "en": {
+    "cmd.cam.feeds.suggest": "Shop Speeds and Feeds",
     "ui.cam_shop_feeds_built_in": "Built-in value: the shop table has nothing for this",
     "ui.cam_shop_feeds_heading": "Shop speeds and feeds",
     "ui.cam_shop_feeds_heading_material": "Shop speeds and feeds for {material}",
@@ -13,6 +14,7 @@
     "ui.cam_shop_feeds_use_preset": "Use the tool's value: {value}"
   },
   "ar": {
+    "cmd.cam.feeds.suggest": "سرعات وتغذيات الورشة",
     "ui.cam_shop_feeds_built_in": "قيمة مدمجة: لا يحتوي جدول الورشة على قيمة لهذه الحالة",
     "ui.cam_shop_feeds_heading": "سرعات الورشة وتغذياتها",
     "ui.cam_shop_feeds_heading_material": "سرعات الورشة وتغذياتها لمادة {material}",
@@ -26,6 +28,7 @@
     "ui.cam_shop_feeds_use_preset": "استخدم قيمة الأداة: {value}"
   },
   "de": {
+    "cmd.cam.feeds.suggest": "Schnittwerte der Werkstatt",
     "ui.cam_shop_feeds_built_in": "Vorgabewert der App: Die Werkstatttabelle enthält hierzu nichts",
     "ui.cam_shop_feeds_heading": "Schnittwerte der Werkstatt",
     "ui.cam_shop_feeds_heading_material": "Schnittwerte der Werkstatt für {material}",
@@ -39,6 +42,7 @@
     "ui.cam_shop_feeds_use_preset": "Wert des Werkzeugs verwenden: {value}"
   },
   "he": {
+    "cmd.cam.feeds.suggest": "מהירויות והזנות של בית המלאכה",
     "ui.cam_shop_feeds_built_in": "ערך מובנה: אין לכך ערך בטבלת הסדנה",
     "ui.cam_shop_feeds_heading": "מהירויות והזנות של הסדנה",
     "ui.cam_shop_feeds_heading_material": "מהירויות והזנות של הסדנה עבור {material}",
@@ -52,6 +56,7 @@
     "ui.cam_shop_feeds_use_preset": "השתמשו בערך של הכלי: {value}"
   },
   "ja": {
+    "cmd.cam.feeds.suggest": "工場の切削条件",
     "ui.cam_shop_feeds_built_in": "内蔵の値: 工場の切削条件表に該当する値がありません",
     "ui.cam_shop_feeds_heading": "工場の切削条件",
     "ui.cam_shop_feeds_heading_material": "{material} の工場の切削条件",
@@ -65,6 +70,7 @@
     "ui.cam_shop_feeds_use_preset": "工具の値を使う: {value}"
   },
   "ko": {
+    "cmd.cam.feeds.suggest": "작업장 절삭 조건",
     "ui.cam_shop_feeds_built_in": "내장 값: 공장 절삭 조건표에 해당 값이 없습니다",
     "ui.cam_shop_feeds_heading": "공장 절삭 조건",
     "ui.cam_shop_feeds_heading_material": "{material}의 공장 절삭 조건",
@@ -78,6 +84,7 @@
     "ui.cam_shop_feeds_use_preset": "공구 값 사용: {value}"
   },
   "vi": {
+    "cmd.cam.feeds.suggest": "Chế độ cắt của xưởng",
     "ui.cam_shop_feeds_built_in": "Giá trị có sẵn: bảng của xưởng không có giá trị cho trường hợp này",
     "ui.cam_shop_feeds_heading": "Chế độ cắt của xưởng",
     "ui.cam_shop_feeds_heading_material": "Chế độ cắt của xưởng cho {material}",
@@ -91,6 +98,7 @@
     "ui.cam_shop_feeds_use_preset": "Dùng giá trị của dao: {value}"
   },
   "zh": {
+    "cmd.cam.feeds.suggest": "车间切削参数",
     "ui.cam_shop_feeds_built_in": "内置值：车间切削参数表中没有对应的值",
     "ui.cam_shop_feeds_heading": "车间切削参数",
     "ui.cam_shop_feeds_heading_material": "{material} 的车间切削参数",
