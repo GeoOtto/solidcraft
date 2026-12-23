@@ -5,9 +5,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Takes nothing.
+/// Takes nothing: anything given is refused, so no caller can hand over an address to open.
 #[derive(Debug, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct NoParams {}
 
 /// The result of `cam.job.work_order`.
