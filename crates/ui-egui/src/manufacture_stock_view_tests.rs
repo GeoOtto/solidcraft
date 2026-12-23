@@ -12,8 +12,10 @@ fn cube() -> ShownStock {
         [0, 4, 6], [0, 6, 2], // -X
         [1, 3, 7], [1, 7, 5], // +X
     ];
+    let sides = [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
     ShownStock {
         operation: "op-1".to_string(),
+        normals: (0..12).map(|k| [sides[k / 2]; 3]).collect(),
         positions: positions.into(),
         triangles: triangles.into(),
         edges: Vec::new().into(),

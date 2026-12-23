@@ -57,8 +57,8 @@ struct Drawn {
     stock: usize,
     /// The view direction the order was sorted for.
     eye: Option<Vec3>,
-    /// Triangle numbers back to front, each with how squarely it faces the eye.
-    order: Vec<(u32, f32)>,
+    /// The triangles toward the eye, back to front.
+    order: Vec<u32>,
     /// The view and colour the mesh was painted for, and the mesh.
     painted: Option<(solidcraft_viewport::Mat4, egui::Rect, Color32, Arc<egui::Mesh>)>,
 }
@@ -267,42 +267,34 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
     }
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
     if drawn.eye.is_none_or(|e| e.dot(eye) < RESORT_COS) {
-        let mut faces: Vec<(f64, u32, f32)> = Vec::with_capacity(stock.triangles.len());
+        let mut faces: Vec<(f64, u32)> = Vec::with_capacity(stock.triangles.len());
         for (i, tri) in stock.triangles.iter().enumerate() {
             let [a, b, c] = tri.map(point);
-            let n = (b - a).cross(c - a);
-            let l = n.len();
-            if l <= 0.0 {
-                continue;
-            }
             // Only the faces toward the eye (wound outward, so their normal points back at it):
             // one see-through layer over the toolpaths, never a stack of them (Bill, 12-19).
-            let facing = (-n.dot(eye) / l) as f32;
-            if facing <= 0.0 {
+            if (b - a).cross(c - a).dot(eye) >= 0.0 {
                 continue;
             }
             let depth = ((a + b + c) * (1.0 / 3.0)).dot(eye);
-            faces.push((depth, i as u32, facing));
+            faces.push((depth, i as u32));
         }
         faces.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-        drawn.order = faces.into_iter().map(|(_, i, f)| (i, f)).collect();
+        drawn.order = faces.into_iter().map(|(_, i)| i).collect();
         drawn.eye = Some(eye);
     }
     let mut mesh = egui::Mesh::default();
-    for &(i, facing) in &drawn.order {
+    for &i in &drawn.order {
         let Some(tri) = stock.triangles.get(i as usize) else { continue };
         let [a, b, c] = tri.map(point);
         let (Some(pa), Some(pb), Some(pc)) = (proj.to_screen(a), proj.to_screen(b), proj.to_screen(c)) else { continue };
-        let shade = 0.55 + 0.45 * facing;
-        let colour = Color32::from_rgba_unmultiplied(
-            (f32::from(accent.r()) * shade) as u8,
-            (f32::from(accent.g()) * shade) as u8,
-            (f32::from(accent.b()) * shade) as u8,
-            FACE_ALPHA,
-        );
+        let normals = stock.normals.get(i as usize).copied().unwrap_or_default();
         let base = mesh.vertices.len() as u32;
-        for p in [pa, pb, pc] {
-            mesh.colored_vertex(p, colour);
+        for (p, n) in [pa, pb, pc].into_iter().zip(normals) {
+            // Shaded by how squarely the material's surface there faces the eye.
+            let facing = -(f64::from(n[0]) * eye.x + f64::from(n[1]) * eye.y + f64::from(n[2]) * eye.z);
+            let shade = 0.55 + 0.45 * facing.clamp(0.0, 1.0) as f32;
+            let part = |c: u8| (f32::from(c) * shade) as u8;
+            mesh.colored_vertex(p, Color32::from_rgba_unmultiplied(part(accent.r()), part(accent.g()), part(accent.b()), FACE_ALPHA));
         }
         mesh.add_triangle(base, base + 1, base + 2);
     }
@@ -311,7 +303,7 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
     mesh
 }
 
-/// The width of the stock's creases, points.
+/// The width of the stock's edges, points.
 const EDGE_WIDTH: f32 = 1.2;
 
 /// What the model scene draws of the stock, kept on the graphics card while the camera moves.
@@ -364,7 +356,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> u64 {
 }
 
 /// The stock into the model scene: its faces toward the eye see-through over everything, and its
-/// creases as lines ([`prepare`] says which stock).
+/// edges as lines ([`prepare`] says which stock).
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     SCENE_PLAN.with_borrow(|plan| {
         if let Some(p) = plan.as_ref().filter(|p| p.document == app.session.document_id) {
@@ -377,16 +369,9 @@ fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, colour: Color3
     let [r, g, b, _] = colour.to_array();
     let face = sc.color([r, g, b, FACE_ALPHA]);
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
-    for tri in stock.triangles.iter() {
-        let [a, b, c] = tri.map(point);
-        let n = (b - a).cross(c - a);
-        let l = n.len();
-        if l <= 0.0 {
-            continue;
-        }
-        let n = (n * (1.0 / l)).to_f32();
-        for p in [a, b, c] {
-            sc.skin_tri(p.to_f32(), n, face);
+    for (tri, normals) in stock.triangles.iter().zip(stock.normals.iter()) {
+        for (p, n) in tri.map(point).into_iter().zip(normals) {
+            sc.skin_tri(p.to_f32(), *n, face);
         }
     }
     let edge = sc.color(crate::viewport::c4(colour));
@@ -405,7 +390,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
 }
 
 /// Draws a stock see-through in `colour`, its faces shaded by how squarely they face the eye,
-/// back to front, and its creases as lines.
+/// back to front, and its edges as lines.
 pub(crate) fn paint_stock(painter: &egui::Painter, proj: &Proj, stock: &ShownStock, colour: egui::Color32) {
     let (_, eye) = proj.ray(proj.rect.center());
     if stock.triangles.len() <= MAX_DRAWN_TRIANGLES {
