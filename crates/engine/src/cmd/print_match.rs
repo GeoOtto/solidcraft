@@ -56,6 +56,10 @@ pub(crate) const ALSO_POSITION: &str = "also a hole position";
 /// How a matched hole position's note starts when a round size fits too (print.features keys on it).
 pub(crate) const ALSO_ROUND: &str = "also a round size";
 
+/// How the note about a printed tolerance that is not in the row's limits starts (print.features
+/// keys on it): the limits may be the title block's where the print gives its own.
+pub(crate) const TOLERANCE_LEFT: &str = "the print also gives";
+
 /// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
 /// reads a few millionths of a millimetre either side once converted.
 const LIMIT_SLACK_MM: f64 = 1e-5;
@@ -1034,6 +1038,9 @@ fn match_one(
         None => found.iter_mut().flat_map(|(_, _, said)| std::mem::take(said)).collect(),
     };
     row.notes.extend(said);
+    if !c.tolerances_left.is_empty() {
+        row.notes.push(format!("{TOLERANCE_LEFT} {}, not used in this row's limits: check it by hand", c.tolerances_left.join(", ")));
+    }
     if let Some(i) = chosen
         && i > 0
     {
