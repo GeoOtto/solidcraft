@@ -1334,6 +1334,36 @@ fn a_low_hop_goes_over_a_fixture_the_passes_are_not_kept_off() {
     assert_eq!(low(false, Vec::new()), [(8.0, true), (8.0, true)]);
 }
 
+/// The link height goes over a fixture the operation ignores by the axial avoid distance, as over
+/// one it is kept off; the passes' depths stay (Verify Vera, 2026-12-23).
+#[test]
+fn links_go_over_a_fixture_the_operation_ignores() {
+    use solidcraft_cam_toolpath::fixtures::KeepOut;
+    let f = Ignoring { ignored: Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 60.0])]), unread: false };
+    let over = 60.0 + solidcraft_cam_model::FixtureAvoid::DEFAULT.axial;
+    assert!((KeepOut::clearance_over(&f, 15.0) - over).abs() < 1e-9);
+    assert!((KeepOut::clearance_over(&f, over + 5.0) - (over + 5.0)).abs() < 1e-9);
+    let passes = solidcraft_cam_model::Passes {
+        top: 0.0,
+        bottom: -10.0,
+        stepdown: 5.0,
+        stepover: 2.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 25.0,
+        retract_height: 15.0,
+        ramp_angle: None,
+        lead_radius: 0.0,
+        helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+        leads: None,
+    };
+    let lifted = KeepOut::lift(&f, &passes);
+    assert!((lifted.retract_height - over).abs() < 1e-9 && lifted.clearance_height >= over - 1e-9);
+    assert_eq!((lifted.top, lifted.bottom, lifted.stepdown), (passes.top, passes.bottom, passes.stepdown));
+}
+
 #[test]
 fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
     // The open-level stock (50 x 50, top 16) held by jaws on its -Y and +Y sides up to z 10: the
