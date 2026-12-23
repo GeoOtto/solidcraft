@@ -4,7 +4,7 @@
 
 use solidcraft_doc::manufacture::model;
 
-use super::manufacture::stock_box;
+use super::manufacture::{from_wcs, stock_box};
 use crate::params::bad;
 use crate::{Result, Session};
 
@@ -38,6 +38,43 @@ pub(super) fn settle(cmd: &str, s: &Session, setup: &mut model::Setup, was: Opti
     setup.offset_place = Some(place);
     Ok(())
 }
+
+/// The table of machine `id`: the program's machine, or the shop's of that id where a program made
+/// before machines had tables says nothing. A table with bad numbers in it is not known.
+#[must_use]
+pub fn table(m: &solidcraft_doc::manufacture::Manufacture, id: &str) -> Option<model::TableTop> {
+    let of = |all: &[model::Machine]| all.iter().find(|m| m.id == id).and_then(|m| m.table.clone()).filter(|t| t.problem().is_none());
+    of(&m.machines).or_else(|| of(&super::manufacture_machines::shop_machines()))
+}
+
+/// The fixture that stands on the table under the stock: the one at the bottom of what holds it,
+/// else the first that stands on nothing.
+#[must_use]
+pub fn on_the_table(workholding: &[model::FixtureUse]) -> Option<&model::FixtureUse> {
+    let held = model::holding_use(workholding).and_then(|u| solidcraft_cam_fixture::bottom_of(workholding, u.use_id()));
+    held.or_else(|| workholding.iter().find(|u| u.config.on.is_none()))
+}
+
+/// The table's edge in the design, to draw round the fixtures: a closed line, `None` while the
+/// setup does not say where it is on the machine.
+#[must_use]
+pub fn table_edge(setup: &model::Setup, table: &model::TableTop) -> Option<Vec<[f64; 3]>> {
+    let zero = setup.offset_place.as_ref()?.at;
+    let middle: [f64; 3] = std::array::from_fn(|k| table.middle[k] - zero[k]);
+    let half = [table.size[0] / 2.0, table.size[1] / 2.0];
+    let corners: Vec<[f64; 2]> = if table.round {
+        use solidcraft_math::prelude::*;
+        (0..TABLE_SIDES).map(|k| std::f64::consts::TAU * f64::from(k) / f64::from(TABLE_SIDES)).map(|a| [half[0] * a.det_cos(), half[1] * a.det_sin()]).collect()
+    } else {
+        vec![[-half[0], -half[1]], [half[0], -half[1]], half, [-half[0], half[1]]]
+    };
+    let mut edge: Vec<[f64; 3]> = corners.iter().map(|c| from_wcs(&setup.wcs, [middle[0] + c[0], middle[1] + c[1], middle[2]])).collect();
+    edge.extend(edge.first().copied());
+    Some(edge)
+}
+
+/// How many straight pieces a round table's edge is drawn in.
+const TABLE_SIDES: u32 = 72;
 
 #[cfg(test)]
 #[path = "manufacture_on_machine_tests.rs"]

@@ -336,7 +336,7 @@ mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
 mod manufacture_new_plate;
-mod manufacture_on_machine;
+pub mod manufacture_on_machine;
 pub mod manufacture_output;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;

@@ -46,6 +46,8 @@ pub struct Build {
     pub target: Option<At>,
     /// A new joint point being made.
     pub joint: Option<crate::manufacture_joint_make::Making>,
+    /// Where the bottom piece stands on the machine's table.
+    pub on_machine: crate::manufacture_on_machine::OnMachine,
     /// The piece the next joint point clicked is for (a use id).
     pub moving: Option<String>,
     /// The library's saved fixtures.
@@ -667,6 +669,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     // A click for a new joint point is not one on a joint point that is there.
     let making = crate::manufacture_joint_make::waiting(app);
     crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_joint_make::show(app, ui, painter, proj));
+    crate::manufacture_on_machine::show(app, painter, proj);
     let Some((f, joints)) = form(app) else { return };
     if joints.is_empty() {
         return;
@@ -715,4 +718,4 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
 
 #[cfg(test)]
 #[path = "manufacture_fixture_build_tests.rs"]
-mod tests;
+pub(crate) mod tests;

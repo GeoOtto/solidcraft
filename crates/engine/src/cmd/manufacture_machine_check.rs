@@ -81,7 +81,9 @@ pub(crate) fn check_programs(
                 OffsetFrom::Typed => "typed in the setup".to_string(),
                 OffsetFrom::Fixture { use_id, .. } => {
                     let name = setup.workholding.iter().find(|u| u.use_id() == use_id).map_or(use_id.as_str(), |u| u.def.name.as_str());
-                    format!("worked out from where {name} is set on the table")
+                    let measured = super::manufacture_on_machine::table(m, &machine.id).is_none_or(|t| t.measured);
+                    let nominal = if measured { "" } else { "; the table's place is the maker's number, not measured on this machine" };
+                    format!("worked out from where {name} is set on the table{nominal}")
                 }
             }
         ));

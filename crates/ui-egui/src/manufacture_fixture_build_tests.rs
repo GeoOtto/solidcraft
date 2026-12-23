@@ -34,7 +34,7 @@ fn vise() -> FixtureDef {
     def("vise", FixtureKind::Vise, true, 0)
 }
 
-fn riser() -> FixtureDef {
+pub(crate) fn riser() -> FixtureDef {
     def("riser", FixtureKind::Plate, false, 3)
 }
 
