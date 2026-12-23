@@ -57,6 +57,7 @@ mod tabs;
 pub mod thread;
 pub mod trace;
 mod trim;
+pub mod uncut;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -289,7 +290,9 @@ pub fn generate_until<K: Regions>(
 
 /// [`generate_until`] given `remaining`, the stock the operations before `op` left (from the
 /// conservative in-process stock only: [`remaining`]), which a 2D pocket or adaptive with
-/// `rest` on clears only where it holds material ([`rest`]). Every other strategy ignores it.
+/// `rest` on clears only where it holds material ([`rest`]), and which a 2D contour with several
+/// stepovers trims its roughing passes to ([`contour::contour_passes_around`]). Every other
+/// strategy ignores it.
 /// A rest operation with no `remaining` is not cut as a whole pocket.
 ///
 /// Never refuses (George, 2026-12-08: "I want things to go through by default, the programmer
@@ -660,6 +663,7 @@ fn made<K: Regions>(
                     shared.as_ref().and_then(|s| s.get(k)?.as_ref()),
                     start.filter(|_| start_on == Some(k)),
                     keep.as_ref(),
+                    remaining,
                     &feeds,
                     stop,
                 );
@@ -745,6 +749,7 @@ fn made<K: Regions>(
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 entry,
                 keep.as_ref(),
+                remaining,
                 &feeds,
                 stop,
             )?;
@@ -803,6 +808,9 @@ fn made<K: Regions>(
             // A chamfer's depth is the chamfer's own: going through the part is for drilling.
             let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
             let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            // Material standing over a hole lifts its R plane; the rapids between stay over it.
+            let clearance = deep.iter().map(|h| h.r_plane(drill::DEFAULT_RETRACT_ABOVE)).fold(clearance, f64::max);
+            findings.extend(drill::standing_findings(&deep));
             findings.extend(drill::through_findings(
                 geometry_holes,
                 extra,
@@ -1121,10 +1129,15 @@ fn made<K: Regions>(
                 let keep = fixtures::KeepOut::new(fx, tool, passes);
                 let mut kept = Vec::new();
                 use solidcraft_math::prelude::*;
-                // The tool stays inside the walls (and the open slot's run-out): the loop is kept
-                // when no fixture's keep-out reaches inside them at the bottom.
+                // The tool's centre stays its radius and the stock left inside the walls (and the
+                // open slot's run-out): the loop is kept when no keep-out reaches the centres at
+                // the bottom. The walls themselves would leave out a loop whose neighbour only
+                // stands behind the wall (Verify Vera, 2026-12-22). No room for a centre at all is
+                // the strategy's to name.
+                let inset = r + passes.radial_stock_to_leave;
                 for (w, out) in walls {
-                    match keep.blocking(kernel, std::slice::from_ref(&w), passes.bottom)? {
+                    let centres = offset::offset_regions(kernel, std::slice::from_ref(&w), -inset)?;
+                    match keep.blocking(kernel, &centres, passes.bottom)? {
                         Some(fixture) => {
                             let at = w.outer.segs.first().map(|s| s.start()).unwrap_or_default();
                             findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });

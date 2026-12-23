@@ -237,6 +237,7 @@ mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
+mod manufacture_tool_offsets;
 mod manufacture_tool_picker;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
@@ -3151,6 +3152,9 @@ impl SolveApp {
                 if id == "file.new" {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
+                }
+                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                    fork_options::opened(&mut self.session);
                 }
                 if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching

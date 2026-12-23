@@ -82,13 +82,12 @@ pub struct SimEvent {
     pub in_cut_skin: bool,
 }
 
-/// Events, one per move and kind, the deepest kept; in move order.
+/// Events, one per move and kind, the deepest kept. All of them are held until the run is over
+/// ([`Events::listed`]), so which are listed depends on what they are, never on when or on which
+/// core they were found.
 #[derive(Default)]
 struct Events {
     found: BTreeMap<(usize, (u8, u8)), SimEvent>,
-    cap: usize,
-    /// The keys of `found` in the order they were first found.
-    order: Vec<(usize, (u8, u8))>,
 }
 
 impl Events {
@@ -97,38 +96,49 @@ impl Events {
     }
     /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
     fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: bool) {
-        let key = (pose.move_index, kind.key());
-        if let Some(e) = self.found.get_mut(&key) {
-            e.depth = e.depth.max(depth);
-            e.within_erosion &= within;
-            e.in_cut_skin &= within && skin;
-        } else if self.found.len() < self.cap {
-            let at = [pose.tip.x, pose.tip.y, pose.tip.z];
-            self.found.insert(key, SimEvent { move_index: pose.move_index, kind, depth, at, within_erosion: within, in_cut_skin: within && skin });
-            self.order.push(key);
-        }
+        let at = [pose.tip.x, pose.tip.y, pose.tip.z];
+        self.put(SimEvent { move_index: pose.move_index, kind, depth, at, within_erosion: within, in_cut_skin: within && skin });
     }
-    fn full(&self) -> bool {
-        self.found.len() >= self.cap
-    }
-    /// Adds what a later run of poses found, as if its poses had been added here one by one: a
-    /// move and kind already found keeps its first place and the deepest depth, a new one is
-    /// added while there is room.
-    fn take(&mut self, mut later: Events) {
-        for key in later.order {
-            let Some(e) = later.found.remove(&key) else { continue };
-            if let Some(mine) = self.found.get_mut(&key) {
+    /// A move and kind already found keeps its first place and the deepest depth.
+    fn put(&mut self, e: SimEvent) {
+        self.found
+            .entry((e.move_index, e.kind.key()))
+            .and_modify(|mine| {
                 mine.depth = mine.depth.max(e.depth);
                 mine.within_erosion &= e.within_erosion;
                 mine.in_cut_skin &= e.in_cut_skin;
-            } else if self.found.len() < self.cap {
-                self.found.insert(key, e);
-                self.order.push(key);
-            }
+            })
+            .or_insert(e);
+    }
+    /// Adds what a later run of poses found, as if its poses had been added here one by one.
+    fn take(&mut self, later: Events) {
+        for e in later.found.into_values() {
+            self.put(e);
         }
     }
-    fn into_vec(self) -> Vec<SimEvent> {
-        self.found.into_values().collect()
+    /// The events to report, at most `cap`, in move order, and whether any were left out. Past the
+    /// cap a plain hit is kept before one within the erosion, and that before one in a cut's skin;
+    /// among like ones the deepest, then the earliest (Verify Vera, 2026-12-23: a thousand
+    /// brushes of the skin must never crowd out a rapid into solid stock).
+    fn listed(self, cap: usize) -> (Vec<SimEvent>, bool) {
+        let mut events: Vec<SimEvent> = self.found.into_values().collect();
+        if events.len() <= cap {
+            return (events, false);
+        }
+        events.sort_by(|a, b| {
+            let light = |e: &SimEvent| (e.within_erosion, e.in_cut_skin);
+            light(a).cmp(&light(b)).then(b.depth.total_cmp(&a.depth)).then(a.order().cmp(&b.order()))
+        });
+        events.truncate(cap);
+        events.sort_by_key(SimEvent::order);
+        (events, true)
+    }
+}
+
+impl SimEvent {
+    /// Where it stands in a report: by move, then by kind.
+    fn order(&self) -> (usize, (u8, u8)) {
+        (self.move_index, self.kind.key())
     }
 }
 
@@ -142,7 +152,7 @@ pub struct SimOptions {
     pub chord_tol: f64,
     /// Where the tool is before the first move; `None` takes the first move's end.
     pub start: Option<[f64; 3]>,
-    /// The most events reported (then the report says it was cut short).
+    /// The most events reported (then the report says it was cut short); the worst are kept.
     pub max_events: usize,
 }
 
@@ -371,7 +381,6 @@ pub(crate) fn simulate_eroded_from(
     });
     // The strips' answers put together: a move's event is as deep as its deepest strip's, within
     // the erosion only if every strip's is, and stands where the first pose that found it was.
-    // Events are then taken in the order the poses come, up to the cap, as one walk takes them.
     let mut removed = 0.0;
     let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
     for (volume, hits) in walked {
@@ -391,7 +400,7 @@ pub(crate) fn simulate_eroded_from(
     }
     let mut hits: Vec<((usize, bool, usize), Hit)> = found.into_iter().collect();
     hits.sort_by_key(|((_, _, p), h)| (h.first, *p));
-    let mut events = Events { cap: options.max_events, ..Events::default() };
+    let mut events = Events::default();
     let mut skin_brushes = Vec::new();
     for ((_, rapid, p), hit) in hits {
         let (Some(span), Some(&n), Some(&part)) = (spans.get(hit.first.0), samples.get(hit.first.0), PARTS.get(p)) else { continue };
@@ -404,8 +413,8 @@ pub(crate) fn simulate_eroded_from(
         }
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
     }
-    let truncated = events.full();
-    Ok(SimReport { removed_volume: removed, events: events.into_vec(), truncated, left_out, skin_brushes })
+    let (events, truncated) = events.listed(options.max_events);
+    Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
 }
 
 /// How far a retract may move across, mm, and still be straight up.
@@ -452,14 +461,16 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
 }
 
 /// Whether `span` is a rapid straight up world Z (same XY, a vertical axis that does not turn, Z
-/// rising) that starts where `before`, the feed move just before it, ended. Narrower than
-/// [`retract_column`]'s test (no tilted axis, nothing between): the part check skips a climb
-/// only on this one.
+/// rising) that starts where `before`, the feed move just before it (or the same move's own feed
+/// span, as an engraving's strokes are), ended. Narrower than [`retract_column`]'s test (no
+/// tilted axis, no section names between): the part check skips a climb only on this one.
 fn straight_up(before: &Span, span: &Span) -> bool {
     let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
     span.rapid
         && !before.rapid
-        && before.move_index + 1 == span.move_index
+        // George's WO 26-1131 OP98 (2026-12-22): an engraving's stroke lifts out of the line it
+        // cut inside its one move, and read "the flutes hits the part".
+        && (before.move_index + 1 == span.move_index || before.move_index == span.move_index)
         && span.fixed_axis()
         && (span.axis_from - Vec3::Z).len() <= RETRACT_TURN
         && (before.axis_to - span.axis_from).len() <= RETRACT_TURN
@@ -1518,7 +1529,7 @@ impl PartPlan {
     ) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
-        let mut found = Found { events: Events { cap: self.cap, ..Events::default() }, ..Found::default() };
+        let mut found = Found::default();
         let mut posed = 0usize;
         for &(k, first, last) in poses {
             let Some((span, n)) = self.spans.get(k) else { continue };
@@ -1625,7 +1636,7 @@ impl PartPlan {
     /// would have found it. A cancelled run ends the report there: what runs after it found is
     /// left out, as one run would never have got to it.
     fn report(&self, toolpath: &Toolpath, runs: Vec<Found>) -> PartReport {
-        let mut events = Events { cap: self.cap, ..Events::default() };
+        let mut events = Events::default();
         let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
         let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
         let mut cells = 0u64;
@@ -1646,9 +1657,9 @@ impl PartPlan {
                 break;
             }
         }
-        let truncated = events.full();
+        let (events, truncated) = events.listed(self.cap);
         let left_out = merged(self.left_out.clone(), unanswered);
-        PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
+        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
     }
 }
 

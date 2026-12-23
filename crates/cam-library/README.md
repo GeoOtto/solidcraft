@@ -61,6 +61,9 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 - `taper_angle` is the side taper's half angle from the tool's axis; `tip_angle` is the included
   angle of a point. A chamfer mill's, countersink's, spot drill's, centre drill's or drill's
   angle is its `tip_angle` (a 90 degree chamfer mill is `tip_angle` π/2), never `taper_angle`.
+  A chamfer mill read with a `taper_angle` (Fusion states its point that way, per side) gets
+  `tip_angle` = twice it; when it has both and they disagree, `tip_angle` is kept and a warning
+  names both numbers.
 - `body_length` is the stick-out from the holder face, the length machining reads.
   `overall_length` is informational (the setup sheet); 0 means not known, and a tool is never
   called different from the library's for its overall length alone.
@@ -86,7 +89,7 @@ A tool's fields are `solidcraft_cam_model::Tool`'s (`crates/cam-model/src/tool.r
 
 Errors leave the tool out of a read library and stop a library being written: a number that is
 not finite, a negative length or feed, a diameter or thread pitch of 0, a corner radius over half
-the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a taper angle other than 0 on a pointed tool (chamfer mill, countersink, spot drill, centre drill, drill), a neck diameter of 0, an empty id, an id used twice (the first use is kept),
+the diameter, a tip angle outside (0, π], a taper angle outside [0, π/2), a taper angle other than 0 on a pointed tool (countersink, spot drill, centre drill, drill), a neck diameter of 0, an empty id, an id used twice (the first use is kept),
 text over 4096 bytes, more than 1000 presets, 256 holder segments or 256 `extra` fields.
 
 Warnings are shown and the tool is kept: number 0, a number used twice, a ball end mill whose

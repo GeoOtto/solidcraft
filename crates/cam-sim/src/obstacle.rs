@@ -142,12 +142,6 @@ fn plain_bounds(o: &dyn Obstacle, min: Vec3, max: Vec3) -> Result<(f64, f64), Ob
 
 /// How far apart two boxes are (0 when they touch or overlap): no point of a solid inside the
 /// second is nearer than this to any point of the first.
-/// How far `p` is outside the box `lo..hi` (0 inside it).
-pub(crate) fn point_box_gap(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
-    let g = |x: f64, a: f64, b: f64| (a - x).max(x - b).max(0.0);
-    Vec3::new(g(p.x, lo.x, hi.x), g(p.y, lo.y, hi.y), g(p.z, lo.z, hi.z)).len()
-}
-
 fn box_gap(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
     let gap = |lo0: f64, hi0: f64, lo1: f64, hi1: f64| (lo1 - hi0).max(lo0 - hi1).max(0.0);
     let (x, y, z) = (gap(a.0.x, a.1.x, b.0.x, b.1.x), gap(a.0.y, a.1.y, b.0.y, b.1.y), gap(a.0.z, a.1.z, b.0.z, b.1.z));

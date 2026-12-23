@@ -160,10 +160,14 @@ fn picks_and_datums_are_written_and_read_by_name() {
         ZeroPick::Part { body: "Plate".into(), geometry: ZeroGeometry::Axis { name: "bore1".into() } },
         ZeroPick::Stock { geometry: ZeroGeometry::MidFaces { a: "-x".into(), b: "+x".into() } },
         ZeroPick::DesignFixture { body: "Nest".into(), geometry: ZeroGeometry::Point { name: "v3".into() } },
+        ZeroPick::Construction { feature: 42, name: "Point1".into() },
+        ZeroPick::Sketch { sketch: 7, id: "c3".into() },
     ];
     let text = serde_json::to_string(&picks).unwrap();
     assert!(text.starts_with(r#"[{"on":"datum","fixture":"kurt-dx6","datum":"fixed-jaw"},{"on":"fixture","fixture":"kurt-dx6","body":"Stationary/Body3","geometry":{"kind":"face","name":"f12"}}"#), "{text}");
     assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
+    assert!(text.ends_with(r#"{"on":"construction","feature":42,"name":"Point1"},{"on":"sketch","sketch":7,"id":"c3"}]"#), "{text}");
+    assert!(ZeroPick::Sketch { sketch: 7, id: String::new() }.check().is_err());
     // A kind of pick from a newer version reads as unknown (so the zero is not checked), not as
     // an error that loses the setup.
     let newer: Vec<ZeroPick> = serde_json::from_str(r#"[{"on":"probe_result","cycle":"p1"}]"#).unwrap();
