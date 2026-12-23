@@ -1649,6 +1649,8 @@ fn piece_plan_rounding<K: Regions>(
     let limit_angle = side_cut_angle(ae, r);
     // The widest the next front may be: narrower after one that would leave a post standing.
     let mut widest = f64::INFINITY;
+    // Whether it is narrower to share a long thin wall with the front after it.
+    let mut shared = false;
     while fronts.len() < MAX_LEVELS {
         stop.check()?;
         let (was_rounder, was_met) = (rounder, met);
@@ -1780,7 +1782,19 @@ fn piece_plan_rounding<K: Regions>(
                 continue;
             }
         }
-        widest = f64::INFINITY;
+        // A thin wall taken with this front over a long stretch: the front again, narrower, so that
+        // it and the next share that stock evenly.
+        if let Some(((_, chains), w, Some((_, _, own)))) = &built
+            && *w > *own
+            && !shared
+            && let Some(bite) = long_bite(chains, &prev, r, ae)
+        {
+            widest = widest.min(bite / 2.0);
+            shared = true;
+            (rounder, met) = (was_rounder, was_met);
+            continue;
+        }
+        (widest, shared) = (f64::INFINITY, false);
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
@@ -2554,6 +2568,51 @@ pub const CORNER_ROUND: f64 = 0.2;
 /// stepdowns; "the load may float slightly"): the side cut there is up to `1 + THIN_WALL` times
 /// the stepover, over a short stretch, and its feed is slowed as any over-limit stretch is.
 pub const THIN_WALL: f64 = 0.5;
+
+/// A thin wall is taken with a front ([`THIN_WALL`]) only over stretches up to this many tool
+/// diameters: along a longer one the tool would carry more than the load asked for the whole way
+/// (George 2026-12-23, a 1.78 in strip in one pass at a 1.5 in load down a long part). There this
+/// front and the next take half each: never over the load, never under half of it.
+const LONG_THIN_WALL: f64 = 1.0;
+
+/// A side cut over the load by no more than this share of it is within it.
+const OVER_LOAD: f64 = 0.02;
+
+/// The least side cut (mm) along the longest stretch of `chains` farther than the load `ae` from
+/// `prev`, the region cleared before them, where that stretch is longer than [`LONG_THIN_WALL`]
+/// tool diameters; `None` for no such stretch.
+fn long_bite(chains: &[Chain], prev: &[Region2], r: f64, ae: f64) -> Option<f64> {
+    let cleared = boundary_segs(prev);
+    let step = r / 10.0;
+    let mut longest = (LONG_THIN_WALL * 2.0 * r, None);
+    for chain in chains {
+        let (mut long, mut least) = (0.0, f64::INFINITY);
+        for sg in &chain.segs {
+            let len = sg.length();
+            let n = (len / step).ceil().max(1.0) as usize;
+            for i in 0..n {
+                let p = sg.point_at((i as f64 + 0.5) / n as f64);
+                let bite = cleared.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+                if bite <= ae * (1.0 + OVER_LOAD) {
+                    (long, least) = (0.0, f64::INFINITY);
+                    continue;
+                }
+                long += len / n as f64;
+                least = least.min(bite);
+                if long > longest.0 {
+                    longest = (long, Some(least));
+                }
+            }
+        }
+    }
+    longest.1.filter(|b| b.is_finite())
+}
+
+/// A straight link may step into the pass it leads to over stock that pass's own front is about to
+/// cut, but over no more of it than this many tool diameters: a longer one would cut its own way
+/// through the stock, as wide as the tool where the front is as wide as the load (George's long
+/// part, 2026-12-23).
+const UNSWEPT_LINK: f64 = 1.0;
 
 /// What [`settled`] keeps between fronts: half the thinnest wall to leave, and the piece shrunk
 /// by it (made on first use; `Some(None)` once it could not be made exactly).
@@ -3722,7 +3781,12 @@ fn cut_plan_spread<K: Regions>(
                     let down = path.pos().is_some_and(|p| (p[2] - z).abs() <= TOL);
                     // Links run fast only over floor swept before this front (Verify Vera,
                     // 2026-12-22): this front's own region holds stock its other chains cut yet.
-                    let split = crate::pocket::SweptSplit { swept: before, fast: link_feeds.cutting, cut: feeds.cutting };
+                    let split = crate::pocket::SweptSplit {
+                        swept: before,
+                        fast: link_feeds.cutting,
+                        cut: feeds.cutting,
+                        step: UNSWEPT_LINK * 2.0 * cutter.radius,
+                    };
                     // Taper (George 2026-12-16): from the end of the last chain the tool eases out
                     // of the cut on an arc into the floor just cleared, links, and eases into the
                     // next chain on an arc, both a quarter of the diameter, where both arcs lie in
@@ -3796,6 +3860,7 @@ fn cut_plan_spread<K: Regions>(
                     } else if let Some(h) = here
                         && down
                         && link_inside(kernel, cleared, h, q)?
+                        && split.takes(kernel, h, q)?
                     {
                         crate::pocket::link_to(kernel, &mut path, split, q, z)?;
                         lead_in(&mut path)?;
@@ -3861,7 +3926,12 @@ fn cut_plan_spread<K: Regions>(
             // cleared: linked inside the piece, or landed on that floor; fast over what the last
             // front swept.
             let swept_all = piece.fronts.last().map_or_else(|| piece.first_swept(), |f| f.region.clone());
-            let ring_split = crate::pocket::SweptSplit { swept: &swept_all, fast: link_feeds.cutting, cut: feeds.cutting };
+            let ring_split = crate::pocket::SweptSplit {
+                swept: &swept_all,
+                fast: link_feeds.cutting,
+                cut: feeds.cutting,
+                step: UNSWEPT_LINK * 2.0 * cutter.radius,
+            };
             for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
                 let slowed = &clear_on_swept(kernel, &swept_all, &chain.segs, slow_of(pi, piece.fronts.len(), c), feeds.light_cuts)?;

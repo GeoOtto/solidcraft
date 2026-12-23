@@ -1525,6 +1525,67 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
 }
 
+/// A strip of stock a little wider than the load, all along a wall, is shared by two passes: the
+/// thin wall the first would leave is not taken with it the whole way (George, 2026-12-23: a long
+/// part with a 2 in face mill at the 1.5 in load he typed took 1.78 in in one pass).
+#[test]
+fn adaptive_a_long_strip_beside_a_wall_is_shared_by_two_passes() {
+    let inch = 25.4;
+    let (r, long) = (1.0 * inch, 12.0 * inch);
+    for (load, strip) in [(1.5, 1.78), (1.5, 2.1), (1.0, 1.2), (0.8, 1.14)] {
+        let (ae, strip) = (load * inch, strip * inch);
+        // The wall stands along y = 0, the stock from there to `strip`, open on its other sides.
+        let out = strip + r;
+        let tc = vec![region(rect(-3.0 * r, r, long + 3.0 * r, out + 0.5 * r), vec![])];
+        let beside = [region(rect(-r - 0.01, 0.0, long + r + 0.01, out + 0.01), vec![])];
+        let air = K.region_boolean(&tc, &beside, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+        let material = vec![region(rect(0.0, 0.0, long, strip), vec![])];
+        let entry =
+            adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+        let (moves, found) = adaptive::clear_level_air(
+            &K,
+            adaptive::Area::ToolCentre(&tc),
+            Some(&material),
+            Cutter { radius: r, centre_cutting: None },
+            -2.0,
+            ae,
+            &feeds(),
+            &entry,
+            adaptive::FrontStyle::default(),
+            Stop::NEVER,
+            &|_| {},
+            None,
+            Some(&air),
+        )
+        .unwrap();
+        // Where the passes cross the middle of the wall, from the outside in.
+        let middle = 0.5 * long;
+        let mut at: Vec<f64> = moves
+            .windows(2)
+            .filter(|w| w[1].kind != MoveKind::Rapid && w[1].role == solidcraft_cam_model::MoveRole::Cut && (w[0].to[0] - middle) * (w[1].to[0] - middle) <= 0.0)
+            .map(|w| w[1].to[1])
+            .collect();
+        at.sort_by(|a, b| b.total_cmp(a));
+        at.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let bites: Vec<f64> = std::iter::once(out).chain(at.iter().copied()).collect::<Vec<_>>().windows(2).map(|w| w[0] - w[1]).collect();
+        assert!((at.last().unwrap() - r).abs() < 0.01, "the wall is reached: {at:?}");
+        assert!(
+            bites.len() == 2 && bites.iter().all(|b| *b <= ae * 1.001 && *b >= 0.45 * ae),
+            "{load} in load, {:.2} in strip: {:?} in",
+            strip / inch,
+            bites.iter().map(|b| b / inch).collect::<Vec<_>>()
+        );
+        // Coming in at the strip's end it is over for a moment; along the wall it isn't.
+        let over = |f: &Finding| matches!(f.kind, FindingKind::EngagementOverLimit { length, .. } if length > 2.0 * r);
+        assert!(!found.iter().any(over), "{load} in load, {:.2} in strip: {found:?}", strip / inch);
+        // No link cuts its way through the strip on the way to a pass.
+        for w in moves.windows(2).filter(|w| w[1].role == solidcraft_cam_model::MoveRole::Link && w[1].feed <= feeds().cutting) {
+            let d = (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]);
+            assert!(d <= 2.0 * r + 1e-6, "a link of {d} mm at the cutting feed from {:?} to {:?}", w[0].to, w[1].to);
+        }
+    }
+}
+
 /// Verify Vera (2026-12-22, links at link feed): a link (round an island along its wall, or
 /// straight) runs only where the tool has already cut, so feeding it faster never takes a bite.
 /// A boss near one end of the stock: the fronts reach it and round it while the far end is still
