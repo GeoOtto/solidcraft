@@ -430,7 +430,13 @@ fn the_tools_dock_in_a_panel_that_resizes() {
     super::close(&mut h.app);
     h.frames(30);
     assert!(placed(&h).is_none() && !panel_open(&h.app));
+    let read = |h: &crate::scenario::Harness| h.app.manufacture_tools.as_ref().is_some_and(|w| w.drift.is_some());
+    assert!(read(&h));
     open(&mut h.app);
+    assert!(!read(&h), "the libraries are read again when the panel comes back");
+    h.frames(3);
+    open(&mut h.app);
+    assert!(read(&h), "and not again while it stays open");
     assert_eq!(h.app.manufacture_tools.as_ref().map(|w| w.filter), Some(list::Filter::Holes));
 }
 

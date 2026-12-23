@@ -537,6 +537,8 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     let mut drill = end_mill();
     drill["id"] = json!("lib-dr8");
     drill["number"] = json!(3);
+    drill["length_offset"] = json!(3);
+    drill["diameter_offset"] = json!(3);
     drill["kind"] = json!("drill");
     drill["diameter"] = json!(8.0);
     drill["tip_angle"] = json!(118f64.to_radians());
@@ -555,6 +557,7 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     let p2 = program(&mut app);
     let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "lib-dr8").cloned().expect("in the job");
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
+    assert_eq!((&added["length_offset"], &added["diameter_offset"]), (&json!(4), &json!(4)), "H and D go with the T number");
     assert_eq!(form.tool, "lib-dr8");
     assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
 }

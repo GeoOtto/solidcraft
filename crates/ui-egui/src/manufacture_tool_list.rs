@@ -196,6 +196,11 @@ enum Press {
 
 pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
     buttons(app, ui, w, pass);
+    let shown_columns = columns_for(ui.available_width());
+    if !shown_columns.contains(&pass.order.column) {
+        // Sorted by a column this width leaves out: nothing would say why, so by T number.
+        sort_tools(&mut pass.tools, ToolOrder::default(), &pass.used);
+    }
     let differs = |id: &str| w.drift.as_ref().and_then(|(_, d)| d.get(id)).and_then(drift_mark);
     // The list's tools with what the filters and the marks need, worked out once.
     let all: Vec<(&Value, &str, ToolKind, usize, Option<(String, bool)>)> = pass
@@ -222,7 +227,6 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
     }
     let shown: Vec<_> =
         all.iter().filter(|(t, _, kind, used, mark)| w.filter.has(*kind, *used, mark.is_some()) && finds(&app.session.doc, t, &w.find)).collect();
-    let shown_columns = columns_for(ui.available_width());
     let side = ui_kit::row_height();
     let columns: Vec<ui_kit::Column<'_>> = shown_columns
         .iter()
@@ -314,8 +318,12 @@ fn buttons(app: &crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: 
         let more = ui_kit::icon_action(ui, tr!("ui.cam_tools_more"), "dots", true, false);
         let mut import = ui_kit::Item::action("cam_tools_import", tr!("ui.cam.import_tools"), "import");
         import.tip = Some(tr!("ui.cam_tools_import_help").to_string());
-        if ui_kit::Menu::button_items(&more, &[import]).is_some() {
-            pass.import = true;
+        let mut check = ui_kit::Item::action("cam_tools_check", tr!("ui.cam_tools_check_libraries"), "refresh");
+        check.tip = Some(tr!("ui.cam_tools_check_libraries_help").to_string());
+        match ui_kit::Menu::button_items(&more, &[check, import]).map(|i| i.id).as_deref() {
+            Some("cam_tools_check") => w.drift = None,
+            Some(_) => pass.import = true,
+            None => {}
         }
     });
 }

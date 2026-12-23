@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
-use solidcraft_engine::doc::manufacture::model::ToolKind;
+use solidcraft_engine::doc::manufacture::model::{Tool, ToolKind};
 use solidcraft_theme::Tokens;
 
 use crate::length_input;
 use crate::manufacture_tools::list::{self, tip};
-use crate::manufacture_tools::{kind_icon, kind_label};
+use crate::manufacture_tools::{kind_icon, kind_label, settings};
 use crate::ui_kit;
 
 /// The tool types the picker's picture chips narrow the list to.
@@ -91,13 +91,14 @@ pub struct LibraryPicker {
     pub libraries: Vec<String>,
     /// The library shown: 0 is every library, then `libraries[n - 1]`.
     pub library: usize,
-    /// Every library's tools, as `cam.tools.library` gives them (a tool in two libraries is
-    /// listed once), and the index in `libraries` each came from.
+    /// Every library's tools, as `cam.tools.library` gives them (a tool copied
+    /// to a second library is there twice), and the index in `libraries` each came from.
     pub tools: Vec<Value>,
     pub tool_library: Vec<usize>,
     /// What the library reads left out.
     pub problems: usize,
-    /// Ticked tools, by id, with the pocket number typed for each.
+    /// Ticked tools, by [`key`](Self::key) (library and id: a copied tool keeps its id), with the
+    /// pocket number typed for each.
     pub ticked: BTreeSet<String>,
     pub pockets: BTreeMap<String, String>,
     pub filter: String,
@@ -165,43 +166,39 @@ fn job_numbers(job: &[Value], except: Option<&str>) -> BTreeMap<u32, String> {
         .collect()
 }
 
-/// The pocket number a library tool is offered at when it is ticked: its own, unless another job
-/// tool or another ticked tool holds it.
+/// The pocket number a library tool is offered at when it is ticked: the one it has in the job
+/// when it is there already, else its own unless another job tool or another ticked tool holds it.
 pub fn offered_among(job: &[Value], tool: &Value, pockets: &BTreeMap<String, String>) -> u32 {
-    let mut used: BTreeSet<u32> = job_numbers(job, tool["id"].as_str()).into_keys().collect();
+    if let Some(n) = in_job(job, tool).and_then(number) {
+        return n;
+    }
+    let mut used: BTreeSet<u32> = job_numbers(job, None).into_keys().collect();
     used.extend(pockets.values().filter_map(|t| t.trim().trim_start_matches(['T', 't']).parse::<u32>().ok()));
     free_number(&used, number(tool).unwrap_or(1))
 }
 
-/// The tools `cam.tools.add` gets for the ticked library tools: each a copy of the library's
-/// record at its typed pocket number. A tool already in the job (same id) is brought up to the
-/// library's record. Refused, with the reason, when a pocket is not a whole number from 1 or is
-/// held by another tool, in the job or among the ticked.
-pub fn additions(job: &[Value], library: &[Value], ticked: &BTreeSet<String>, pockets: &BTreeMap<String, String>) -> Result<Vec<Value>, String> {
-    let mut out = Vec::new();
-    let mut taken: BTreeMap<u32, String> = BTreeMap::new();
-    for tool in library.iter().filter(|t| t["id"].as_str().is_some_and(|id| ticked.contains(id))) {
-        let id = tool["id"].as_str().unwrap_or_default();
-        let name = tool["description"].as_str().filter(|d| !d.is_empty()).unwrap_or(id).to_string();
-        let text = pockets.get(id).map(String::as_str).unwrap_or_default().trim().trim_start_matches(['T', 't']);
-        let pocket = match text.parse::<u32>() {
-            Ok(n) if n >= 1 => n,
-            _ => return Err(tr!("ui.cam_tools_pick_bad_pocket", tool = &name).to_string()),
-        };
-        if let Some(other) = job_numbers(job, Some(id)).get(&pocket) {
-            return Err(tr!("ui.cam_tools_pick_pocket_in_job", pocket = &pocket.to_string(), tool = &name, other = other).to_string());
-        }
-        if let Some(other) = taken.insert(pocket, name.clone()) {
-            return Err(tr!("ui.cam_tools_pick_pocket_twice", pocket = &pocket.to_string(), tool = &name, other = &other).to_string());
-        }
-        let mut t = tool.clone();
-        t["number"] = json!(pocket);
-        out.push(t);
+/// The job's copy of a library tool (they share the id).
+fn in_job<'a>(job: &'a [Value], tool: &Value) -> Option<&'a Value> {
+    job.iter().find(|t| t["id"] == tool["id"])
+}
+
+/// The settings of the job's copy that adding `tool` would change, by field name; none when the
+/// job doesn't have the tool.
+pub fn replaced_settings(job: &[Value], tool: &Value) -> Vec<String> {
+    let read = |t: &Value| serde_json::from_value::<Tool>(t.clone()).ok();
+    match (in_job(job, tool).and_then(read), read(tool)) {
+        (Some(here), Some(library)) => here.settings_differing(&library),
+        _ => Vec::new(),
     }
-    if out.is_empty() {
-        return Err(tr!("ui.cam_tools_pick_none").to_string());
+}
+
+/// Put `tool` at T number `n`. Its length (H) and diameter (D) offsets go with the T number, unless
+/// `was` (the tool as it stood) held one at a number of its own: then that one is kept.
+pub fn set_number(tool: &mut Value, was: &Value, n: u32) {
+    for key in ["length_offset", "diameter_offset"] {
+        tool[key] = if was[key].is_null() || was[key] == was["number"] { json!(n) } else { was[key].clone() };
     }
-    Ok(out)
+    tool["number"] = json!(n);
 }
 
 /// A job copy of library tool `tool` from `library`, linked to it (George, 2026-12-09): the
@@ -217,7 +214,56 @@ pub fn linked(tool: &Value, library: &str) -> Value {
     t
 }
 
+/// [`LibraryPicker::key`] from the picker's parts.
+fn key_of(libraries: &[String], tool_library: &[usize], tools: &[Value], i: usize) -> String {
+    let library = tool_library.get(i).and_then(|l| libraries.get(*l)).map_or("", String::as_str);
+    format!("{library}\n{}", tools.get(i).and_then(|t| t["id"].as_str()).unwrap_or_default())
+}
+
 impl LibraryPicker {
+    /// Names tool `i` of the list: the library it is in and its id.
+    pub fn key(&self, i: usize) -> String {
+        key_of(&self.libraries, &self.tool_library, &self.tools, i)
+    }
+
+    /// The listed tools that are ticked.
+    fn ticked_tools(&self) -> impl Iterator<Item = usize> {
+        (0..self.tools.len()).filter(|i| self.ticked.contains(&self.key(*i)))
+    }
+
+    /// The tools `cam.tools.add` gets for the ticked library tools: each a copy of its library's
+    /// record, linked to that library, at its typed pocket number. A tool already in the job
+    /// (same id) is brought up to the library's record. Refused, with the reason, when a pocket is
+    /// not a whole number from 1 or is held by another tool, in the job or among the ticked.
+    pub fn additions(&self, job: &[Value]) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut taken: BTreeMap<u32, String> = BTreeMap::new();
+        for i in self.ticked_tools() {
+            let tool = &self.tools[i];
+            let id = tool["id"].as_str().unwrap_or_default();
+            let name = tool["description"].as_str().filter(|d| !d.is_empty()).unwrap_or(id).to_string();
+            let text = self.pockets.get(&self.key(i)).map(String::as_str).unwrap_or_default().trim().trim_start_matches(['T', 't']);
+            let pocket = match text.parse::<u32>() {
+                Ok(n) if n >= 1 => n,
+                _ => return Err(tr!("ui.cam_tools_pick_bad_pocket", tool = &name).to_string()),
+            };
+            if let Some(other) = job_numbers(job, Some(id)).get(&pocket) {
+                return Err(tr!("ui.cam_tools_pick_pocket_in_job", pocket = &pocket.to_string(), tool = &name, other = other).to_string());
+            }
+            if let Some(other) = taken.insert(pocket, name.clone()) {
+                return Err(tr!("ui.cam_tools_pick_pocket_twice", pocket = &pocket.to_string(), tool = &name, other = &other).to_string());
+            }
+            let library = self.tool_library.get(i).and_then(|l| self.libraries.get(*l));
+            let mut t = library.map_or_else(|| tool.clone(), |library| linked(tool, library));
+            set_number(&mut t, in_job(job, tool).unwrap_or(tool), pocket);
+            out.push(t);
+        }
+        if out.is_empty() {
+            return Err(tr!("ui.cam_tools_pick_none").to_string());
+        }
+        Ok(out)
+    }
+
     /// A picker showing the library picked last time (or every library); the folder is read
     /// afresh each time it opens, so a library exported since shows without an import.
     pub fn open(ctx: &egui::Context) -> Self {
@@ -248,7 +294,6 @@ impl LibraryPicker {
         self.libraries.clear();
         self.names.clear();
         self.problems = 0;
-        let mut seen = BTreeSet::new();
         let mut failed = Vec::new();
         if folder.is_empty() {
             self.error = Some(tr!("ui.cam_tools_pick_no_folder").to_string());
@@ -274,12 +319,12 @@ impl LibraryPicker {
                 Ok(v) => {
                     let library = &v["library"];
                     self.problems += library["problems"].as_array().map_or(0, Vec::len);
-                    self.take_tools(&library["tools"], i, &mut seen);
+                    self.take_tools(&library["tools"], i);
                 }
                 Err(_) => failed.push(name),
             }
         }
-        // Job files after the shared libraries: a tool both hold is listed from the shared one.
+        // Job files after the shared libraries: a tool both hold shows from the shared one.
         for path in self.jobs.clone().iter().take(MAX_LIBRARIES) {
             match app.session.execute("cam.tools.design_library", &json!({ "path": path })) {
                 Ok(v) => {
@@ -287,7 +332,7 @@ impl LibraryPicker {
                     self.libraries.push(v["library"].as_str().unwrap_or(path).to_string());
                     self.names.push(tr!("ui.cam_tools_pick_job_library", name = v["name"].as_str().unwrap_or(path)).to_string());
                     self.problems += v["left_out"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
-                    self.take_tools(&v["tools"], i, &mut seen);
+                    self.take_tools(&v["tools"], i);
                 }
                 Err(_) => failed.push(std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().to_string())),
             }
@@ -300,39 +345,46 @@ impl LibraryPicker {
         if self.copy_to >= self.shared {
             self.copy_to = 0;
         }
+        // A tool no longer in its library is not ticked any more.
+        self.ticked = self.ticked_tools().map(|i| self.key(i)).collect();
+        self.pockets.retain(|key, _| self.ticked.contains(key));
         self.library = wanted.and_then(|w| self.libraries.iter().position(|n| *n == w)).map_or(0, |i| i + 1);
     }
 
-    /// List a library's tools not listed yet (by id), from library `i`.
-    fn take_tools(&mut self, tools: &Value, i: usize, seen: &mut BTreeSet<String>) {
+    /// List library `i`'s tools (an id given twice in one library is listed once).
+    fn take_tools(&mut self, tools: &Value, i: usize) {
+        let mut seen = BTreeSet::new();
         for tool in tools.as_array().into_iter().flatten() {
-            if tool["id"].as_str().is_some_and(|id| seen.insert(id.to_string())) {
+            if tool["id"].as_str().is_some_and(|id| seen.insert(id)) {
                 self.tools.push(tool.clone());
                 self.tool_library.push(i);
             }
         }
     }
 
-    /// The listed tools in the library shown, in T order, with their library's name.
-    fn shown(&self) -> Vec<(&Value, &str)> {
-        let mut out: Vec<(&Value, &str)> = self
-            .tools
-            .iter()
-            .zip(&self.tool_library)
-            .filter(|(_, lib)| self.library == 0 || **lib + 1 == self.library)
-            .map(|(t, lib)| (t, self.names.get(*lib).or(self.libraries.get(*lib)).map_or("", String::as_str)))
-            .collect();
-        out.sort_by(|a, b| num(&a.0["number"]).total_cmp(&num(&b.0["number"])));
+    /// The listed tools in the library shown, in T order. With every library shown, a tool copied
+    /// to a second one is there once: the ticked copy, else the first.
+    fn shown(&self) -> Vec<usize> {
+        let mut out: Vec<usize> =
+            (0..self.tools.len()).filter(|i| self.library == 0 || self.tool_library.get(*i).is_some_and(|l| l + 1 == self.library)).collect();
+        if self.library == 0 {
+            let id = |i: usize| self.tools[i]["id"].as_str().unwrap_or_default();
+            let ticked: BTreeMap<&str, usize> = self.ticked_tools().map(|i| (id(i), i)).collect();
+            let mut seen = BTreeSet::new();
+            out.retain(|i| ticked.get(id(*i)).is_none_or(|t| t == i) && seen.insert(id(*i)));
+        }
+        out.sort_by(|a, b| num(&self.tools[*a]["number"]).total_cmp(&num(&self.tools[*b]["number"])));
         out
     }
 
     /// The [`shown`](Self::shown) tools of the picked type, in the typed diameters, that the find
     /// box finds. An end that can't be read as a size is taken as blank.
-    pub fn found(&self, doc: &Document) -> Vec<(&Value, &str)> {
+    pub fn found(&self, doc: &Document) -> Vec<usize> {
         let size = |text: &str| if text.trim().is_empty() { None } else { length_input::eval(doc, text, ValueKind::Length).ok() };
         let (from, to) = (size(&self.from), size(&self.to));
         let mut out = self.shown();
-        out.retain(|(tool, _)| {
+        out.retain(|i| {
+            let tool = &self.tools[*i];
             self.group.is_none_or(|g| Group::of(list::kind_of(tool)) == g)
                 && in_range(num(&tool["diameter"]), from, to)
                 && list::finds(doc, tool, &self.filter)
@@ -340,30 +392,27 @@ impl LibraryPicker {
         out
     }
 
-    /// `additions` linked to the libraries they were read from, at their job pocket numbers.
-    pub fn linked(&self, additions: Vec<Value>) -> Vec<Value> {
-        additions
-            .into_iter()
-            .map(|t| {
-                let from = self.tools.iter().position(|x| x["id"] == t["id"]);
-                let library = from.and_then(|i| self.tool_library.get(i)).and_then(|l| self.libraries.get(*l));
-                match (from.and_then(|i| self.tools.get(i)), library) {
-                    (Some(original), Some(library)) => {
-                        let mut l = linked(original, library);
-                        l["number"] = t["number"].clone();
-                        l
-                    }
-                    _ => t,
-                }
-            })
-            .collect()
+    /// Tick tool `i` at the T number it is offered, or untick it. A job holds a tool once, so its
+    /// copies in other libraries are unticked.
+    pub fn tick(&mut self, job: &[Value], i: usize, on: bool) {
+        let Some(tool) = self.tools.get(i) else { return };
+        let same: Vec<String> = (0..self.tools.len()).filter(|j| self.tools[*j]["id"] == tool["id"]).map(|j| self.key(j)).collect();
+        for key in &same {
+            self.ticked.remove(key);
+            self.pockets.remove(key);
+        }
+        if on {
+            let offered = offered_among(job, tool, &self.pockets).to_string();
+            let key = self.key(i);
+            self.pockets.insert(key.clone(), offered);
+            self.ticked.insert(key);
+        }
     }
 
     /// The one library every ticked tool was read from; `None` when none is ticked or they come
     /// from more than one (a copy or move is from one library at a time).
     pub fn ticked_library(&self) -> Option<&str> {
-        let mut from =
-            self.tools.iter().zip(&self.tool_library).filter(|(t, _)| t["id"].as_str().is_some_and(|id| self.ticked.contains(id))).map(|(_, l)| *l);
+        let mut from = self.ticked_tools().filter_map(|i| self.tool_library.get(i).copied());
         let first = from.next()?;
         if from.any(|l| l != first) {
             return None;
@@ -386,7 +435,7 @@ impl LibraryPicker {
         if from == to {
             return Err(tr!("ui.cam_tools_copy_same", library = to).to_string());
         }
-        let ids: Vec<&str> = self.ticked.iter().map(String::as_str).collect();
+        let ids: Vec<&str> = self.ticked_tools().filter_map(|i| self.tools[i]["id"].as_str()).collect();
         Ok(json!({ "folder": self.folder.clone().unwrap_or_default(), "from": from, "to": to, "tools": ids, "remove": remove }))
     }
 
@@ -423,22 +472,18 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
     groups(ui, p);
     range(ui, p);
     let doc = &app.session.doc;
-    // Taken out while the list borrows the picker's tools; put back below.
-    let (mut ticked, mut pockets) = (std::mem::take(&mut p.ticked), std::mem::take(&mut p.pockets));
     let total = p.shown().len();
     let shown = p.found(doc);
     let count = shown.len();
     let full = ui.available_rect_before_wrap();
     // Copying or moving into another library is offered only once something is ticked.
-    let copying = !ticked.is_empty() && p.shared > 0 && p.libraries.len() > 1;
+    let copying = !p.ticked.is_empty() && p.shared > 0 && p.libraries.len() > 1;
     let strip = t.control_height + t.space_8 * 2.0;
     let footer = if copying { strip * 2.0 } else { strip };
     let height = (full.height() - footer).max(0.0);
     egui::ScrollArea::vertical().id_salt("cam_tools_pick_list").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-        rows(ui, doc, job, &shown, p.library == 0, &mut ticked, &mut pockets);
+        rows(ui, doc, job, &shown, p);
     });
-    drop(shown);
-    (p.ticked, p.pockets) = (ticked, pockets);
 
     // Add and Cancel stay at the panel's bottom, as a form's Save does.
     let bottom = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - footer), full.max);
@@ -463,8 +508,8 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
         };
         let add = ui_kit::icon_label_action(ui, &label, Some("new"), ticked > 0, true);
         if add.clicked() && ticked > 0 {
-            match additions(job, &p.tools, &p.ticked, &p.pockets) {
-                Ok(tools) => *run = Some(("cam.tools.add", json!({ "tools": p.linked(tools) }))),
+            match p.additions(job) {
+                Ok(tools) => *run = Some(("cam.tools.add", json!({ "tools": tools }))),
                 Err(e) => p.error = Some(e),
             }
         }
@@ -540,7 +585,7 @@ fn settings(app: &mut crate::SolveApp, ui: &mut egui::Ui, p: &mut LibraryPicker)
 /// The tool types as pictures; one narrows the list, pressed again it shows every type.
 fn groups(ui: &mut egui::Ui, p: &mut LibraryPicker) {
     let t = Tokens::get();
-    let present: Vec<Group> = p.shown().iter().map(|(tool, _)| Group::of(list::kind_of(tool))).collect();
+    let present: Vec<Group> = p.shown().into_iter().map(|i| Group::of(list::kind_of(&p.tools[i]))).collect();
     ui.horizontal_wrapped(|ui| {
         for group in Group::ALL {
             let on = p.group == Some(group);
@@ -578,15 +623,7 @@ fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
 
 /// The library's tools, one line each: tick, picture and name, diameter, stick-out, and the T
 /// number it takes in this job once ticked.
-fn rows(
-    ui: &mut egui::Ui,
-    doc: &Document,
-    job: &[Value],
-    shown: &[(&Value, &str)],
-    name_library: bool,
-    ticked: &mut BTreeSet<String>,
-    pockets: &mut BTreeMap<String, String>,
-) {
+fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &mut LibraryPicker) {
     let t = Tokens::get();
     let side = ui_kit::row_height();
     let columns = [
@@ -596,35 +633,40 @@ fn rows(
         ui_kit::Column::new(tr!("ui.cam_tools_column_stick_out"), 0.1).min_content_width(side * 1.9),
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_t"), 0.1).min_content_width(side * 2.2),
     ];
-    let in_job: BTreeMap<&str, u32> = job.iter().filter_map(|t| Some((t["id"].as_str()?, number(t)?))).collect();
+    let job_t: BTreeMap<&str, u32> = job.iter().filter_map(|t| Some((t["id"].as_str()?, number(t)?))).collect();
     let words = |ui: &mut egui::Ui, text: &str, ink: egui::Color32| {
         let rect = ui.available_rect_before_wrap();
         ui_kit::paint_text(ui, rect, text, egui::FontId::proportional(t.font_label), ink, false);
     };
+    let mut press = None;
+    let LibraryPicker { tools, tool_library, libraries, names, ticked, pockets, library: one, .. } = &mut *p;
     ui_kit::table_fitted(ui, "cam_tools_pick", &columns, tr!("ui.cam_tools_none_found"), |ui, table| {
         table.headers(ui, |_, _| false);
-        for (tool, library) in shown {
-            let Some(id) = tool["id"].as_str() else { continue };
+        for i in shown {
+            let Some(tool) = tools.get(*i) else { continue };
+            let id = tool["id"].as_str().unwrap_or_default();
+            let key = key_of(libraries, tool_library, tools, *i);
+            let library = tool_library.get(*i).and_then(|l| names.get(*l).or(libraries.get(*l))).map_or("", String::as_str);
             let kind = list::kind_of(tool);
-            let was = ticked.contains(id);
+            let was = ticked.contains(&key);
             let mut on = was;
             // A row off the screen keeps its place and is not drawn: a shop's libraries hold a
             // thousand tools.
-            let line = table.row_visible(ui, id, was, false, |cells| {
+            let line = table.row_visible(ui, &key, was, false, |cells| {
                 cells.cell(|ui| {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(side * 0.6, side * 0.6), egui::Sense::hover());
                     ui_kit::checkbox_at(ui, rect, &list::name_of(tool), &mut on);
                 });
                 cells.cell(|ui| {
-                    let from = (name_library && !library.is_empty()).then_some((*library, t.form_dim));
+                    let from = (*one == 0 && !library.is_empty()).then_some((library, t.form_dim));
                     list::name_cell(ui, kind, &list::name_of(tool), was, from, false);
                 });
                 cells.cell(|ui| words(ui, &list::size_text(doc, &tool["diameter"]), t.form_ink));
                 cells.cell(|ui| words(ui, &list::size_text(doc, &tool["body_length"]), t.form_ink));
                 cells.cell(|ui| {
                     if was {
-                        ui_kit::text_field_tip(ui, pockets.entry(id.to_string()).or_default(), "T", tr!("ui.cam_tools_pick_pocket_help"));
-                    } else if let Some(n) = in_job.get(id) {
+                        ui_kit::text_field_tip(ui, pockets.entry(key.clone()).or_default(), "T", tr!("ui.cam_tools_pick_pocket_help"));
+                    } else if let Some(n) = job_t.get(id) {
                         words(ui, &tr!("ui.cam_tools_pick_in_job_as", number = &n.to_string()), t.agent_ok);
                     } else {
                         words(ui, &format!("T{}", tool["number"]), t.form_dim);
@@ -638,16 +680,23 @@ fn rows(
             if line.clicked() {
                 on = !was;
             }
-            if on && !was {
-                let offered = offered_among(job, tool, pockets).to_string();
-                ticked.insert(id.to_string());
-                pockets.insert(id.to_string(), offered);
-            } else if was && !on {
-                ticked.remove(id);
-                pockets.remove(id);
+            if on != was {
+                press = Some((*i, on));
+            }
+            // Adding it again would take the library's settings over the job's: say so first.
+            let replaced = if was { replaced_settings(job, tool) } else { Vec::new() };
+            if !replaced.is_empty() {
+                let words = tr!("ui.cam_tools_pick_replaces", fields = &settings(&json!(replaced)));
+                let under = egui::Margin { left: 14, right: 12, top: 2, bottom: 8 };
+                egui::Frame::NONE.inner_margin(under).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(words).size(t.font_small).color(t.warning)).wrap());
+                });
             }
         }
     });
+    if let Some((i, on)) = press {
+        p.tick(job, i, on);
+    }
 }
 
 /// Copy or move the ticked tools into another library (George, 2026-12-09).

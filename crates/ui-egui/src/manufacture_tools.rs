@@ -468,7 +468,8 @@ pub struct ToolsWindow {
     pub picker: Option<Box<crate::manufacture_tool_picker::LibraryPicker>>,
     pub error: Option<String>,
     /// How each linked tool stands against its library (`cam.tools.drift`, by tool id), and what
-    /// it was read for (the folder and the job's tools), so it is read again only when they change.
+    /// it was read for (the folder and the job's tools), so it is read again only when they change,
+    /// when the panel opens and when asked.
     pub drift: Option<(u64, std::collections::BTreeMap<String, Value>)>,
     /// The shared libraries' names, read with `drift`: a job tool can be saved into one.
     pub libraries: Vec<String>,
@@ -494,6 +495,10 @@ impl ToolsWindow {
 /// Open the Tools panel on the design (or keep it open).
 pub fn open(app: &mut crate::SolveApp) {
     if let Some(w) = app.manufacture_tools.as_mut().filter(|w| w.document == app.session.document_id) {
+        // A library may have changed while the panel was closed.
+        if !w.open {
+            w.drift = None;
+        }
         w.open = true;
         return;
     }
@@ -657,7 +662,8 @@ pub fn setting_label(field: &str) -> String {
     label.to_string()
 }
 
-fn settings(fields: &Value) -> String {
+/// Settings' names for people, in one line.
+pub(crate) fn settings(fields: &Value) -> String {
     fields.as_array().into_iter().flatten().filter_map(Value::as_str).map(setting_label).collect::<Vec<_>>().join(", ")
 }
 
@@ -822,6 +828,7 @@ fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, p
                 w.drift = None;
                 if let Some(p) = w.picker.as_mut() {
                     p.ticked.clear();
+                    p.pockets.clear();
                     p.reload = true;
                 }
             }
