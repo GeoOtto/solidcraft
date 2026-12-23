@@ -487,6 +487,11 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+        /// Pass over a hole the stock before this toolpath still fills, and cut it as the part shows
+        /// once it is drilled (part 7312-07, 2026-12-23). Saved files read off; new toolpaths and
+        /// commands that leave it out are on.
+        #[serde(default)]
+        cover_undrilled: bool,
     },
     /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
     /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
@@ -630,6 +635,11 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+        /// Pass over a hole the stock before this toolpath still fills, and cut it as the part shows
+        /// once it is drilled (part 7312-07, 2026-12-23). Saved files read off; new toolpaths and
+        /// commands that leave it out are on.
+        #[serde(default)]
+        cover_undrilled: bool,
         /// Spiral the steep contours (George, 2026-12-09: a spiral option for steep walls, for
         /// steel): where one closed contour has one below it, the tool goes down to it over one
         /// lap instead of stepping down; one way round. Saved files read off.

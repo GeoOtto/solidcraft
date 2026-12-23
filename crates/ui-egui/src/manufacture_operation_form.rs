@@ -620,6 +620,8 @@ pub struct OperationForm {
     /// 3D finishing: ride over openings in the part's top no wider than `cap_width`.
     pub cap_holes: bool,
     pub cap_width: String,
+    /// Parallel, Steep and Shallow: pass over holes the stock still fills.
+    pub cover_undrilled: bool,
     /// 3D Adaptive: step up between levels by at most `fine_stepdown`, and a level at each flat.
     pub step_up: bool,
     pub fine_stepdown: String,
@@ -974,6 +976,7 @@ impl OperationForm {
             blend_curves: Default::default(),
             cap_holes: false,
             cap_width: len(25.4),
+            cover_undrilled: true,
             // A new 3D Adaptive steps up and finds flats (George, 2026-12-10: "Our 3d adaptive
             // lacks the step up", "I also want it to detect where flats are").
             step_up: true,
@@ -1312,9 +1315,10 @@ impl OperationForm {
                 self.flats = *flats;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
-            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings } => {
+            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings, cover_undrilled } => {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_cap(doc, *cap_openings);
+                self.cover_undrilled = *cover_undrilled;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
             Strategy::Flow3d { faces, passes, along, cusp, tolerance, surfaces, direction } => {
@@ -1336,11 +1340,25 @@ impl OperationForm {
                 }
                 self.read_3d(doc, faces, passes, *tolerance, &Boundary3d::Part, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cap_openings, spiral, edge_band, .. } => {
+            Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cap_openings,
+                cover_undrilled,
+                spiral,
+                edge_band,
+                ..
+            } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
                 self.blend_band = trim_number(edge_band * 100.0);
                 self.spiral = *spiral;
                 self.read_cap(doc, *cap_openings);
+                self.cover_undrilled = *cover_undrilled;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
             Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, direction, slope, spiral, .. } => {
@@ -1973,7 +1991,17 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
                 let cap_openings = self.cap(doc)?;
-                Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction, cap_openings }
+                Strategy::Parallel3d {
+                    faces: geometry,
+                    passes: passes()?,
+                    angle,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    direction,
+                    cap_openings,
+                    cover_undrilled: self.cover_undrilled,
+                }
             }
             StrategyChoice::Flow => {
                 if geometry.is_empty() {
@@ -2029,6 +2057,7 @@ impl OperationForm {
                     shallow_angle: None,
                     edge_band: self.blend_band()?,
                     cap_openings: self.cap(doc)?,
+                    cover_undrilled: self.cover_undrilled,
                     spiral: self.spiral,
                 }
             }
@@ -5462,6 +5491,7 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, Strin
         // Contours never cross an opening's mouth, and Flow's passes stop at the faces' edges:
         // nothing to ride over.
         if !matches!(form.strategy, StrategyChoice::Contour3d | StrategyChoice::Flow | StrategyChoice::Blend) {
+            tip(ui, tr!("ui.cam_op_tip_cover_undrilled"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cover_undrilled"), &mut form.cover_undrilled));
             tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cap_holes"), &mut form.cap_holes));
             if form.cap_holes {
                 tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
