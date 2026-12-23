@@ -314,6 +314,45 @@ fn an_outside_contour_goes_round_a_boss_picked_with_the_floor_it_stands_on() {
         assert!(loops.iter().any(|l| near(l) > 24.0), "round the floor");
     }
     assert_eq!(round(&[floor(), region(rect(60.0, 0.0, 90.0, 40.0), vec![])]).len(), 1);
+    // Both are led onto and off on an arc (Verify Vera, 2026-12-23: the boss, standing inside the
+    // floor's outline, was gone straight down onto).
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.lead_radius = 2.0;
+    let picks = [floor(), Region2 { outer: Loop2::circle(Vec2::new(30.0, 20.0), 5.0), holes: Vec::new() }];
+    let moves = contour::contour(&K, &picks, Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap();
+    let leads = |role| moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. }) && m.to[2] == -5.0).count();
+    assert_eq!((leads(solidcraft_cam_model::MoveRole::LeadIn), leads(solidcraft_cam_model::MoveRole::LeadOut)), (2, 2));
+}
+
+#[test]
+fn a_lead_round_a_boss_keeps_out_of_the_wall_round_its_floor() {
+    // Verify Vera, 2026-12-23: a 40 x 40 floor with a 10 round boss in its middle, both picked, and
+    // a wall all round it. The 10 mm tool goes round the boss with 5 to spare to the wall: a 2 mm
+    // lead goes on and off on arcs, an 8 mm one would cut into the wall, so it is left out and said.
+    let floor = rect(0.0, 0.0, 40.0, 40.0);
+    let boss = Region2 { outer: Loop2::circle(Vec2::new(20.0, 20.0), 5.0), holes: Vec::new() };
+    let wall = region(rect(-30.0, -30.0, 70.0, 70.0), vec![floor.clone()]);
+    let make = |lead: f64| {
+        let own = OwnSection { name: "Part".into(), regions: vec![wall.clone()], bottom: -5.0, top: 0.0, over: None };
+        let geo = Geometry { regions: vec![region(floor.clone(), vec![]), boss.clone()], own_part: vec![own], ..Default::default() };
+        let p = Passes { lead_radius: lead, ..passes(0.0, -5.0, 5.0, 4.0) };
+        generate(&K, &setup(), &op(contour_outside(p)), &tool(), &geo).unwrap()
+    };
+    let leads = |tp: &Toolpath| {
+        use solidcraft_cam_model::MoveRole::{LeadIn, LeadOut};
+        tp.moves.iter().filter(|m| matches!(m.role, LeadIn | LeadOut) && matches!(m.kind, MoveKind::Arc { .. })).count()
+    };
+    let said =
+        |tp: &Toolpath| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("no room for a ramp or lead")));
+    let (short, long) = (make(2.0), make(8.0));
+    assert!(leads(&short) == 2 && !said(&short), "{:?}", short.findings);
+    assert!(leads(&long) == 0 && said(&long), "{:?}", long.findings);
+    for tp in [&short, &long] {
+        let low: Vec<_> = tp.moves.iter().filter(|m| m.to[2] < -4.9).collect();
+        assert!(!low.is_empty(), "the boss is gone round");
+        let out = low.iter().map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(0.0, f64::max);
+        assert!(out <= 15.0 + 0.02, "{} into the wall", out - 15.0);
+    }
 }
 
 #[test]
@@ -4548,14 +4587,14 @@ fn nearest_below(tp: &Toolpath, a: [f64; 3], b: [f64; 3]) -> f64 {
             let t = f64::from(i) / 40.0;
             let mut p = [0, 1, 2].map(|k| from[k] + (m.to[k] - from[k]) * t);
             if let MoveKind::Arc { center, ccw, .. } = &m.kind {
-                let (r, a0) = ((from[0] - center[0]).hypot(from[1] - center[1]), (from[1] - center[1]).atan2(from[0] - center[0]));
-                let mut sweep = (m.to[1] - center[1]).atan2(m.to[0] - center[0]) - a0;
+                let (r, a0) = ((from[0] - center[0]).det_hypot(from[1] - center[1]), (from[1] - center[1]).det_atan2(from[0] - center[0]));
+                let mut sweep = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]) - a0;
                 match ccw {
                     true if sweep <= 1e-9 => sweep += TAU,
                     false if sweep >= -1e-9 => sweep -= TAU,
                     _ => {}
                 }
-                p = [center[0] + r * (a0 + sweep * t).cos(), center[1] + r * (a0 + sweep * t).sin(), p[2]];
+                p = [center[0] + r * (a0 + sweep * t).det_cos(), center[1] + r * (a0 + sweep * t).det_sin(), p[2]];
             }
             if p[2] < b[2] - 0.02 {
                 near = near.min(outside_box(p, a, b));
@@ -4911,7 +4950,7 @@ fn a_bull_nose_is_not_kept_out_of_the_fillet_it_cuts() {
     let own: Vec<OwnSection> = corner_heights(fillet)
         .into_iter()
         .map(|h| {
-            let out = fillet - (fillet * fillet - (fillet - h).max(0.0).powi(2)).sqrt();
+            let out = fillet - (fillet * fillet - (fillet - h).max(0.0).det_powi(2)).sqrt();
             let z = -20.0 + h;
             let boss = [region(rect(0.0, 0.0, 40.0, 30.0), vec![])];
             let regions = if out > 1e-3 { offset_regions(&K, &boss, out).unwrap() } else { boss.to_vec() };
@@ -4941,12 +4980,7 @@ fn a_chamfer_runs_along_an_edge_with_another_part_body_close_beside_it() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let s = Strategy::Chamfer2d {
-        edges: vec![],
-        width: 0.5,
-        tip_offset: 1.0,
-        leads: None,
-    };
+    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
     let make = |gap: f64| {
         let geo = Geometry {
             regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])],
