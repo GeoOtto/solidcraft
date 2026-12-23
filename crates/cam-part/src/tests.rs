@@ -1688,9 +1688,14 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
     println!("{} of {} faces bare, {} facets, made in {:?}", part.bare_faces(), body.face_count(), part.triangles(), began.elapsed());
     let tool = flat(6.35);
     // Past the bosses' fronts, `off` from their feet at y 15, at `z`; into one of them for 2.
-    for (off, z, xs) in
-        [(0.5, 20.0, [10.0, 75.0, 140.0]), (0.1, 18.0, [10.0, 75.0, 140.0]), (-3.0, 34.0, [10.0, 75.0, 140.0]), (-0.3, 18.0, [74.0, 75.0, 76.0])]
-    {
+    for (off, z, xs) in [
+        (0.5, 20.0, [10.0, 75.0, 140.0]),
+        (0.1, 18.0, [10.0, 75.0, 140.0]),
+        (-3.0, 34.0, [10.0, 75.0, 140.0]),
+        (-0.3, 18.0, [74.0, 75.0, 76.0]),
+        // Its tip's corner along the bosses' slopes, 0.004 off them.
+        (-2.91, 26.0, [10.0, 75.0, 140.0]),
+    ] {
         let y = 15.0 - 6.35 / 2.0 - off;
         let at = |x: f64, y: f64| [x, y, z];
         let cut = |to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
@@ -1703,6 +1708,9 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
         let (want, got) = (run(&whole), run(&part));
         println!("{off} off the bosses at {z}: all facets {} cells {:?}, bare {} cells {:?}, hits {:?}", want.1, want.2, got.1, got.2, want.0);
         assert_eq!(got.0, want.0, "{off} off at {z}");
+        // Clear along a bare slope, a tool position takes few looks: a die block with 108 bare
+        // faces (SurfCAM row 39, 2026-12-23) was still being checked after an hour and a half.
+        assert!(!want.0.is_empty() || got.1 < 2_000, "{off} off at {z}: {} cells", got.1);
     }
 }
 
