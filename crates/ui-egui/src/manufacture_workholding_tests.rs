@@ -308,7 +308,7 @@ fn each_vise_added_gets_its_own_work_offset() {
     f.uses[0].offset.clear();
     follow_offsets(&mut f, &mut setup);
     f.uses[0].table = true;
-    f.uses[2].table = false;
+    (f.uses[2].table, f.uses[2].place_beside) = (false, None);
     follow_offsets(&mut f, &mut setup);
     assert_eq!((offsets(&f), setup.as_str()), (vec!["G54".into(), "G55".into(), "G56".into()], "G56"));
 }
