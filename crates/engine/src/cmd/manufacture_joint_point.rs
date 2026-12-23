@@ -7,7 +7,7 @@ use std::path::Path;
 use solidcraft_cam_fixture::edit::{joint_at_hole, joint_on_face, moved_on_face};
 use solidcraft_cam_fixture::place::{frame_of, rigid};
 use solidcraft_cam_fixture::{StockBox, place};
-use solidcraft_doc::manufacture::model::{Frame, Setup, Vec3 as Point, Wcs};
+use solidcraft_doc::manufacture::model::{Frame, ModelRef, Setup, Vec3 as Point, Wcs};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::manufacture::from_wcs;
@@ -26,6 +26,9 @@ pub struct NewJoint {
     pub off: [f64; 2],
     /// A hole was clicked.
     pub hole: bool,
+    /// The model, and the body and face of it the joint point is on.
+    model: ModelRef,
+    face: (String, usize),
     /// The fixture's place in the setup's WCS, and the WCS in the design.
     place: Frame,
     wcs: Wcs,
@@ -44,7 +47,21 @@ impl NewJoint {
         let at = rigid(&self.frame(off), "joint point").ok()?.then(&rigid(&self.place, "place").ok()?);
         Some(from_wcs(&self.wcs, frame_of(&at).origin))
     }
+
+    /// Whether there is anything of the face clicked under a joint point `off` from its middle: a
+    /// typed place can be past its edge or over a hole. A model that can't be read now says nothing.
+    #[must_use]
+    pub fn on_its_face(&self, folder: &Path, off: [f64; 2]) -> bool {
+        let Some(import) = read_model_for_picture(folder, &self.model).filter(|_| !self.hole) else { return true };
+        let Some(body) = import.bodies.iter().find(|b| b.name == self.face.0) else { return true };
+        let at = self.frame(off);
+        let above = std::array::from_fn(|k| at.origin[k] + at.z_axis[k] * LOOK_FROM);
+        pick_on(&self.face.0, &body.body, above, at.z_axis.map(|v| -v)).is_some_and(|(far, hit)| hit.face == self.face.1 && far <= 2.0 * LOOK_FROM)
+    }
 }
+
+/// How far above a face a joint point's place on it is looked at from, mm.
+const LOOK_FROM: f64 = 0.1;
 
 /// The joint point where a ray from the view (`origin`, `direction`, in the design) first meets a
 /// fixture of `setup`; `None` where it meets none. `stock_box` as for `fixture_solids`.
@@ -110,7 +127,16 @@ pub fn joint_from_click(
         "round" => return Err("that round is open on a side, so it has no middle to stand on: pick the flat face, then type the place".into()),
         _ => return Err("pick a flat face, or a round hole".into()),
     };
-    Ok(Some(NewJoint { on: u.use_id().to_string(), middle, off, hole: down.is_some(), place: f.frame, wcs: setup.wcs.clone() }))
+    Ok(Some(NewJoint {
+        on: u.use_id().to_string(),
+        middle,
+        off,
+        hole: down.is_some(),
+        model: u.def.model.clone(),
+        face: (face.body, face.face),
+        place: f.frame,
+        wcs: setup.wcs.clone(),
+    }))
 }
 
 /// Row `i` of the matrix's turn (by columns) times `d`.

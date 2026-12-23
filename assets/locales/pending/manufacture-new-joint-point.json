@@ -9,6 +9,7 @@
     "ui.cam.fix_joint_missed": "That click was not on a fixture. Click a flat face or a hole on one.",
     "ui.cam.fix_joint_new": "New joint point",
     "ui.cam.fix_joint_not_kept": "The joint point is in this setup only: {name} has other joint points in the library now.",
+    "ui.cam.fix_joint_off_face": "That place is off the face you clicked: there is nothing under it.",
     "ui.cam.fix_joint_x": "X from the middle",
     "ui.cam.fix_joint_y": "Y from the middle",
     "ui.cam.fix_not_drawn": "The fixtures are not drawn: {why}"
@@ -23,6 +24,7 @@
     "ui.cam.fix_joint_missed": "لم تكن النقرة على مثبت. انقر وجهًا مستويًا أو ثقبًا في أحدها.",
     "ui.cam.fix_joint_new": "نقطة وصل جديدة",
     "ui.cam.fix_joint_not_kept": "نقطة الوصل في هذا الإعداد فقط: لدى {name} نقاط وصل أخرى في المكتبة الآن.",
+    "ui.cam.fix_joint_off_face": "هذا الموضع خارج الوجه الذي نقرت عليه: لا يوجد شيء تحته.",
     "ui.cam.fix_joint_x": "X من المنتصف",
     "ui.cam.fix_joint_y": "Y من المنتصف",
     "ui.cam.fix_not_drawn": "لم تُرسم المثبتات: {why}"
@@ -37,6 +39,7 @@
     "ui.cam.fix_joint_missed": "Der Klick traf keine Vorrichtung. Klicken Sie auf eine ebene Fläche oder eine Bohrung.",
     "ui.cam.fix_joint_new": "Neuer Fügepunkt",
     "ui.cam.fix_joint_not_kept": "Der Fügepunkt ist nur in dieser Aufspannung: {name} hat in der Bibliothek jetzt andere Fügepunkte.",
+    "ui.cam.fix_joint_off_face": "Diese Stelle liegt neben der angeklickten Fläche: Darunter ist nichts.",
     "ui.cam.fix_joint_x": "X von der Mitte",
     "ui.cam.fix_joint_y": "Y von der Mitte",
     "ui.cam.fix_not_drawn": "Die Vorrichtungen werden nicht gezeichnet: {why}"
@@ -51,6 +54,7 @@
     "ui.cam.fix_joint_missed": "הלחיצה לא הייתה על מתקן. לחץ על פאה שטוחה או על קדח במתקן.",
     "ui.cam.fix_joint_new": "נקודת חיבור חדשה",
     "ui.cam.fix_joint_not_kept": "נקודת החיבור נמצאת בהגדרה זו בלבד: ל-{name} יש כעת נקודות חיבור אחרות בספרייה.",
+    "ui.cam.fix_joint_off_face": "המקום הזה מחוץ לפאה שלחצת עליה: אין מתחתיו כלום.",
     "ui.cam.fix_joint_x": "X מהאמצע",
     "ui.cam.fix_joint_y": "Y מהאמצע",
     "ui.cam.fix_not_drawn": "המתקנים אינם מצוירים: {why}"
@@ -65,6 +69,7 @@
     "ui.cam.fix_joint_missed": "治具がクリックされていません。治具の平らな面または穴をクリックしてください。",
     "ui.cam.fix_joint_new": "新しいジョイント点",
     "ui.cam.fix_joint_not_kept": "ジョイント点はこのセットアップだけにあります。ライブラリの {name} のジョイント点は変更されています。",
+    "ui.cam.fix_joint_off_face": "この位置はクリックした面から外れています。下に何もありません。",
     "ui.cam.fix_joint_x": "中央からの X",
     "ui.cam.fix_joint_y": "中央からの Y",
     "ui.cam.fix_not_drawn": "治具を表示できません: {why}"
@@ -79,6 +84,7 @@
     "ui.cam.fix_joint_missed": "고정구를 클릭하지 않았습니다. 고정구의 평평한 면이나 구멍을 클릭하세요.",
     "ui.cam.fix_joint_new": "새 조인트 점",
     "ui.cam.fix_joint_not_kept": "조인트 점은 이 셋업에만 있습니다. 라이브러리의 {name}은(는) 이제 조인트 점이 다릅니다.",
+    "ui.cam.fix_joint_off_face": "이 위치는 클릭한 면을 벗어났습니다. 아래에 아무것도 없습니다.",
     "ui.cam.fix_joint_x": "가운데에서 X",
     "ui.cam.fix_joint_y": "가운데에서 Y",
     "ui.cam.fix_not_drawn": "고정구를 표시할 수 없습니다: {why}"
@@ -93,6 +99,7 @@
     "ui.cam.fix_joint_missed": "Lần nhấp đó không trúng đồ gá. Hãy nhấp vào một mặt phẳng hoặc một lỗ trên đồ gá.",
     "ui.cam.fix_joint_new": "Điểm nối mới",
     "ui.cam.fix_joint_not_kept": "Điểm nối chỉ có trong lần gá này: {name} trong thư viện hiện có các điểm nối khác.",
+    "ui.cam.fix_joint_off_face": "Vị trí này nằm ngoài mặt bạn đã nhấp: không có gì bên dưới.",
     "ui.cam.fix_joint_x": "X từ giữa",
     "ui.cam.fix_joint_y": "Y từ giữa",
     "ui.cam.fix_not_drawn": "Không vẽ được đồ gá: {why}"
@@ -107,6 +114,7 @@
     "ui.cam.fix_joint_missed": "没有点击到夹具。请点击夹具的平面或孔。",
     "ui.cam.fix_joint_new": "新建连接点",
     "ui.cam.fix_joint_not_kept": "连接点仅在此设置中：库中的 {name} 现在有不同的连接点。",
+    "ui.cam.fix_joint_off_face": "该位置超出了您单击的面：下方没有任何东西。",
     "ui.cam.fix_joint_x": "距中心 X",
     "ui.cam.fix_joint_y": "距中心 Y",
     "ui.cam.fix_not_drawn": "夹具未绘出：{why}"
