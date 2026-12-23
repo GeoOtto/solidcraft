@@ -6080,6 +6080,41 @@ fn a_chamfer_on_a_floor_keeps_out_of_the_wall_at_the_floors_end() {
 }
 
 #[test]
+fn a_chamfer_round_a_top_edge_is_cut_past_a_section_read_a_hair_over_it() {
+    // Verify Vera, 2026-12-23: a .010 chamfer with a 1/4 90 degree mill, its tip .040 past, round
+    // a flat top made no moves: the part's own outline, read a hair over the edges, was in its way.
+    // One read .5 mm over them is a wall, and does keep the tool out.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.diameter = 6.35;
+    t.tip_angle = Some(PI / 2.0);
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.254,
+        tip_offset: 1.016,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
+    };
+    let make = |over: Option<f64>| {
+        let outline = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+        let read = |h: f64| OwnSection { name: "Part".into(), regions: vec![outline.clone()], bottom: h, top: h, over: Some(0.0) };
+        let geo = Geometry { regions: vec![outline.clone()], own_part: over.map(read).into_iter().collect(), ..Default::default() };
+        generate(&K, &setup(), &op(s.clone()), &t, &geo).unwrap()
+    };
+    let free = make(None);
+    assert!(free.moves.iter().any(|m| m.kind != MoveKind::Rapid && m.to[2] < -1.0), "it is cut to begin with");
+    let hair = make(Some(0.005));
+    assert_eq!(hair.moves, free.moves);
+    assert_eq!(hair.findings, free.findings);
+    let wall = make(Some(0.5));
+    assert!(wall.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Part")), "{:?}", wall.findings);
+    assert!(wall.moves.iter().all(|m| m.kind == MoveKind::Rapid || m.to[2] > -1.0), "nothing is cut through the wall");
+}
+
+#[test]
 fn a_bull_nose_is_not_kept_out_of_the_fillet_it_cuts() {
     // A 40 x 30 boss 20 tall with a 3 mm fillet round its foot, followed at its wall: a 3 mm bull
     // nose sits exactly in the fillet, so nothing is left out. A flat end mill the same size cuts
