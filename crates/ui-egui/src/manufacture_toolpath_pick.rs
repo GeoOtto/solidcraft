@@ -456,7 +456,7 @@ fn flush(painter: &egui::Painter, run: &mut Vec<Pos2>, stroke: Stroke) {
 
 /// The note: lines of text on the panel colour, just below and right of the click.
 fn note(painter: &egui::Painter, at: Pos2, lines: &[String], t: &Tokens) {
-    let font = egui::FontId::proportional(12.0);
+    let font = egui::FontId::proportional(t.font_body);
     let galleys: Vec<_> = lines.iter().map(|l| painter.layout_no_wrap(l.clone(), font.clone(), t.text)).collect();
     let w = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let h: f32 = galleys.iter().map(|g| g.size().y).sum();
