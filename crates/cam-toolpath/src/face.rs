@@ -3,7 +3,7 @@
 //! Zig-zag means every other row is conventional rather than climb milling, the usual trade for
 //! facing (no return rapids).
 
-use cad_values::Region2;
+use cad_values::{Region2, Seg2};
 use solidcraft_cam_model::{Move, Passes, Stock};
 use solidcraft_math::Aabb2;
 use solidcraft_math::prelude::*;
@@ -158,7 +158,19 @@ fn rows(area: Rect, cutter: Cutter, s: f64) -> Result<Rows, ToolpathError> {
 /// As [`face`] for the stepover and the number of rows.
 pub fn swept(area: Rect, cutter: Cutter, stepover: f64) -> Result<Rect, ToolpathError> {
     let Rows { first, rows, xa, xb } = rows(area, cutter, stepover)?;
-    Ok(([xa, first], [xb, first + stepover * (rows - 1) as f64]))
+    // The turns between rows bulge half a stepover past the rows' ends ([`end_turn`]).
+    let turn = if rows > 1 { stepover / 2.0 } else { 0.0 };
+    Ok(([xa - turn, first], [xb + turn, first + stepover * (rows - 1) as f64]))
+}
+
+/// The half circle from a row's end at `(x, y0)` to the next row's start at `(x, y1)`, bulging
+/// out past the row ends: away from the area, to `+X` when `outward_plus` (the rows' high end),
+/// else to `-X`. Its radius is half the stepover, so it reaches `|y1 - y0| / 2` past the end.
+fn end_turn(x: f64, y0: f64, y1: f64, outward_plus: bool) -> Seg2 {
+    let up = y1 > y0;
+    let start = if up { -std::f64::consts::FRAC_PI_2 } else { std::f64::consts::FRAC_PI_2 };
+    let sweep = std::f64::consts::PI * if outward_plus == up { 1.0 } else { -1.0 };
+    Seg2::Arc { center: cad_values::Vec2::new(x, (y0 + y1) / 2.0), radius: (y1 - y0).abs() / 2.0, start, sweep }
 }
 
 /// Facing moves over `area`: rows along X spaced by the stepover, the first one taking a full
@@ -186,9 +198,17 @@ pub fn face(area: Rect, cutter: Cutter, passes: &Passes, feeds: &Feeds) -> Resul
             Some(&(x, _, y)) => path.retract_and_enter(cad_values::Vec2::new(x, y), z, passes.retract_height, passes.clearance_height),
             None => {}
         }
+        let mut last: Option<(f64, f64)> = None;
         for &(from, to, y) in &order {
-            path.line([from, y, z], feeds.cutting);
+            match last {
+                // From one row's end to the next row's start: a half circle out past the end, so
+                // the tool rolls round instead of stopping at a square corner (George, 2026-12-22:
+                // "machines don't like taking sharp corners"; Fusion's face turns the same way).
+                Some((x, y0)) if (x - from).abs() < 1e-9 => path.seg(&end_turn(x, y0, y, (x - xb).abs() < 1e-9), z, z, feeds.cutting),
+                _ => path.line([from, y, z], feeds.cutting),
+            }
             path.line([to, y, z], feeds.cutting);
+            last = Some((to, y));
         }
         order = order.iter().rev().map(|&(from, to, y)| (to, from, y)).collect();
     }
