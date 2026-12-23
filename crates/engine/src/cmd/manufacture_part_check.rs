@@ -184,7 +184,7 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     }
     fn strategy_passes(st: &Strategy) -> Option<(&Passes, &[SurfaceGroup])> {
         match st {
-            Strategy::Face { passes }
+            Strategy::Face { passes, .. }
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }

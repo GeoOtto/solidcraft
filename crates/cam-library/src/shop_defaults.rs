@@ -86,6 +86,12 @@ pub struct ShopDefaults {
     pub finish_tolerance: f64,
     /// A new thread mill's radial passes (1).
     pub thread_radial_passes: u32,
+    /// How far past the stock a new facing pass takes the cutter's edge, mm: the tool's centre
+    /// runs half its diameter further.
+    pub face_run_out: f64,
+    /// A new facing pass's arc down and up at its ends as a share of its tool's diameter (a
+    /// tenth).
+    pub face_arc_of_diameter: f64,
 }
 
 impl Default for ShopDefaults {
@@ -118,6 +124,8 @@ impl Default for ShopDefaults {
             rough_tolerance: solidcraft_cam_model::operation::rough_tolerance(),
             finish_tolerance: solidcraft_cam_model::operation::finish_tolerance(),
             thread_radial_passes: 1,
+            face_run_out: solidcraft_cam_model::FACE_RUN_OUT,
+            face_arc_of_diameter: solidcraft_cam_model::FACE_ARC_OF_DIAMETER,
         }
     }
 }
@@ -181,6 +189,8 @@ impl ShopDefaults {
         check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
         check("rough_tolerance", self.rough_tolerance, 0.0, true, MAX_TOLERANCE);
         check("finish_tolerance", self.finish_tolerance, 0.0, true, MAX_TOLERANCE);
+        check("face_run_out", self.face_run_out, 0.0, false, MAX_LENGTH);
+        check("face_arc_of_diameter", self.face_arc_of_diameter, 0.0, false, 1.0);
         if !(1..=20).contains(&self.thread_radial_passes) {
             bad.push(Bad { field: "thread_radial_passes", why: format!("{} is outside 1 to 20", self.thread_radial_passes) });
         }
@@ -244,7 +254,9 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         parallels_height,
         lead_radius_of_diameter,
         rough_tolerance,
-        finish_tolerance
+        finish_tolerance,
+        face_run_out,
+        face_arc_of_diameter
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
@@ -301,7 +313,9 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         lead_radius_of_diameter,
         rough_tolerance,
         finish_tolerance,
-        thread_radial_passes
+        thread_radial_passes,
+        face_run_out,
+        face_arc_of_diameter
     );
 }
 

@@ -41,7 +41,7 @@ pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MAN
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, FeedsSource, HeavyBite,
-    HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath,
+    FACE_ARC_OF_DIAMETER, FACE_RUN_OUT, FaceEnds, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath,
     MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs,
     ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,
 };
