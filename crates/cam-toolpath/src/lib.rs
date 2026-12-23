@@ -613,10 +613,12 @@ fn made<K: Regions>(
                     });
                 }
             }
-            // One at a time: a hole the tool is too big for is said, and the rest is still cut.
-            let outlines = geometry.regions.iter().map(|r| (r, *side)).chain(geometry.openings.iter().map(|r| (r, Side::Inside)));
-            for (region, side) in outlines {
-                let region = std::slice::from_ref(region);
+            // The outlines together, so the pass round one never cuts into another standing closer
+            // than the tool (Verify Vera, 2026-12-23). The holes one at a time: one the tool is too
+            // big for is said, and the rest is still cut.
+            let outlines = std::iter::once((geometry.regions.as_slice(), *side)).filter(|(r, _)| !r.is_empty());
+            let holes = geometry.openings.iter().map(|r| (std::slice::from_ref(r), Side::Inside));
+            for (region, side) in outlines.chain(holes) {
                 let around = contour::contour_passes_around(
                     kernel,
                     region,
