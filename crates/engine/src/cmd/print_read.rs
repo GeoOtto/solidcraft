@@ -5,15 +5,19 @@
 //! the design keeps its file name and SHA-256. A scanned page has no text to read here; it is named
 //! in the reply and read through the CLI's scan route.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use solidcraft_doc::manufacture_print::PrintCrop;
 
 use super::CommandSpec;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::EngineError;
 use crate::params::bad;
 use crate::schema::print_features::{PrintRead, PrintReadParams};
 use crate::schema::{TypedContract, output_schema_for};
-use crate::{EngineError, Result, Session};
+use crate::{Result, Session};
 
 const CMD: &str = "print.read";
 const CONTRACT: TypedContract<PrintReadParams> = TypedContract::new();

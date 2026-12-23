@@ -120,6 +120,19 @@ pub(super) fn sizes_shown(row: &Value, len: &dyn Fn(f64) -> String) -> Vec<usize
     shown.into_iter().map(|(k, _)| k).collect()
 }
 
+/// The faces to light for the size at `k`. A hole's own size names no faces: they come from the
+/// round faces read at the same size, never from a distance that happens to match it.
+fn size_faces(row: &Value, k: usize, len: &dyn Fn(f64) -> String) -> Vec<Sel> {
+    let Some(sizes) = row["sizes"].as_array() else { return Vec::new() };
+    let Some(size) = sizes.get(k) else { return Vec::new() };
+    let own = faces(size);
+    if !own.is_empty() || !matches!(size["what"].as_str(), Some("hole" | "counterbore" | "countersink")) {
+        return own;
+    }
+    let shown = size["model_mm"].as_f64().map(len);
+    sizes.iter().filter(|s| s["what"] == "diameter" && s["model_mm"].as_f64().map(len) == shown).flat_map(faces).collect()
+}
+
 fn needs_tolerance(row: &Value) -> bool {
     // A thread is checked with a gauge, not a ± (it goes on as its note).
     !row["tolerance_from"].is_string() && row["kind"] != "thread" && row["sizes"].as_array().is_some_and(|s| !s.is_empty())
@@ -408,10 +421,7 @@ fn list(
         card.outside_shown = None;
     }
     let empty = if card.filter == Filter::ToCheck { tr!("ui.print_rows.all_checked") } else { tr!("ui.print_rows.nothing_here") };
-    let sizes_faces = |row: &Value| -> Vec<Sel> {
-        let sizes = row["sizes"].as_array();
-        sizes_shown(row, len).into_iter().filter_map(|k| sizes?.get(k)).flat_map(faces).collect()
-    };
+    let sizes_faces = |row: &Value| -> Vec<Sel> { sizes_shown(row, len).into_iter().flat_map(|k| size_faces(row, k, len)).collect() };
     ui_kit::table_fitted(ui, "print_rows", &columns, empty, |ui, table| {
         table.headers(ui, |_, _| false);
         let filter = card.filter;
@@ -592,7 +602,7 @@ fn pick(
     let mut ask = None;
     let status = row["status"].as_str().unwrap_or_default();
     let print = row["print_mm"].as_f64().map(len).unwrap_or_default();
-    let size = |k: usize| row["sizes"].as_array().and_then(|s| s.get(k)).map(faces).unwrap_or_default();
+    let size = |k: usize| size_faces(row, k, len);
     match status {
         "outside" => {
             let mm = row["sizes"][0]["model_mm"].as_f64().map(len).unwrap_or_default();
