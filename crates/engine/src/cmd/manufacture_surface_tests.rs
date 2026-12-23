@@ -234,9 +234,7 @@ fn flow_follows_the_picked_face_and_nothing_else() {
     assert_eq!(top.len(), 1);
     let passes = json!({"top": 21.0, "bottom": 11.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
                         "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
-    let kind = |faces: &[String], along: &str| {
-        json!({"kind": "three_axis", "strategy": "flow3d", "faces": faces, "tolerance": 0.01, "along": along, "direction": "both", "passes": passes.clone()})
-    };
+    let kind = |faces: &[String], along: &str| json!({"kind": "three_axis", "strategy": "flow3d", "faces": faces, "tolerance": 0.01, "along": along, "direction": "both", "passes": passes.clone()});
     for along in ["u", "v"] {
         let op = add_op(&mut s, &setup, kind(&top, along));
         let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");

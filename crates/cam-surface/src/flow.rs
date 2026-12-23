@@ -57,7 +57,7 @@ const WALL_CLEAR: f64 = 0.75;
 /// The note said once where another face held the tool above a picked face.
 pub const HELD_NOTE: &str = "Another face kept the tool off part of the faces picked to follow (up to {} above them): it was left out";
 /// Said once when a face had more lines than [`MAX_LINES_PER_FACE`].
-pub const TOO_MANY_NOTE: &str = "Stepover too small for this face: it was left after the most passes one face may have";
+pub const TOO_MANY_NOTE: &str = "the stepover is too small for a picked face: the rest of it was left after the most passes one face may have";
 /// Said once where a face turned away from the tool axis (an undercut) was left out.
 pub const UNDERCUT_NOTE: &str = "Part of a picked face faces away from the tool and can't be reached from above: it was left out";
 /// Said once when several faces were picked.
@@ -173,6 +173,7 @@ pub(crate) fn len(a: [f64; 3]) -> f64 {
 
 /// One face read for following: its patches and trim, and the (u, v) box its trim fills.
 struct FaceView<'a> {
+    face: usize,
     patches: Vec<&'a FacePatch>,
     trim: Option<&'a [TrimPiece]>,
     outward: bool,
@@ -184,6 +185,8 @@ struct FaceView<'a> {
 /// told, at a pole).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OnFace {
+    /// Which face it is on (as [`FlowFace::face`]).
+    pub face: usize,
     pub p: [f64; 3],
     pub n: Option<[f64; 3]>,
 }
@@ -198,7 +201,7 @@ impl<'a> FaceView<'a> {
             Some(r) => [r[0].max(all[0]), r[1].max(all[1]), r[2].min(all[2]), r[3].min(all[3])],
             None => all,
         };
-        (rect[2] > rect[0] && rect[3] > rect[1]).then_some(FaceView { patches, trim, outward: f.outward, rect })
+        (rect[2] > rect[0] && rect[3] > rect[1]).then_some(FaceView { face: f.face, patches, trim, outward: f.outward, rect })
     }
 
     /// The face's point at (u, v), from the patch covering it.
@@ -223,7 +226,7 @@ impl<'a> FaceView<'a> {
             let k = if self.outward { 1.0 / l } else { -1.0 / l };
             [c[0] * k, c[1] * k, c[2] * k]
         });
-        Some(OnFace { p, n })
+        Some(OnFace { face: self.face, p, n })
     }
 
     /// The face's (u, v) at `a` along the pass (the parameter passes run along) and `c` across.
@@ -405,19 +408,20 @@ fn refine(run: &mut Vec<(f64, OnFace)>, on: &dyn Fn(f64) -> Option<OnFace>, sag:
 }
 
 /// The lines across a face, in order from one side.
-fn face_rows(face: &FaceView, s: &Flow, cutter: &Piece, notes: &mut Notes, stop: Stop) -> Result<Vec<Row>, SurfaceError> {
+fn face_rows(face: &FaceView, s: &Flow, cutters: &Cutters, notes: &mut Notes, stop: Stop) -> Result<Vec<Row>, SurfaceError> {
     let along_u = match s.along {
         FlowAlong::U => true,
         FlowAlong::V => false,
         FlowAlong::Longer => face.length(true) >= face.length(false),
     };
+    let cutter = cutters.of(face.face);
     let cusp = s.cusp.filter(|_| cutter.corner > 0.0);
     let (a, across) = face.ranges(along_u);
     let samples = |c: f64| -> Vec<Option<OnFace>> {
         (0..=GAP_SAMPLES)
             .map(|k| {
                 let (u, v) = face.uv(along_u, a[0] + (a[1] - a[0]) * k as f64 / GAP_SAMPLES as f64, c);
-                if cusp.is_some() { face.at(u, v) } else { face.point(u, v).map(|p| OnFace { p, n: None }) }
+                if cusp.is_some() { face.at(u, v) } else { face.point(u, v).map(|p| OnFace { face: face.face, p, n: None }) }
             })
             .collect()
     };
@@ -505,9 +509,9 @@ fn face_rows(face: &FaceView, s: &Flow, cutter: &Piece, notes: &mut Notes, stop:
 
 /// The lines Flow follows on one face: each its points on the face (contact points, before the
 /// tool is set off from them), in order across the face. For checking the spacing.
-pub fn lines_on(guide: &Part3d, face: FlowFace, s: &Flow, cutter: &Piece) -> Vec<Vec<[f64; 3]>> {
+pub fn lines_on(guide: &Part3d, face: FlowFace, s: &Flow, cutters: &Cutters) -> Vec<Vec<[f64; 3]>> {
     let Some(view) = FaceView::of(guide, face) else { return Vec::new() };
-    face_rows(&view, s, cutter, &mut Notes::default(), Stop::NEVER)
+    face_rows(&view, s, cutters, &mut Notes::default(), Stop::NEVER)
         .unwrap_or_default()
         .into_iter()
         .flat_map(|r| r.stretches)
@@ -540,7 +544,7 @@ pub(crate) struct Pass {
 
 impl Pass {
     /// The stretches of it the tool can be set on from above, and whether any of it faces away.
-    fn spots(&self, cutter: &Piece, clear: f64) -> (Vec<Vec<Spot>>, bool) {
+    fn spots(&self, cutters: &Cutters, clear: f64) -> (Vec<Vec<Spot>>, bool) {
         let mut out = vec![Vec::new()];
         let mut undercut = false;
         for on in &self.line {
@@ -551,7 +555,9 @@ impl Pass {
                 if out.last().is_some_and(|l: &Vec<Spot>| !l.is_empty()) {
                     out.push(Vec::new());
                 }
-            } else if let (Some(c), Some(tip), Some(run)) = (centre_of(*on, cutter, clear), tip_of(*on, cutter), out.last_mut()) {
+            } else if let (Some(c), Some(tip), Some(run)) =
+                (centre_of(*on, cutters.of(on.face), clear), tip_of(*on, cutters.of(on.face)), out.last_mut())
+            {
                 run.push(Spot { c, tip, hold: self.guide_only });
             }
         }
@@ -592,11 +598,16 @@ fn thinned(line: Vec<Spot>, sag: f64) -> Vec<Spot> {
 }
 
 /// The passes over the faces in cutting order (the module's rules).
-fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, cutter: &Piece, clear: f64) -> Vec<Vec<Spot>> {
+fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, cutters: &Cutters, clear: f64) -> Vec<Vec<Spot>> {
     let spots = |st: &[OnFace]| -> Vec<Spot> {
-        st.iter().filter_map(|&on| Some(Spot { c: centre_of(on, cutter, clear)?, tip: tip_of(on, cutter)?, hold: false })).collect()
+        st.iter()
+            .filter_map(|&on| {
+                let cutter = cutters.of(on.face);
+                Some(Spot { c: centre_of(on, cutter, clear)?, tip: tip_of(on, cutter)?, hold: false })
+            })
+            .collect()
     };
-    let off = |on: &OnFace, e: [f64; 2]| centre_of(*on, cutter, clear).map_or(f64::INFINITY, |c| (c[0] - e[0]).hypot(c[1] - e[1]));
+    let off = |on: &OnFace, e: [f64; 2]| centre_of(*on, cutters.of(on.face), clear).map_or(f64::INFINITY, |c| (c[0] - e[0]).hypot(c[1] - e[1]));
     // How near a row's nearer end comes to `e`, and whether that is its last point.
     let near = |r: &Row, e: [f64; 2]| -> (f64, bool) {
         let a = r.stretches.first().and_then(|s| s.first()).map_or(f64::INFINITY, |p| off(p, e));
@@ -658,14 +669,14 @@ fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, cutter: 
 }
 
 /// Flow passes over `part` with `stack`, following `faces` of `guide` (the picked faces as read,
-/// in the toolpath's frame); `cutter` is the stack's round end as it meets those faces.
+/// in the toolpath's frame); `cutters` is the stack's round end as it meets each of them.
 #[allow(clippy::too_many_arguments)]
 pub fn flow(
     part: &dyn Surface,
     guide: &Part3d,
     faces: &[FlowFace],
     stack: &Stack,
-    cutter: &Piece,
+    cutters: &Cutters,
     s: &Flow,
     stop: Stop,
 ) -> Result<Planned, SurfaceError> {
@@ -676,21 +687,21 @@ pub fn flow(
     let mut patches: Vec<Vec<Row>> = Vec::new();
     for f in faces {
         let Some(view) = FaceView::of(guide, *f) else { continue };
-        let rows = face_rows(&view, s, cutter, &mut notes, Stop::quiet(stop.flag()))?;
+        let rows = face_rows(&view, s, cutters, &mut notes, Stop::quiet(stop.flag()))?;
         if !rows.is_empty() {
             patches.push(rows);
         }
     }
     let several = patches.len() > 1;
-    let passes = passes_in_order(patches, s.direction, cutter, WALL_CLEAR * s.tolerance);
+    let passes = passes_in_order(patches, s.direction, cutters, WALL_CLEAR * s.tolerance);
 
-    let mut out = follow_passes(part, stack, cutter, &passes, s, stop)?;
+    let mut out = follow_passes(part, stack, cutters.widest(), &passes, s, s.direction == CutDirection::Both, stop)?;
     let first_cut = out.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)).map_or([0.0; 3], |m| m.to);
     if notes.undercut {
         out.findings.push(Finding { at: first_cut, kind: FindingKind::note(UNDERCUT_NOTE, &[]) });
     }
     if notes.too_many {
-        out.findings.push(Finding { at: first_cut, kind: FindingKind::note(TOO_MANY_NOTE, &[]) });
+        out.findings.push(Finding { at: first_cut, kind: left_uncut(TOO_MANY_NOTE) });
     }
     if several {
         out.findings.push(Finding { at: first_cut, kind: FindingKind::note(SEAM_NOTE, &[]) });
@@ -702,7 +713,7 @@ pub fn flow(
 pub(crate) fn cut_passes(
     part: &dyn Surface,
     stack: &Stack,
-    cutter: &Piece,
+    cutters: &Cutters,
     passes: &[Pass],
     s: &Flow,
     stop: Stop,
@@ -710,11 +721,12 @@ pub(crate) fn cut_passes(
     let mut undercut = false;
     let mut spots: Vec<Vec<Spot>> = Vec::with_capacity(passes.len());
     for p in passes {
-        let (runs, under) = p.spots(cutter, WALL_CLEAR * s.tolerance);
+        let (runs, under) = p.spots(cutters, WALL_CLEAR * s.tolerance);
         undercut |= under && !p.guide_only;
         spots.extend(runs.into_iter().map(|r| thinned(r, 0.25 * s.tolerance)));
     }
-    let mut out = follow_passes(part, stack, cutter, &spots, s, stop)?;
+    // A closed pass ends where the next one in starts, whichever way it is cut: step over to it.
+    let mut out = follow_passes(part, stack, cutters.widest(), &spots, s, true, stop)?;
     if undercut {
         let at = out.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)).map_or([0.0; 3], |m| m.to);
         out.findings.push(Finding { at, kind: FindingKind::note(UNDERCUT_NOTE, &[]) });
@@ -722,8 +734,18 @@ pub(crate) fn cut_passes(
     Ok(out)
 }
 
-/// The passes dropped on the part, followed, linked, smoothed and checked.
-fn follow_passes(part: &dyn Surface, stack: &Stack, cutter: &Piece, passes: &[Vec<Spot>], s: &Flow, stop: Stop) -> Result<Planned, SurfaceError> {
+/// The passes dropped on the part, followed, linked, smoothed and checked. With `step_over` a pass
+/// that starts by the last one's end is fed across to instead of lifted to.
+#[allow(clippy::too_many_arguments)]
+fn follow_passes(
+    part: &dyn Surface,
+    stack: &Stack,
+    cutter: &Piece,
+    passes: &[Vec<Spot>],
+    s: &Flow,
+    step_over: bool,
+    stop: Stop,
+) -> Result<Planned, SurfaceError> {
     // Each pass followed over the part chord by chord: a pass's heights depend on nothing but the
     // pass, so they are followed on every core at once and joined in their order.
     let half = 0.5 * s.tolerance;
@@ -833,7 +855,7 @@ fn follow_passes(part: &dyn Surface, stack: &Stack, cutter: &Piece, passes: &[Ve
             }
             let (Some(&first), Some(&end)) = (points.first(), points.last()) else { continue };
             pass_starts.push(out.moves.len());
-            link(part, stack, &mut out, last, first, link_z, cutter.corner, s, stop)?;
+            link(part, stack, &mut out, last, first, link_z, cutter.corner, s, step_over, stop)?;
             pass_starts.push(out.moves.len());
             for &p in &points[1..] {
                 out.moves.push(mv(MoveKind::Linear, p, s.feed));
@@ -890,7 +912,7 @@ fn level(part: &dyn Surface, stack: &Stack, w: &[(Spot, Drop)], s: &Flow, points
 }
 
 /// From the last pass's end to the next pass's start: down along a proved-clear feed move when the
-/// two are close and the passes go back and forth, else up, across above the part and down.
+/// two are close and `step_over` allows it, else up, across above the part and down.
 #[allow(clippy::too_many_arguments)]
 fn link(
     part: &dyn Surface,
@@ -901,6 +923,7 @@ fn link(
     link_z: f64,
     corner: f64,
     s: &Flow,
+    step_over: bool,
     stop: Stop,
 ) -> Result<(), SurfaceError> {
     if let Some(end) = last {
@@ -909,7 +932,7 @@ fn link(
             None => s.stepover,
         };
         let near = len(sub(to, end)) <= 2.0 * apart;
-        if near && s.direction == CutDirection::Both && part.check_move(stack, end, to, 0.25 * s.tolerance, stop)? == MoveCheck::Clear {
+        if near && step_over && part.check_move(stack, end, to, 0.25 * s.tolerance, stop)? == MoveCheck::Clear {
             out.moves.push(mv(MoveKind::Linear, to, s.feed));
             return Ok(());
         }
@@ -944,6 +967,55 @@ pub fn outward_faces(bodies: &[&solidcraft_kernel_api::record::brep::Brep]) -> V
         out.extend(own.into_iter().map(|o| o.unwrap_or(true)));
     }
     out
+}
+
+/// Metal left on the picked faces because of how the operation is set: red, as work not done is.
+pub(crate) fn left_uncut(why: &str) -> FindingKind {
+    FindingKind::PickLeftOut { pick: String::new(), why: why.to_string() }
+}
+
+/// The stack's round end as it meets each followed face: faces in different surface groups keep
+/// different stock, so the tool stands off them by different amounts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cutters {
+    first: Piece,
+    /// The faces that differ from `first`.
+    others: Vec<(usize, Piece)>,
+}
+
+impl Cutters {
+    /// One round end for every face.
+    pub fn one(cutter: Piece) -> Cutters {
+        Cutters { first: cutter, others: Vec::new() }
+    }
+
+    /// For `faces`, each with its surface group. `None` when the tool has no flutes for one of them.
+    pub fn of_groups(stack: &Stack, faces: impl IntoIterator<Item = (usize, usize)>) -> Option<Cutters> {
+        let mut out: Option<Cutters> = None;
+        for (face, group) in faces {
+            let cutter = cutter_of(stack, group)?;
+            match &mut out {
+                None => out = Some(Cutters::one(cutter)),
+                Some(c) if c.first != cutter => c.others.push((face, cutter)),
+                Some(_) => {}
+            }
+        }
+        out
+    }
+
+    pub(crate) fn of(&self, face: usize) -> &Piece {
+        self.others.iter().find(|(f, _)| *f == face).map_or(&self.first, |(_, c)| c)
+    }
+
+    /// The one with the biggest round corner.
+    pub(crate) fn widest(&self) -> &Piece {
+        self.others.iter().map(|(_, c)| c).fold(&self.first, |a, b| if b.corner > a.corner { b } else { a })
+    }
+
+    /// Whether every face is met by a round corner, which a scallop height needs.
+    pub fn round(&self) -> bool {
+        self.first.corner > 0.0 && self.others.iter().all(|(_, c)| c.corner > 0.0)
+    }
 }
 
 /// The flutes' lowest piece of `stack` for faces of group `group` (the round end that meets them).

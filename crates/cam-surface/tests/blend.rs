@@ -5,8 +5,9 @@ use solidcraft_cam_model::{Coolant, CutDirection, MoveKind, Tool, ToolKind};
 use solidcraft_cam_par::with_threads;
 use solidcraft_cam_surface::blend::{Blend, BlendOrder, GuideFacet, blend, lines_of};
 use solidcraft_cam_surface::facets::Facets;
-use solidcraft_cam_surface::flow::cutter_of;
-use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop};
+use solidcraft_cam_surface::flow::{Cutters, cutter_of};
+use solidcraft_cam_surface::search::Surface;
+use solidcraft_cam_surface::{Frame, Offset, Part3d, Stack, Stop};
 use solidcraft_kernel_api::record::{Loop2, Plane, Seg2, Vec2, Vec3};
 
 const TOL: f64 = 0.01;
@@ -150,7 +151,7 @@ fn bits(m: &[solidcraft_cam_model::Move]) -> Vec<[u64; 3]> {
 
 /// The same moves on one core and on four, and some of them.
 fn cut(part: &Facets, guide: &[GuideFacet], stack: &Stack, s: &Blend) -> solidcraft_cam_surface::flow::Planned {
-    let cutter = cutter_of(stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(stack, 0).unwrap());
     let one = with_threads(1, || blend(part, guide, stack, &cutter, s, Stop::NEVER)).unwrap();
     let four = with_threads(4, || blend(part, guide, stack, &cutter, s, Stop::NEVER)).unwrap();
     assert_eq!(bits(&one.moves), bits(&four.moves));
@@ -166,7 +167,7 @@ fn block() -> solidcraft_kernel::Body {
 fn passes_on_a_flat_step_in_evenly_and_reach_the_middle() {
     let (part, guide) = read(&block(), &|lo, _| lo[2] > 9.9);
     let stack = ball(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = settings(1.7);
     let passes = lines_of(&guide, &s, &cutter);
     // Every place of a pass is as far in from the edge as the pass is, and passes close.
@@ -190,7 +191,7 @@ fn passes_run_on_across_the_seam_from_a_top_onto_its_fillet() {
     let (part, guide) = read(&body, &|lo, hi| lo[2] > 5.9 && hi[2] > 9.9);
     assert!(guide.iter().any(|f| f.face != guide[0].face));
     let stack = ball(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = settings(0.8);
     let passes = lines_of(&guide, &s, &cutter);
     // Passes only start or stop on the short ones where two sides meet, never at the seam.
@@ -212,7 +213,7 @@ fn passes_on_a_dome_are_a_stepover_apart_on_the_dome() {
     .expect("a dome");
     let (part, guide) = read(&body, &|_, hi| hi[2] > 19.0);
     let stack = ball(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = settings(0.9);
     let passes = lines_of(&guide, &s, &cutter);
     // Each pass is level, and each the same way round the dome above the last.
@@ -241,7 +242,7 @@ fn passes_step_out_from_a_hole_as_they_step_in_from_the_outside() {
     .expect("a hole");
     let (part, guide) = read(&body, &|lo, _| lo[2] > 9.9);
     let stack = ball(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     for order in [BlendOrder::OutsideIn, BlendOrder::InsideOut] {
         let s = Blend { order, ..settings(1.0) };
         let passes = lines_of(&guide, &s, &cutter);
@@ -258,7 +259,7 @@ fn an_extension_carries_on_in_line_with_a_slope_past_its_edge() {
     let (part, guide) = read(&body, &|lo, hi| hi[2] > 9.9 && (hi[2] - lo[2]) > 7.0 && lo[0] > 31.0 && hi[0] > 39.9 && lo[2] > 1.0);
     assert!(!guide.is_empty());
     let stack = ball(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = Blend { extension: 5.0, ..settings(1.0) };
     let passes = lines_of(&guide, &s, &cutter);
     // The extension is past the faces: the faces themselves are covered the same without it.
@@ -277,6 +278,90 @@ fn an_extension_carries_on_in_line_with_a_slope_past_its_edge() {
     // At the slope's top edge the part's own top is in the way: the tool never goes into it.
     let got = cut(&part, &guide, &stack, &s);
     assert!(got.moves.iter().any(|m| m.kind == MoveKind::Linear && m.to[1] < -4.0), "passes run past the side");
+}
+
+#[test]
+fn an_extension_stays_out_of_a_post_that_stands_past_the_edge() {
+    // The block on a wide base, and on the base a post taller than the block, 3 mm past its end.
+    let mut body = block();
+    for (lo, hi) in [([-20.0, -20.0, -5.0], [70.0, 50.0, 0.0]), ([43.0, 10.0, 0.0], [50.0, 20.0, 25.0])] {
+        let b = ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
+        body = ok(solidcraft_kernel::ops::boolean(&body, &b, solidcraft_kernel::BoolOp::Union)).expect("one body");
+    }
+    let (part, guide) = read(&body, &|lo, hi| lo[2] > 9.9 && hi[2] < 10.1);
+    let stack = ball(3.0);
+    let s = Blend { extension: 8.0, ..settings(1.0) };
+    let past = lines_of(&guide, &s, &Cutters::one(cutter_of(&stack, 0).unwrap()));
+    assert!(past.iter().flat_map(|l| &l.0).any(|p| p[0] > 44.0 && (12.0..18.0).contains(&p[1])), "the passes as laid run through the post");
+    let got = cut(&part, &guide, &stack, &s);
+    let mut from: Option<[f64; 3]> = None;
+    for m in &got.moves {
+        let a = from.unwrap_or(m.to);
+        let n = (len(sub(m.to, a)) / 0.5).ceil().max(1.0) as usize;
+        for k in 0..=n {
+            let p = [0, 1, 2].map(|i| a[i] + (m.to[i] - a[i]) * k as f64 / n as f64);
+            let low = part.drop(&stack, p[0], p[1], TOL, Stop::NEVER).unwrap().z.unwrap_or(f64::NEG_INFINITY);
+            assert!(p[2] >= low - 1.5 * TOL, "{p:?} is under {low}");
+        }
+        from = Some(m.to);
+    }
+    // It still runs past the other sides.
+    assert!(got.moves.iter().any(|m| m.kind == MoveKind::Linear && m.to[0] < -7.0));
+}
+
+#[test]
+fn a_face_in_a_group_with_more_stock_is_cut_at_its_own_height() {
+    // A step: the high top keeps .010 in more than the operation's nothing, the low one none.
+    let (more, r) = (0.254, 3.0);
+    let low = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 30.0, 0.0), Vec3::new(40.0, 60.0, 4.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&block(), &low, solidcraft_kernel::BoolOp::Union)).expect("a step");
+    let (_, guide) = read(&body, &|lo, hi| (lo[2] > 9.9 && hi[2] < 10.1) || (lo[2] > 3.9 && hi[2] < 4.1));
+    let high = |p: &[[f64; 3]; 3]| p.iter().all(|c| c[2] > 9.9);
+    let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(0.125 * TOL)).unwrap();
+    let corner = |i: u32| [m.positions[i as usize].x, m.positions[i as usize].y, m.positions[i as usize].z];
+    let part = Facets::new(m.triangles.iter().map(|t| t.map(corner)).map(|p| (p, usize::from(high(&p)))), 0.125 * TOL).unwrap();
+    let keep = Offset { radial: more, axial: more, holder: 0.0 };
+    let stack = Stack::grouped(&tool(ToolKind::BallEndMill, 2.0 * r, r), Offset::default(), &[keep]).unwrap();
+    let faces = guide.iter().map(|g| (g.face, usize::from(high(&g.p))));
+    let cutters = Cutters::of_groups(&stack, faces.collect::<std::collections::BTreeMap<_, _>>()).unwrap();
+    let got = blend(&part, &guide, &stack, &cutters, &settings(1.0), Stop::NEVER).unwrap();
+    let cuts: Vec<_> = got.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear).map(|w| (w[0].to, w[1].to)).collect();
+    // Every place of both tops has a pass within half a stepover, at that top's own height.
+    for (y, z) in [(0.0, 10.0 + more), (30.0 + r + more + 1.0, 4.0)] {
+        for i in 0..=40 {
+            for j in 0..=(if z > 9.0 { 30 } else { 25 }) {
+                let p = [i as f64, y + j as f64, z];
+                let near = cuts
+                    .iter()
+                    .map(|(a, b)| {
+                        let ab = sub(*b, *a);
+                        let l = ab.iter().map(|c| c * c).sum::<f64>().max(1e-12);
+                        let t = ((0..3).map(|k| (p[k] - a[k]) * ab[k]).sum::<f64>() / l).clamp(0.0, 1.0);
+                        len(sub(p, [0, 1, 2].map(|k| a[k] + ab[k] * t)))
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(near < 0.65, "{p:?} is {near} from any cut");
+            }
+        }
+    }
+}
+
+#[test]
+fn passes_cut_one_way_step_over_to_the_next_one_in() {
+    let (part, guide) = read(&block(), &|lo, hi| lo[2] > 9.9 && hi[2] < 10.1);
+    let s = Blend { direction: CutDirection::Climb, ..settings(1.0) };
+    let got = cut(&part, &guide, &ball(3.0), &s);
+    let closed = lines_of(&guide, &s, &Cutters::one(cutter_of(&ball(3.0), 0).unwrap())).iter().filter(|l| l.1).count();
+    let near = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) < 2.0;
+    // Up from a place and down again within two stepovers of it: a lift the step over saves.
+    let mut wasted = 0;
+    for (i, w) in got.moves.windows(2).enumerate() {
+        if w[1].to[2] >= s.link_z - 1e-9 && w[0].to[2] < 20.0 {
+            let down = got.moves[i + 2..].iter().find(|m| m.to[2] < 20.0);
+            wasted += usize::from(down.is_some_and(|m| near(m.to, w[0].to)));
+        }
+    }
+    assert!(closed > 10 && wasted <= 2, "{wasted} lifts between {closed} closed passes");
 }
 
 #[test]
@@ -304,7 +389,7 @@ fn a_closed_skin_with_no_edges_is_cut_down_to_where_it_turns_under() {
     let body = ok(solidcraft_kernel::sphere(Vec3::new(0.0, 0.0, 0.0), 10.0));
     let (part, guide) = read(&body, &|_, _| true);
     let stack = ball(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = settings(1.0);
     let passes = lines_of(&guide, &s, &cutter);
     let above: Vec<GuideFacet> = guide.iter().filter(|f| f.p.iter().all(|p| p[2] > 0.0)).copied().collect();
@@ -325,7 +410,7 @@ fn a_sharp_corner_is_filled_between_the_passes() {
             .remove(0);
     let (part, guide) = read(&body, &|lo, _| lo[2] > 9.9);
     let stack = ball(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = settings(1.0);
     let passes = lines_of(&guide, &s, &cutter);
     let far = farthest(&guide, &passes);

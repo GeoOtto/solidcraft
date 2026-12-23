@@ -5,9 +5,9 @@ use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, MoveKind, Tool, T
 use solidcraft_cam_par::with_threads;
 use solidcraft_cam_surface::facets::Facets;
 use solidcraft_cam_surface::flow::{
-    Flow, FlowAlong, FlowFace, HELD_NOTE, MAX_LINES_PER_FACE, UNDERCUT_NOTE, cutter_of, flow, lines_on, outward_faces,
+    Cutters, Flow, FlowAlong, FlowFace, HELD_NOTE, MAX_LINES_PER_FACE, UNDERCUT_NOTE, cutter_of, flow, lines_on, outward_faces,
 };
-use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop};
+use solidcraft_cam_surface::{Frame, Offset, Part3d, Stack, Stop};
 use solidcraft_kernel_api::record::brep::Surface;
 use solidcraft_kernel_api::record::{Loop2, Plane, Seg2, Vec2, Vec3};
 
@@ -131,7 +131,7 @@ fn on_a_flat_face_the_passes_are_straight_and_no_farther_apart_than_the_stepover
     let body = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 20.0, 10.0)));
     let (part, faces) = picked(&body, |s| matches!(s, Surface::Plane { .. } | Surface::PlaneThrough { .. }));
     let stack = ball_stack(6.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     // The top face: the one whose points stand at z 10.
     let top: Vec<FlowFace> = faces
         .iter()
@@ -191,7 +191,7 @@ fn round_a_fillet_the_passes_follow_the_round_and_keep_the_stepover() {
     assert_eq!(faces.len(), 1);
     let facets = facets_of(&body);
     let stack = ball_stack(4.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = settings(0.5, FlowAlong::Longer);
     let lines = lines_on(&part, faces[0], &s, &cutter);
     assert!(lines.len() >= 9, "{}", lines.len());
@@ -224,7 +224,7 @@ fn a_scallop_height_spaces_the_passes_for_the_face_s_own_curve() {
     let (part, faces) = picked(&body, |s| matches!(s, Surface::Sphere { .. }));
     let (r, rho, h) = (3.0, 20.0, 0.005);
     let stack = ball_stack(2.0 * r);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = Flow { cusp: Some(h), ..settings(5.0, FlowAlong::Longer) };
     let mut lines = Vec::new();
     for f in &faces {
@@ -281,7 +281,7 @@ fn twisted_wall(turn: f64, leans: bool) {
     let face = FlowFace { face: side, outward: out[side] };
     let facets = facets_of(&body);
     let stack = ball_stack(4.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     for along in [FlowAlong::U, FlowAlong::V] {
         let s = settings(0.8, along);
         let lines = lines_on(&part, face, &s, &cutter);
@@ -343,7 +343,7 @@ fn a_hole_trimmed_at_an_angle_is_left_out_of_the_passes() {
     let face = FlowFace { face: top, outward: out[top] };
     let facets = facets_of(&body);
     let stack = ball_stack(3.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let s = settings(1.0, FlowAlong::U);
     let lines = lines_on(&part, face, &s, &cutter);
     assert!(lines.len() > 30);
@@ -378,7 +378,7 @@ fn where_the_rest_of_the_part_holds_the_tool_up_a_note_says_so() {
     assert_eq!(faces.len(), 1);
     let facets = facets_of(&body);
     let stack = ball_stack(4.0);
-    let cutter = cutter_of(&stack, 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
     let got = flow(&facets, &part, &faces, &stack, &cutter, &settings(1.0, FlowAlong::U), Stop::NEVER).unwrap();
     assert_eq!(got.findings.iter().filter(|f| format!("{:?}", f.kind).contains(HELD_NOTE)).count(), 1, "{:?}", got.findings);
     // It stops where the boss takes over: it never climbs it.
@@ -388,9 +388,42 @@ fn where_the_rest_of_the_part_holds_the_tool_up_a_note_says_so() {
 }
 
 #[test]
+fn faces_in_groups_with_different_stock_are_each_cut_at_their_own_height() {
+    let more = 0.254;
+    let high = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -10.0), Vec3::new(40.0, 20.0, 0.0)));
+    let low = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 20.0, -10.0), Vec3::new(40.0, 50.0, -6.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&high, &low, solidcraft_kernel::BoolOp::Union)).expect("a step");
+    let (part, faces) = picked(&body, |s| matches!(s, Surface::Plane { .. } | Surface::PlaneThrough { .. }));
+    let at = |f: &FlowFace, z: f64| {
+        part.patches.iter().filter(|p| p.face == f.face).all(|p| (p.bounds.min[2] - z).abs() < 1e-9 && (p.bounds.max[2] - z).abs() < 1e-9)
+    };
+    let faces: Vec<FlowFace> = faces.into_iter().filter(|f| at(f, 0.0) || at(f, -6.0)).collect();
+    assert_eq!(faces.len(), 2);
+    let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(0.125 * TOL)).unwrap();
+    let corner = |i: u32| [m.positions[i as usize].x, m.positions[i as usize].y, m.positions[i as usize].z];
+    let group = |p: &[[f64; 3]; 3]| usize::from(p.iter().all(|c| c[2] > -0.1));
+    let facets = Facets::new(m.triangles.iter().map(|t| t.map(corner)).map(|p| (p, group(&p))), 0.125 * TOL).unwrap();
+    let keep = Offset { radial: more, axial: more, holder: 0.0 };
+    let stack = Stack::grouped(&tool(ToolKind::BallEndMill, 6.0, 3.0), Offset::default(), &[keep]).unwrap();
+    // Whichever is picked first.
+    for order in [[0, 1], [1, 0]] {
+        let faces = order.map(|i| faces[i]);
+        let cutters = Cutters::of_groups(&stack, faces.iter().map(|f| (f.face, usize::from(at(f, 0.0))))).unwrap();
+        let got = flow(&facets, &part, &faces, &stack, &cutters, &settings(1.0, FlowAlong::U), Stop::NEVER).unwrap();
+        for (y, z) in [(10.0, more), (40.0, -6.0)] {
+            let cut = |w: &[solidcraft_cam_model::Move]| {
+                w[1].kind == MoveKind::Linear && w.iter().all(|m| (m.to[2] - z).abs() < 2.0 * TOL && (m.to[1] - y).abs() < 9.0)
+            };
+            let long: f64 = got.moves.windows(2).filter(|w| cut(w)).map(|w| dist(w[0].to, w[1].to)).sum();
+            assert!(long > 16.0 * 38.0, "only {long} mm cut at {z} high, faces in order {order:?}");
+        }
+    }
+}
+
+#[test]
 fn a_stepover_far_too_small_stops_at_the_most_lines() {
     let body = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -5.0), Vec3::new(40.0, 20.0, 0.0)));
     let (part, faces) = picked(&body, |s| matches!(s, Surface::Plane { .. }));
-    let cutter = cutter_of(&ball_stack(4.0), 0).unwrap();
+    let cutter = Cutters::one(cutter_of(&ball_stack(4.0), 0).unwrap());
     assert_eq!(lines_on(&part, faces[0], &settings(1e-4, FlowAlong::U), &cutter).len(), MAX_LINES_PER_FACE);
 }

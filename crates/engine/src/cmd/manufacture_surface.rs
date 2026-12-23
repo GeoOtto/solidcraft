@@ -19,7 +19,7 @@ use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_fra
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::blend::{self, Blend};
 use solidcraft_cam_surface::facets::{Facets, Mixed};
-use solidcraft_cam_surface::flow::{self, Flow, FlowAlong, FlowFace};
+use solidcraft_cam_surface::flow::{self, Cutters, Flow, FlowAlong, FlowFace};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::search::Surface;
 use solidcraft_cam_surface::steep::{self, SteepShallow};
@@ -30,8 +30,8 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
-    Toolpath,
+    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy,
+    SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -242,13 +242,31 @@ fn make_3d(
     clock.lap("read the part (faces and facets)");
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
+    // The faces Flow or Blend follows, whichever surface groups they are in.
+    let follow = if is_flow { flow_faces(st, setup, &used, faces, &exact)? } else { Vec::new() };
+    let followed = |face: usize| follow.iter().any(|f| f.face == face);
     // The picked faces alone: their outline is the boundary, their heights the passes' band.
-    let picked: Option<Part3d> = picked_group.map(|g| {
+    let picked: Option<Part3d> = if is_flow {
         let mut p = exact.clone();
-        p.patches.retain(|q| q.group == g);
-        p.unread.retain(|u| u.group == g);
-        p
-    });
+        p.patches.retain(|q| followed(q.face));
+        p.unread.clear();
+        Some(p)
+    } else {
+        picked_group.map(|g| {
+            let mut p = exact.clone();
+            p.patches.retain(|q| q.group == g);
+            p.unread.retain(|u| u.group == g);
+            p
+        })
+    };
+    // The most stock left on top of any picked face: a face in a surface group keeps that group's.
+    let on_top = picked.iter().flat_map(|p| &p.patches).filter_map(|q| surfaces.get(q.group.checked_sub(1)?)).fold(
+        passes.axial_stock_to_leave.max(0.0),
+        |most, g| match g.role {
+            SurfaceRole::Cut { axial_stock_to_leave, .. } => most.max(axial_stock_to_leave),
+            SurfaceRole::Avoid { clearance: up } | SurfaceRole::Ride { offset: up } => most.max(up),
+        },
+    );
     let narrowed;
     // The heights as asked, and the picked faces' heights, for saying why nothing was cut.
     let (asked_top, asked_bottom) = (passes.top, passes.bottom);
@@ -258,12 +276,8 @@ fn make_3d(
             // The tool's tip stands no higher than the faces' top (and the stock on it), and no
             // more than a tool width under their lowest point (a round or pointed end touches
             // above its tip).
-            let reach = tool.diameter + passes.axial_stock_to_leave.max(0.0) + tolerance;
-            narrowed = Passes {
-                top: passes.top.min(b.max[2] + passes.axial_stock_to_leave.max(0.0) + tolerance),
-                bottom: passes.bottom.max(b.min[2] - reach),
-                ..passes.clone()
-            };
+            let reach = tool.diameter + on_top + tolerance;
+            narrowed = Passes { top: passes.top.min(b.max[2] + on_top + tolerance), bottom: passes.bottom.max(b.min[2] - reach), ..passes.clone() };
             &narrowed
         }
         None => {
@@ -392,7 +406,10 @@ fn make_3d(
             // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
             // (George, 2026-12-08: Generate never refuses).
             let load_note = (optimal_load.is_finite() && *optimal_load > cutter.radius && cutter.radius > 0.0).then(|| {
-                FindingKind::note("Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes", &[*optimal_load, cutter.radius])
+                FindingKind::note(
+                    "Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes",
+                    &[*optimal_load, cutter.radius],
+                )
             });
             let ae = if load_note.is_some() { cutter.radius } else { *optimal_load };
             // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
@@ -472,10 +489,10 @@ fn make_3d(
             (got.moves, got.findings)
         }
         Strategy::Blend3d { extension, order, cusp, direction, .. } => {
-            let follow = flow_faces(st, setup, &used, faces, &exact)?;
-            let first = follow.first().ok_or("none of the faces picked for Blend could be read")?;
-            let group = exact.patches.iter().find(|p| p.face == first.face).map_or(0, |p| p.group);
-            let cutter = flow::cutter_of(&stack, group).ok_or("the tool has no cutting edges to follow the faces with")?;
+            if follow.is_empty() {
+                return Err("none of the faces picked for Blend could be read".into());
+            }
+            let cutters = cutters_for(&stack, &follow, &exact)?;
             let frame_in = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
             let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
             let smoothing = 0.5 * tolerance;
@@ -496,20 +513,20 @@ fn make_3d(
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
             };
-            let got = blend::blend(part, &guide, &stack, &cutter, &s, stop).map_err(|e| e.to_string())?;
+            let got = blend::blend(part, &guide, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
             if follow.len() < faces.len() {
                 asked.push(format!("{} of the faces picked for Blend could not be read and were left out", faces.len() - follow.len()));
             }
-            if cusp.is_some() && !(cutter.corner > 0.0) {
+            if cusp.is_some() && !cutters.round() {
                 asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
             }
             (got.moves, got.findings)
         }
         Strategy::Flow3d { along, cusp, direction, .. } => {
-            let follow = flow_faces(st, setup, &used, faces, &exact)?;
-            let first = follow.first().ok_or("none of the faces picked for Flow could be read")?;
-            let group = exact.patches.iter().find(|p| p.face == first.face).map_or(0, |p| p.group);
-            let cutter = flow::cutter_of(&stack, group).ok_or("the tool has no cutting edges to follow the faces with")?;
+            if follow.is_empty() {
+                return Err("none of the faces picked for Flow could be read".into());
+            }
+            let cutters = cutters_for(&stack, &follow, &exact)?;
             // Smoothed at half the tolerance as Parallel is.
             let smoothing = 0.5 * tolerance;
             let s = Flow {
@@ -529,11 +546,11 @@ fn make_3d(
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
             };
-            let got = flow::flow(part, &exact, &follow, &stack, &cutter, &s, stop).map_err(|e| e.to_string())?;
+            let got = flow::flow(part, &exact, &follow, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
             if follow.len() < faces.len() {
                 asked.push(format!("{} of the faces picked for Flow could not be read and were left out", faces.len() - follow.len()));
             }
-            if cusp.is_some() && !(cutter.corner > 0.0) {
+            if cusp.is_some() && !cutters.round() {
                 asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
             }
             (got.moves, got.findings)
@@ -766,15 +783,17 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
     Ok(out)
 }
 
+/// The tool's round end as it meets each face of `follow`: a face in a surface group of its own
+/// keeps that group's stock.
+fn cutters_for(stack: &Stack, follow: &[FlowFace], part: &Part3d) -> Result<Cutters, String> {
+    let group = |face: usize| part.patches.iter().find(|p| p.face == face).map_or(0, |p| p.group);
+    Cutters::of_groups(stack, follow.iter().map(|f| (f.face, group(f.face))))
+        .ok_or_else(|| "the tool has no cutting edges to follow the faces with".to_string())
+}
+
 /// The facets of the faces `follow` names (numbered as [`flow_faces`] does), for Blend: each corner
 /// with its face's outward normal, no further than `bound` off the true faces.
-fn guide_facets(
-    st: &ModelState,
-    used: &[String],
-    follow: &[FlowFace],
-    frame: &SurfaceFrame,
-    bound: f64,
-) -> Result<Vec<blend::GuideFacet>, String> {
+fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &SurfaceFrame, bound: f64) -> Result<Vec<blend::GuideFacet>, String> {
     let mut out = Vec::new();
     let mut base = 0;
     for name in used {

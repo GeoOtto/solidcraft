@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind};
 
-use crate::flow::{Flow, FlowAlong, OnFace, Pass, Planned, cross, cusp_spacing, cut_passes, dot, len, sub};
+use crate::flow::{Cutters, Flow, FlowAlong, OnFace, Pass, Planned, cross, cusp_spacing, cut_passes, dot, left_uncut, len, sub};
 use crate::search::Surface;
 use crate::stack::{Piece, Stack};
 use crate::{Stop, SurfaceError};
@@ -652,7 +652,7 @@ fn lines(m: &Mesh, d: &[f64], level: f64, on: &[u32]) -> Vec<(Vec<OnFace>, bool)
     }
     let mut bits: BTreeMap<(u32, u32), Bit> = BTreeMap::new();
     let mut into: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
-    for t in on.iter().filter_map(|i| m.t.get(*i as usize)) {
+    for (t, face) in on.iter().filter_map(|i| Some((m.t.get(*i as usize)?, *m.face.get(*i as usize)? as usize))) {
         let high = t.map(|l| d[m.g[l as usize] as usize] >= level);
         let count = high.iter().filter(|h| **h).count();
         if count == 0 || count == 3 {
@@ -669,7 +669,7 @@ fn lines(m: &Mesh, d: &[f64], level: f64, on: &[u32]) -> Vec<(Vec<OnFace>, bool)
             let s = if dv == du { 0.5 } else { ((level - du) / (dv - du)).clamp(0.0, 1.0) };
             let (nu, nv) = (m.n[u as usize], m.n[v as usize]);
             let p = on_edge(m.place(u), m.place(v), nu, nv, s);
-            OnFace { p, n: unit(add([nu[0] * (1.0 - s), nu[1] * (1.0 - s), nu[2] * (1.0 - s)], nv, s)) }
+            OnFace { face, p, n: unit(add([nu[0] * (1.0 - s), nu[1] * (1.0 - s), nu[2] * (1.0 - s)], nv, s)) }
         };
         let e = |o: u32| key(m.g[o as usize], m.g[c as usize]);
         // Facets run counter-clockwise: past a high corner, in over the side before it.
@@ -690,7 +690,7 @@ fn lines(m: &Mesh, d: &[f64], level: f64, on: &[u32]) -> Vec<(Vec<OnFace>, bool)
         let mut run: Vec<OnFace> = Vec::new();
         let mut at = first;
         while let Some(b) = bits.remove(&at) {
-            let turns = run.last().is_some_and(|l| l.n.zip(b.a.n).is_some_and(|(p, q)| dot(p, q) < 1.0 - 1e-5));
+            let turns = run.last().is_some_and(|l| l.face != b.a.face || l.n.zip(b.a.n).is_some_and(|(p, q)| dot(p, q) < 1.0 - 1e-5));
             if run.is_empty() || turns {
                 run.push(b.a);
             }
@@ -755,8 +755,8 @@ fn ridges(m: &Mesh, d: &[f64], edges: &[((u32, u32), Sides)]) -> Vec<bool> {
     out
 }
 
-/// `spacing(k)`: the most distance between passes where the faces bulge by `k` (1/mm).
-fn field(facets: &[GuideFacet], spacing: &dyn Fn(f64) -> f64, step: f64, stop: Stop) -> Result<Field, SurfaceError> {
+/// `spacing(face, k)`: the most distance between passes where that face bulges by `k` (1/mm).
+fn field(facets: &[GuideFacet], spacing: &dyn Fn(usize, f64) -> f64, step: f64, stop: Stop) -> Result<Field, SurfaceError> {
     let mut m = Mesh::new(facets);
     let h = step.max(0.25).max((2.3 * m.area() / EVEN_CORNERS).sqrt());
     m.even(h, stop)?;
@@ -767,7 +767,8 @@ fn field(facets: &[GuideFacet], spacing: &dyn Fn(f64) -> f64, step: f64, stop: S
         let edges = m.edges();
         let slow: Vec<f64> =
             m.t.iter()
-                .map(|t| {
+                .zip(&m.face)
+                .map(|(t, face)| {
                     // The most the face bulges along any side of the facet.
                     let k = (0..3)
                         .map(|k| {
@@ -776,7 +777,7 @@ fn field(facets: &[GuideFacet], spacing: &dyn Fn(f64) -> f64, step: f64, stop: S
                             dot(sub(m.n[b as usize], m.n[a as usize]), e) / dot(e, e).max(f64::MIN_POSITIVE)
                         })
                         .fold(0.0, f64::max);
-                    1.0 / spacing(k).max(1e-9)
+                    1.0 / spacing(*face as usize, k).max(1e-9)
                 })
                 .collect();
         d = march(&m, &edges, &slow, d);
@@ -938,7 +939,7 @@ fn extended(outline: &[(Vec<OnFace>, bool)], near: &Near, out: f64, sag: f64) ->
         let mut put = |at: OnFace, way: P3| {
             let p = add(at.p, way, out);
             let ok = near.to(p).is_none_or(|d| d >= 0.999 * out - 1e-9);
-            pts.push((OnFace { p, n: at.n }, ok));
+            pts.push((OnFace { p, ..at }, ok));
         };
         for i in 0..n {
             let before = if i > 0 {
@@ -993,14 +994,23 @@ struct Notes {
     gap: Option<(P3, f64)>,
 }
 
-/// The passes from the outside in.
-fn laid(facets: &[GuideFacet], s: &Blend, cutter: &Piece, notes: &mut Notes, stop: Stop) -> Result<Vec<Laid>, SurfaceError> {
-    let cusp = s.cusp.filter(|_| cutter.corner > 0.0);
-    let spacing = |k: f64| match cusp {
+/// The most distance between passes where a face met by `cutter` bulges by `k` (1/mm).
+fn spacing_of(s: &Blend, cutter: &Piece, k: f64) -> f64 {
+    match s.cusp.filter(|_| cutter.corner > 0.0) {
         Some(h) => cusp_spacing(h, cutter.corner, k),
         None => s.stepover,
-    };
-    let step = spacing(0.0);
+    }
+}
+
+/// The distance between passes on a flat.
+fn step_of(s: &Blend, cutters: &Cutters) -> f64 {
+    spacing_of(s, cutters.widest(), 0.0)
+}
+
+/// The passes from the outside in.
+fn laid(facets: &[GuideFacet], s: &Blend, cutters: &Cutters, notes: &mut Notes, stop: Stop) -> Result<Vec<Laid>, SurfaceError> {
+    let spacing = |face: usize, k: f64| spacing_of(s, cutters.of(face), k);
+    let step = step_of(s, cutters);
     notes.undercut = facets.iter().any(away);
     let f = field(facets, &spacing, step, stop)?;
     notes.coarse = f.m.p.len() >= MAX_CORNERS;
@@ -1066,8 +1076,8 @@ fn laid(facets: &[GuideFacet], s: &Blend, cutter: &Piece, notes: &mut Notes, sto
 
 /// The passes Blend lays on the faces, as places on them and whether each closes on itself, the
 /// outside ones first. For checking the spacing.
-pub fn lines_of(facets: &[GuideFacet], s: &Blend, cutter: &Piece) -> Vec<(Vec<P3>, bool)> {
-    laid(facets, s, cutter, &mut Notes::default(), Stop::NEVER)
+pub fn lines_of(facets: &[GuideFacet], s: &Blend, cutters: &Cutters) -> Vec<(Vec<P3>, bool)> {
+    laid(facets, s, cutters, &mut Notes::default(), Stop::NEVER)
         .unwrap_or_default()
         .into_iter()
         .map(|l| (l.line.into_iter().map(|p| p.p).collect(), l.closed))
@@ -1144,8 +1154,8 @@ fn in_order(mut laid: Vec<Laid>, s: &Blend, step: f64) -> Vec<Laid> {
 }
 
 /// Blend passes over `part` with `stack`, following the outline of the faces `facets` are of;
-/// `cutter` is the stack's round end as it meets those faces.
-pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutter: &Piece, s: &Blend, stop: Stop) -> Result<Planned, SurfaceError> {
+/// `cutters` is the stack's round end as it meets each of them.
+pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: &Cutters, s: &Blend, stop: Stop) -> Result<Planned, SurfaceError> {
     if !(s.extension.is_finite() && s.extension >= 0.0) {
         return Err(SurfaceError::Parameter { name: "tangent extension", value: s.extension });
     }
@@ -1166,22 +1176,22 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutter: &
     stop.check()?;
     stop.report(0.0);
     let mut notes = Notes::default();
-    let passes = laid(facets, s, cutter, &mut notes, Stop::quiet(stop.flag()))?;
-    let step = s.cusp.filter(|_| cutter.corner > 0.0).map_or(s.stepover, |h| cusp_spacing(h, cutter.corner, 0.0));
+    let passes = laid(facets, s, cutters, &mut notes, Stop::quiet(stop.flag()))?;
+    let step = step_of(s, cutters);
     let passes: Vec<Pass> = in_order(passes, s, step).into_iter().map(|l| Pass { line: l.line, guide_only: l.at < 0.0 }).collect();
-    let mut out = cut_passes(part, stack, cutter, &passes, &cut, stop)?;
+    let mut out = cut_passes(part, stack, cutters, &passes, &cut, stop)?;
     let at = out.moves.first().map_or([0.0; 3], |m| m.to);
     if notes.undercut && !out.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == crate::flow::UNDERCUT_NOTE)) {
         out.findings.push(Finding { at, kind: FindingKind::note(crate::flow::UNDERCUT_NOTE, &[]) });
     }
     if notes.too_many {
-        out.findings.push(Finding { at, kind: FindingKind::note(TOO_MANY_NOTE, &[]) });
+        out.findings.push(Finding { at, kind: left_uncut(TOO_MANY_NOTE) });
     }
     if notes.coarse {
         out.findings.push(Finding { at, kind: FindingKind::note(COARSE_NOTE, &[]) });
     }
     if let Some((at, by)) = notes.wide {
-        out.findings.push(Finding { at, kind: FindingKind::note(WIDE_NOTE, &[by, s.stepover]) });
+        out.findings.push(Finding { at, kind: FindingKind::note(WIDE_NOTE, &[by, step]) });
     }
     if let Some((at, by)) = notes.gap {
         out.findings.push(Finding { at, kind: FindingKind::note(GAP_NOTE, &[by]) });
@@ -1190,11 +1200,12 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutter: &
 }
 
 /// Said once when there would be more passes than [`MAX_PASSES`].
-pub const TOO_MANY_NOTE: &str = "Stepover too small for these faces: Blend stopped after the most passes one operation may have";
+pub const TOO_MANY_NOTE: &str =
+    "the stepover is too small for the picked faces: the middle of them was left after the most passes one operation may have";
 /// Said once when the faces are too much for one Blend to be measured as finely as it should.
 pub const COARSE_NOTE: &str =
     "Too much area for one Blend at this stepover: the spacing where passes meet was only checked roughly. Split the faces between two operations";
 /// Said once where the passes stayed wider apart than asked.
-pub const WIDE_NOTE: &str = "Blend's passes come {} apart here, more than the {} stepover";
+pub const WIDE_NOTE: &str = "Blend's passes come {} apart here, more than the {} between passes asked for";
 /// Said once where two picked faces nearly meet.
 pub const GAP_NOTE: &str = "Two of the faces picked for Blend don't quite meet here (a gap of {}): the passes follow it as an edge";
