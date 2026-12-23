@@ -5862,6 +5862,8 @@ fn a_drills_r_plane_clears_the_material_standing_over_the_hole() {
     assert!((hole(stands(-0.29)).r_plane(0.001 * IN) / IN + 0.29).abs() < 1e-9);
     assert_eq!(drill::standing_findings(&[hole(None), hole(stands(-0.29))]).len(), 0);
     assert_eq!(drill::standing_findings(&[hole(stands(0.0)), hole(stands(0.0))]).len(), 1);
+}
+
 /// Finn's block (2026-12-22): fronts walking down a channel between two walls. Each front used to
 /// step along the wall from the last one's end to its own line, head on into the uncut floor:
 /// about 100 degrees engaged (the pass itself takes under 40), at a third of the feed. Eased onto
