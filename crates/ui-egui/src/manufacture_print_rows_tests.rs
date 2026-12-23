@@ -366,6 +366,16 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
         !highlighted(&h.app).is_empty()
     });
     assert!(lit, "its faces are lit: {:?}", rows());
+    let lit: Vec<usize> = highlighted(&h.app).iter().filter_map(|s| if let Sel::Face { index, .. } = s { Some(*index) } else { None }).collect();
+    let round: Vec<usize> = row["sizes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["what"] == "diameter")
+        .flat_map(|s| s["faces"].as_array().unwrap())
+        .map(|f| f["index"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(lit, round, "both holes' own faces, and no others");
     let selection = h.app.session.selection.clone();
     let press = |pressed| egui::Event::PointerButton { pos: tag, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     h.frame_with(vec![press(true), press(false)]);
