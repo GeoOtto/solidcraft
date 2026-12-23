@@ -2143,160 +2143,70 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     assert_eq!(form.lead_radius, "5 mm");
 }
 
-/// A new Face is saved with the shop's run-out and arc for the tool it has (Verify Vera); an
-/// operation saved before keeps what it has, and so does one made with no shop file.
+/// A new Face holds no numbers of its own for its run past the stock and its arc:
+/// they are worked out from the cutter's diameter each time it is generated, so they
+/// follow the tool, and still do once it is saved and opened again (George, 2026-12-23).
 #[test]
-fn a_new_face_takes_the_shops_run_out_and_arc() {
-    const IN: f64 = 25.4;
-    let (mut app, setup) = job();
-    let p = program(&mut app);
-    let doc = &app.session.doc;
-    let new = || OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
-    let ends = |form: &OperationForm| form.kind(doc).unwrap()["ends"].clone();
-    assert!(ends(&new()).is_null(), "no shop file: the strategy's own numbers");
-    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { face_run_out: 0.1 * IN, face_arc_of_diameter: 0.2, ..Default::default() };
-    let mut form = new().seeded(doc, &p, Some(shop));
-    // The job's 10 mm tool: half of it and .1 in past the stock, on an arc a fifth of it.
-    let saved = ends(&form);
-    let (extension, arc) = (saved["extension"].as_f64().unwrap(), saved["arc_radius"].as_f64().unwrap());
-    assert!((extension - (5.0 + 0.1 * IN)).abs() < 1e-9 && (arc - 2.0).abs() < 1e-9, "{saved}");
-    form.editing = Some("op-1".to_string());
-    assert!(ends(&form).is_null(), "a saved operation is left as it is");
-}
-
-/// A Face's two boxes show how far the cutter's edge runs past the stock and the arc's radius,
-/// follow the tool, take what is typed and say what is wrong with a number that can't be used.
-#[test]
-fn a_faces_boxes_show_and_take_its_run_out_and_arc() {
+fn a_face_leaves_its_run_out_and_arc_to_the_cutter() {
     let (mut app, setup) = job();
     let mut big = end_mill();
     (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
     run(&mut app, "cam.tools.add", json!({"tools": [big]}));
     let p = program(&mut app);
-    let doc = &app.session.doc;
-    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { face_run_out: 3.0, face_arc_of_diameter: 0.2, ..Default::default() };
-    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Face).seeded(doc, &p, Some(shop));
-    let small = form.tool.clone();
-    let boxes = |form: &mut OperationForm| {
-        form.drive_defaults(doc);
-        (form.face_run_out.clone(), form.face_arc.clone())
-    };
-    let ends = |form: &OperationForm| {
-        let ends = form.kind(doc).unwrap()["ends"].clone();
-        (ends["extension"].as_f64().unwrap(), ends["arc_radius"].as_f64().unwrap())
-    };
-    let is = |a: &str, b: &str| (a.to_string(), b.to_string());
-    assert_eq!(boxes(&mut form), is("3 mm", "2 mm"), "the shop's, for the 10 mm end mill");
-    form.tool = "em50".into();
-    assert_eq!(boxes(&mut form), is("3 mm", "10 mm"));
-    assert_eq!(ends(&form), (28.0, 10.0));
-    // Typed: saved at once, before the boxes are drawn again, and left as typed.
-    form.face_run_out = "1+1".into();
-    assert_eq!(ends(&form), (27.0, 10.0));
-    assert_eq!(boxes(&mut form), is("1+1", "10 mm"));
-    assert_eq!(ends(&form), (27.0, 10.0));
-    // Another tool: the same run past the stock and the same share of an arc.
-    form.tool = small;
-    assert_eq!(boxes(&mut form), is("1+1", "2 mm"));
-    assert_eq!(ends(&form), (7.0, 2.0));
-    form.face_arc = "0".into();
-    assert_eq!(boxes(&mut form), is("1+1", "0"));
-    assert_eq!(ends(&form), (7.0, 0.0));
-    // Emptied: back to what it held. Further in than the tool's center, or no number: said, not saved.
-    form.face_run_out = String::new();
-    assert_eq!(boxes(&mut form), is("2 mm", "0"));
-    for bad in ["-6 mm", "abc"] {
-        form.face_run_out = bad.into();
-        assert_eq!(boxes(&mut form).0, bad);
-        assert!(form.kind(doc).is_err(), "{bad}");
-    }
-}
-
-/// The run past the stock typed right at the tool's center is taken, whatever its last digits, and
-/// generates; further in says the least it may be (Verify Vera).
-#[test]
-fn a_faces_run_out_goes_to_the_tools_center_and_no_further() {
-    let (mut app, setup) = job();
-    run(&mut app, "document.units", json!({"units": "in"}));
-    let mut tool = end_mill();
-    (tool["id"], tool["number"], tool["diameter"], tool["shaft_diameter"]) = (json!("em750"), json!(9), json!(0.75 * 25.4), json!(0.75 * 25.4));
-    run(&mut app, "cam.tools.add", json!({"tools": [tool]}));
-    let p = program(&mut app);
-    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
-    form.tool = "em750".into();
-    form.drive_defaults(&app.session.doc);
-    form.face_run_out = "-.376".into();
-    let error = form.kind(&app.session.doc).unwrap_err();
-    let least = crate::length_input::shown(&app.session.doc, -0.375 * 25.4);
-    assert!(error.contains(&*tr!("ui.cam_op_face_run_out_least", least = &least)), "{error}");
-    for text in ["-.375", "-.37500001", "-(.1 + .275)"] {
-        form.face_run_out = text.into();
-        let saved = form.kind(&app.session.doc).unwrap()["ends"]["extension"].as_f64().unwrap();
-        assert!((0.0..1e-9).contains(&saved), "{text}: {saved}");
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults::default();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).seeded(&app.session.doc, &p, Some(shop));
+    for tool in [form.tool.clone(), "em50".to_string()] {
+        form.tool = tool;
+        form.drive_defaults(&app.session.doc);
+        assert!(form.kind(&app.session.doc).unwrap()["ends"].is_null(), "{}", form.tool);
     }
     let (id, params) = form.command(&app.session.doc).unwrap();
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
-    run(&mut app, "cam.operation.generate", json!({"operation": op}));
-    let made = run(&mut app, "cam.toolpath", json!({"operation": op}));
-    assert!(made["toolpath"].is_object(), "{made}");
+    let p = program(&mut app);
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    form.drive_defaults(&app.session.doc);
+    assert!(form.kind(&app.session.doc).unwrap()["ends"].is_null());
 }
 
-/// A Face saved before it held its ends shows the built-in ones, is saved the same way when
-/// nothing is typed, and holds both once one is.
+/// A Face saved with ends of its own keeps them, says what they are, and follows another tool by
+/// its size; the button takes the cutter's instead (Verify Vera).
 #[test]
-fn an_older_face_holds_its_ends_only_once_one_is_typed() {
-    let (mut app, setup) = job();
-    let p = program(&mut app);
-    let new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
-    let mut kind = new.kind(&app.session.doc).unwrap();
-    kind["ends"] = Value::Null;
-    app.run(
-        "cam.operation.create",
-        json!({"setup": setup, "tool": new.tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
-    )
-    .unwrap();
-    let p = program(&mut app);
-    let op = p["setups"][0]["operations"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
-    let doc = &app.session.doc;
-    let mut form = OperationForm::edit(doc, &p, &op).unwrap();
-    form.drive_defaults(doc);
-    let builtin = solidcraft_engine::doc::manufacture::model::FaceEnds::for_tool(10.0);
-    assert_eq!(form.face_run_out, crate::length_input::shown(doc, builtin.extension - 5.0));
-    assert!(form.kind(doc).unwrap()["ends"].is_null());
-    form.face_arc = "3 mm".into();
-    let ends = form.kind(doc).unwrap()["ends"].clone();
-    assert!((ends["extension"].as_f64().unwrap() - builtin.extension).abs() < 1e-9 && ends["arc_radius"] == json!(3.0), "{ends}");
-}
-
-/// Another tool on a saved Face keeps its run past the stock, not the old tool's distance
-/// (Verify Vera): a bigger cutter would come down with its edge over the stock.
-#[test]
-fn a_saved_face_keeps_its_run_out_when_the_tool_changes() {
+fn a_face_saved_with_its_own_ends_says_so_and_goes_back_to_the_cutters() {
     let (mut app, setup) = job();
     let mut big = end_mill();
     (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
-    app.run("cam.tools.add", json!({"tools": [big]})).unwrap();
+    run(&mut app, "cam.tools.add", json!({"tools": [big]}));
     let p = program(&mut app);
-    let mut kind = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).kind(&app.session.doc).unwrap();
-    // The job's 10 mm tool, 2 mm past the stock on an arc of a fifth of it.
+    let new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let mut kind = new.kind(&app.session.doc).unwrap();
     kind["ends"] = json!({"extension": 7.0, "arc_radius": 2.0});
-    let tool = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).tool;
-    let new = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
-    app.run("cam.operation.create", new).unwrap();
+    let params = json!({"setup": setup, "tool": new.tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    app.run("cam.operation.create", params).unwrap();
+    let last = |p: &Value| p["setups"][0]["operations"].as_array().unwrap().last().unwrap().clone();
     let p = program(&mut app);
-    let op = p["setups"][0]["operations"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let op = last(&p)["id"].as_str().unwrap().to_string();
+    assert_eq!(last(&p)["kind"]["ends"]["extension"], json!(7.0), "saved with them");
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    form.drive_defaults(&app.session.doc);
     let doc = &app.session.doc;
-    let mut form = OperationForm::edit(doc, &p, &op).unwrap();
-    let ends = |form: &OperationForm| {
-        let ends = form.kind(doc).unwrap()["ends"].clone();
-        (ends["extension"].as_f64().unwrap(), ends["arc_radius"].as_f64().unwrap())
+    let ends = |form: &OperationForm| form.kind(doc).unwrap()["ends"].clone();
+    let shown = |run: f64, arc: f64| {
+        let len = |mm: f64| crate::length_input::shown(doc, mm);
+        Some(tr!("ui.cam_op_face_ends_value", run = &len(run), arc = &len(arc)).to_string())
     };
-    assert_eq!(ends(&form), (7.0, 2.0));
-    form.tool = "em50".to_string();
-    let (extension, arc) = ends(&form);
-    assert!((extension - 27.0).abs() < 1e-9 && (arc - 10.0).abs() < 1e-9, "{extension} {arc}");
-    form.tool = tool;
-    assert_eq!(ends(&form), (7.0, 2.0), "and back");
+    assert_eq!(ends(&form), json!({"extension": 7.0, "arc_radius": 2.0}));
+    assert_eq!(form.face_ends_text(doc), shown(2.0, 2.0), "the 10 mm tool's edge, 2 mm past the stock");
+    let small = std::mem::replace(&mut form.tool, "em50".to_string());
+    assert_eq!(ends(&form), json!({"extension": 35.0, "arc_radius": 10.0}));
+    form.tool = small;
+    // The button.
+    form.face_ends = None;
+    let cutters = solidcraft_engine::doc::manufacture::model::FaceEnds::for_tool(10.0);
+    assert_eq!(form.face_ends_text(doc), shown(cutters.extension - 5.0, cutters.arc_radius));
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert!(last(&p)["kind"]["ends"].is_null(), "{}", last(&p));
 }
 
 /// Lean forms (plan #398, Verify Vera): the tool orientation waits in the More fold on a 3-axis
