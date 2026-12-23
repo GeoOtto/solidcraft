@@ -172,6 +172,27 @@ fn a_new_tool_fills_afresh_only_what_nobody_typed() {
     assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("shop_row"));
 }
 
+/// Beside a new tool, a value given as it already was is a choice to keep it, unless `fill` names it.
+#[test]
+fn a_value_given_beside_a_new_tool_is_kept_though_it_is_the_old_one() {
+    let mut s = session();
+    let dir = folder("again", Some(MADE_UP));
+    let id = create(&mut s, json!({"feeds_folder": dir, "fill": ["stepover", "stepdown"]}));
+    let o = op(&mut s, &id);
+    let (rpm, over) = (num(&o["spindle_rpm"]), num(&o["kind"]["passes"]["stepover"]));
+    let swap =
+        json!({"operation": id, "tool": "quarter", "spindle_rpm": rpm, "kind": o["kind"], "feeds_folder": dir, "fill": ["stepdown", "cutting_feed"]});
+    run(&mut s, "cam.operation.update", swap);
+    let o = op(&mut s, &id);
+    assert_eq!((num(&o["spindle_rpm"]), num(&o["kind"]["passes"]["stepover"])), (rpm, over));
+    assert_eq!((from(&o, "spindle_rpm"), from(&o, "stepover")), (None, None), "typed now");
+    assert!(from(&o, "cutting_feed").is_some() && from(&o, "stepdown").is_some());
+    // Named in `fill`, the old number sent along does not count.
+    let back = json!({"operation": id, "tool": "half", "spindle_rpm": rpm, "feeds_folder": dir, "fill": ["spindle_rpm"]});
+    run(&mut s, "cam.operation.update", back);
+    assert_eq!(from(&op(&mut s, &id), "spindle_rpm").as_deref(), Some("shop_row"));
+}
+
 /// A form that sends every value back unchanged types nothing.
 #[test]
 fn values_sent_back_unchanged_are_not_typed() {
@@ -214,6 +235,11 @@ fn with_no_row_the_tools_preset_comes_first_then_the_built_in_numbers() {
         let o = op(&mut s, &own);
         assert_eq!((num(&o["spindle_rpm"]), from(&o, "spindle_rpm").as_deref()), (3000.0, Some("tool_preset")));
         assert_eq!(o["preset"], 0);
+        // The preset's coolant comes with it, never over one given in the same call.
+        assert_ne!(o["coolant"], "mist");
+        let mist = create(&mut s, json!({"tool": "preset", "coolant": "mist", "feeds_folder": dir}));
+        let m = op(&mut s, &mist);
+        assert_eq!((num(&m["spindle_rpm"]), &m["coolant"]), (3000.0, &json!("mist")));
         let bare = create(&mut s, json!({"feeds_folder": dir}));
         let o = op(&mut s, &bare);
         assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("built_in"));

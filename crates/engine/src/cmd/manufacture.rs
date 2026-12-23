@@ -1275,7 +1275,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
         let fields = super::manufacture_feeds::untyped_of_new(typed, r.preset.is_some(), &r.fill);
         let shop = super::manufacture_feeds::Shop::kept(folder, true);
-        super::manufacture_feeds::fill(&mut op, &fields, &shop, &s.doc.manufacture, &s.doc.manufacture.setups[si]);
+        super::manufacture_feeds::fill(&mut op, &fields, r.coolant.is_some(), &shop, &s.doc.manufacture, &s.doc.manufacture.setups[si]);
     }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
     if let Some(tool) = tool {
@@ -1357,9 +1357,14 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     super::manufacture_feeds::after_edit(
         &before,
         &mut op,
-        r.preset.is_some(),
-        [r.spindle_rpm, r.cutting_feed, r.plunge_feed],
-        (r.feeds_folder.as_deref(), &r.fill),
+        &super::manufacture_feeds::EditGave {
+            preset: r.preset.is_some(),
+            coolant: r.coolant.is_some(),
+            kind: r.kind.is_some(),
+            speeds: [r.spindle_rpm, r.cutting_feed, r.plunge_feed],
+            folder: r.feeds_folder.as_deref(),
+            fill: &r.fill,
+        },
         &s.doc.manufacture,
         &s.doc.manufacture.setups[si],
     );

@@ -239,7 +239,8 @@ fn words(text: &str) -> String {
 
 /// Fills `fields` of `op` for its tool, its kind of cut and `setup`'s material, and lists each with
 /// where it came from. A speed already typed keeps its place: the feeds filled beside it follow it.
-pub(super) fn fill(op: &mut Operation, fields: &[FeedField], shop: &Shop, m: &Manufacture, setup: &Setup) {
+/// The tool's preset brings its coolant with all three speeds, unless `keep_coolant`.
+pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool, shop: &Shop, m: &Manufacture, setup: &Setup) {
     let Some(tool) = m.tool(&op.tool) else { return };
     let Some((_, s)) = cut_of(&op.kind, tool).and_then(|cut| shop.suggest(m, setup, tool, cut)) else { return };
     let asked = |f: FeedField| fields.contains(&f);
@@ -260,8 +261,11 @@ pub(super) fn fill(op: &mut Operation, fields: &[FeedField], shop: &Shop, m: &Ma
         op.preset = None;
         if let Some(p) = preset {
             if SPEEDS.iter().all(|f| asked(*f)) {
-                op.preset = Some(0);
-                op.coolant = p.coolant;
+                if !keep_coolant {
+                    op.coolant = p.coolant;
+                }
+                // With another coolant the values are the operation's own, as for one given by hand.
+                op.preset = (op.coolant == p.coolant).then_some(0);
             }
             for (field, at, v) in [
                 (FeedField::SpindleRpm, &mut op.spindle_rpm, p.spindle_rpm),
@@ -318,46 +322,53 @@ pub(super) fn untyped_of_new(typed: [bool; 3], preset_named: bool, fill: &[FillF
     out
 }
 
-/// After an edit: takes the values it changed off the filled list, then, with the shop's folder
+/// What an edit's call gave, as far as filling goes.
+pub(super) struct EditGave<'a> {
+    pub preset: bool,
+    pub coolant: bool,
+    /// The operation's kind, and so its steps.
+    pub kind: bool,
+    pub speeds: [Option<f64>; 3],
+    pub folder: Option<&'a str>,
+    pub fill: &'a [FillField],
+}
+
+/// After an edit: takes the values it typed off the filled list, then, with the shop's folder
 /// named, fills afresh what was filled before when the tool or the kind of cut changed, and
-/// whatever `fill` asks for.
-pub(super) fn after_edit(
-    before: &Operation,
-    op: &mut Operation,
-    preset_named: bool,
-    speeds: [Option<f64>; 3],
-    ask: (Option<&str>, &[FillField]),
-    m: &Manufacture,
-    setup: &Setup,
-) {
+/// whatever `fill` asks for. A value given as it already was is typed only beside a new tool or
+/// kind of cut, when it is a choice to keep it, and never when `fill` names it.
+pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGave, m: &Manufacture, setup: &Setup) {
+    let cut = |o: &Operation| m.tool(&o.tool).and_then(|t| cut_of(&o.kind, t));
+    let new_cut = op.tool != before.tool || cut(op) != cut(before);
+    let asked: Vec<FeedField> = given.fill.iter().map(|f| FeedField::from(*f)).collect();
+    let kept = |f: FeedField| new_cut && !asked.contains(&f);
     let was = [before.spindle_rpm, before.cutting_feed, before.plunge_feed];
     let typed: Vec<FeedField> = SPEEDS
         .into_iter()
-        .zip(speeds)
+        .zip(given.speeds)
         .zip(was)
-        .filter(|((_, v), was)| v.is_some_and(|v| !same(v, *was)))
+        .filter(|((f, v), was)| v.is_some_and(|v| kept(*f) || !same(v, *was)))
         .map(|((f, _), _)| f)
         .chain([FeedField::Stepover, FeedField::Stepdown].into_iter().filter(|f| match (step(&before.kind, *f), step(&op.kind, *f)) {
-            (Some(a), Some(b)) => !same(a, b),
+            (Some(a), Some(b)) => (given.kind && kept(*f)) || !same(a, b),
             (_, None) => true,
             _ => false,
         }))
         .collect();
     // A preset named in this call, or brought by a new tool with no table to ask, is a choice of
     // all three speeds.
-    let preset_took = preset_named || (ask.0.is_none() && op.preset.is_some() && op.tool != before.tool);
+    let preset_took = given.preset || (given.folder.is_none() && op.preset.is_some() && op.tool != before.tool);
     op.feeds_filled.retain(|x| !typed.contains(&x.field) && !(preset_took && SPEEDS.contains(&x.field)));
-    if let Some(folder) = ask.0 {
-        let cut = |o: &Operation| m.tool(&o.tool).and_then(|t| cut_of(&o.kind, t));
-        let mut fields: Vec<FeedField> = ask.1.iter().map(|f| FeedField::from(*f)).collect();
-        if op.tool != before.tool || cut(op) != cut(before) {
+    if let Some(folder) = given.folder {
+        let mut fields = asked;
+        if new_cut {
             fields.extend(op.feeds_filled.iter().map(|x| x.field));
-            if before.preset.is_some() && !preset_named {
+            if before.preset.is_some() && !given.preset {
                 fields.extend(SPEEDS.into_iter().filter(|f| !typed.contains(f)));
             }
         }
         if !fields.is_empty() {
-            fill(op, &fields, &Shop::kept(folder, true), m, setup);
+            fill(op, &fields, given.coolant, &Shop::kept(folder, true), m, setup);
         }
     }
     settle_source(op);
@@ -379,7 +390,7 @@ pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -
             continue;
         }
         let mut op = before.clone();
-        fill(&mut op, &fields, &shop, m, setup);
+        fill(&mut op, &fields, true, &shop, m, setup);
         let fits = mfg::check_operation(&mut op).is_ok() && m.tool(&op.tool).is_none_or(|t| mfg::check_operation_tool(&op, t).is_ok());
         if fits && setup.operations.get(i) != Some(&op) {
             changed.push(op.id.clone());
