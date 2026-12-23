@@ -99,6 +99,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_form(ui, labels, |ui| {
                 folder_row(ui, app, "prefs.manufacture.tool_library", "cam_tool_library", |p| &mut p.cam_tool_library);
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
+                folder_row(ui, app, "prefs.manufacture.customers_folder", "cam_customers_folder", |p| &mut p.cam_customers_folder);
             });
         });
         ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {
@@ -150,6 +151,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 ui_kit::settings_form(ui, labels, |ui| {
                     length_row(ui, app, "prefs.manufacture.finish_stepover", "cam_finish_stepover", |d| &mut d.finish_stepover);
                     length_row(ui, app, "prefs.manufacture.chamfer_tip_offset", "cam_chamfer_tip_offset", |d| &mut d.chamfer_tip_offset);
+                    length_row(ui, app, "prefs.manufacture.drill_feed_above", "cam_drill_feed_above", |d| &mut d.drill_feed_above);
                     number_row(ui, app, "prefs.manufacture.drill_dwell", "cam_drill_dwell", |d| &mut d.drill_dwell, ("s", 0.0..=60.0));
                     let options = [tr!(app, "prefs.manufacture.heavy_bite_slow"), tr!(app, "prefs.manufacture.heavy_bite_even")];
                     let mut bite = usize::from(app.prefs_window.cam_defaults.edit.heavy_bite.min(1));

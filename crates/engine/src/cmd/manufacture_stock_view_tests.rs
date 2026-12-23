@@ -2,7 +2,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
 
-use super::{STOPPED, begin_stock_view};
+use super::{STOPPED, begin_stock_view, stock_toolpaths};
 use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
 
 fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
@@ -47,6 +47,7 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.operation, op);
     assert!(shown.notes.is_empty(), "{:?}", shown.notes);
@@ -77,6 +78,33 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     assert!(begin_stock_view(&s, &empty).is_err());
 }
 
+/// The stock display never makes a toolpath (Bill, 2026-12-23: a stopped Generate's toolpath came
+/// out of it 30 seconds later): an operation whose Generate was stopped stays without one until
+/// Generate, and the stock follows once it has one.
+#[test]
+fn the_stock_shown_never_makes_the_toolpath_a_stop_left_out() {
+    use crate::cmd::manufacture_toolpath::{begin_generate, operations_without_toolpath, toolpaths_made};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let stopped = begin_generate(&s, &json!({"operation": op})).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(stopped.stopped, [op.as_str()]);
+    let before = stock_toolpaths(&s, &op);
+    assert!(before.missing);
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes[0].contains("has no toolpath yet"), "{:?}", shown.notes);
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&shown) - full).abs() < 1e-6, "uncut: {} vs {full}", volume(&shown));
+    assert_eq!(operations_without_toolpath(&s), [op.as_str()], "nothing was made");
+    assert_eq!(stock_toolpaths(&s, &op), before);
+    let made = toolpaths_made();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let after = stock_toolpaths(&s, &op);
+    assert!(toolpaths_made() > made && !after.missing && after.key != before.key);
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes.is_empty() && volume(&shown) < full - 1000.0, "cut: {} of {full}, {:?}", volume(&shown), shown.notes);
+}
+
 #[test]
 fn a_dovetail_blank_is_drawn_with_its_undercut() {
     let (mut s, setup) = plate();
@@ -87,6 +115,7 @@ fn a_dovetail_blank_is_drawn_with_its_undercut() {
     run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": stock}));
     let floor = floor_face(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     // Still the blank's whole box, rounded out to the grid across (the 0.106 mm auto cell
     // divides neither 64 nor 44, so the drawn box is up to half a cell wider each side, as for
@@ -134,8 +163,66 @@ fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes(
     assert!(super::run_notes(mfg, &done).is_empty());
     // A setup whose stock body is not given is named, and the run goes on.
     let mut gone = su.clone();
-    gone.stock = Stock::Body { body: "Gone".into() };
+    gone.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
     let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
+}
+
+/// An inch design with the plate (`plate`), an imported STEP blank around it in its own
+/// component, and an outside contour round the plate and an engrave on its top.
+fn plate_in_a_blank() -> (crate::Session, String, Vec<String>, String) {
+    let path = std::env::temp_dir().join(format!("solidcraft-stock-blank-{}-{:?}.step", std::process::id(), std::thread::current().id()));
+    let mut made = crate::Session::default();
+    run(
+        &mut made,
+        "solid.box",
+        json!({"length": "2.75 in", "width": "1.75 in", "height": "0.9 in", "corner": ["-0.125 in", "-0.0625 in", 0], "body_name": "Blank"}),
+    );
+    run(&mut made, "file.export", json!({"path": path.to_string_lossy()}));
+    let (mut s, setup) = plate();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let before: Vec<String> = s.world_state().unwrap().bodies.iter().map(|b| b.name.clone()).collect();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_file(&path);
+    let blank = s.world_state().unwrap().bodies.iter().map(|b| b.name.clone()).find(|n| !before.contains(n)).unwrap();
+    let edge = crate::cmd::manufacture_toolpath::tests::front_bottom_edge(&s);
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let engrave = json!({"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [5.0, 5.0], "top": 20.0,
+        "face": null, "height": 4.0, "depth": 0.2, "angle": 0.0, "clearance": 2.0, "sharp_corners": false});
+    let ops = [contour, engrave].map(|kind| add_op(&mut s, &setup, kind)).to_vec();
+    (s, setup, ops, blank)
+}
+
+#[test]
+fn a_body_as_stock_generates_shows_its_stock_and_is_checked_and_stops() {
+    let (mut s, setup, ops, blank) = plate_in_a_blank();
+    // The imported blank, then the part itself.
+    for (body, high) in [(blank.as_str(), 22.86), ("Part", 20.0)] {
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": body}}));
+        let made = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        assert_eq!(made["generated"].as_array().map(Vec::len), Some(ops.len()), "{made}");
+        for op in &ops {
+            let shown = begin_stock_view(&s, op).unwrap().run(&AtomicBool::new(false)).unwrap();
+            assert!(shown.notes.is_empty(), "{body} after {op}: {:?}", shown.notes);
+            let (lo, hi) = bounds(&shown.positions);
+            assert!((hi[2] - high).abs() < 0.05 && lo[2].abs() < 0.05, "{body}: {lo:?} {hi:?}");
+        }
+        let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+        assert!(!r.to_string().contains("could not be measured"), "{r}");
+        // Stop, pressed while the body is being read, ends it.
+        let stop = AtomicBool::new(false);
+        let job = begin_stock_view(&s, &ops[1]).unwrap();
+        let late = std::thread::scope(|scope| {
+            let running = scope.spawn(|| job.run(&stop).map(|_| ()));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let clock = std::time::Instant::now();
+            let ended = running.join().unwrap();
+            // A machine fast enough has it done before the Stop.
+            assert!(ended.is_ok() || ended == Err(STOPPED.to_owned()), "{ended:?}");
+            clock.elapsed()
+        });
+        assert!(late.as_secs() < 5, "{late:?}");
+    }
 }

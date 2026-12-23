@@ -46,17 +46,33 @@ fn a_folder_lists_its_libraries_and_reads_one_with_its_age() {
     write_library(&dir, "_VF2ss", vec![tool("a", 1, "EM 1/2", 12.7)]);
     write_library(&dir, "500", vec![tool("b", 2, "EM 1/4", 6.35), json!({"id": "broken"})]);
     std::fs::write(dir.join("notes.txt"), "not a library").unwrap();
+    // The shop's other files in the folder are not libraries.
+    for other in ["manifest", "materials", "Shop-Defaults", "shop-feeds"] {
+        std::fs::write(dir.join(format!("{other}.json")), "{}").unwrap();
+    }
+    // Nor is one under any other name that says it is something else.
+    std::fs::write(dir.join("old feeds.json"), r#"{"format": "solidcraft-shop-feeds", "version": 1, "rows": []}"#).unwrap();
+    // A damaged library is still listed, so its fault is seen.
+    std::fs::write(dir.join("cut short.json"), r#"{"format": "solidcraft-tool-library/1", "name": "x", "tools": ["#).unwrap();
+    // Two tools at one T number: said, and both listed.
+    write_library(&dir, "shared-t", vec![tool("c", 3, "EM 1/8", 3.175), tool("d", 3, "DR #7", 5.1)]);
     let mut s = Session::default();
     let f = dir.to_string_lossy().to_string();
     let only = run(&mut s, "cam.tools.library", json!({"folder": f}));
-    assert_eq!(only["libraries"], json!(["500", "_VF2ss"]));
+    assert_eq!(only["libraries"], json!(["500", "_VF2ss", "cut short", "shared-t"]));
     assert_eq!(only["library"], Value::Null);
     let r = run(&mut s, "cam.tools.library", json!({"folder": f, "name": "500"}));
     assert_eq!(r["library"]["tools"].as_array().map(Vec::len), Some(1), "the broken tool is left out");
     assert_eq!(r["library"]["problems"][0]["error"], json!(true));
+    assert_eq!(r["library"]["left_out"].as_array().map(Vec::len), Some(1), "one line for the one tool: {r}");
+    let shared = run(&mut s, "cam.tools.library", json!({"folder": f, "name": "shared-t"}));
+    assert_eq!(shared["library"]["tools"].as_array().map(Vec::len), Some(2));
+    assert_eq!(shared["library"]["problems"][0]["error"], json!(false), "{shared}");
+    assert_eq!(shared["library"]["left_out"], json!([]), "a warning leaves no tool out");
     assert!(r["library"]["age_seconds"].as_u64().is_some_and(|a| a < 3600));
     assert!(s.execute("cam.tools.library", &json!({"folder": f, "name": "../500"})).is_err());
     assert!(s.execute("cam.tools.library", &json!({"folder": f, "name": "missing"})).is_err());
+    assert!(s.execute("cam.tools.library", &json!({"folder": f, "name": "cut short"})).is_err());
     assert!(s.execute("cam.tools.library", &json!({"folder": dir.join("nope").to_string_lossy()})).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

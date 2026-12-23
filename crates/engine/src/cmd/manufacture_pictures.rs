@@ -216,8 +216,10 @@ fn setup_scene(s: &Session, setup: &Setup) -> Result<SetupScene, String> {
             let profile = [[ri, *z_min], [ro, *z_min], [ro, *z_max], [ri, *z_max], [ri, *z_min]];
             round(&mut scene, &profile, &axes, *center, crate::view::colors::CAM_STOCK, STOCK_OPACITY)?;
         }
-        Stock::Body { body: name } => {
-            body(name, crate::view::colors::CAM_STOCK, STOCK_OPACITY, &mut scene, &mut notes)?;
+        stock @ Stock::Body { .. } => {
+            for name in stock.bodies() {
+                body(&name, crate::view::colors::CAM_STOCK, STOCK_OPACITY, &mut scene, &mut notes)?;
+            }
         }
         Stock::FromSetup { setup: from, .. } => {
             notes.push(format!("The stock {from} leaves is not drawn in the pictures yet"));

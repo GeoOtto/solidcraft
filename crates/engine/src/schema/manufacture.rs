@@ -172,7 +172,8 @@ pub struct SetupCreateParams {
     /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
     /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "tube", "center", "outer_radius", "inner_radius", "z_min", "z_max"}`,
-    /// `{"kind": "body", "body"}` (a design body, such as a casting) or
+    /// `{"kind": "body", "body", "also": [...]}` (a design body, such as a casting, and any more
+    /// bodies that make up the stock with it) or
     /// `{"kind": "from_setup", "setup"}`. Give one of `stock`, `stock_around` and `stock_fixed`.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
@@ -245,6 +246,10 @@ pub struct SetupUpdateParams {
     /// The material as the job states it; an empty string clears it.
     #[serde(default)]
     pub material_text: Option<String>,
+    /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed
+    /// material or machine fills afresh every value the table filled in this setup's operations.
+    #[serde(default)]
+    pub feeds_folder: Option<String>,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -329,6 +334,25 @@ pub struct OperationCreateParams {
     /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
     #[serde(default)]
     pub fixtures_ignored: Vec<String>,
+    /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
+    /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
+    #[serde(default)]
+    pub feeds_folder: Option<String>,
+    /// With `feeds_folder`: values given in this call that nobody typed (a form's own starting
+    /// steps), so the table may fill them too.
+    #[serde(default)]
+    pub fill: Vec<FillField>,
+}
+
+/// A value the shop's speeds-and-feeds table fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FillField {
+    SpindleRpm,
+    CuttingFeed,
+    PlungeFeed,
+    Stepover,
+    Stepdown,
 }
 
 /// Change an operation. Only the fields given change.
@@ -370,6 +394,13 @@ pub struct OperationUpdateParams {
     /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
     #[serde(default)]
     pub fixtures_ignored: Option<Vec<String>>,
+    /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
+    /// kind of cut fills afresh every value that was filled before; typed values stay.
+    #[serde(default)]
+    pub feeds_folder: Option<String>,
+    /// With `feeds_folder`: values to take from the shop's table again, typed or not.
+    #[serde(default)]
+    pub fill: Vec<FillField>,
 }
 
 /// Name one operation.
@@ -448,6 +479,13 @@ pub struct SetupUpdated {
     pub offset_changed: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub followed: Vec<FollowedZero>,
+    /// The operations whose speeds and feeds were filled afresh for the changed material.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_filled: Vec<String>,
+    /// The operations that kept the old material's speeds and feeds, because the new ones did not
+    /// fit the operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_kept: Vec<String>,
 }
 
 /// A setup whose zero followed an earlier setup's zero it was taken from.

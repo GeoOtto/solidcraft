@@ -107,6 +107,7 @@ mod print_list;
 mod print_match;
 mod print_read;
 mod print_rows;
+mod print_tagged;
 mod print_to_model;
 mod print_zero;
 mod tab_slot;
@@ -316,7 +317,10 @@ mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 mod manufacture_built_fixtures;
+pub mod manufacture_casting;
 pub(crate) mod manufacture_ceiling;
+mod manufacture_feeds;
+mod manufacture_filing;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
 pub mod manufacture_fixture_view;
@@ -337,6 +341,7 @@ pub mod manufacture_pick;
 mod manufacture_pictures;
 pub mod manufacture_plane;
 pub mod manufacture_playback;
+mod manufacture_program_names;
 mod manufacture_rebuild;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;
@@ -347,6 +352,7 @@ mod manufacture_stock_check;
 pub mod manufacture_stock_view;
 pub(crate) mod manufacture_surface;
 mod manufacture_templates;
+mod manufacture_thread_name;
 pub mod manufacture_toolpath;
 mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
@@ -408,7 +414,11 @@ pub(crate) use point_cloud::filters as point_cloud_filters;
 #[doc(hidden)]
 pub use print_accept::fail_next_accept_after_dimension;
 #[cfg(not(target_arch = "wasm32"))]
+pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input, find_print as print_find_ahead};
+#[cfg(not(target_arch = "wasm32"))]
 pub use print_read::read_ahead as print_read_ahead;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;
@@ -1016,6 +1026,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(print_match::COMMANDS.iter());
     v.extend(print_read::COMMANDS.iter());
     v.extend(print_rows::COMMANDS.iter());
+    v.extend(print_tagged::COMMANDS.iter());
     v.extend(print_to_model::COMMANDS.iter());
     v.extend(print_zero::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());
@@ -1044,6 +1055,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_built_fixtures::COMMANDS.iter());
     v.extend(manufacture_new_plate::COMMANDS.iter());
+    v.extend(manufacture_casting::COMMANDS.iter());
     v.extend(manufacture_fixture_edit::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
     v.extend(manufacture_heights::COMMANDS.iter());
@@ -1051,6 +1063,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_inspect::COMMANDS.iter());
     v.extend(manufacture_job_import::COMMANDS.iter());
     v.extend(manufacture_machines::COMMANDS.iter());
+    v.extend(manufacture_feeds::COMMANDS.iter());
     v.extend(manufacture_materials::COMMANDS.iter());
     v.extend(manufacture_plane::COMMANDS.iter());
     v.extend(manufacture_saw_cut::COMMANDS.iter());

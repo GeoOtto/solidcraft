@@ -423,6 +423,38 @@ fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
 }
 
+/// George (2026-12-22): the stock can be any bodies or components picked, not one body.
+#[test]
+fn a_stock_of_several_bodies_is_all_of_them() {
+    let mut s = session_with_part();
+    let boxed = |s: &mut Session, name: &str, size: [f64; 3], at: [f64; 3]| {
+        run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "body_name": name}));
+    };
+    boxed(&mut s, "Blank", [60.0, 50.0, 30.0], [0.0; 3]);
+    boxed(&mut s, "Tab", [10.0, 10.0, 30.0], [70.0, 0.0, 0.0]);
+    let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock}));
+    assert_eq!(stock_of(&mut s, 0), stock);
+    let setup = s.doc.manufacture.setups[0].clone();
+    let (min, max) = crate::cmd::manufacture::stock_box("test", &s, &setup.wcs, &setup.stock, 0).unwrap();
+    assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [80.0, 50.0, 30.0]), "{min:?} {max:?}");
+    let st = s.world_state().unwrap();
+    let solid = |stock: &solidcraft_doc::manufacture::model::Stock| crate::cmd::manufacture_stock_check::stock_solid(&st, stock);
+    let both = solid(&setup.stock).unwrap().unwrap();
+    assert_eq!((both.name.as_str(), &both.note), ("Blank\nTab", &None));
+    let (lo, hi) = solidcraft_cam_sim::Obstacle::bounds(&*both.solid);
+    assert!((hi.x - lo.x - 80.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    // One gone from the design is named.
+    let mut gone = setup.stock;
+    if let solidcraft_doc::manufacture::model::Stock::Body { also, .. } = &mut gone {
+        also.push("Nope".into());
+    }
+    assert!(solid(&gone).is_err_and(|e| e.contains("Nope")));
+    for bad in [json!(["Nope"]), json!(["Blank"]), json!([""])] {
+        assert!(s.execute("cam.setup.create", &json!({"stock": {"kind": "body", "body": "Blank", "also": bad}})).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn stock_from_a_solid_and_updating_a_relative_stock() {
     let mut s = session_with_part();
@@ -1128,6 +1160,97 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     assert!(close(origin(&mut s, 0), stored));
 }
 
+/// George (2026-12-22): clicking a circle should put zero at its center, and a construction point
+/// should be pickable. A hole's or boss's wall and rim, a corner, a construction point, axis and
+/// plane, and a sketch point and circle all give zero; one that is gone says so.
+#[test]
+fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
+    use crate::Sel;
+    use crate::cmd::manufacture_pick::Clicked;
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup, corner, read, reference, spot};
+    use solidcraft_doc::manufacture::model::{ZeroGeometry, ZeroPick};
+    // An inch design: bare lengths sent are inches; points, sent (a base) and read back, are mm.
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 1.0, "height": 1.0, "base": [12.7, 25.4, 0], "body_name": "Part"}));
+    let plane = run(&mut s, "construct.plane.offset", json!({"base": "XY", "offset": 2.0, "name": "Two inch"}))["feature"].as_u64().unwrap();
+    let axis = run(&mut s, "construct.axis.two_planes", json!({"a": "XZ", "b": "YZ", "name": "Spine"}))["feature"].as_u64().unwrap();
+    let point =
+        run(&mut s, "construct.point.three_planes", json!({"a": "Two inch", "b": "XZ", "c": "YZ", "name": "Peg"}))["feature"].as_u64().unwrap();
+    let sketch = run(&mut s, "sketch.create", json!({"plane": "XY"}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.circle.center", json!({"center": [76.2, 50.8], "radius": 0.5}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [1, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let st = s.world_state().unwrap();
+    let ss = st.sketch(sketch).unwrap();
+    let round = |c: &&solidcraft_sketch::Curve| matches!(c.kind, solidcraft_sketch::CurveKind::Circle { .. });
+    let circle = ss.sketch.curves.iter().find(round).unwrap().id.clone();
+    let line = ss.sketch.curves.iter().find(|c| !round(c)).unwrap().id.clone();
+
+    // Clicks: the round wall and the rim give the center.
+    let b = st.body("Part").unwrap();
+    let wall = (0..b.body.face_count())
+        .find(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(solidcraft_kernel::FaceSurface::Cylinder { .. })))
+        .unwrap();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let on_wall = |axes: &[[f64; 3]]| spot(&st, Clicked::Face { body: "Part", index: wall }, [38.1, 25.4, 10.0], axes).unwrap().1;
+    // For Z the wall has no height to give: the spot clicked is kept.
+    assert!(matches!(on_wall(&[z]), ZeroGeometry::OnFace { .. }) && matches!(on_wall(&[x, z]), ZeroGeometry::OnFace { .. }));
+    let wall = on_wall(&[x, y]);
+    assert!(matches!(wall, ZeroGeometry::Axis { .. }), "{wall:?}");
+    let rim =
+        (0..b.body.edge_count()).find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center.z - 25.4).abs() < 1e-9)).unwrap();
+    let (_, rim) = spot(&st, Clicked::Edge { body: "Part", index: rim, near: [38.1, 25.4, 25.4] }, [38.1, 25.4, 25.4], &[x, y]).unwrap();
+    assert!(corner(&st, "Part", [0.0, 0.0, 99.0]).is_err() && corner(&st, "Nope", [0.0; 3]).is_err());
+    let named = |f: u64, n: &str| ZeroPick::Construction { feature: f, name: n.into() };
+    let peg = named(point, "Peg");
+    assert_eq!(reference(&st, &Sel::ConstructionPoint { name: "Peg".into(), feature: Some(point) }), Some(Ok(peg.clone())));
+    let round = ZeroPick::Sketch { sketch, id: circle.clone() };
+    assert_eq!(reference(&st, &Sel::ExternalSketchCurve { sketch, id: circle }), Some(Ok(round.clone())));
+    assert!(reference(&st, &Sel::ExternalSketchCurve { sketch, id: line }).unwrap().is_err(), "a line has no center");
+    assert_eq!(reference(&st, &Sel::Axis { name: "X".into(), feature: None }), None, "the origin's own axis is no feature");
+
+    // What each gives.
+    let params = json!({"stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "design"}}});
+    let at = |picks: &[ZeroPick]| read(&s, &params, picks).unwrap();
+    let part = |geometry: ZeroGeometry| ZeroPick::Part { body: "Part".into(), geometry };
+    let zero = |picks: &[ZeroPick], want: [f64; 3]| {
+        let got = at(picks);
+        assert!(got.zero.as_ref().is_ok_and(|p| close(*p, want)), "{picks:?}: {got:?}");
+    };
+    // The rim closes on a vertex of the same name: the center wins, in the picks and in the plain
+    // origin by geometry.
+    let ZeroGeometry::Point { name } = &rim else { panic!("{rim:?}") };
+    let geometry = format!("Part::{name}");
+    assert_eq!(crate::cmd::manufacture_pick::zero_kind(&st, &geometry), Some(crate::cmd::manufacture_pick::Zero::RoundCentre));
+    let by_geometry = json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}, "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}});
+    assert!(close(crate::cmd::manufacture::setup_preview(&s, &by_geometry).unwrap().wcs.origin, [12.7, 25.4, 25.4]));
+    zero(&[part(rim)], [12.7, 25.4, 25.4]);
+    zero(&[part(wall), named(plane, "Two inch")], [12.7, 25.4, 50.8]);
+    zero(std::slice::from_ref(&peg), [0.0, 0.0, 50.8]);
+    zero(std::slice::from_ref(&round), [76.2, 50.8, 0.0]);
+    assert_eq!(at(&[named(axis, "Spine")]).pins, vec![Ok("X Y".to_string())]);
+    // Inside an axis-by-axis zero: X and Y at the sketch circle's center, Z at the stock's bottom.
+    let rows = json!([
+        {"on": "axes", "axes": ["x", "y"], "pick": round},
+        {"on": "side", "of": "stock", "axis": "z", "side": "min"},
+    ]);
+    zero(&serde_json::from_value::<Vec<ZeroPick>>(rows).unwrap(), [76.2, 50.8, 0.0]);
+    let gone = at(&[named(9999, "Gone"), ZeroPick::Sketch { sketch, id: "nope".into() }]);
+    assert!(gone.pins.iter().all(Result::is_err), "{gone:?}");
+
+    // Saved on the construction point, the zero holds against it; a point that is gone leaves it
+    // unresolved, by name.
+    let picks = json!([peg]);
+    run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    let setup = s.doc.manufacture.setups[0].clone();
+    assert!(close(setup.wcs.origin, [0.0, 0.0, 50.8]));
+    assert_eq!(check_setup(&s, &setup), ZeroCheck::Holds);
+    let mut lost = setup;
+    lost.zero_from = Some(vec![named(9999, "Peg")]);
+    assert!(matches!(check_setup(&s, &lost), ZeroCheck::Unresolved(why) if why.contains("Peg")));
+}
+
 /// The setup form's helpers: a click read as a pick, and the picks read before anything is
 /// saved, with the axes each pins and what is still missing.
 #[test]
@@ -1203,4 +1326,28 @@ fn a_setups_work_offset_place_is_typed_carried_by_a_zero_move_and_cleared() {
     assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
     run(&mut s, "cam.setup.update", json!({"setup": id, "offset_place": {"at": null}}));
     assert_eq!(place(&mut s), Value::Null);
+}
+
+#[test]
+fn a_chamfer_made_by_a_command_means_width_past_the_model_unless_it_says_otherwise() {
+    // Verify Vera on #661: a scripted or MCP 2D chamfer that leaves `past_model` out cuts its
+    // Width past a modelled chamfer, as the form's does; only a file saved before 2026-12-22
+    // reads it false. One that says false keeps it, in either orientation.
+    let three = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5});
+    let tilted = json!({"kind": "positional", "strategy": {"strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5}});
+    use super::{OperationKind, command_kind, model, read_kind};
+    let past = |k: &OperationKind| match k {
+        OperationKind::ThreeAxis(model::Strategy::Chamfer2d { past_model, .. }) => Some(*past_model),
+        _ => None,
+    };
+    assert_eq!(past(&read_kind("t", &three).unwrap()), Some(true));
+    assert_eq!(command_kind(&tilted)["strategy"]["past_model"], json!(true), "a tilted one too");
+    let mut said = three.clone();
+    said["past_model"] = json!(false);
+    assert_eq!(past(&read_kind("t", &said).unwrap()), Some(false));
+    // As a file reads it: false.
+    assert_eq!(past(&serde_json::from_value::<OperationKind>(three).unwrap()), Some(false));
+    // Other strategies are passed through untouched.
+    let face = json!({"kind": "three_axis", "strategy": "slot", "edges": [], "passes": null});
+    assert_eq!(command_kind(&face), face);
 }

@@ -46,6 +46,7 @@ fn vf2() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        tool_setter: Some(true),
     }
 }
 
@@ -347,6 +348,27 @@ fn a_tool_on_several_work_offsets_lists_its_lowest_z_in_each() {
     // One offset: as before.
     let text = post(&job(vec![PostSetup { setup: &two, toolpaths: &b }, PostSetup { setup: &three, toolpaths: &c }])).unwrap_or_default();
     assert_block(&text, &["(T1 D=0.5 CR=0. - ZMIN=-0.35 - 1/2 FLAT EM)"]);
+}
+
+#[test]
+fn an_upright_arc_lists_the_lowest_z_it_cuts() {
+    // Simone, 2026-12-23: a smoothed 3D pass, a shallow arc 100 in in radius, listed ZMIN=-100.
+    let zmin = |from: [f64; 3], to: [f64; 3], center: [f64; 3], ccw: bool| {
+        let moves = vec![rapid(p(from[0], from[1], 1.0)), line(from, 10.0), arc(to, center, [0.0, 1.0, 0.0], ccw, 20.0)];
+        let text = run(&vf2(), &[path("Pass", "em", 5000.0, moves)]);
+        text.lines().find(|l| l.starts_with("(T1 ")).and_then(|l| l.split("ZMIN=").nth(1)).and_then(|l| l.split(' ').next()).map(str::to_string)
+    };
+    // Center 100 in up, from the bottom of the circle to 1 in along it, either way: the bottom.
+    let rise = 100.0 - (100.0_f64 * 100.0 - 1.0).sqrt();
+    let c = p(0.0, 0.0, 99.5);
+    for ccw in [true, false] {
+        let x = if ccw { -1.0 } else { 1.0 };
+        assert_eq!(zmin(p(0.0, 0.0, -0.5), p(x, 0.0, -0.5 + rise), c, ccw).as_deref(), Some("-0.5"), "ccw {ccw}");
+        // Across the bottom: below both ends.
+        assert_eq!(zmin(p(-x, 0.0, -0.5 + rise), p(x, 0.0, -0.5 + rise), c, ccw).as_deref(), Some("-0.5"), "across, ccw {ccw}");
+    }
+    // Over the top of a hump (center below): the lower end, not the bottom of the circle.
+    assert_eq!(zmin(p(-1.0, 0.0, -0.5), p(1.0, 0.0, -0.5), p(0.0, 0.0, -0.5), true).as_deref(), Some("-0.5"));
 }
 
 #[test]
@@ -1385,7 +1407,7 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
         ],
     );
     let options = PostOptions { optional_stop: true, ..PostOptions::default() };
-    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead, drill], options, None).unwrap_or_default();
+    let (text, _) = run_warned(&vf2(), &setup(56), &t, &[probe, lead.clone(), drill.clone()], options, None).unwrap_or_default();
     assert_block(
         &text,
         &[
@@ -1399,6 +1421,23 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
     assert_block(&text, &["G65 P9812 X2.25 Z1.4 Q0.4 R0.2 S3."]);
     assert_block(&text, &["G00 G53 Z0.", "(FACE)", "M01", "T1 M06"]);
     assert_block(&text, &["G00 G53 Z0.", "(DRILL)", "M01", "T2 M06"]);
+    // The program starts with the probe, so its last tool stages the probe for the next run
+    // (George, 2026-12-21: always, as the shop's programs do).
+    let last = text.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(last.lines().any(|l| l.trim() == "T24"), "{last}");
+    // It reads back clean through the Haas reader: the staged T24 changes no tool (no M06), so
+    // the drill's moves stay the drill's, and nothing is unread (only the probe cycles are not
+    // followed, as always).
+    let r = crate::haas::read_back(&text, &vf2(), &["Probe web", "Face", "Drill"]);
+    assert!(!r.findings.iter().any(|f| matches!(f, solidcraft_cam_model::NcFinding::Unread { .. })), "{:?}", r.findings);
+    let drilled: Vec<Option<u32>> = r.motions.iter().filter(|m| m.section.as_deref() == Some("DRILL")).map(|m| m.tool).collect();
+    // (The first is the tool change itself, still under the old tool.)
+    assert!(drilled.len() > 2 && drilled.iter().skip(1).all(|t| *t == Some(2)), "{drilled:?}");
+    assert_eq!(r.motions.last().and_then(|m| m.tool), Some(2), "the staged probe is not loaded");
+    // A program that doesn't start with a probe stages nothing after its last tool.
+    let (plain, _) = run_warned(&vf2(), &setup(56), &t, &[lead, drill], PostOptions::default(), None).unwrap_or_default();
+    let last = plain.split("T2 M06").nth(1).unwrap_or_default();
+    assert!(!last.lines().any(|l| l.trim().starts_with('T')), "{last}");
 }
 
 #[test]
@@ -1611,6 +1650,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
     }
 }
@@ -1676,6 +1716,47 @@ fn compensation_at_the_control_is_refused_and_computer_is_posted() {
     s.operations = vec![operation("Contour", Compensation::Computer)];
     let text = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None).unwrap_or_default();
     assert!(text.contains("G01 X1. F10.") && !text.contains("G41") && !text.contains("G42"), "{text}");
+}
+
+#[test]
+fn a_split_job_stages_the_probe_only_at_the_end_of_its_last_program() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    // Probe, then T1 on the changer, a hand-loaded T9, then T2: three programs. Only the last
+    // program's last tool stages the probe the first program starts with (Verify Vera, #614).
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let probe = probe_path(
+        "Probe top",
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(p(1.0, 1.0, 0.4)),
+            probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+            rapid(p(1.0, 1.0, 1.0)),
+        ],
+    );
+    let paths = [probe, face("Rough", "em"), face("Face", "big"), face("Spot", "drill")];
+    let (m0, s0) = (vf2(), setup(54));
+    let programs = post_programs(&PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &m0,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    })
+    .unwrap_or_else(|e| panic!("post failed: {e}"));
+    assert_eq!(programs.len(), 3);
+    let after = |text: &str, change: &str| text.split(change).nth(1).unwrap_or_default().lines().any(|l| l.trim() == "T24");
+    // Program 1 ends on T1 without staging the probe; the hand-loaded program stages nothing.
+    assert!(!after(&programs[0].text, "T1 M06"), "{}", programs[0].text);
+    assert!(!programs[1].text.lines().any(|l| l.trim() == "T24"), "{}", programs[1].text);
+    // The last program's last tool stages it.
+    assert!(after(&programs[2].text, "T2 M06"), "{}", programs[2].text);
 }
 
 #[test]
@@ -2718,6 +2799,42 @@ fn a_tool_break_check_with_no_tool_is_left_out_and_the_rest_posts() {
     }
 }
 
+/// George, 2026-12-22: only some machines have a tool setter on the table. On one without, the
+/// break check is left out by name and the rest posts; where nobody has said, it posts with a
+/// warning; on one with a setter nothing is said.
+#[test]
+fn a_tool_break_check_needs_a_tool_setter_on_the_machine() {
+    use solidcraft_cam_model::ManualAction;
+    let paths =
+        [cut("Spot", "drill"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 }), cut("Spot 2", "drill")];
+    for (setter, posted, says) in [(Some(true), true, None), (None, true, Some("has a tool setter")), (Some(false), false, Some("has none"))] {
+        let mut m = vf2();
+        m.tool_setter = setter;
+        let (nc, warnings) = run_warned(&m, &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap();
+        assert_eq!(nc.contains("P9853"), posted, "{setter:?}\n{nc}");
+        assert!(nc.contains("(SPOT 2)"), "{nc}");
+        let said: Vec<_> = warnings.iter().filter(|w| w.operation.as_deref() == Some("Check") && w.text.contains("tool setter")).collect();
+        assert_eq!(said.len(), usize::from(says.is_some()), "{warnings:?}");
+        if let (Some(w), Some(says)) = (said.first(), says) {
+            assert!(w.text.contains(says) && w.left_out != posted, "{w:?}");
+        }
+    }
+}
+
+/// A job saved before machines said so carries a copy of the VF-9 with nothing in the field: the
+/// shop's own VF-9 answers for it (Verify Vera on #693).
+#[test]
+fn an_older_copy_of_a_shop_machine_with_no_tool_setter_leaves_the_break_check_out() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Spot", "drill"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 })];
+    for (mut m, posted) in [(solidcraft_cam_kinematics::vf_9(), false), (solidcraft_cam_kinematics::vm_6(), true)] {
+        m.tool_setter = None;
+        let (nc, warnings) = run_warned(&m, &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap();
+        assert_eq!(nc.contains("P9853"), posted, "{}\n{nc}", m.id);
+        assert_eq!(warnings.iter().any(|w| w.text.contains("tool setter")), !posted, "{warnings:?}");
+    }
+}
+
 /// Vera on #604: a probe is never sent to the tool setter, and a hand-loaded tool can't be checked
 /// (the cycle's O9850 takes the tool from the changer): each is left out with why; the rest posts.
 #[test]
@@ -2985,4 +3102,53 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
     for other in ["G54", "G56", "S1.", "S3."] {
         assert!(!text.split_whitespace().any(|w| w == other), "{other} in:\n{text}");
     }
+}
+
+/// The number after `letter` on every line of `text` with the word `on`, comments left out.
+fn words_of(text: &str, letter: char, on: &str) -> Vec<f64> {
+    text.lines()
+        .filter(|l| !l.starts_with('(') && l.split(' ').any(|w| w == on))
+        .filter_map(|l| l.split(' ').find_map(|w| w.strip_prefix(letter)?.parse().ok()))
+        .collect()
+}
+
+/// Integrator Iggy, 2026-12-23: a library T5 that became another number kept H5 and D5, so the
+/// machine would cut it with T5's length. The program is written as it stands, and says so in its
+/// header and in a warning; a tool on its own offsets says nothing.
+#[test]
+fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
+    use solidcraft_cam_model::{ProbeCycle, ProbeUpdate};
+    let mut t = probe_tools();
+    t[0].number = 9;
+    t[0].length_offset = 5;
+    t[0].diameter_offset = 5;
+    let cut = |tool: &str| {
+        let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, -0.1), 20.0), line(p(1.0, 0.0, -0.1), 20.0), rapid(p(1.0, 0.0, 1.0))];
+        path("Contour", tool, 5000.0, moves)
+    };
+    let check = probe_path(
+        "Check bore",
+        vec![
+            rapid(p(2.0, 1.0, 1.0)),
+            guarded(p(2.0, 1.0, -0.25)),
+            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+            guarded(p(2.0, 1.0, 1.0)),
+        ],
+    );
+    let run = |t: &[Tool], paths: &[Toolpath]| run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let (text, warnings) = run(&t, &[cut("em"), check.clone(), cut("drill")]);
+    assert_eq!(words_of(&text, 'H', "G43"), [5.0, 24.0, 2.0], "{text}");
+    assert_eq!(words_of(&text, 'T', "P9814"), [5.0], "{text}");
+    let line = "T9 (1/2 FLAT EM) runs with H5 and D5: H5 and D5 are not T9's own offsets";
+    assert_eq!(warnings, [crate::PostWarning { operation: None, text: line.into(), left_out: false }]);
+    // In the header, before any motion, whole.
+    let head: String = text.lines().take_while(|l| !l.starts_with("G20")).map(|l| l.trim_matches(['(', ')'])).collect::<Vec<_>>().join(" ");
+    assert!(head.contains("WARNING: T9 [1/2 FLAT EM] RUNS WITH H5 AND D5: H5 AND D5 ARE NOT T9'S OWN OFFSETS"), "{head}");
+    // Only the diameter offset the probe corrects is another tool's, and that tool cuts nothing here.
+    t[0].length_offset = 9;
+    let (_, warnings) = run(&t, &[check.clone()]);
+    assert_eq!(warnings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["T9 (1/2 FLAT EM) runs with H9 and D5: D5 is not T9's own offset"]);
+    // Every tool on its own numbers: nothing is said.
+    let (text, warnings) = run(&probe_tools(), &[cut("em"), check, cut("drill")]);
+    assert!(warnings.is_empty() && !text.contains("OWN OFFSET"), "{warnings:?}");
 }

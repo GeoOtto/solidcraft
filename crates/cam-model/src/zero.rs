@@ -73,6 +73,16 @@ pub enum ZeroPick {
     /// moves any other way is reported, never followed. A setup that is gone, this one, or one
     /// that is not earlier leaves it unresolved.
     Setup { setup: String },
+    /// A construction point, axis or plane of the design, by its feature id; `name` is its name
+    /// as the Browser shows it, kept for the words. A point is a corner, an axis a line through
+    /// zero, a plane a face zero lies in (George, 2026-12-22: "it wont let you select a
+    /// construction point"). A feature that is gone or suppressed leaves the pick unresolved.
+    Construction { feature: u64, name: String },
+    /// A point of a sketch, or the center of a sketch circle or arc, by the sketch's feature id
+    /// and the point's or the curve's id in it (George, 2026-12-22: clicking a circle should give
+    /// its center). Zero is that point. A sketch or an id that is gone leaves the pick
+    /// unresolved.
+    Sketch { sketch: u64, id: String },
     /// A kind of pick a newer version wrote. It can not be resolved here, so the zero counts as
     /// not checked.
     #[serde(other)]
@@ -140,6 +150,11 @@ impl ZeroPick {
     pub fn check(&self) -> Result<(), String> {
         if let Self::Setup { setup } = self {
             return if setup.is_empty() || setup.len() > 200 { Err("a pick of another setup's zero names that setup".into()) } else { Ok(()) };
+        }
+        match self {
+            Self::Construction { name, .. } if name.len() > 200 => return Err("a construction pick's name is too long".into()),
+            Self::Sketch { id, .. } if id.is_empty() || id.len() > 200 => return Err("a sketch pick names the point or circle it is on".into()),
+            _ => {}
         }
         let Self::Axes { axes, pick } = self else { return Ok(()) };
         if axes.is_empty() || axes.len() > 3 {

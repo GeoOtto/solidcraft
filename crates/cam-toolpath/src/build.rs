@@ -169,9 +169,14 @@ impl Path {
                 self.rapid([p.x, p.y, retract]);
             }
         }
-        // Rapid on down to the feed plane when it lies between the retract height and `z`.
+        self.down_from(p, retract, z);
+    }
+
+    /// Straight down over `p` from `from` to `z`: at rapid to the feed plane when it lies between
+    /// them, then at the plunge feed.
+    pub fn down_from(&mut self, p: Vec2, from: f64, z: f64) {
         if let Some(fp) = self.feeds.feed_plane
-            && fp < retract
+            && fp < from
             && fp > z
         {
             self.rapid([p.x, p.y, fp]);

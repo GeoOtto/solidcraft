@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
     MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
 };
@@ -69,6 +69,8 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
         st,
         Strategy::Adaptive3d { .. }
             | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
@@ -79,7 +81,7 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
 
 /// Whether `op`'s strategy proves every move it hands on with the whole tool (flutes, shank where
 /// wider, holder) against every face of the setup's part bodies: `cam_surface::verify`, run by
-/// Parallel (`parallel.rs`), Steep and Shallow and 3D Contour (`steep.rs`, its steep side alone),
+/// Parallel (`parallel.rs`), Flow (`flow.rs`), Steep and Shallow and 3D Contour (`steep.rs`, its steep side alone),
 /// whose failing moves are never handed on. On its cuts Simulate then leaves out the shank and holder too (Vera, 2026-12-20:
 /// keyed per strategy, only those that run the proof). Add a strategy here only when it runs
 /// `verify` on every cutting move it makes.
@@ -88,7 +90,7 @@ pub(crate) fn proves_whole_tool(op: &Operation) -> bool {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
         OperationKind::MultiAxis(_) => return false,
     };
-    made_against_the_part(op) && matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
+    made_against_the_part(op) && matches!(st, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
 }
 
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
@@ -159,12 +161,33 @@ impl Obstacle for Framed<'_> {
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
+
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        self.inner.holds_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
+    }
 }
 
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
 /// without passes. Negative stock (a finishing pass cut a little under size) is kept: cam-sim
 /// grows the flutes by it, so a wall cut on purpose is not a gouge.
+///
+/// Engraving and scribing cut into the part's face on purpose, down to their depth, and the
+/// letters or lines are seldom modelled: their flutes are taken in by that depth all round, so
+/// the cut they were asked for is not a gouge and anything deeper still is (George, 2026-12-22,
+/// WO 26-1131 OP98: a 1/16 ball engraving 0.0044 in deep was listed as cutting into the part).
 pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
+    let marks = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
+            Strategy::Engrave(e) => Some(e.depth),
+            Strategy::Scribe { depth, .. } => Some(*depth),
+            _ => None,
+        },
+        OperationKind::MultiAxis(_) => None,
+    };
+    if let Some(depth) = marks {
+        let d = if depth.is_finite() { depth.max(0.0) } else { 0.0 };
+        return (-d, -d);
+    }
     fn strategy_passes(st: &Strategy) -> Option<(&Passes, &[SurfaceGroup])> {
         match st {
             Strategy::Face { passes }
@@ -176,6 +199,8 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Trace { passes, .. } => Some((passes, &[])),
             Strategy::Adaptive3d { passes, surfaces, .. }
             | Strategy::Parallel3d { passes, surfaces, .. }
+            | Strategy::Flow3d { passes, surfaces, .. }
+            | Strategy::Blend3d { passes, surfaces, .. }
             | Strategy::Scallop3d { passes, surfaces, .. }
             | Strategy::Pencil3d { passes, surfaces, .. }
             | Strategy::Contour3d { passes, surfaces, .. }
@@ -223,6 +248,8 @@ pub(crate) fn path_tolerance(op: &Operation) -> f64 {
     let t = match st {
         Strategy::Adaptive3d { tolerance, .. }
         | Strategy::Parallel3d { tolerance, .. }
+        | Strategy::Flow3d { tolerance, .. }
+        | Strategy::Blend3d { tolerance, .. }
         | Strategy::Scallop3d { tolerance, .. }
         | Strategy::Pencil3d { tolerance, .. }
         | Strategy::Contour3d { tolerance, .. }
@@ -343,9 +370,10 @@ fn check_inner(
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
             Ok(f) => {
                 log::info!(
-                    "part check: {} on facets, {} triangles, slack {:.5} mm (check tolerance {} mm)",
+                    "part check: {} on facets, {} triangles, {} face(s) without any (the exact part near them), slack {:.5} mm (check tolerance {} mm)",
                     names.join(", "),
                     f.triangles(),
+                    f.bare_faces(),
                     f.slack(),
                     base.tolerance
                 );
@@ -418,6 +446,7 @@ fn check_inner(
                 setup: bare.clone(),
                 operation: serde_json::to_string(op).ok()?,
                 tool: serde_json::to_string(tool).ok()?,
+                threads: super::manufacture_toolpath::threads_key(&s.doc.manufacture, su, op)?,
                 toolpath: t.clone(),
                 bodies: shapes.clone(),
                 base: base.clone(),
@@ -457,7 +486,8 @@ fn check_inner(
         let chamfer = match super::manufacture_toolpath::asked_chamfer(&st, su, op, tool) {
             Some(Ok(c)) => Some(c),
             Some(Err(why)) => {
-                out.partly.push((
+                // Kept with the operation's answer, so a kept check says it again.
+                mine.partly.push((
                     op_id.clone(),
                     format!("the chamfer asked for could not be read ({why}), so it was checked against the part as modelled"),
                 ));
@@ -466,6 +496,13 @@ fn check_inner(
             None => None,
         };
         let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
+        // Likewise a tap, a thread mill or a hole chamfer in the holes it picked: the part is
+        // modelled at the drilled size, so it is checked against the part less that thread.
+        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, &s.doc.manufacture, su, op, tool).map(|(cuts, whys)| {
+            mine.partly.extend(whys.into_iter().map(|why| (op_id.clone(), why)));
+            cuts
+        });
+        let threaded = holes.as_ref().filter(|c| !c.is_empty());
         let part_now: &(dyn Obstacle + Sync) = match &less {
             Some(l) => l,
             None => &placed,
@@ -490,7 +527,12 @@ fn check_inner(
         };
         let began = web_time::Instant::now();
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        let answer = check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel);
+        let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
+        let answer = match threaded {
+            // Only the flutes may be in the thread: the shank and holder see the part as modelled.
+            Some(cuts) => check_part_with_cuts(t, tool, part_now, cuts, held, &options, cancel),
+            None => check_part_on_cores(t, tool, Some(part_now), held, &options, cancel),
+        };
         solidcraft_cam_surface::stage_times::print(&format!("part check (background check / Simulate): {}", op.name), began.elapsed().as_secs_f64());
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
@@ -606,6 +648,8 @@ struct CheckKey {
     setup: String,
     operation: String,
     tool: String,
+    /// The setup's threading operations, for a drill ([`super::manufacture_toolpath::threads_key`]).
+    threads: String,
     toolpath: Arc<Toolpath>,
     bodies: Vec<(String, solidcraft_kernel::Body)>,
     base: PartCheckOptions,
@@ -615,6 +659,7 @@ impl CheckKey {
     fn same(&self, other: &CheckKey) -> bool {
         self.session == other.session
             && self.library == other.library
+            && self.threads == other.threads
             && self.setup == other.setup
             && self.operation == other.operation
             && self.tool == other.tool

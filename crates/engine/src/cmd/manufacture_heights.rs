@@ -42,6 +42,8 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::Trace { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
+            | Strategy::Blend3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }
@@ -62,7 +64,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     }
 }
 
-fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
+pub(super) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
     match kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
             Strategy::Face { passes }
@@ -74,6 +76,8 @@ fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::Trace { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
+            | Strategy::Blend3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }
@@ -202,7 +206,7 @@ fn span_of(st: &ModelState, names: &[String], frame: &Frame) -> Option<(f64, f64
 /// The stock's lowest and highest points along the operation's tool axis.
 fn stock_span(st: &ModelState, setup: &Setup, op: &Operation, frame: &Frame) -> Option<(f64, f64)> {
     match &setup.stock {
-        Stock::Body { body } => span_of(st, std::slice::from_ref(body), frame),
+        stock @ Stock::Body { .. } => span_of(st, &stock.bodies(), frame),
         Stock::FromSetup { .. } => None,
         stock => {
             let plane = match &op.kind {

@@ -3,14 +3,16 @@ use std::sync::Arc;
 use serde_json::json;
 use solidcraft_cam_sim::EventKind;
 use solidcraft_doc::manufacture::model::{
-    Coolant, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn, Toolpath,
+    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, OperationKind,
+    PartRole, QuarterTurn, Strategy, Toolpath,
 };
+use solidcraft_kernel::FaceSurface;
 
 use solidcraft_cam_sim::PartCheckOptions;
 
 use super::{PartCheck, check_with, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
-use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, floor_face, mv, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, face_named, floor_face, hole_face, mv, passes, plate, run};
 
 fn never() -> bool {
     false
@@ -268,6 +270,39 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
     assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
 }
 
+/// Engraving and scribing mark the part on purpose to their depth: their flutes are taken in by
+/// it (George's WO 26-1131 OP98, 2026-12-22: a 1/16 ball engraving read as cutting the part).
+#[test]
+fn an_engraving_and_a_scribe_may_cut_the_part_to_their_depth() {
+    use solidcraft_doc::manufacture::model::{Engrave, EngraveContent, OperationKind, Strategy};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let mut engraving = s.doc.manufacture.setups[si].operations[oi].clone();
+    engraving.kind = OperationKind::ThreeAxis(Strategy::Engrave(Engrave {
+        content: EngraveContent::Text { text: "A".into() },
+        start: [0.0, 0.0],
+        top: 0.0,
+        face: None,
+        height: 3.0,
+        depth: 0.127,
+        angle: 0.0,
+        clearance: 2.54,
+        sharp_corners: false,
+    }));
+    assert_eq!(super::stock_to_leave(&engraving), (-0.127, -0.127));
+    let mut scribe = engraving.clone();
+    let heights = serde_json::from_value(passes(20.0, 15.0)).unwrap();
+    scribe.kind = OperationKind::ThreeAxis(Strategy::Scribe { curves: vec!["Import1::a".into()], depth: 0.05, passes: heights });
+    assert_eq!(super::stock_to_leave(&scribe), (-0.05, -0.05));
+    // A depth that can't be read is no allowance at all.
+    if let OperationKind::ThreeAxis(Strategy::Engrave(e)) = &mut engraving.kind {
+        e.depth = f64::NAN;
+    }
+    assert_eq!(super::stock_to_leave(&engraving), (-0.0, -0.0));
+}
+
 /// A 3D operation whose `Cut` group (on faces the cut below never touches) leaves `group` mm
 /// where the operation leaves `op_stock`.
 fn with_a_cut_group(s: &mut crate::Session, setup: &str, op_stock: f64, group: f64) -> String {
@@ -453,6 +488,60 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     assert!(!super::proves_whole_tool(&found(&s, &pocket)));
 }
 
+/// One edge chamfered alone (Open chain): clean as asked, and .010 in deeper a gouge (Verify Vera,
+/// 2026-12-23). Also where the edge runs smoothly on into a rounded corner, and the tool's own round
+/// goes past its end: an orange note, no gouge (Vera on #697).
+#[test]
+fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
+    chamfer_one_edge(false);
+    chamfer_one_edge(true);
+}
+
+fn chamfer_one_edge(rounded_corners: bool) {
+    const INCH: f64 = 25.4;
+    let (mut s, setup) = plate();
+    if rounded_corners {
+        run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10], [60, 0, 10]], "radius": 0.375 * INCH, "body": "Part"}));
+    }
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let front = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).unwrap();
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.02 * INCH, "open_chain": true});
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let past_end = t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("goes on smoothly past this end")));
+    assert_eq!(past_end, rounded_corners, "{:?}", t.findings);
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.01 * INCH;
+    }
+    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    assert!(gouges(&check) > 0, "{check:?}");
+}
+
 /// A 2D chamfer on sharp edges cuts the corner off on purpose (the coordinator, 2026-12-22,
 /// MD995101S: 0.010 in chamfers read as 0.127 mm gouges): it is checked against the part less the
 /// chamfer asked for, so the chamfer is clear while the same toolpath 1 mm lower is a gouge.
@@ -502,4 +591,185 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
     }
     let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
     assert!(gouges(&check) > 0, "{check:?}");
+}
+
+/// `op`'s toolpath on the plate checked as made, and with every move shifted by `by`.
+fn as_made_and_shifted(s: &mut crate::Session, setup: &str, op: &str, by: [f64; 3]) -> (PartCheck, PartCheck) {
+    let toolpaths = setup_toolpaths(s, setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| o == op).expect("the operation's toolpath");
+    assert!(!t.moves.is_empty(), "{:?}", t.findings);
+    let mut moved = (**t).clone();
+    for m in &mut moved.moves {
+        for (to, by) in m.to.iter_mut().zip(by) {
+            *to += by;
+        }
+        if let MoveKind::Arc { center, .. } = &mut m.kind {
+            for (c, by) in center.iter_mut().zip(by) {
+                *c += by;
+            }
+        }
+    }
+    (coarse(s, setup, &[(op.to_string(), t.clone())], &never), coarse(s, setup, &[(op.to_string(), Arc::new(moved))], &never))
+}
+
+/// Tapping, thread milling and a hole chamfer in the plate's own 6 mm hole (10 deep at Z20): the
+/// thread or chamfer asked for is no gouge; past the floor, off the hole or too big still is
+/// (Iggy, 2026-12-22: an M5 tap read as 34 gouges, a thread mill and a spot drill likewise).
+#[test]
+fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
+    let (mut s, setup) = plate();
+    let tool_of = |id: &str, number: u32, kind: &str, diameter: f64| {
+        let mut t = end_mill(id);
+        t["number"] = json!(number);
+        t["kind"] = json!(kind);
+        t["diameter"] = json!(diameter);
+        t["shaft_diameter"] = json!(4.0);
+        t
+    };
+    let mut tap = tool_of("T2", 2, "tap", 7.0);
+    tap["thread_pitch"] = json!(1.0);
+    let mut big = tool_of("T3", 3, "tap", 8.0);
+    big["thread_pitch"] = json!(1.25);
+    let no_pitch = tool_of("T4", 4, "tap", 7.0);
+    let mut mill = tool_of("T5", 5, "thread_mill", 4.0);
+    mill["thread_teeth"] = json!(1);
+    let mut spot = tool_of("T6", 6, "spot_drill", 10.0);
+    spot["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    spot["shaft_diameter"] = json!(10.0);
+    let mut drill = tool_of("T7", 7, "drill", 6.2);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [tap, big, no_pitch, mill, spot, drill]}));
+    let hole = hole_face(&s);
+    let op = |s: &mut crate::Session, tool: &str, kind: serde_json::Value| {
+        let made = run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": tool, "spindle_rpm": 800.0, "cutting_feed": 800.0, "plunge_feed": 800.0, "kind": kind}),
+        );
+        made["operation"].as_str().unwrap().to_string()
+    };
+    let tapping = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "tap", "rigid": true}});
+    let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
+
+    // A 6.2 tap drill in the 6 hole, a tenth past the model all round: a gouge until an M7 x 1
+    // is tapped there (comparison part 8's 6.75 drill in an M8 hole modelled at 6.647).
+    let drilling = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let drilled = op(&mut s, "T7", drilling);
+    let (before, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(gouges(&before) > 0, "nothing threads the hole: {before:?}");
+
+    let tapped = op(&mut s, "T2", tapping.clone());
+    let (after, beside) = as_made_and_shifted(&mut s, &setup, &drilled, [0.5, 0.0, 0.0]);
+    assert!(after.hits.is_empty() && after.partly.is_empty(), "{after:?}");
+    assert!(gouges(&beside) > 0, "half a millimetre off the hole: {beside:?}");
+    // With the tap switched off nothing threads the hole: red again, and not the kept answer.
+    let suppress = |s: &mut crate::Session, off: bool| {
+        let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+        m.setups.iter_mut().flat_map(|x| &mut x.operations).filter(|o| o.id == tapped).for_each(|o| o.suppressed = off);
+    };
+    suppress(&mut s, true);
+    let (off, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(gouges(&off) > 0, "the tap is suppressed: {off:?}");
+    suppress(&mut s, false);
+    let (made, deeper) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -1.0]);
+    assert!(made.hits.is_empty() && made.partly.is_empty() && made.unchecked.is_empty(), "{made:?}");
+    assert!(gouges(&deeper) > 0, "a millimetre past the floor: {deeper:?}");
+    let (_, beside) = as_made_and_shifted(&mut s, &setup, &tapped, [-10.0, 0.0, 0.0]);
+    assert!(gouges(&beside) > 0, "not in its hole: {beside:?}");
+
+    // An M8 x 1.25 needs 6.375 at the least here: the 6 hole is too small, said and still red.
+    let wrong = op(&mut s, "T3", tapping.clone());
+    let (made, _) = as_made_and_shifted(&mut s, &setup, &wrong, [0.0; 3]);
+    assert!(gouges(&made) > 0 && made.partly.iter().any(|(o, why)| *o == wrong && why.contains("too small for this tap")), "{made:?}");
+    // A tap whose pitch is not known is checked as modelled, and said, also when the kept answer is read.
+    let unknown = op(&mut s, "T4", tapping);
+    let (made, again) = as_made_and_shifted(&mut s, &setup, &unknown, [0.0; 3]);
+    assert!(gouges(&made) > 0 && made.partly.iter().any(|(_, why)| why.contains("no pitch")), "{made:?}");
+    assert_eq!(made, again);
+
+    // M7 x 1 milled: the default major is the 6 hole plus two 0.5413 depths.
+    let milled = op(&mut s, "T5", json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": 1.0}));
+    let (made, across) = as_made_and_shifted(&mut s, &setup, &milled, [0.5, 0.0, 0.0]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    assert!(gouges(&across) > 0, "half a millimetre wide of the thread: {across:?}");
+
+    let chamfered = op(
+        &mut s,
+        "T6",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0},
+               "chamfer": {"by": "width", "width": 0.5}}),
+    );
+    let (made, deeper) = as_made_and_shifted(&mut s, &setup, &chamfered, [0.0, 0.0, -0.5]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    assert!(gouges(&deeper) > 0, "half a millimetre deeper than the chamfer asked for: {deeper:?}");
+}
+
+/// A 6-32 given only by its name is cut, and checked, at its own .138 major: not at the .1329 a
+/// .099 hole and two thread depths come to, which reads its .113 tap drill as a gouge.
+#[test]
+fn a_thread_given_only_by_its_name_is_cut_and_checked_at_its_own_size() {
+    const IN: f64 = 25.4;
+    let (mut s, setup) = plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.0495 * IN, "height": 0.35 * IN, "base": [45, 8, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 0.0495 * IN).abs() < 1e-9));
+    let mut drill = end_mill("T2");
+    drill["number"] = json!(2);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(0.113 * IN);
+    drill["shaft_diameter"] = json!(0.113 * IN);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    let mut mill = end_mill("T3");
+    mill["number"] = json!(3);
+    mill["kind"] = json!("thread_mill");
+    mill["diameter"] = json!(0.09 * IN);
+    mill["shaft_diameter"] = json!(0.09 * IN);
+    mill["thread_teeth"] = json!(1);
+    run(&mut s, "cam.tools.add", json!({"tools": [drill, mill]}));
+    let op = |s: &mut crate::Session, tool: &str, kind: serde_json::Value| {
+        let made = run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": tool, "spindle_rpm": 3000.0, "cutting_feed": 5.0 * IN, "plunge_feed": 5.0 * IN, "kind": kind}),
+        );
+        made["operation"].as_str().unwrap().to_string()
+    };
+    let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
+    let drilled = op(&mut s, "T2", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    let milled = op(
+        &mut s,
+        "T3",
+        json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "thread": "6-32 UNC-2B"}),
+    );
+
+    // Cut at .138: the tool's middle runs round at half that less its own half.
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == milled).expect("the thread's toolpath");
+    let round = t
+        .moves
+        .iter()
+        .filter_map(|m| match m.kind {
+            MoveKind::Arc { center, .. } => Some((m.to[0] - center[0]).hypot(m.to[1] - center[1])),
+            _ => None,
+        })
+        .fold(0.0, f64::max);
+    assert!((2.0 * round / IN + 0.09 - 0.138).abs() < 1e-5, "cut at {} in", 2.0 * round / IN + 0.09);
+    // Checked at it too, and wide of it still red.
+    let (made, across) = as_made_and_shifted(&mut s, &setup, &milled, [0.02 * IN, 0.0, 0.0]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    assert!(gouges(&across) > 0, ".020 in wide of the thread: {across:?}");
+    // Its tap drill, .007 in a side past the model, is fine for a 6-32.
+    let (made, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    // With no name the major is worked out from the hole: too small a thread for that drill.
+    let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+    for o in m.setups.iter_mut().flat_map(|x| &mut x.operations).filter(|o| o.id == milled) {
+        let OperationKind::ThreeAxis(Strategy::ThreadMill { thread, .. }) = &mut o.kind else { panic!("{:?}", o.kind) };
+        *thread = None;
+    }
+    let (made, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(gouges(&made) > 0, "the name is what told its size: {made:?}");
 }

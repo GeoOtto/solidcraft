@@ -597,6 +597,14 @@ fn millimetres(v: f64) -> String {
     format!("{v:.2}")
 }
 
+/// A length as `write` gives it (the design's units), the other of inches and mm after it.
+fn both_units(mm: f64, write: &dyn Fn(f64) -> String) -> String {
+    use solidcraft_engine::doc::display_units::format_length;
+    let shown = write(mm);
+    let other = if shown.ends_with("mm") { format_length(mm, "in", 4) } else { format_length(mm, "mm", 3) };
+    format!("{shown} ({other})")
+}
+
 /// One finding in words, lengths in mm.
 #[cfg_attr(not(test), expect(dead_code, reason = "only the tests call it until the findings list (#137) does; remove this then"))]
 pub(crate) fn finding_text(kind: &FindingKind) -> String {
@@ -614,6 +622,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &write(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &write(*needs)).to_string(),
+        FindingKind::CoreLeft { diameter, loose: true } => tr!("ui.cam.finding.core_loose", diameter = &both_units(*diameter, write)).to_string(),
+        FindingKind::CoreLeft { diameter, loose: false } => tr!("ui.cam.finding.core_left", diameter = &both_units(*diameter, write)).to_string(),
         FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &write(*lift)).to_string(),
         FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
@@ -632,6 +642,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
+        FindingKind::PartBlocked { body, length } => tr!("ui.cam.finding.part_blocked", body = body, length = &write(*length)).to_string(),
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::RestSkipped { operation, .. } => tr!("ui.cam.finding.rest_skipped", operation = operation).to_string(),
         FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),
@@ -639,6 +650,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::EngraveCharsLeftOut { cut, left_out } => solidcraft_engine::doc::manufacture::model::engrave_left_out_text(cut, left_out),
         FindingKind::ZeroPicksMoved { by, why } if why.is_empty() => tr!("ui.cam.finding.zero_picks_moved", by = &write(*by)).to_string(),
         FindingKind::ZeroPicksMoved { why, .. } => tr!("ui.cam.finding.zero_picks_unread", why = why).to_string(),
+        FindingKind::StockChangeBroken { setup, change } => tr!("ui.cam.finding.stock_change_broken", setup = setup, change = change).to_string(),
         FindingKind::LockedNotChecked => tr!("ui.cam.finding.locked_not_checked").to_string(),
         FindingKind::LockedModelChanged { import } => tr!("ui.cam.finding.locked_model_changed", model = import).to_string(),
         FindingKind::LockedMovesMissing => tr!("ui.cam.finding.locked_moves_missing").to_string(),

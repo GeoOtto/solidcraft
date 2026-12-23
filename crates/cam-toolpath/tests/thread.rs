@@ -3,7 +3,7 @@
 //! values are worked from the plan (`cam-plan/Plan - Thread milling (2026-12-06).md`) in each
 //! comment.
 
-use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, ThreadDirection, ThreadHand, Tool, ToolKind};
+use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind};
 use solidcraft_cam_toolpath::thread::{
     INTERNAL_DEPTH_PER_PITCH, LEAD_CLEARANCE, Run, ThreadHeights, ThreadSpec, orbit, pass_radius, runs, step_slots, step_slots_up, thread_mill,
 };
@@ -64,6 +64,7 @@ fn spec(internal: bool, pitch: f64) -> ThreadSpec {
         radial_passes: 1,
         spring_pass: false,
         direction: ThreadDirection::Climb,
+        feed_at: ThreadFeed::CuttingEdge,
     }
 }
 
@@ -121,16 +122,21 @@ fn orbits(moves: &[Move], at: Vec2) -> Vec<Orbit> {
     out
 }
 
-/// The toolpath and its findings, less the note that a defaulted major was assumed (most specs
-/// here leave the major out; [`a_hole_with_no_major_given_names_the_major_it_assumed`] checks it).
+/// The toolpath and its findings, less the feed note every thread carries
+/// ([`the_feed_at_the_other_place_is_named_once_a_size`]) and the note that a defaulted major was
+/// assumed (most specs here leave the major out; [`a_hole_with_no_major_given_names_the_major_it_assumed`] checks it).
 fn run(holes: &[ThreadHole], s: &ThreadSpec, tool: &Tool) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
     let (moves, mut findings) = thread_mill(holes, s, tool, &FEEDS, HEIGHTS, Stop::NEVER).expect("toolpath");
-    findings.retain(|f| !assumed_major(f));
+    findings.retain(|f| !assumed_major(f) && !feed_said(f));
     (moves, findings)
 }
 
 fn assumed_major(f: &solidcraft_cam_model::Finding) -> bool {
     matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("tap drill"))
+}
+
+fn feed_said(f: &solidcraft_cam_model::Finding) -> bool {
+    matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("a minute"))
 }
 
 #[test]
@@ -148,7 +154,7 @@ fn a_hole_with_no_major_given_names_the_major_it_assumed() {
     }
     // A major given, or an outside thread (the boss is its major): nothing said.
     let given = ThreadSpec { major_diameter: Some(12.0), ..s };
-    assert!(thread_mill(&holes, &given, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1.is_empty());
+    assert!(thread_mill(&holes, &given, &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1.iter().all(feed_said));
     let boss = thread_mill(&[hole(12.0, 12.0)], &spec(false, 1.5), &mill(6.0, 1, None), &FEEDS, HEIGHTS, Stop::NEVER).unwrap().1;
     assert!(!boss.iter().any(assumed_major), "{boss:?}");
 }
@@ -378,6 +384,74 @@ fn radial_passes_share_the_chip_and_a_spring_pass_repeats_the_last() {
             assert!((o.r - w).abs() < 1e-9, "{} vs {w}", o.r);
         }
     }
+}
+
+#[test]
+fn the_feed_at_the_other_place_is_named_once_a_size() {
+    // A 6-32 (major .138 in) with a .1007 in mill at 5 in/min, the numbers of George's comparison
+    // part: the center goes round at 5 x (.138 - .1007) / .138 = 1.351 in/min.
+    let (inch, major, tool) = (25.4, 0.138, 0.1007);
+    let feeds = Feeds { cutting: 5.0 * inch, ..FEEDS };
+    let six = |x: f64| ThreadHole { at: Vec2::new(x, 0.0), top: 0.0, depth: 0.3 * inch, diameter: 0.1065 * inch };
+    let holes = [six(0.0), six(inch)];
+    let edge = ThreadSpec { major_diameter: Some(major * inch), ..spec(true, inch / 32.0) };
+    let cut = |s: &ThreadSpec| thread_mill(&holes, s, &mill(tool * inch, 1, None), &feeds, HEIGHTS, Stop::NEVER).unwrap();
+    let said = |findings: &[solidcraft_cam_model::Finding]| {
+        let notes: Vec<_> = findings.iter().filter(|f| feed_said(f)).collect();
+        assert_eq!(notes.len(), 1, "two holes of one size: {findings:?}");
+        let FindingKind::Note { lengths, .. } = &notes[0].kind else { unreachable!() };
+        lengths.iter().map(|mm| mm / inch).collect::<Vec<_>>()
+    };
+    let centre = 5.0 * (major - tool) / major;
+    assert!((centre - 1.351).abs() < 1e-3);
+    let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+    let (moves, findings) = cut(&edge);
+    assert!(near(&said(&findings), &[centre, 5.0]), "{findings:?}");
+    let o = orbits(&moves, holes[0].at);
+    assert!(!o.is_empty() && o.iter().all(|o| (o.feed / inch - centre).abs() < 1e-9));
+    // At the tool's center the program carries the 5 as typed, and the note says what the edge does.
+    let (moves, findings) = cut(&ThreadSpec { feed_at: ThreadFeed::ToolCenter, ..edge });
+    assert!(near(&said(&findings), &[5.0 * major / (major - tool), 5.0]), "{findings:?}");
+    let o = orbits(&moves, holes[0].at);
+    assert!(!o.is_empty() && o.iter().all(|o| (o.feed / inch - 5.0).abs() < 1e-9));
+}
+
+/// Comparison part 5's 6-32: the turns a pass takes go down with the teeth the tool has, and
+/// every groove height from the bottom turn to the top is still cut all the way round.
+#[test]
+fn a_three_tooth_mill_cuts_a_6_32_in_fewer_turns_to_full_depth() {
+    let (inch, p) = (25.4, 25.4 / 32.0);
+    // .3125 in deep: base = -.3125 + p/8, so ceil((.3125 - .0039) x 32) = 10 threads.
+    let h = ThreadHole { at: Vec2::new(0.0, 0.0), top: 0.0, depth: 0.3125 * inch, diameter: 0.1065 * inch };
+    let base = -h.depth + p / 8.0;
+    let s = ThreadSpec { major_diameter: Some(0.138 * inch), ..spec(true, p) };
+    for (teeth, pitch, turns) in [(1, None, 10.0), (3, Some(p), 4.0)] {
+        let (moves, findings) = run(&[h], &s, &mill(0.1007 * inch, teeth, pitch));
+        assert!(findings.is_empty(), "{findings:?}");
+        let o = orbits(&moves, h.at);
+        let made: f64 = o.iter().map(|o| o.sweep.abs() / TAU).sum();
+        assert!((made - turns).abs() < 1e-9, "{teeth} teeth: {made} turns");
+        for k in 0..36 {
+            let a = TAU * f64::from(k) / 36.0;
+            let mut z = base + p * a / TAU;
+            while z < -1e-9 {
+                assert!(crest_at(&o, a, z, p, p, teeth as usize), "{teeth} teeth: uncut at {}° Z {z}", 10 * k);
+                z += p;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mill_with_no_tooth_count_says_it_cuts_as_one_tooth() {
+    let h = hole(10.4, 15.0);
+    let mut unknown = mill(8.0, 1, Some(1.5));
+    let (one, said) = run(&[h], &spec(true, 1.5), &unknown);
+    assert!(said.is_empty(), "one tooth given: {said:?}");
+    unknown.thread_teeth = None;
+    let (moves, said) = run(&[h], &spec(true, 1.5), &unknown);
+    assert_eq!(moves, one);
+    assert!(matches!(said.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("how many teeth"))), "{said:?}");
 }
 
 #[test]

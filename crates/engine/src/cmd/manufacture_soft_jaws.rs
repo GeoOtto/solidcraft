@@ -22,7 +22,7 @@ const THIN: f64 = 3.175;
 /// What a setup's jaws hold, in design coordinates.
 #[derive(Clone, Default)]
 pub struct Held {
-    /// By name: the setup's stock when that is a body of the design, else its part bodies.
+    /// By name: the setup's stock when that is bodies of the design, else its part bodies.
     pub bodies: Vec<(String, Body)>,
     /// `bodies` are the finished part, not the stock as it is in this setup.
     pub finished: bool,
@@ -35,10 +35,11 @@ pub fn part_bodies(setup: &Setup, st: &ModelState) -> Vec<(String, Body)> {
 
 /// What the setup's jaws hold ([`Held`]).
 pub fn held(setup: &Setup, st: &ModelState) -> Held {
-    if let Stock::Body { body } = &setup.stock
-        && let Some(b) = st.body(body)
-    {
-        return Held { bodies: vec![(body.clone(), b.body.clone())], finished: false };
+    if let Stock::Body { body, also } = &setup.stock {
+        let stock: Option<Vec<_>> = std::iter::once(body).chain(also).map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
+        if let Some(bodies) = stock {
+            return Held { bodies, finished: false };
+        }
     }
     Held { bodies: part_bodies(setup, st), finished: true }
 }

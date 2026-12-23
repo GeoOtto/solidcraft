@@ -268,3 +268,39 @@ fn every_shaft_section_above_the_neck_is_read_checked_and_kept() {
     t.shaft = vec![HolderSegment { height: 1.0, lower_diameter: 4.0, upper_diameter: 6.0 }; 257];
     assert_eq!(fields(&t, Severity::Error), vec!["shaft"]);
 }
+
+/// Fusion's chamfer mill states its point per side: taper only, point only, both, both different.
+#[test]
+fn a_chamfer_mills_side_angle_becomes_its_point() {
+    let read = |taper: Option<f64>, tip: Option<f64>| {
+        let mut t = end_mill();
+        t.kind = ToolKind::ChamferMill;
+        t.taper_angle = taper.map(f64::to_radians);
+        t.tip_angle = tip.map(f64::to_radians);
+        let warning = point_from_side_angle(0, &mut t).map(|p| p.to_string());
+        assert_eq!(t.taper_angle, None);
+        assert!(check_tool(0, &t).iter().all(|p| p.severity != Severity::Error));
+        (t.tip_angle.unwrap().to_degrees().round(), warning)
+    };
+    assert_eq!(read(Some(45.0), None), (90.0, None));
+    assert_eq!(read(None, Some(90.0)), (90.0, None));
+    assert_eq!(read(Some(45.0), Some(90.0)), (90.0, None));
+    let (point, warning) = read(Some(45.0), Some(60.0));
+    let warning = warning.unwrap();
+    assert_eq!(point, 60.0);
+    assert!(warning.contains("60 degrees") && warning.contains("45 degrees") && warning.contains("90 degrees"), "{warning}");
+}
+
+#[test]
+fn a_side_angle_that_cant_be_one_is_still_refused_and_other_tools_keep_theirs() {
+    let mut t = end_mill();
+    t.kind = ToolKind::ChamferMill;
+    t.taper_angle = Some(90_f64.to_radians());
+    assert_eq!(point_from_side_angle(0, &mut t), None);
+    assert!(check_tool(0, &t).iter().any(|p| p.severity == Severity::Error && p.field == "taper_angle"));
+    let mut t = end_mill();
+    t.kind = ToolKind::TaperedMill;
+    t.taper_angle = Some(0.1);
+    assert_eq!(point_from_side_angle(0, &mut t), None);
+    assert_eq!((t.taper_angle, t.tip_angle), (Some(0.1), None));
+}

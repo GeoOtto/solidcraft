@@ -72,6 +72,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
     }
 }
@@ -373,6 +374,7 @@ fn machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        tool_setter: None,
     }
 }
 
@@ -394,9 +396,10 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 finish_stepover: 0.0,
                 tabs: None,
                 entry: None,
+                open_chain: false,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0 }),
+        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
@@ -429,6 +432,7 @@ fn a_setup_sheet_from_a_document() {
     let sheet = build(&SheetInput {
         generator: "SolidCraft test",
         display_units: DisplayUnits::Inches,
+        dual_units: false,
         job: &job,
         design: Some("part.sc"),
         program: Some(&program),
@@ -505,6 +509,7 @@ fn an_engraving_is_named_on_the_sheet() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -530,6 +535,7 @@ fn suppressed_operations_and_unknown_machines() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -564,6 +570,7 @@ fn setup_findings_reach_the_sheet() {
         build(&SheetInput {
             generator: "t",
             display_units: DisplayUnits::Inches,
+            dual_units: false,
             job: &job,
             design: None,
             program: None,
@@ -609,6 +616,7 @@ fn stock_boxes_for_every_kind() {
         build(&SheetInput {
             generator: "t",
             display_units: DisplayUnits::Millimetres,
+            dual_units: false,
             job: &JobContext::default(),
             design: None,
             program: None,
@@ -627,7 +635,7 @@ fn stock_boxes_for_every_kind() {
     assert_eq!(s.stock_size, Some([30.0, 30.0, 42.0]));
     assert!(s.first && s.index == 0);
 
-    setups[0].stock = Stock::Body { body: "casting".into() };
+    setups[0].stock = Stock::Body { body: "casting".into(), also: Vec::new() };
     assert_eq!(input(&setups, &none).setups[0].stock_box, None);
     let given = BoxWcs { min: [0.0; 3], max: [80.0, 40.0, 25.0] };
     let extras = BTreeMap::from([("s1".to_string(), SetupExtras { stock_box: Some(given), ..SetupExtras::default() })]);
@@ -663,10 +671,11 @@ fn caller_extras_are_checked() {
     )]);
     let tool_pictures = BTreeMap::from([("t1".to_string(), r"C:\x.png".to_string()), ("t2".to_string(), "T2.png".to_string())]);
     let mut stock_body = setups.clone();
-    stock_body[0].stock = Stock::Body { body: "casting".into() };
+    stock_body[0].stock = Stock::Body { body: "casting".into(), also: Vec::new() };
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -704,6 +713,7 @@ fn non_finite_tool_sizes_are_left_out() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -761,6 +771,7 @@ fn file_names_are_safe_on_windows() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -781,6 +792,7 @@ fn file_names_are_safe_on_windows() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -878,6 +890,8 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
+        Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 1.4757, loose: true } },
+        Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 25.4, loose: false } },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
@@ -887,6 +901,7 @@ fn findings_are_listed_in_shop_words() {
         build(&SheetInput {
             generator: "t",
             display_units: units,
+            dual_units: false,
             job: &JobContext::default(),
             design: None,
             program: None,
@@ -902,7 +917,7 @@ fn findings_are_listed_in_shop_words() {
     };
     let sheet = build_in(DisplayUnits::Millimetres);
     let ops = &sheet.setups[0].operations;
-    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 5, 1, 0));
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 7, 1, 0));
     let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(
         texts,
@@ -912,6 +927,8 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
+            "A core 1.476 mm [0.0581\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000: it can come loose",
+            "A core 25.400 mm [1.0000\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);
@@ -927,6 +944,7 @@ fn findings_are_listed_in_shop_words() {
     let sheet_skewed = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -960,6 +978,7 @@ fn a_probe_cycle_left_out_gets_its_own_line() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -1007,6 +1026,7 @@ fn saw_cuts_print_as_steps_before_loading() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Inches,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -1029,6 +1049,7 @@ fn saw_cuts_print_as_steps_before_loading() {
     let alone = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Inches,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -1052,6 +1073,7 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
         build(&SheetInput {
             generator: "t",
             display_units: DisplayUnits::Millimetres,
+            dual_units: false,
             job: &JobContext::default(),
             design: None,
             program: None,
@@ -1097,4 +1119,47 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
     // No workholding: the field is left out.
     let bare = solidcraft_cam_sheet::to_json(&build_with(&setups, &BTreeMap::new())).unwrap();
     assert!(!bare.contains("workholding"), "{bare}");
+}
+
+/// Dual dimensions (George: always on the setup sheet): the design's unit first, the other in
+/// brackets; positions stay as the control shows them. A file from before the field prints both.
+#[test]
+fn dimensions_are_said_in_both_units_and_positions_in_one() {
+    let (mut setups, tools, mut paths, machines) = sample();
+    paths[1].findings = vec![Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::NoEntry { helix_diameter: 12.7 } }];
+    setups[0].findings = vec![SetupFinding::GripTooShallow { fixture: "Kurt".into(), grip: 2.54, min: 5.08 }];
+    let sheet_in = |display_units, dual_units| {
+        build(&SheetInput {
+            generator: "t",
+            display_units,
+            dual_units,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups: &setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let texts = |s: &solidcraft_cam_sheet::SetupSheet| (s.setups[0].operations[1].findings[0].text.clone(), s.setups[0].findings[0].text.clone());
+    let inch = sheet_in(DisplayUnits::Inches, true);
+    assert_eq!(
+        texts(&inch),
+        (
+            "Not cut: no room to helix in at X0.5000 Y0.1250 Z-0.2500 (needs a 0.5000\" [12.700 mm] hole)".to_string(),
+            "Kurt: the stock sits only 0.1000\" [2.540 mm] in the jaws (at least 0.2000\" [5.080 mm])".to_string()
+        )
+    );
+    assert_eq!(texts(&sheet_in(DisplayUnits::Millimetres, true)).1, "Kurt: the stock sits only 2.540 mm [0.1000\"] in the jaws (at least 5.080 mm [0.2000\"])");
+    let one = sheet_in(DisplayUnits::Inches, false);
+    assert_eq!(texts(&one).1, "Kurt: the stock sits only 0.1000\" in the jaws (at least 0.2000\")");
+    assert_eq!(from_json(&to_json(&one).unwrap_or_default()).map(|s| s.dual_units), Ok(false));
+    let older = to_json(&inch).unwrap_or_default().replace("\"dual_units\": true,", "");
+    assert!(!older.contains("dual_units"));
+    assert_eq!(from_json(&older).map(|s| s.dual_units), Ok(true));
 }

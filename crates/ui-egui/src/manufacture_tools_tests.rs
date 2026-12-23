@@ -302,9 +302,13 @@ fn the_tool_list_starts_in_number_order_and_sorts_by_any_column() {
     sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Listed }, &none);
     assert_eq!(numbers(&tools), [1, 2, 10, 12]);
     // Sorting by how many operations use each tool.
-    let program = json!({"operations": [{"tool": "t10"}, {"tool": "t10"}, {"tool": "t2"}, {"tool": null}]});
+    let op = |name: &str, tool: Value| json!({"name": name, "tool": tool});
+    let program = json!({"setups": [
+        {"operations": [op("BM Parallel", json!("t10")), op("EM Face", json!("t2"))]},
+        {"operations": [op("BM Contour", json!("t10")), op("M00", json!(null))]},
+    ]});
     let used = uses(&program);
-    assert_eq!(used.get("t10"), Some(&2));
+    assert_eq!(used.get("t10"), Some(&vec!["BM Parallel".to_string(), "BM Contour".to_string()]), "every setup's operations count");
     sort_tools(&mut tools, ToolOrder { column: ToolColumn::Uses, sort: Sort::Descending }, &used);
     assert_eq!(numbers(&tools), [10, 2, 1, 12]);
 }
@@ -325,7 +329,7 @@ fn the_operation_form_lists_job_tools_first_then_the_library() {
 }
 
 #[test]
-fn a_double_clicked_tool_in_the_tree_opens_its_own_form_in_the_tools_window() {
+fn a_double_clicked_tool_in_the_tree_opens_its_own_form_in_the_tools_panel() {
     let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
     let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
     let mut f = ToolForm::new(&app.session.doc, &program);
@@ -338,7 +342,7 @@ fn a_double_clicked_tool_in_the_tree_opens_its_own_form_in_the_tools_window() {
     let tool_id = tool["id"].as_str().unwrap().to_string();
     edit(&mut app, &tool);
     let w = app.manufacture_tools.as_ref().unwrap();
-    assert!(w.floating, "the Tools window opens");
+    assert!(w.open, "the Tools panel opens");
     assert_eq!(w.pick.as_deref(), Some(tool_id.as_str()));
     assert_eq!(w.form.as_ref().and_then(|f| f.editing.as_deref()), Some(tool_id.as_str()), "its form edits that tool");
 
@@ -365,4 +369,245 @@ fn a_double_clicked_tool_in_the_tree_opens_its_own_form_in_the_tools_window() {
     // The same tool again keeps its form as typed.
     edit(&mut app, &other);
     assert_eq!(app.manufacture_tools.as_ref().and_then(|w| w.form.as_ref()).map(|f| f.description.as_str()), Some("typed, not saved"));
+}
+
+#[test]
+fn a_linked_tool_says_what_differs_and_which_way_it_can_go() {
+    let entry = |status: &str, job: Value, master: Value, conflict: Value| json!({"tool": "t", "library": "VF-2SS", "status": status, "job": job, "master_changed": master, "conflict": conflict});
+    let same = entry("same", json!([]), json!([]), json!([]));
+    assert_eq!(drift_mark(&same), None);
+    assert_eq!(drift_lines(&same), (vec![], false, false));
+    let here = entry("job_changed", json!(["body_length"]), json!([]), json!([]));
+    let (lines, take, send) = drift_lines(&here);
+    assert_eq!((lines.len(), take, send), (1, false, true));
+    assert!(lines[0].contains("VF-2SS") && lines[0].contains(&setting_label("body_length")), "{lines:?}");
+    let both = entry("both_changed", json!(["coolant"]), json!(["presets"]), json!([]));
+    assert!(drift_lines(&both).1);
+    assert!(drift_lines(&both).2);
+    let clash = entry("conflict", json!(["coolant"]), json!([]), json!(["flutes"]));
+    let (lines, take, send) = drift_lines(&clash);
+    assert_eq!((lines.len(), take, send), (2, true, false), "a clash can be taken, never sent");
+    assert_eq!(drift_mark(&clash).map(|(_, warn)| warn), Some(false), "a clash is the user's pick, not a warning");
+    let gone = entry("master_gone", json!(["coolant"]), json!([]), json!([]));
+    assert!(!drift_lines(&gone).1);
+    assert!(!drift_lines(&gone).2);
+    assert_eq!(drift_mark(&gone).map(|(_, warn)| warn), Some(true), "a missing library copy is a warning");
+    let unread = json!({"tool": "t", "library": "VF-2SS", "status": "unread", "reason": "newer format"});
+    assert_eq!(drift_mark(&unread).map(|(_, warn)| warn), Some(true));
+    assert_eq!(drift_lines(&unread).0.len(), 1);
+    assert_eq!(setting_label("shoulder_length"), "shoulder length");
+}
+
+/// The panel docks right of the view like the Browser and History, so its edge drags, and closing
+/// it keeps what it was showing.
+#[test]
+fn the_tools_dock_in_a_panel_that_resizes() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let placed = |h: &crate::scenario::Harness| {
+        let frame = h.app.universal_panel_frame()?;
+        let section = frame.layout.sections.iter().find(|s| s.instance.0 == "manufacture-tools")?;
+        Some((section.zone, crate::panel_runtime::egui_rect(section.outer)))
+    };
+    assert!(placed(&h).is_none());
+    // The ribbon's Tools button.
+    h.app.start("cam.tools.library");
+    h.frames(30);
+    let (zone, before) = placed(&h).expect("the panel is docked");
+    assert_eq!(zone, solidcraft_engine::panels::Zone::Right);
+    assert!(before.width() >= 440.0, "wide enough for a tool's name, sizes and uses: {before:?}");
+    for width in [620.0, 320.0] {
+        let size =
+            json!({"target": {"type": "instance", "id": "manufacture-tools"}, "size": {"width": width, "height": 400}, "thickness_only": true});
+        h.app.run_panel_command("panel.resize", &size).unwrap();
+        h.frames(30);
+        let (_, now) = placed(&h).expect("still docked");
+        assert!((now.width() - width as f32).abs() < 2.0, "asked {width}, got {now:?}");
+    }
+    let narrower = json!({"target": {"type": "instance", "id": "manufacture-tools"}, "size": {"width": 300, "height": 400}, "thickness_only": true});
+    assert!(h.app.run_panel_command("panel.resize", &narrower).is_err(), "never so narrow that the buttons and diameters are cut off");
+    if let Some(w) = h.app.manufacture_tools.as_mut() {
+        w.filter = list::Filter::Holes;
+    }
+    super::close(&mut h.app);
+    h.frames(30);
+    assert!(placed(&h).is_none() && !panel_open(&h.app));
+    let read = |h: &crate::scenario::Harness| h.app.manufacture_tools.as_ref().is_some_and(|w| w.drift.is_some());
+    assert!(read(&h));
+    open(&mut h.app);
+    assert!(!read(&h), "the libraries are read again when the panel comes back");
+    h.frames(3);
+    open(&mut h.app);
+    assert!(read(&h), "and not again while it stays open");
+    assert_eq!(h.app.manufacture_tools.as_ref().map(|w| w.filter), Some(list::Filter::Holes));
+}
+
+/// The list, an open line, the form and the picker all draw at every width without a panic, and a
+/// line opens on a click.
+#[test]
+fn a_tools_line_opens_on_a_click_and_a_narrow_panel_keeps_its_name() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let tool = json!({
+        "id": "em", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill",
+        "description": "EM 1/2", "diameter": 12.7, "corner_radius": 0.0, "flute_length": 25.4,
+        "shoulder_length": 25.4, "body_length": 38.1, "overall_length": 0.0, "shaft_diameter": 12.7,
+        "flutes": 3, "coolant": "flood"
+    });
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    open(&mut h.app);
+    h.frames(30);
+    let at = solidcraft_ui_registry::rect_of("dialog:table:cam_tools:em").expect("one line for the tool");
+    h.step(&json!({"click": [at.center().x, at.center().y]})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.manufacture_tools.as_ref().and_then(|w| w.pick.clone()).as_deref(), Some("em"));
+    assert_eq!(list::columns_for(200.0), [ToolColumn::Number, ToolColumn::Description, ToolColumn::Diameter]);
+    assert!(list::columns_for(900.0).contains(&ToolColumn::Holder));
+}
+
+#[test]
+fn the_lists_filters_and_find_box_narrow_it() {
+    use list::{Filter, finds};
+    assert!(Filter::Mills.has(ToolKind::BallEndMill, 1, false) && !Filter::Mills.has(ToolKind::Tap, 1, false));
+    assert!(Filter::Holes.has(ToolKind::Tap, 1, false) && !Filter::Holes.has(ToolKind::FaceMill, 1, false));
+    assert!(!Filter::Mills.has(ToolKind::Probe, 1, false) && !Filter::Holes.has(ToolKind::Probe, 1, false));
+    assert!(Filter::NotUsed.has(ToolKind::Drill, 0, false) && !Filter::NotUsed.has(ToolKind::Drill, 2, false));
+    assert!(Filter::Differs.has(ToolKind::Drill, 0, true) && !Filter::Differs.has(ToolKind::Drill, 0, false));
+    let doc = inch_doc();
+    let t = json!({"number": 12, "description": "EM 1/2 (LN 4F)", "kind": "flat_end_mill", "diameter": 12.7});
+    for hit in ["", "em 1/2", "T12", "end mill 4f", ".5", "0.5"] {
+        assert!(finds(&doc, &t, hit), "{hit}");
+    }
+    assert!(!finds(&doc, &t, "drill"));
+}
+
+#[test]
+fn a_copied_tool_is_a_new_one_with_the_same_sizes_and_no_library() {
+    let doc = inch_doc();
+    let tool = json!({
+        "id": "em", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill",
+        "description": "EM 1/2", "diameter": 12.7, "corner_radius": 0.0, "flute_length": 25.4, "shoulder_length": 25.4,
+        "body_length": 38.1, "overall_length": 0.0, "shaft_diameter": 12.7, "flutes": 3, "coolant": "flood",
+        "source": {"library": "VF-2SS", "tool": "em"},
+        "presets": [{"name": "Default", "spindle_rpm": 8000.0, "cutting_feed": 1828.8, "plunge_feed": 254.0}]
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let t = params(&ToolForm::copy_of(&doc, &program, &tool), &program);
+    assert_ne!(t["id"], tool["id"]);
+    assert_eq!((t["number"].clone(), t["length_offset"].clone()), (json!(4), json!(4)));
+    assert!(t.get("source").is_none(), "{t}");
+    assert!(close(&t["diameter"], 12.7) && close(&t["presets"][0]["spindle_rpm"], 8000.0), "{t}");
+    let (speed, feed) = list::speeds(&doc, &tool);
+    // 8000 rpm on a 1/2 in tool is 1047.2 SFM; 72 ipm over 3 flutes is 0.003 in a tooth.
+    assert!(speed.contains("8000") && speed.contains("1047.2"), "{speed}");
+    assert!(feed.contains("72") && feed.contains("0.003"), "{feed}");
+}
+
+/// The T number typed on the tool form: H and D that were the old T go with it, one set apart stays
+/// and is marked with its number, and one click brings both to the T number.
+#[test]
+fn a_t_number_typed_on_the_tool_form_takes_h_and_d_with_it() {
+    use crate::manufacture_tool_offsets::apart;
+    let numbers = |t: &Value| [t["number"].clone(), t["length_offset"].clone(), t["diameter_offset"].clone()];
+    let form = |h: u32, d: u32| {
+        let tool = json!({
+            "id": "t", "number": 5, "length_offset": h, "diameter_offset": d, "kind": "flat_end_mill", "diameter": 12.7,
+            "flute_length": 25.4, "body_length": 38.1, "shaft_diameter": 12.7, "coolant": "flood"
+        });
+        let mut f = ToolForm::edit(&inch_doc(), &tool);
+        f.number = "9".into();
+        f
+    };
+    let program = json!({"tools": []});
+    let t = params(&form(5, 5), &program);
+    assert_eq!((numbers(&t), apart(&t)), ([json!(9), json!(9), json!(9)], None));
+
+    let mut f = form(5, 55);
+    assert_eq!(apart(&f.offsets(9)).as_deref(), Some("D55"), "the form marks what Save will write");
+    let t = params(&f, &program);
+    assert_eq!((numbers(&t), apart(&t).as_deref()), ([json!(9), json!(9), json!(55)], Some("D55")));
+    f.offsets_follow();
+    let t = params(&f, &program);
+    assert_eq!((numbers(&t), apart(&t)), ([json!(9), json!(9), json!(9)], None));
+}
+
+#[test]
+fn offsets_that_are_not_the_t_number_are_named_with_both_numbers() {
+    use crate::manufacture_tool_offsets::{apart, follow, words};
+    let t = |h: u32, d: u32| json!({"number": 9, "length_offset": h, "diameter_offset": d});
+    assert_eq!((apart(&t(9, 9)), words(&t(9, 9))), (None, None));
+    assert_eq!(apart(&t(5, 5)).as_deref(), Some("H5 D5"));
+    assert_eq!(apart(&t(9, 59)).as_deref(), Some("D59"));
+    let said = words(&t(5, 9)).unwrap();
+    assert!(said.contains("T9") && said.contains("H5"), "{said}");
+    let mut fixed = t(5, 59);
+    follow(&mut fixed);
+    assert_eq!(fixed, t(9, 9));
+}
+
+/// An imported tool keeps the file's T, H and D as they are: one set apart is not changed silently.
+#[test]
+fn an_imported_tool_library_keeps_each_tools_offsets() {
+    let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    let program = json!({"tools": []});
+    let tools: Vec<Value> = [(5, 5), (6, 66)]
+        .iter()
+        .map(|(n, h)| {
+            let mut f = ToolForm::new(&inch_doc(), &program);
+            (f.number, f.diameter, f.flute_length, f.stick_out) = (n.to_string(), "0.5".into(), "1".into(), "1.5".into());
+            let mut t = params(&f, &program);
+            t["length_offset"] = json!(h);
+            t
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!("millmold-import-offsets-{}.json", std::process::id()));
+    std::fs::write(&path, json!({"name": "Shop", "source": null, "tools": tools}).to_string()).unwrap();
+    app.run("cam.tools.import", json!({"path": path.to_string_lossy()})).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let marks: Vec<_> = program["tools"].as_array().unwrap().iter().map(crate::manufacture_tool_offsets::apart).collect();
+    assert_eq!(marks, [None, Some("H66".to_string())]);
+}
+
+/// The mark stays inside a narrow panel, on one line, whatever the tool's name is as long as.
+#[test]
+fn the_offsets_mark_is_never_cut_off_by_the_tools_name() {
+    let ctx = egui::Context::default();
+    let tool = json!({"number": 2, "length_offset": 5, "diameter_offset": 5});
+    for (width, name) in [(170.0, "T2 EM .5"), (170.0, "T2 EM .5 R.03 a much longer name than fits"), (400.0, "T2 EM .5")] {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+        let mut seen = (None, 0.0);
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let row = ui.horizontal(|ui| {
+                crate::manufacture_tool_offsets::marked(ui, &tool, |ui| {
+                    ui_kit::text(ui, name, ui_kit::Text::Cell);
+                })
+            });
+            seen = (row.inner.map(|mark| (mark, ui.max_rect().right())), row.response.rect.height());
+        });
+        out.textures_delta.clear();
+        let (Some((mark, right)), height) = seen else { panic!("no mark for {name}") };
+        assert!(mark.right() <= right + 0.5 && mark.width() > 20.0, "{name}: {mark:?} in {right}");
+        assert!(height < ui_kit::row_height() * 1.5, "{name}: {height}");
+    }
+}
+
+/// The form shows a feed rounded (36.66666699 in/min for a third of 110), which is not a change.
+#[test]
+fn saving_a_tool_as_it_was_changes_none_of_its_numbers() {
+    let tool = json!({
+        "id": "t", "number": 2, "length_offset": 2, "diameter_offset": 2, "kind": "flat_end_mill", "description": "EM", "diameter": 12.7 / 3.0,
+        "corner_radius": 0.0, "flute_length": 100.0 / 7.0, "body_length": 40.64, "shaft_diameter": 12.7, "flutes": 3, "coolant": "flood",
+        "presets": [{"name": "6061", "spindle_rpm": 9000.0, "cutting_feed": 2794.0, "entry_feed": 2794.0, "exit_feed": 2794.0,
+            "ramp_feed": 1397.0, "plunge_feed": 2794.0 / 3.0, "coolant": "flood"}]
+    });
+    let program = json!({"tools": [tool.clone()]});
+    let mut f = ToolForm::edit(&inch_doc(), &tool);
+    let t = params(&f, &program);
+    for key in ["diameter", "flute_length", "body_length", "presets"] {
+        assert_eq!(t[key], tool[key], "{key}");
+    }
+    f.plunge_feed = "36.6".into();
+    assert!(close(&params(&f, &program)["presets"][0]["plunge_feed"], 36.6 * 25.4), "a typed feed is kept as typed");
 }
