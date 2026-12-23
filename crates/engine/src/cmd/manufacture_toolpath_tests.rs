@@ -651,6 +651,31 @@ fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
     }
 }
 
+/// One click on a bore's round edge clears the bore (Fusion comparison part 3's center roughing,
+/// 2026-12-23): the top edge and the bottom one, each a single edge.
+#[test]
+fn one_round_edge_is_a_whole_area_to_clear() {
+    let (mut s, setup) = block_with_openings(&[]);
+    run(&mut s, "solid.cylinder", json!({"radius": 15, "height": 30, "base": [38, 25, -2], "operation": "cut", "targets": ["Part"]}));
+    let round = |s: &Session, z: f64| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let on = |p: &Vec3| (p.z - z).abs() < 1e-6 && ((p.x - 38.0).powi(2) + (p.y - 25.0).powi(2) - 225.0).abs() < 1e-3;
+        let i = b.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() > 2 && pts.iter().all(on)).expect("the round edge");
+        format_geometry_ref("Part", &solidcraft_doc::naming::edge_names(b)[i])
+    };
+    for z in [0.0, 25.4] {
+        let edge = round(&s, z);
+        for strategy in EDGE_STRATEGIES {
+            let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&edge], (25.4, 0.0));
+            assert_eq!(left_out(&found), Vec::<String>::new(), "{strategy:?} at {z}");
+            let r = reach.expect("cut");
+            assert!(r[0] > 27.98 && r[1] < 48.02 && r[2] > 14.98 && r[3] < 35.02, "{strategy:?} at {z}: {r:?}");
+            assert!(r[1] - r[0] > 18.0 && r[3] - r[2] > 18.0, "{strategy:?} at {z}: {r:?}");
+        }
+    }
+}
+
 /// How many of `found` are notes holding `text`.
 fn notes(found: &[Finding], text: &str) -> usize {
     found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text: t, .. } if t.contains(text))).count()
