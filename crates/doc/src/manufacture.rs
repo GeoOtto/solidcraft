@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule,
-    Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
+    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
+    StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
 /// Setups a design may hold.
@@ -307,12 +307,43 @@ pub const MAX_SAW_CUTS: usize = 20;
 /// The most fixtures one operation may ignore (`Operation.fixtures_ignored`).
 pub const MAX_FIXTURES_IGNORED: usize = 50;
 
+/// The longest text saying where one filled speed or feed came from.
+pub const MAX_FEED_WORDS: usize = 400;
+
 /// Checks fixture avoid distances (`Setup.fixture_avoid`, `Operation.fixture_avoid`): each a
 /// finite length of at least zero. `None` is fine (it follows the setup, then the shop default).
 pub fn check_fixture_avoid(name: &str, avoid: Option<&solidcraft_cam_model::FixtureAvoid>) -> Result<(), Refusal> {
     let Some(a) = avoid else { return Ok(()) };
     if !a.is_valid() || a.radial > MAX_LENGTH || a.axial > MAX_LENGTH {
         return Err(format!("`{name}` must hold `radial` and `axial` lengths of at least 0 and at most {MAX_LENGTH} mm"));
+    }
+    Ok(())
+}
+
+/// Checks where an operation's filled speeds and feeds came from: each value once, in few words.
+fn check_feeds_filled(op: &Operation) -> Result<(), Refusal> {
+    if !op.feeds_filled.is_empty() && is_manual_nc(op) {
+        return Err("a Manual NC entry has no speeds or feeds: `feeds_filled` must be empty".into());
+    }
+    for (i, f) in op.feeds_filled.iter().enumerate() {
+        if op.feeds_filled[..i].iter().any(|g| g.field == f.field) {
+            return Err(format!("`feeds_filled[{i}]` names a value twice"));
+        }
+        let words = match &f.from {
+            FeedFrom::ShopRow { row } => row,
+            FeedFrom::NearestDiameter { row, row_diameter } => {
+                if !row_diameter.is_finite() || *row_diameter <= 0.0 {
+                    return Err(format!("`feeds_filled[{i}]`: `row_diameter` must be above 0"));
+                }
+                row
+            }
+            FeedFrom::ToolPreset { name } => name,
+            FeedFrom::MaterialsFile { material } => material,
+            FeedFrom::BuiltIn { why } => why,
+        };
+        if words.chars().count() > MAX_FEED_WORDS {
+            return Err(format!("`feeds_filled[{i}]` says more than {MAX_FEED_WORDS} characters"));
+        }
     }
     Ok(())
 }
@@ -729,7 +760,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
         }
-        Strategy::Blend3d { faces, passes, extension, cusp, tolerance, surfaces, .. } => {
+        Strategy::Blend3d { faces, passes, extension, curves, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = curves {
+                refs("curves.start", &c.start)?;
+                refs("curves.end", &c.end)?;
+            }
             if let Some(c) = cusp
                 && !(c.is_finite() && *c > 0.0)
             {
@@ -753,7 +788,20 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, cap_openings, .. } => {
+        Strategy::SteepShallow3d {
+            faces,
+            passes,
+            slope,
+            tolerance,
+            boundary,
+            surfaces,
+            cusp,
+            overlap,
+            shallow_angle,
+            edge_band,
+            cap_openings,
+            ..
+        } => {
             check_cap(*cap_openings)?;
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
@@ -774,7 +822,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
+        Strategy::Bore { holes, passes, pitch, radial_passes, finishing_passes, direction, .. } => {
             refs("holes", holes)?;
             check_passes(passes)?;
             if passes.bottom >= passes.top {
@@ -788,6 +836,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             if !(1..=MAX_BORE_PASSES).contains(finishing_passes) {
                 return Err(format!("`finishing_passes` must be 1 to {MAX_BORE_PASSES}"));
+            }
+            if radial_passes.is_some_and(|n| !(1..=MAX_BORE_PASSES).contains(&n)) {
+                return Err(format!("`radial_passes` must be 1 to {MAX_BORE_PASSES}, or left out to clear the whole hole"));
             }
             if *direction == CutDirection::Both {
                 return Err("`direction` of a bore must be climb or conventional".into());
@@ -1122,6 +1173,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     check_edits(&op.edits)?;
     check_fixture_avoid("fixture_avoid", op.fixture_avoid.as_ref())?;
     check_fixtures_ignored(&op.fixtures_ignored)?;
+    check_feeds_filled(op)?;
     if let Some(i) = &op.imported {
         check_imported(i)?;
     }
@@ -1982,7 +2034,8 @@ mod tests {
         };
         let plain = || FixtureConfig {
             name: String::new(),
-            jaw_set: None, plain_jaws: false,
+            jaw_set: None,
+            plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,
@@ -2027,7 +2080,11 @@ mod tests {
             vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
             vec![
                 FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
-                FixtureUse { id: "vise-2".into(), offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), Some(Frame::IDENTITY)).remove(0) },
+                FixtureUse {
+                    id: "vise-2".into(),
+                    offset: Some(WorkOffset::Standard { number: 55 }),
+                    ..held(plain(), Some(Frame::IDENTITY)).remove(0)
+                },
             ],
             vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }; MAX_WORKHOLDING + 1],
             vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }],
@@ -2194,6 +2251,7 @@ mod tests {
             internal: true,
             passes: Passes { bottom, ..passes() },
             pitch,
+            radial_passes: None,
             finishing_passes,
             spring_pass: false,
             direction,
@@ -2210,6 +2268,13 @@ mod tests {
             bore(None, 1, CutDirection::Climb, 0.0),
         ] {
             assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        for (count, ok) in [(None, true), (Some(1), true), (Some(MAX_BORE_PASSES), true), (Some(0), false), (Some(MAX_BORE_PASSES + 1), false)] {
+            let mut s = bore(None, 1, CutDirection::Climb, -10.0);
+            if let Strategy::Bore { radial_passes, .. } = &mut s {
+                *radial_passes = count;
+            }
+            assert_eq!(check_strategy(&s).is_ok(), ok, "{count:?}");
         }
         let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
             curves: vec!["sketch1::line2".into()],

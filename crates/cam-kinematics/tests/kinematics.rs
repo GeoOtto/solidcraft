@@ -462,6 +462,10 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
         assert!(m.max_feed <= m.rapid_feed && m.max_spindle_rpm > 0.0);
         assert_eq!(m.proshop_resources.len(), 1);
     }
+    // Only these have a tool setter on the table (George, 2026-12-22); both UMCs do too.
+    let with: Vec<&str> = all.iter().filter(|m| m.tool_setter == Some(true)).map(|m| m.id.as_str()).collect();
+    assert_eq!(with, ["haas-vf-2ss", "haas-vm-6", "haas-smm2"]);
+    assert!(all.iter().all(|m| m.tool_setter.is_some()));
     let vf2 = vf_2ss();
     let travel = |m: &Machine, a: char| m.head_axes.iter().chain(&m.table_axes).find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
     assert!((travel(&vf2, 'X') + 762.0).abs() < 1e-9);

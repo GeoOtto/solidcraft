@@ -1089,7 +1089,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     };
     match result {
         Ok(v) => {
-            w.error = None;
+            w.error = kept_feeds(&app.session.doc, &v);
             w.form = None;
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
@@ -1099,6 +1099,16 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         }
         Err(e) => w.error = Some(e),
     }
+}
+
+/// What to say when a setup's new material left operations at their old speeds and feeds, because
+/// the new ones did not fit them (`cam.setup.update`'s `feeds_kept`): their names.
+pub(crate) fn kept_feeds(doc: &solidcraft_engine::doc::Document, answer: &Value) -> Option<String> {
+    let kept = answer["feeds_kept"].as_array().filter(|k| !k.is_empty())?;
+    let setups = &doc.manufacture.setups;
+    let name = |id: &str| setups.iter().flat_map(|s| &s.operations).find(|o| o.id == id).map(|o| o.name.clone());
+    let names: Vec<String> = kept.iter().filter_map(Value::as_str).map(|id| name(id).unwrap_or_else(|| id.to_string())).collect();
+    Some(tr!("ui.cam.setup_feeds_kept", names = &names.join(", ")).to_string())
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
@@ -1599,8 +1609,9 @@ fn program_view(
                         let size = ui_kit::row_height() * 0.8;
                         let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
                         crate::icons::paint_icon(ui.painter(), at, tool_icon(t), 1.0);
-                        ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-                        crate::manufacture_tool_offsets::mark(ui, t);
+                        crate::manufacture_tool_offsets::marked(ui, t, |ui| {
+                            ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                        });
                     })
                     .response;
                 let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
@@ -2172,7 +2183,15 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         ui,
         || {
             let id = if f.editing.is_some() { "cam.setup.update" } else { "cam.setup.create" };
-            setup_params(&app.session.doc, f).map(|p| (id, p))
+            setup_params(&app.session.doc, f).map(|mut p| {
+                // A changed material fills the shop's speeds and feeds afresh in the operations
+                // that took them.
+                let folder = app.preferences.cam_tool_library.trim();
+                if let (true, false, Some(p)) = (f.editing.is_some(), folder.is_empty(), p.as_object_mut()) {
+                    p.insert("feeds_folder".into(), json!(folder));
+                }
+                (id, p)
+            })
         },
         run,
         error,
@@ -2197,8 +2216,9 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width()).size().y;
-        (lines + 2.0 * t.space_8).min(full.height() * 0.4)
+        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        // The red box's own margins (`Text::Error`), and the gap over and under it.
+        (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), footer.top() - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));

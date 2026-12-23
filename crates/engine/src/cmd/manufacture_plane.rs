@@ -10,8 +10,8 @@ use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 
 use solidcraft_cam_kinematics::{KinematicsError, TableTable, WorkOffset};
-use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Machine, Setup};
+use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel_api::Vec3;
 
@@ -186,6 +186,28 @@ pub fn is_flat_wall(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pl
 /// still be a wall: 1e-6, a tenth of a micron over a 100 mm wall. An imported part's walls come
 /// within it, where the exactness of a modelled one (`LEVEL`) is too tight to ask of them.
 pub const WALL_LEAN: f64 = 1e-6;
+
+/// `faces` of `b`, and every other piece of the round surfaces among them: a hole, a cone or a
+/// boss often comes in as two half faces, and a pick of one means the whole of it. Pieces join
+/// where they share an edge and lie on the same exact surface; flat faces add nothing, and pieces
+/// split on purpose (Split Face) stay apart.
+#[must_use]
+pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
+    let mut out = faces.to_vec();
+    let mut pieces = None;
+    for f in faces {
+        if matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { .. })) {
+            continue;
+        }
+        let all = pieces.get_or_insert_with(|| b.face_pieces());
+        for p in all.get(*f).into_iter().flatten() {
+            if !out.contains(p) {
+                out.push(*p);
+            }
+        }
+    }
+    out
+}
 
 /// Whether face `face` of `body` is flat with its normal square to `z` (within [`WALL_LEAN`]
 /// and the kernel's proved bound). A plane is read as such; a face whose surface is not a plane
@@ -414,13 +436,28 @@ pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) 
 /// joins it.
 pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
     let lp = edge_loop(st, s, setup, plane, body, edge);
-    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };
+    let Some(b) = st.body(body).filter(|_| s.doc.manufacture.setup(setup).is_some()) else { return Chain::one(edge) };
     let all = b.body.edge_faces_and_points();
     let q = solidcraft_kernel::query::Query::of(&b.body);
     if lp.len() > 1 {
         let ends: Vec<Option<ChainEnds>> = lp.iter().map(|e| chain_ends(&q, all.get(*e).map(|(_, p)| p), *e)).collect();
         return Chain { reversed: loop_senses(&ends), edges: lp, closed: true, capped: false };
     }
+    run_through(st, s, setup, plane, body, edge, level)
+}
+
+/// The edges of `body` that run on smoothly from edge `edge` both ways, whatever their height:
+/// one click's worth of a curve on a surface (Blend's start and end curves). Never a whole loop
+/// round a face with corners in it, which would hold both curves.
+pub fn smooth_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
+    run_through(st, s, setup, plane, body, edge, false).edges
+}
+
+/// [`edge_chain`]'s smooth chain through `edge`.
+fn run_through(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };
+    let all = b.body.edge_faces_and_points();
+    let q = solidcraft_kernel::query::Query::of(&b.body);
     let Some(f) = frame_of(su, plane) else { return Chain::one(edge) };
     let seam = |e: usize| {
         let mut fs = q.edge_faces(e);

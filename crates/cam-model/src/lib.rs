@@ -33,18 +33,18 @@ pub mod zero;
 
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
-    DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening,
-    Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon, holding_use,
+    DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawGrip,
+    JawSet, ModelRef, Mount, Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon, holding_use,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
 pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
-    BlendOrder, Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave,
-    EngraveContent, FeedsSource, FlowLines, HeavyBite,
-    HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath,
-    MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs,
-    ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,
+    BlendCurves, BlendOrder, Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
+    Engrave, EngraveContent, FeedField, FeedFrom, FeedsSource, FilledFeed, FlowLines, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs,
+    HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy,
+    Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed,
+    ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
@@ -56,8 +56,8 @@ pub use toolpath::{
     compensation_spans, engrave_left_out_text, note_text, stock_change_broken_text,
 };
 pub use zero::{
-    BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH,
-    ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve, on_axes,
+    BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION,
+    ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve, on_axes,
 };
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.
