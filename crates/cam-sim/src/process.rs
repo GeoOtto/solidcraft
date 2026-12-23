@@ -64,6 +64,17 @@ pub struct InProcessStock {
 }
 
 impl InProcessStock {
+    /// Its material and frame, exactly, as one number: two stocks that differ in any column give
+    /// different numbers (but for a 64-bit hash's chance).
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.dexels.fingerprint().hash(&mut h);
+        format!("{:?}", self.frame).hash(&mut h);
+        h.finish()
+    }
+
     /// A display mesh in the design's coordinates.
     #[must_use]
     pub fn mesh(&self) -> StockMesh {

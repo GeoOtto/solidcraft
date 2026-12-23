@@ -1946,6 +1946,12 @@ struct Entry {
     /// Hash of the operation (its hand edits left out), its tool and its setup (operations left
     /// out): what the strategy's toolpath depends on.
     key: u64,
+    /// The same without the operations that only make the stock it starts from ([`own_key`]),
+    /// and that stock as it was read ([`stock_read`]; `None` for one that reads none, or could
+    /// not): while both are the same the toolpath would come out the same, so a change to an
+    /// earlier operation that leaves the same stock (its feed, its speed) takes this one again.
+    own: Option<u64>,
+    stock: Option<u64>,
     /// Hash of the operation's hand edits: what the edited toolpath also depends on.
     edits: u64,
     /// The strategy's own toolpath, before the hand edits: a change of edits alone runs them
@@ -1989,6 +1995,17 @@ pub(crate) fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
 
 /// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
 fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
+    key_with(s, mfg, op_id, true)
+}
+
+/// [`key_of`] with the operations before it that only make the stock it starts from left out:
+/// with that stock itself ([`stock_read`]) it names everything the toolpath is made from.
+fn own_key(s: &Session, op_id: &str) -> Option<u64> {
+    key_with(s, &s.doc.manufacture, op_id, false).map(|(k, _)| k)
+}
+
+/// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock.
+fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str, stock_ops: bool) -> Option<(u64, String)> {
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -2010,7 +2027,7 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
         let mut bare = su.clone();
         bare.operations.clear();
         serde_json::to_string(&bare).ok()?.hash(&mut h);
-        for o in ops {
+        for o in ops.iter().filter(|_| stock_ops) {
             serde_json::to_string(o).ok()?.hash(&mut h);
             serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(&mut h);
         }
@@ -2019,11 +2036,13 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     for named in super::manufacture_zero::setups_named(setup.zero_from.as_deref().unwrap_or_default()) {
         serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
     }
-    // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
-    // operation and its tool, more than it reads, never less.
+    // What it reads of earlier operations (an inside bore, their drilling cycles' centres and
+    // depths): every earlier drilling operation and its tool. A drill's speeds and feeds move
+    // none of its holes.
     if reads_earlier(setup, oi) {
-        for earlier in setup.operations.iter().take(oi) {
-            serde_json::to_string(earlier).ok()?.hash(&mut h);
+        for earlier in setup.operations.iter().take(oi).filter(|o| matches!(strategy_of(o), Some(Strategy::Drill { .. }))) {
+            let holes = Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, ..earlier.clone() };
+            serde_json::to_string(&holes).ok()?.hash(&mut h);
             serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
         }
     }
@@ -2753,9 +2772,9 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         return Err(STOPPED.into());
     }
     stop.report(1.0);
-    let (raw, mut used, bodies_read) = match made {
+    let (raw, mut used, bodies_read, stock) = match made {
         Ok(made) => made,
-        Err(why) => (Arc::new(not_generated(op, height_words(why))), Vec::new(), None),
+        Err(why) => (Arc::new(not_generated(op, height_words(why))), Vec::new(), None, None),
     };
     // Made just now (not kept from before): what the heights and the stock read go with it.
     let raw = if bodies_read.is_none() {
@@ -2827,6 +2846,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             operation: op_id.to_string(),
             setup: setup_id,
             key,
+            own: own_key(s, op_id),
+            stock,
             edits,
             raw,
             bodies,
@@ -2843,7 +2864,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
 }
 
 /// What a strategy makes of `op` (operation `oi` of setup `si`, its heights resolved) before the
-/// hand edits: the toolpath, the bodies it read, and (when kept from before) those bodies' shapes.
+/// hand edits: the toolpath, the bodies it read, (when kept from before) those bodies' shapes, and
+/// the stock it read ([`stock_read`]).
 /// An error says why nothing could be made, or that `stop` stopped it ([`STOPPED`]).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn strategy_toolpath(
@@ -2854,7 +2876,7 @@ fn strategy_toolpath(
     tool: Option<&Tool>,
     frame: &Frame,
     stop: Stop<'_>,
-) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
+) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>, Option<u64>), String> {
     // An adaptive level's separate pockets (2D adaptive, and each level of 3D adaptive) are
     // planned on the kernel's threads at once. Told once; later calls do nothing.
     solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
@@ -2868,7 +2890,7 @@ fn strategy_toolpath(
     if let Some(tool) = tool
         && let Some(t) = solidcraft_doc::manufacture_locked::toolpath(&s.doc.plugin_data, setup, op, tool, None)
     {
-        return Ok((Arc::new(t), Vec::new(), None));
+        return Ok((Arc::new(t), Vec::new(), None, None));
     }
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
@@ -2880,10 +2902,10 @@ fn strategy_toolpath(
         kept.iter()
             .filter(|e| e.session == s.uid && e.operation == op_id)
             .find(|e| strategy_current(s, Some(st), e))
-            .map(|e| (e.raw.clone(), e.bodies.clone()))
+            .map(|e| (e.raw.clone(), e.bodies.clone(), e.stock))
     };
-    if let Some((raw, bodies)) = kept_raw {
-        return Ok((raw, Vec::new(), Some(bodies)));
+    if let Some((raw, bodies, stock)) = kept_raw {
+        return Ok((raw, Vec::new(), Some(bodies), stock));
     }
     // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
     // A tool break check takes the tool of the operation before it (plan "Manual NC finish").
@@ -2891,11 +2913,11 @@ fn strategy_toolpath(
         let mut tp = solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?;
         solidcraft_doc::manufacture::model::ManualNc::with_tool_before(&mut tp, tool_before(mfg, setup, oi));
         break_check_tool_known(mfg, &mut tp);
-        return Ok((Arc::new(tp), Vec::new(), None));
+        return Ok((Arc::new(tp), Vec::new(), None, None));
     }
     // Contract only so far (plan "Dovetail pre-op OP 40"): nothing cut yet, said so.
     if matches!(strategy, Strategy::DovetailFlanks { .. }) {
-        return Ok((Arc::new(not_generated(op, "dovetail flanks are not made yet".into())), Vec::new(), None));
+        return Ok((Arc::new(not_generated(op, "dovetail flanks are not made yet".into())), Vec::new(), None, None));
     }
     let tool = need_tool()?;
     // Rest roughing reads what the operations before it leave: their toolpaths run through the
@@ -2950,6 +2972,19 @@ fn strategy_toolpath(
         Some(Err(why)) => return Err(why),
         None => None,
     };
+    // An operation before it changed but left the very same stock (its feed or speed, most
+    // often): the toolpath made from that stock stands.
+    let stock = before.as_ref().and_then(|(p, skipped)| stock_read(p, &setup.id, skipped)).filter(|_| left.is_some());
+    if stock.is_some()
+        && let Some(own) = own_key(s, op_id)
+        && let Some((raw, bodies)) = store()
+            .iter()
+            .find(|e| e.session == s.uid && e.operation == op_id && e.own == Some(own) && e.stock == stock && bodies_unchanged(st, &e.bodies))
+            .map(|e| (e.raw.clone(), e.bodies.clone()))
+    {
+        solidcraft_cam_surface::stage_times::print("the same stock before it: toolpath kept", 0.0);
+        return Ok((raw, Vec::new(), Some(bodies), stock));
+    }
     // The 3D strategies have their own entry (`manufacture_surface`), which answers `None` for
     // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
     // from above it afterwards.
@@ -3072,7 +3107,16 @@ fn strategy_toolpath(
             used.extend(su.stock.bodies());
         }
     }
-    Ok((Arc::new(raw), used, None))
+    Ok((Arc::new(raw), used, None, stock))
+}
+
+/// Everything an operation reads of the operations before it through their stock, as one number:
+/// the material `ends` has at the end of `setup`, and those `skipped` (named in its findings).
+fn stock_read(ends: &ProcessEnds, setup: &str, skipped: &[(String, String)]) -> Option<u64> {
+    let mut h = DefaultHasher::new();
+    ends.after_setup(setup)?.fingerprint().hash(&mut h);
+    skipped.hash(&mut h);
+    Some(h.finish())
 }
 
 /// What [`start_over_stock`] found for an operation.

@@ -1313,7 +1313,7 @@ fn a_2d_strategy_hears_stop_with_a_fixture_and_without() {
         let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
         let moves = |pressed: bool| {
             let flag = AtomicBool::new(pressed);
-            strategy_toolpath(&s, &st, (si, oi), o, mfg.tool(&o.tool), &frame, Stop::on(&flag)).map_or(0, |(t, _, _)| t.moves.len())
+            strategy_toolpath(&s, &st, (si, oi), o, mfg.tool(&o.tool), &frame, Stop::on(&flag)).map_or(0, |(t, ..)| t.moves.len())
         };
         assert!(moves(false) > 0, "{fixtures}");
         assert_eq!(moves(true), 0, "{fixtures}");
@@ -2945,6 +2945,42 @@ fn a_drill_in_a_tight_counterbore_on_a_long_plate_starts_clear() {
     assert!((r - inside).abs() < 0.02 || (r >= 1.04 && r < over + 0.03), "R {r}: in the counterbore {inside}, over the stock {over}");
 }
 
+/// The drill after a counterbore follows what the counterbore leaves, not its feed: another feed
+/// or speed leaves the same stock and the same drilling; a shallower counterbore raises the start.
+#[test]
+fn a_drill_follows_the_counterbores_depth_and_not_its_feed() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let to = |bottom: f64| {
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": {"top": 1.04 * IN, "bottom": bottom * IN, "stepdown": 2.5,
+            "stepover": 2.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN,
+            "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let mut ids = Vec::new();
+    for (tool, kind) in
+        [("mill", to(0.704)), ("drill", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}))]
+    {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        ids.push(run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string());
+    }
+    let drilled = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"setup": setup}));
+        let moves = moves_of(s, &ids[1]);
+        let r = moves.iter().find_map(|m| if let MoveKind::Cycle { retract, .. } = &m.kind { Some(*retract / IN) } else { None }).unwrap();
+        (moves, r)
+    };
+    let (first, down) = drilled(&mut s);
+    assert!((down - 0.704 - 2.5 / IN).abs() < 1e-6, "R {down}");
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "cutting_feed": 610.0, "spindle_rpm": 3500.0}));
+    let (again, _) = drilled(&mut s);
+    assert_eq!(first, again);
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "kind": to(0.9)}));
+    let (_, up) = drilled(&mut s);
+    assert!((0.9..1.04 + 0.13).contains(&up), "R {up} is over the 0.9 the counterbore stops at");
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "kind": to(0.704)}));
+    assert_eq!(drilled(&mut s).0, first);
+}
+
 /// A thread mill sent to a hole nothing has drilled can't cut its way down: red at that hole, and
 /// no rapid into the metal (Verify Vera). Once the hole is drilled through, neither.
 #[test]
@@ -3069,6 +3105,35 @@ fn a_drill_starts_over_a_post_an_earlier_operation_left() {
     println!("R {over_post:.4} over the post, {in_pocket:.4} in the open pocket");
     assert!((1.0..1.13).contains(&over_post), "R {over_post}: the post stands to 1.0");
     assert!(in_pocket < 0.8, "R {in_pocket}: open to the floor at 0.646");
+}
+
+/// A feed changed on the counterbore before it leaves the drill's toolpath standing, the very same
+/// one: nothing is worked out again but the stock (a job of hole operations took five times as
+/// long to follow one feed). A counterbore of another depth makes it again.
+#[test]
+fn a_feed_changed_before_it_keeps_a_drills_toolpath() {
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let to = |bottom: f64| {
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": {"top": 26.416, "bottom": bottom, "stepdown": 2.5, "stepover": 2.0,
+            "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 30.0, "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let mut ids = Vec::new();
+    for (tool, kind) in
+        [("mill", to(17.8816)), ("drill", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}))]
+    {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        ids.push(run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string());
+    }
+    let made = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"setup": setup}));
+        store().iter().rev().find(|e| e.session == s.uid && e.operation == ids[1]).map(|e| e.raw.clone()).unwrap()
+    };
+    let first = made(&mut s);
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "cutting_feed": 610.0}));
+    let fed = made(&mut s);
+    assert!(Arc::ptr_eq(&first, &fed));
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "kind": to(22.0)}));
+    assert!(!Arc::ptr_eq(&first, &made(&mut s)));
 }
 
 /// One offset over a whole plate can run for many seconds and looks only at the kernel's own
