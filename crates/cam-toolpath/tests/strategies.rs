@@ -1801,7 +1801,7 @@ fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
         });
         cycle.ok_or_else(|| not_made(made))
     };
-    let point = 5.0 / 67.5f64.to_radians().tan();
+    let point = 5.0 / 67.5f64.to_radians().det_tan();
     let drill = DrillCycle::Drill { dwell_s: 0.0 };
     assert!((depth(drill, false, 0.0, &t).unwrap() - 5.0).abs() < 1e-9);
     assert!((depth(drill, true, 0.5, &t).unwrap() - (5.0 + point + 0.5)).abs() < 1e-9);
@@ -1820,7 +1820,7 @@ fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled(
     t.kind = ToolKind::Drill;
     t.diameter = 10.0;
     t.tip_angle = Some(135f64.to_radians());
-    let point = 5.0 / 67.5f64.to_radians().tan();
+    let point = 5.0 / 67.5f64.to_radians().det_tan();
     let run = |s: &Setup, cycle: DrillCycle, depth: f64, tip_through: bool, break_through: f64| {
         let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth, diameter: None, open_depth: 0.0 }], ..Default::default() };
         let st = Strategy::Drill { holes: vec![], cycle, chamfer: None, tip_through, break_through, to_stock_bottom: false, feed_height: None };
