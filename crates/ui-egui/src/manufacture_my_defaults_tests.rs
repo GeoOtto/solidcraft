@@ -416,7 +416,8 @@ fn reveal(h: &mut Harness, text: &str) -> egui::Pos2 {
 fn a_right_click_on_the_box_makes_it_the_default_and_takes_it_back() {
     let (mut app, setup) = job();
     let mut form = new_form(&mut app, &setup, S::Pocket, "half");
-    // The job is in millimeters.
+    // The shop programs in inches.
+    app.preferences.default_units = "in".into();
     form.radial_stock = "0.0123".into();
     let mut h = Harness::new();
     *h.app = app;
@@ -425,12 +426,12 @@ fn a_right_click_on_the_box_makes_it_the_default_and_takes_it_back() {
     // On the label: the whole row answers, and nothing is a default yet.
     let row = reveal(&mut h, label);
     click(&mut h, row, egui::PointerButton::Secondary);
-    let make = tr!("ui.cam_my_make", value = &length_input::shown(&h.app.session.doc, 0.0123)).to_string();
+    let make = tr!("ui.cam_my_make", value = &length_input::shown(&h.app.session.doc, 0.0123 * 25.4)).to_string();
     let item = at(&h, &make);
     click(&mut h, item, egui::PointerButton::Primary);
     let kept = h.app.preferences.cam_my_defaults.clone();
     match kept.get(&key(F::WallStock, S::Pocket)) {
-        Some(Amount::Mm(v)) => near(*v, 0.0123),
+        Some(Amount::Mm(v)) => near(*v, 0.0123 * 25.4),
         other => panic!("{other:?} in {kept:?}"),
     }
     assert_eq!(kept.len(), 1);
@@ -445,7 +446,7 @@ fn a_right_click_on_the_box_makes_it_the_default_and_takes_it_back() {
     };
     open(&mut h, again);
     let doc = h.app.session.doc.clone();
-    near(mm(&doc, &shown(&mut h).radial_stock.clone()), 0.0123);
+    near(mm(&doc, &shown(&mut h).radial_stock.clone()), 0.0123 * 25.4);
     reveal(&mut h, label);
     let mark = crate::scenario::handle_at("cam:my-default:radial_stock").expect("the mark");
     // Right-click in the box itself, where the text menu lives too: both are there.

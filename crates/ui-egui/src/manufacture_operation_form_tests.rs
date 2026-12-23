@@ -3378,5 +3378,8 @@ fn enter_in_a_box_saves_what_follows_it() {
     form.bottom = "2 mm".into();
     let (_, params) = frame(&mut form, vec![press(egui::Key::Enter, true)]).expect("Enter saves");
     let passes = &params["kind"]["passes"];
-    assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(19.0)), "{params}");
+    // A depth left alone is saved as 0, and Generate works the passes out; the box says the 19 mm.
+    assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(0.0)), "{params}");
+    let each = length_input::eval(&app.session.doc, &form.stepdown, ValueKind::Length).expect("a stepdown");
+    assert!((each - 19.0).abs() < 1e-6, "{}", form.stepdown);
 }
