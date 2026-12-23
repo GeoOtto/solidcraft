@@ -6804,11 +6804,7 @@ fn bodies_whose_outlines_the_kernel_cannot_join_are_kept_off_all_the_same() {
     let mut corner = other_part("Corner", a, b);
     corner.regions = vec![region(rect(80.0, 40.0, 100.0, 65.0), vec![]), region(rect(95.0, 40.0, 115.0, 65.0), vec![])];
     let lower = Obstacle { regions: vec![region(rect(80.0, 45.0, 115.0, 60.0), vec![])], bottom: -30.0, top: -2.0, ..corner.clone() };
-    let geo = Geometry {
-        regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])],
-        other_parts: vec![corner, lower],
-        ..Default::default()
-    };
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], other_parts: vec![corner, lower], ..Default::default() };
     let r = tool().diameter / 2.0;
     let tp = generate(&no_booleans(), &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), &geo).unwrap();
     let near = nearest_below(&tp, a, b);
@@ -8232,6 +8228,67 @@ mod open_chains {
             assert!(!run(&tp).is_empty());
             assert_eq!(run(&tp), run(&computer));
         }
+    }
+
+    /// One wall of a 14 mm slot with a 10 mm tool (Verify Vera, 2026-12-23): a roughing pass 3 mm
+    /// farther off has no room and is left out with a note, and the pass on the wall is still cut at
+    /// every depth. With a finish the wall keeps its last pass alone at the bottom. A tool too big for
+    /// the slot leaves the wall out in red.
+    #[test]
+    fn a_pass_with_no_room_beside_an_open_edge_is_left_out_and_the_rest_is_cut() {
+        let slot = |width: f64| {
+            let area = region(rect(0.0, 0.0, 100.0, width), vec![]);
+            OpenChain { chain: vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(100.0, 0.0) }], area, outside_area: false, on: false }
+        };
+        let made = |width: f64, stepovers: u32, finish: u32, by: f64| {
+            let mut p = passes(0.0, -10.0, 5.0, 3.0);
+            p.lead_radius = 0.0;
+            let run = RunOut { stock: stock_box(), part: &[], floor: -10.0 };
+            open_chain_passes(
+                &K,
+                &[slot(width)],
+                Cutter { radius: 5.0, centre_cutting: None },
+                &p,
+                stepovers,
+                finish,
+                by,
+                None,
+                &run,
+                None,
+                &feeds(),
+                Stop::NEVER,
+            )
+            .unwrap()
+        };
+        // Where the passes run along the wall, off it, at depth `z`.
+        let offs = |moves: &[Move], z: f64| {
+            let mut ys: Vec<f64> =
+                cuts(moves, z).iter().filter(|(a, b, _)| (a[0] - b[0]).abs() > 50.0).map(|(a, _, _)| (a[1] * 1e6).round() / 1e6).collect();
+            ys.dedup();
+            ys
+        };
+        let noted = |f: &[solidcraft_cam_model::Finding]| {
+            note_texts(f).iter().filter(|t| *t == solidcraft_cam_toolpath::open_chain::PASS_LEFT_OUT_NOTE).count()
+        };
+        let red = |f: &[solidcraft_cam_model::Finding]| f.iter().filter(|f| matches!(f.kind, FindingKind::PickLeftOut { .. })).count();
+
+        let (moves, found) = made(30.0, 2, 0, 0.0);
+        assert_eq!((offs(&moves, -5.0), offs(&moves, -10.0)), (vec![8.0, 5.0], vec![8.0, 5.0]));
+        assert_eq!((noted(&found), red(&found)), (0, 0), "{found:?}");
+
+        let (moves, found) = made(14.0, 2, 0, 0.0);
+        assert_eq!((offs(&moves, -5.0), offs(&moves, -10.0)), (vec![5.0], vec![5.0]));
+        assert_eq!((noted(&found), red(&found)), (1, 0), "{found:?}");
+
+        // Only the finish fits: it goes down every depth, then once more at the bottom.
+        let (moves, found) = made(14.0, 1, 1, 2.5);
+        assert_eq!(offs(&moves, -5.0), vec![5.0]);
+        assert_eq!(offs(&moves, -10.0), vec![5.0]);
+        assert_eq!((noted(&found), red(&found)), (1, 0), "{found:?}");
+
+        let (moves, found) = made(9.0, 2, 0, 0.0);
+        assert!(moves.is_empty());
+        assert_eq!((noted(&found), red(&found)), (0, 1), "{found:?}");
     }
 
     /// A whole outline picked beside a run, with tabs on (Verify Vera on #695): the outline keeps
