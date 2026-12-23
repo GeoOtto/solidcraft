@@ -1594,9 +1594,10 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
     // One edge of the floor's four is picked: the whole outline is cut, and said once.
     let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Only some edges of an outline are picked"));
     assert!(left.len() == 1 && said(&left[0]), "{left:?}");
-    assert_eq!(g.regions.len(), 2, "{:?}", g.regions);
-    assert_eq!(g.region_tops.len(), 2);
-    let mut tops: Vec<f64> = g.region_tops.iter().map(|z| (z * 1e9).round() / 1e9).collect();
+    // The floor's outline, and the hole's rim, which is cut from inside it.
+    assert_eq!((g.regions.len(), g.openings.len()), (1, 1), "{g:?}");
+    assert_eq!((g.region_tops.len(), g.opening_tops.len()), (1, 1), "{g:?}");
+    let mut tops: Vec<f64> = g.region_tops.iter().chain(&g.opening_tops).map(|z| (z * 1e9).round() / 1e9).collect();
     tops.sort_by(f64::total_cmp);
     // The two picks 5 apart, as on the part (the heights are in the setup's frame).
     assert!((tops[1] - tops[0] - 5.0).abs() < 1e-9, "{tops:?}");
@@ -1742,12 +1743,16 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         assert!(g.opening_chamfers.len() == 1 && (g.opening_chamfers[0] - 0.5).abs() < 1e-9, "{:?}", g.opening_chamfers);
     }
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    // Exactly the note that Width is cut past the model, once a height: 1 mm past the plate's
+    // One edge of the plate's outline is picked, so the whole outline is said to be cut, once. With
+    // that, exactly the note that Width is cut past the model, once a height: 1 mm past the plate's
     // 1 mm chamfer is 2 mm from the sharp edge, and past the hole's 0.5 mm one 1.5 mm (Verify Vera
     // on #661). Nothing asks for Width to be confirmed: a command that leaves `past_model` out
     // means past the model.
-    let past = |made: &Value| {
-        let found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
+    let past = |made: &Value, outlines: usize| {
+        let mut found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
+        let all = found.len();
+        found.retain(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("the whole outline is cut")));
+        assert_eq!(all - found.len(), outlines, "{made}");
         let mut whole: Vec<f64> = found
             .iter()
             .map(|f| match &f.kind {
@@ -1761,7 +1766,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         whole.sort_by(f64::total_cmp);
         whole
     };
-    assert!(matches!(past(&made)[..], [a, b] if (a - 1.5).abs() < 1e-9 && (b - 2.0).abs() < 1e-9), "{made}");
+    assert!(matches!(past(&made, 1)[..], [a, b] if (a - 1.5).abs() < 1e-9 && (b - 2.0).abs() < 1e-9), "{made}");
     // A 60° mill on a 45° chamfer is said, not refused.
     let other = chamfer(&mut s, "T3", json!([front]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
@@ -1776,7 +1781,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
     assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°"), "{said}");
     let alone = chamfer(&mut s, "T2", json!([rim]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": alone}));
-    assert!(matches!(past(&made)[..], [a] if (a - 1.5).abs() < 1e-9), "{made}");
+    assert!(matches!(past(&made, 0)[..], [a] if (a - 1.5).abs() < 1e-9), "{made}");
 }
 
 /// Each hole a drill operation on `holes` reads: (top, depth).
