@@ -135,7 +135,7 @@ fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
         ChamferMill | CounterSink | SpotDrill => {
             let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3)?;
             let flat = tool.tip_diameter.filter(|d| ok(*d)).unwrap_or(0.0) / 2.0;
-            return Some((flat + h.max(0.0) * half.tan()).min(r));
+            return Some((flat + h.max(0.0) * half.det_tan()).min(r));
         }
         _ => return None,
     }
