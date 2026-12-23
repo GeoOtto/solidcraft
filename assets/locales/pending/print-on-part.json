@@ -1,0 +1,27 @@
+{
+  "en": {
+    "cmd.print_edit_views": "Move Print Views",
+    "cmd.print_laid_rows": "Print Callouts on Part",
+    "cmd.print_lay_views": "Lay Print on Part",
+    "ui.print_on_part.again": "Lay again",
+    "ui.print_on_part.again_tip": "Finds the views on the print and lays them on the part again, after the part or the print changed.",
+    "ui.print_on_part.back": "Back",
+    "ui.print_on_part.bottom": "Bottom",
+    "ui.print_on_part.failed": "The print could not be laid on the part.",
+    "ui.print_on_part.front": "Front",
+    "ui.print_on_part.laid": "Laid on the part: {views}.",
+    "ui.print_on_part.lay": "Lay print on part",
+    "ui.print_on_part.lay_tip": "Lays each view of the print, with its dimensions, on the side of the part it shows, at true size. Pictures only: the part does not change. Sections, details at their own scale and 3D pictures stay on the print.",
+    "ui.print_on_part.laying": "Laying the print on the part...",
+    "ui.print_on_part.left": "Left",
+    "ui.print_on_part.on_page": "{view} (page {page})",
+    "ui.print_on_part.pick": "Pick the print to lay on the part",
+    "ui.print_on_part.remove": "Take the print off the part",
+    "ui.print_on_part.right": "Right",
+    "ui.print_on_part.slide": "Slide out",
+    "ui.print_on_part.slide_tip": "How far the views stand off the part. All the way left is right on it.",
+    "ui.print_on_part.switched_off": "Hidden, so two prints' dimensions don't lie on one face: {views}.",
+    "ui.print_on_part.top": "Top",
+    "ui.print_on_part.view_tip": "Shows or hides this view on the part."
+  }
+}
