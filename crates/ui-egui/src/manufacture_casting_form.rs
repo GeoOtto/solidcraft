@@ -235,9 +235,10 @@ pub(crate) fn tick(app: &mut SolveApp) {
 }
 
 fn set_visible(app: &mut SolveApp, bodies: &[String], visible: bool) {
-    let bodies: Vec<&String> = bodies.iter().filter(|b| app.session.body_visible(b) != visible).collect();
+    // A body gone since (its copy was undone, another design opened) has nothing to show or hide.
+    let here = |b: &str| app.session.model.state().body(b).is_some();
+    let bodies: Vec<&String> = bodies.iter().filter(|b| here(b) && app.session.body_visible(b) != visible).collect();
     if !bodies.is_empty() {
-        // A body gone since (its copy was undone) has nothing to show or hide.
         let _ = app.run("browser.visibility", json!({ "items": bodies, "visible": visible }));
     }
 }
