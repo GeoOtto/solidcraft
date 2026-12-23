@@ -1784,11 +1784,11 @@ fn a_contour_of_edges_at_two_heights_keeps_out_of_the_step_beside_the_lower_one(
 
 #[test]
 fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
-    // Verify Vera, 2026-12-23: two steps side by side, .25 and .75, both front edges picked. All
-    // the way round the higher one, down its wall to the lower one's top, is cut: with no stock
-    // left, and with .01 cut past the wall on purpose.
+    // Verify Vera, 2026-12-23: steps at .25 and .75 with a floor at .1 between them, both front
+    // edges picked. All the way round the higher one, down its wall to the lower one's top, is
+    // cut: with no stock left, and with .01 cut past the wall on purpose.
     let (mut s, setup) = plate();
-    stepped(&mut s, &setup, &[(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)]);
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)]);
     let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
     for stock in [0.0, -0.01] {
         let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, stock);
@@ -1804,14 +1804,43 @@ fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
 }
 
 #[test]
-fn a_contour_of_two_top_edges_cut_below_both_is_a_gouge_simulate_names() {
-    // Verify Vera, 2026-12-23: nothing stands over the lower edge there, so the pass round the
-    // higher one still cuts the lower step's top down to .1. The part check has to say it.
+fn a_contour_of_touching_outlines_says_the_wall_between_them_is_not_cut() {
+    // Verify Vera, 2026-12-23: steps at .25 and .75. Side by side, the wall between them is
+    // picked but the two are cut round as one; with a floor between them wider than the tool each
+    // is cut; with one narrower they are one again.
+    let said = |floors: &[(f64, f64, f64)], x: f64, picks: &[(Option<f64>, f64, f64)]| {
+        let (mut s, setup) = plate();
+        stepped(&mut s, &setup, floors);
+        let edges: Vec<String> = picks.iter().map(|(x, z, at)| step_edge(&s, *x, *z, *at)).collect();
+        let (found, _) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0);
+        let notes: Vec<(String, bool)> = found
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } if text.contains("cut round as one") => Some((text.clone(), (f.at[0] / 25.4 - x).abs() < 1e-3)),
+                _ => None,
+            })
+            .collect();
+        notes
+    };
+    let (front, high, wall) = ((None, 0.25, 0.5), (None, 0.75, 3.5), (Some(2.0), 0.75, 1.0));
+    let side_by_side = [(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)];
+    let touch = said(&side_by_side, 2.0, &[front, wall]);
+    assert!(touch.len() == 1 && touch[0].1 && touch[0].0.contains("touch"), "{touch:?}");
+    assert!(said(&side_by_side, 2.0, &[front, high]).is_empty(), "the wall itself is not picked");
+    assert!(said(&[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)], 2.0, &[front, wall]).is_empty());
+    let near = said(&[(0.0, 1.7, 0.25), (1.7, 2.0, 0.1), (2.0, 4.0, 0.75)], 2.0, &[front, wall]);
+    assert!(near.len() == 1 && near[0].1 && near[0].0.contains("closer together than the tool"), "{near:?}");
+}
+
+#[test]
+fn a_contour_cut_below_both_picks_into_a_shelf_is_a_gouge_simulate_names() {
+    // Verify Vera, 2026-12-23: a shelf at .2 beside the higher pick stands over neither, so the
+    // pass round that pick still cuts it down to .1. The part check has to say it.
     let (mut s, setup) = plate();
-    stepped(&mut s, &setup, &[(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)]);
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.2), (2.0, 4.0, 0.75)]);
     let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
     let (_, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.1, 0.0);
-    assert!(into_steps(&cuts, &[(0.0, 2.0, 0.25)]) > 0.1, "the lower step is cut into");
+    assert!(into_steps(&cuts, &[(1.0, 2.0, 0.2)]) > 0.1, "the shelf is cut into");
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert!(r["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "gouge"), "{r}");
 }
@@ -1842,6 +1871,37 @@ fn a_contour_round_the_top_of_a_drafted_boss_and_a_lower_edge_leaves_the_boss_wh
     let near = cuts.iter().filter(|m| m.to[2] < 0.26 * IN).map(|m| (m.to[0] / IN - 2.0).hypot(m.to[1] / IN - 1.0)).fold(f64::INFINITY, f64::min);
     assert!(near >= 0.5 + 0.1875 - 0.02, "a cut {near} from the cone's axis");
     assert!(cuts.iter().any(|m| (m.to[1] / IN + 0.1875).abs() < 1e-3 && m.to[2] < 0.26 * IN), "the block's front is cut");
+}
+
+#[test]
+fn a_contour_round_an_island_in_a_moat_keeps_out_of_the_moats_far_wall() {
+    // Verify Vera, 2026-12-23: an island as high as the block round it, a moat between them, the
+    // block's front edge and the island's edge both picked, down to the moat's floor. Nothing
+    // stands over the picks, so the pass round the island cut the moat's far wall where the moat
+    // is narrower than the 3/8 tool. Wider than the tool, the island is cut whole.
+    const IN: f64 = 25.4;
+    for (moat, blocked) in [(0.25, true), (0.45, false)] {
+        let (mut s, setup) = plate();
+        stepped(&mut s, &setup, &[(0.0, 4.0, 0.5)]);
+        let mut slab = |x: f64, y: f64, operation: &str| {
+            let (length, width) = ((4.0 - 2.0 * x) * IN, (2.0 - 2.0 * y) * IN);
+            run(
+                &mut s,
+                "solid.box",
+                json!({"length": length, "width": width, "height": 0.25 * IN, "corner": [x * IN, y * IN, 0.25 * IN], "operation": operation, "targets": ["Steps"]}),
+            );
+        };
+        slab(1.0, 0.4, "cut");
+        slab(1.0 + moat, 0.4 + moat, "join");
+        let edges = [step_edge(&s, None, 0.5, 2.0), step_edge(&s, Some(1.0 + moat), 0.5, 1.0)];
+        let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0);
+        assert_eq!(steps_blocked(&found), blocked, "a {moat} moat: {found:?}");
+        let into = into_steps(&cuts, &[(0.0, 1.0, 0.5), (3.0, 4.0, 0.5)]);
+        assert!(into < 1e-3, "{into} in into the far wall of a {moat} moat");
+        assert!(cuts.iter().any(|m| (m.to[1] / IN + 0.1875).abs() < 1e-3 && m.to[2] < 0.26 * IN), "the block's front is cut");
+        let beside = cuts.iter().any(|m| (m.to[0] / IN - (1.0 + moat - 0.1875)).abs() < 1e-3 && m.to[2] < 0.26 * IN);
+        assert_eq!(beside, !blocked, "the island's side in a {moat} moat");
+    }
 }
 
 #[test]

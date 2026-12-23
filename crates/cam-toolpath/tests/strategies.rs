@@ -297,6 +297,26 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
 }
 
 #[test]
+fn an_outside_contour_goes_round_a_boss_picked_with_the_floor_it_stands_on() {
+    // A 10 round boss on a 60 x 40 floor, both picked, with the 10 mm tool: round the floor 5 out,
+    // and round the boss 5 off its wall. Two outlines side by side that touch are still one.
+    let floor = || region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+    let boss = Region2 { outer: Loop2::circle(Vec2::new(30.0, 20.0), 5.0), holes: Vec::new() };
+    let round = |regions: &[Region2]| {
+        let cutter = Cutter { radius: 5.0, centre_cutting: None };
+        contour::centre_loops(&K, regions, cutter, Side::Outside, 0.0, Stop::NEVER).unwrap().loops
+    };
+    for picks in [vec![floor(), boss.clone()], vec![boss, floor()]] {
+        let loops = round(&picks);
+        assert_eq!(loops.len(), 2);
+        let near = |l: &Loop2| l.segs.iter().map(|s| s.start().dist(Vec2::new(30.0, 20.0))).fold(f64::INFINITY, f64::min);
+        assert!(loops.iter().any(|l| (near(l) - 10.0).abs() < 1e-6), "round the boss");
+        assert!(loops.iter().any(|l| near(l) > 24.0), "round the floor");
+    }
+    assert_eq!(round(&[floor(), region(rect(60.0, 0.0, 90.0, 40.0), vec![])]).len(), 1);
+}
+
+#[test]
 fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
     // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts by a corner of
     // the tool centre's rectangle (5..55 x 5..35); with no lead it plunges in the middle of a long

@@ -717,7 +717,10 @@ pub fn centre_loops<K: Regions>(
     }
     match side {
         Side::Outside => {
-            let grown = offset_regions_until(kernel, regions, d, stop)?;
+            let mut grown = Vec::new();
+            for apart in one_inside_another(kernel, regions)? {
+                grown.extend(offset_regions_until(kernel, &apart, d, stop)?);
+            }
             // Round the outside clockwise: the part is on the right.
             let loops = grown.iter().map(|r| r.outer.reversed()).collect();
             Ok(CentreLoops { loops, keep: Some((grown, RegionPlace::Outside)), entry: None })
@@ -733,6 +736,51 @@ pub fn centre_loops<K: Regions>(
         }
         Side::On => Ok(CentreLoops { loops: regions.iter().flat_map(|r| r.loops().cloned()).collect(), keep: None, entry: None }),
     }
+}
+
+/// Whether `r` stands wholly inside `round`'s outline, touching it nowhere: a boss and the floor it
+/// stands on, both picked.
+pub fn stands_inside<K: Regions>(kernel: &K, r: &Region2, round: &Region2) -> Result<bool, ToolpathError> {
+    let bounds = |r: &Region2| {
+        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for b in r.outer.segs.iter().map(Seg2::bounds) {
+            lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
+            hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
+        }
+        (lo, hi)
+    };
+    let ((lo, hi), (l, h)) = (bounds(r), bounds(round));
+    // The one it stands in is wider than it both ways.
+    if r.outer.segs.is_empty() || !(l.x < lo.x && l.y < lo.y && h.x > hi.x && h.y > hi.y) {
+        return Ok(false);
+    }
+    let round = Region2 { outer: round.outer.clone(), holes: Vec::new() };
+    for p in r.outer.segs.iter().flat_map(|s| [s.start(), s.point_at(0.5)]) {
+        if kernel.region_place(&round, p).map_err(ToolpathError::kernel)? != RegionPlace::Inside {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `regions` in groups grown apart: an outline standing inside another ([`stands_inside`]) is gone
+/// round on its own. Grown together with the one round it, it would be lost in it, and never cut.
+fn one_inside_another<K: Regions>(kernel: &K, regions: &[Region2]) -> Result<Vec<Vec<Region2>>, ToolpathError> {
+    let mut groups: Vec<Vec<Region2>> = Vec::new();
+    for (i, r) in regions.iter().enumerate() {
+        let mut deep = 0;
+        for (j, round) in regions.iter().enumerate() {
+            deep += usize::from(i != j && stands_inside(kernel, r, round)?);
+        }
+        if groups.len() <= deep {
+            groups.resize(deep + 1, Vec::new());
+        }
+        if let Some(group) = groups.get_mut(deep) {
+            group.push(r.clone());
+        }
+    }
+    groups.retain(|g| !g.is_empty());
+    Ok(groups)
 }
 
 /// How near `p` (mm) a lead arc may meet the contour: they touch there, and a tangent meeting
