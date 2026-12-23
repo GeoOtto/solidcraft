@@ -369,7 +369,7 @@ fn post_program(
     comment: &str,
     toolpaths: &[Toolpath],
 ) -> std::result::Result<Vec<cam_post::Program>, String> {
-    let id = setup.machine.as_deref().ok_or("the setup has no machine: give it one (or `machine`) to post")?;
+    let id = setup.machine.as_deref().ok_or("the setup has no machine: edit the setup and pick one, then post")?;
     let machine = m.machines.iter().find(|x| x.id == id).ok_or_else(|| format!("machine {id:?} is not in the program"))?;
     // Rotary axes need the machine's kinematics to tilt the tool; a machine the kinematics crate
     // cannot model posts without, and the post refuses any toolpath that would need it.

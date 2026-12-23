@@ -17,6 +17,8 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_page as page;
+use crate::manufacture_setup_art as art;
 use crate::manufacture_window::Form;
 use crate::manufacture_workholding::{UseFields, WorkholdingFields, fields_of, fresh_use, read_library, seated, taken_ids};
 use crate::ui_kit;
@@ -172,7 +174,7 @@ fn find_mut<'a>(f: &'a mut WorkholdingFields, id: &str) -> Option<&'a mut UseFie
 }
 
 /// `id`, what it stands on, what that stands on, down to the piece on the table.
-fn under(f: &WorkholdingFields, id: &str) -> Vec<String> {
+pub(crate) fn under(f: &WorkholdingFields, id: &str) -> Vec<String> {
     let mut out = vec![id.to_string()];
     while let Some(on) = out.last().and_then(|at| find(f, at)).and_then(|u| u.on.clone()) {
         if out.contains(&on) {
@@ -421,6 +423,23 @@ fn pick_saved(app: &mut SolveApp, f: &mut WorkholdingFields, k: usize) {
     }
 }
 
+/// The pieces as they stand: each by its place in the list and how deep it stands, followed by
+/// all that stands on it before the next one on the table.
+pub(crate) fn tree(f: &WorkholdingFields) -> Vec<(usize, usize)> {
+    let on = |i: usize| f.uses.get(i).and_then(|u| u.on.as_deref()).and_then(|id| f.uses.iter().position(|o| o.use_id() == id));
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(f.uses.len());
+    // Read from the end, so the next one drawn is the last pushed.
+    let mut next: Vec<(usize, usize)> = (0..f.uses.len()).rev().filter(|i| on(*i).is_none()).map(|i| (i, 0)).collect();
+    while let Some((i, deep)) = next.pop() {
+        out.push((i, deep));
+        next.extend((0..f.uses.len()).rev().filter(|k| on(*k) == Some(i)).map(|k| (k, deep + 1)));
+    }
+    // Pieces a damaged file stands on each other are still listed.
+    let lost: Vec<_> = (0..f.uses.len()).filter(|i| !out.iter().any(|(k, _)| k == i)).map(|i| (i, 0)).collect();
+    out.extend(lost);
+    out
+}
+
 /// The names saved fixtures in this form are or were known by.
 fn groups(f: &WorkholdingFields) -> Vec<String> {
     let here = f.uses.iter().filter_map(|u| u.group.as_ref().map(|g| g.id.clone()));
@@ -428,47 +447,45 @@ fn groups(f: &WorkholdingFields) -> Vec<String> {
     here.chain(gone).collect()
 }
 
+/// One piece of the list opened by a kind's picture; pressed, it goes in the setup.
+fn piece_button(ui: &mut egui::Ui, id: &str, name: &str) -> bool {
+    let button = ui_kit::icon_label_button(ui, name, "plus", true, false);
+    crate::scenario::publish_target(&format!("cam:fix-piece:{id}"), button.rect);
+    button.clicked()
+}
+
 /// Add a piece: a kind, then the piece from the shop's list.
 pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     if f.folder.is_empty() {
         return;
     }
-    ui_kit::text(ui, tr!("ui.cam.fix_piece_add"), ui_kit::Text::Heading("cam_fix_piece_add"));
-    let labels: Vec<String> = KINDS.iter().map(|k| solidcraft_ui_text::tr_by_id(k).to_string()).collect();
-    // As many to a line as the panel holds: the buttons don't wrap by themselves.
-    let room = ui.available_width();
-    let mut lines: Vec<Vec<(usize, &str)>> = Vec::new();
-    let mut used = room;
-    for (k, label) in labels.iter().enumerate() {
-        let wide = ui_kit::icon_label_width(ui, label, Some("plus"), false) + ui.spacing().item_spacing.x;
-        if used + wide > room {
-            lines.push(Vec::new());
-            used = 0.0;
-        }
-        used += wide;
-        if let Some(line) = lines.last_mut() {
-            line.push((k, label));
-        }
-    }
-    for line in lines {
-        ui.horizontal(|ui| {
-            for (k, label) in line {
-                let open = f.build.kind == k + 1;
-                if ui_kit::icon_label_button(ui, label, if open { "chevron" } else { "plus" }, true, false).clicked() {
-                    f.build.kind = if open { 0 } else { k + 1 };
-                }
-            }
-        });
+    let draws: [fn(&egui::Painter, egui::Rect); KINDS.len()] = [art::vise, art::riser, art::clamp, art::new_plate, art::saved];
+    let labels = KINDS.map(solidcraft_ui_text::tr_by_id);
+    // Joint points to click: said on the pictures' hover.
+    let joints = f.uses.iter().any(|u| !u.def.stations.is_empty());
+    let about = if joints {
+        format!("{}\n{}", tr!("ui.cam.fix_piece_add_tip"), tr!("ui.cam.fix_joint_tip"))
+    } else {
+        tr!("ui.cam.fix_piece_add_tip").to_string()
+    };
+    let tiles: Vec<page::Tile<'_>> = draws
+        .into_iter()
+        .zip(&labels)
+        .enumerate()
+        .map(|(k, (draw, label))| page::Tile {
+            art: page::Art::Drawn(draw),
+            label,
+            about: &about,
+            on: f.build.kind == k + 1,
+            target: format!("cam:fix-add:{k}"),
+        })
+        .collect();
+    if let Some(k) = page::tiles(ui, "cam_fix_kinds", KINDS.len(), &tiles) {
+        f.build.kind = if f.build.kind == k + 1 { 0 } else { k + 1 };
     }
     let onto = f.build.target.as_ref().and_then(|(on, _)| find(f, on)).map(|u| u.def.name.clone());
-    match onto {
-        Some(name) => {
-            ui_kit::text(ui, &tr!("ui.cam.fix_goes_on", name = name.as_str()), ui_kit::Text::Note("cam_fix_goes_on"));
-        }
-        None if f.uses.iter().any(|u| !u.def.stations.is_empty()) => {
-            ui_kit::text(ui, tr!("ui.cam.fix_joint_tip"), ui_kit::Text::Note("cam_fix_joint_tip"));
-        }
-        None => {}
+    if let Some(name) = onto {
+        ui_kit::text(ui, &tr!("ui.cam.fix_goes_on", name = name.as_str()), ui_kit::Text::Note("cam_fix_goes_on"));
     }
     crate::manufacture_joint_make::show_rows(app, ui, f);
     // Not over a list being picked from: the vise that ends the guess is the next press there.
@@ -492,7 +509,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     let mut picked = None;
     if kind == SAVED {
         for (k, s) in f.build.saved.iter().enumerate() {
-            if ui_kit::list_picker(ui, &format!("cam_fix_saved_{}", s.id), &s.name, false).clicked() {
+            if piece_button(ui, &s.id, &s.name) {
                 picked = Some(k);
             }
         }
@@ -503,7 +520,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         let mut any = false;
         for (k, d) in f.library.iter().enumerate().filter(|(_, d)| listed(d, kind)) {
             any = true;
-            if ui_kit::list_picker(ui, &format!("cam_fix_piece_{}", d.id), &d.name, false).clicked() {
+            if piece_button(ui, &d.id, &d.name) {
                 picked = Some(k);
             }
         }
@@ -530,14 +547,29 @@ fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFiel
     let form = f.build.plate.get_or_insert_with(|| NewPlate::new(&app.session.doc));
     let auto = form.auto_name(&app.session.doc, &f.library).unwrap_or_default();
     ui_kit::text_row(ui, tr!("ui.cam.fix_plate_name"), &mut form.name, &auto);
-    ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_length"), &mut form.length);
-    ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_width"), &mut form.width);
+    page::pair(
+        ui,
+        form,
+        |ui, form| {
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_length"), &mut form.length);
+        },
+        |ui, form| {
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_width"), &mut form.width);
+        },
+    );
     ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_thickness"), &mut form.thickness);
     let counts = ["2", "3", "4", "5", "6"];
-    ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_along"), "cam_fix_plate_along", &mut form.along, &counts);
-    ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_across"), "cam_fix_plate_across", &mut form.across, &counts);
-    ui_kit::text(ui, tr!("ui.cam.fix_plate_tip"), ui_kit::Text::Note("cam_fix_plate_tip"));
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).clicked() {
+    page::pair(
+        ui,
+        form,
+        |ui, form| {
+            ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_along"), "cam_fix_plate_along", &mut form.along, &counts);
+        },
+        |ui, form| {
+            ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_across"), "cam_fix_plate_across", &mut form.across, &counts);
+        },
+    );
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).on_hover_text(tr!("ui.cam.fix_plate_tip")).clicked() {
         make_plate(app, f);
     }
 }

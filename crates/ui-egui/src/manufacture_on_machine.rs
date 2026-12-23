@@ -116,26 +116,27 @@ pub(crate) fn param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Valu
 /// The rows, under the fixture's pieces.
 pub(crate) fn show_rows(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFields) {
     let Some((_, name)) = bottom(doc, f) else { return };
-    ui_kit::text(ui, tr!("ui.cam.on_machine"), ui_kit::Text::Heading("cam_on_machine"));
     let rows = &mut f.build.on_machine;
+    // With no machine there is no table to place it on.
     if rows.machine.is_none() {
-        ui_kit::text(ui, tr!("ui.cam.on_machine_pick"), ui_kit::Text::Note("cam_on_machine_pick"));
         return;
     }
     let known = rows.table.is_some();
-    let tip = if known { tr!("ui.cam.on_machine_middle", name = name.as_str()) } else { tr!("ui.cam.on_machine_typed", name = name.as_str()) };
-    ui_kit::text(ui, &tip, ui_kit::Text::Note("cam_on_machine_tip"));
+    let mut tip = if known { tr!("ui.cam.on_machine_middle", name = name.as_str()) } else { tr!("ui.cam.on_machine_typed", name = name.as_str()) };
+    if rows.table.as_ref().is_some_and(|t| !t.measured) {
+        tip = format!("{tip}\n{}", tr!("ui.cam.on_machine_nominal")).into();
+    }
+    ui_kit::text(ui, tr!("ui.cam.on_machine"), ui_kit::Text::Heading("cam_on_machine")).on_hover_text(tip.as_ref() as &str);
     let hint = tr!("ui.cam.on_machine_hint");
     let (x, y) =
         if known { (tr!("ui.cam.on_machine_x"), tr!("ui.cam.on_machine_y")) } else { (tr!("ui.cam.on_machine_mx"), tr!("ui.cam.on_machine_my")) };
-    ui_kit::hint_row(ui, x, &mut rows.x, hint);
-    ui_kit::hint_row(ui, y, &mut rows.y, hint);
-    if !known {
-        ui_kit::hint_row(ui, tr!("ui.cam.on_machine_mz"), &mut rows.z, hint);
-    }
-    if rows.table.as_ref().is_some_and(|t| !t.measured) {
-        ui_kit::text(ui, tr!("ui.cam.on_machine_nominal"), ui_kit::Text::Note("cam_on_machine_nominal"));
-    }
+    ui_kit::with_row_label_tooltip(ui, &tip, |ui| {
+        ui_kit::hint_row(ui, x, &mut rows.x, hint);
+        ui_kit::hint_row(ui, y, &mut rows.y, hint);
+        if !known {
+            ui_kit::hint_row(ui, tr!("ui.cam.on_machine_mz"), &mut rows.z, hint);
+        }
+    });
 }
 
 /// Draws the machine's table round the fixtures while the setup form is open and says where it is.

@@ -100,6 +100,20 @@ fn the_stocks_vise_moved_to_another_riser_takes_that_riser_under_the_stock() {
     assert_eq!(f.uses[0].place_beside.as_deref(), Some("riser-2"));
 }
 
+/// Two of the same riser, then a vise put on the first: it is listed under that one, not under the
+/// second (Felix, 2026-12-23).
+#[test]
+fn pieces_are_listed_under_what_they_stand_on() {
+    let mut f = built(&[riser(), riser(), vise(), vise()]);
+    stand_on(&mut f, "vise", "riser", 1);
+    stand_on(&mut f, "vise-2", "riser-2", 1);
+    assert_eq!(tree(&f), [(0, 0), (2, 1), (1, 0), (3, 1)]);
+    // Two standing on each other (a damaged file) are still both listed.
+    f.uses[0].on = Some("riser-2".into());
+    f.uses[1].on = Some("riser".into());
+    assert_eq!(tree(&f).len(), 4);
+}
+
 #[test]
 fn a_piece_never_stands_on_what_stands_on_it() {
     let mut f = built(&[riser(), riser()]);

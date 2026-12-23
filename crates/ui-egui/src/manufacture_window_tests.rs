@@ -53,11 +53,11 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.frames(2);
     let w = h.app.manufacture.as_ref().expect("New Setup opens the window");
     let Some(Form::Setup(f)) = w.form.clone() else { panic!("on a new setup's form") };
-    // A new program's first setup asks for a machine (no silent default); the shop's are listed,
-    // the UMC-750 first.
-    assert_eq!(f.machine, None);
+    // A new program's first setup has no machine until one is picked; the shop's are listed, the
+    // UMC-750 first.
+    assert_eq!(f.machine.as_deref(), Some(""));
     assert!(f.machines.len() >= 2 && f.machines[0].1 == "Haas UMC-750", "{:?}", f.machines);
-    assert!(setup_params(&h.app.session.doc, &f).is_err(), "Save refuses until a machine is picked");
+    assert_eq!(setup_params(&h.app.session.doc, &f).unwrap()["machine"], "", "and Save goes through without one");
     let f = SetupForm { machine: Some("haas-umc-750".into()), ..*f };
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
@@ -1462,7 +1462,7 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
 #[test]
 fn a_refused_save_says_why_beside_the_buttons() {
     crate::i18n::install();
-    refused_save_says(tr!("ui.cam.machine_pick_first"));
+    refused_save_says(tr!("ui.cam.bad_op_number"));
     // One that wraps to several lines shows its last line whole.
     refused_save_says(&"Diameter: this is a longer reason. ".repeat(4));
 }
@@ -1491,6 +1491,167 @@ fn refused_save_says(why: &str) {
     assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
     let strip_bottom = f64::from(400.0 - ui_kit::row_height() * 1.6);
     assert!(reason.y1 + f64::from(solidcraft_theme::Tokens::get().space_6) <= strip_bottom + 0.5, "cut off: {reason:?} {strip_bottom}");
+}
+
+/// A block in inches with a new setup's form open, as from Manufacture > New Setup.
+fn new_setup_open() -> (Harness, SetupForm) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 4.0, "width": 3.0, "height": 1.0, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let form = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    (h, form)
+}
+
+/// The setup form alone in a panel this wide and tall enough for all of it.
+struct Panel {
+    ctx: egui::Context,
+    size: egui::Vec2,
+}
+
+impl Panel {
+    fn new(width: f32) -> Panel {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        Panel { ctx, size: egui::vec2(width, 2400.0) }
+    }
+
+    /// One frame; every control's place, by role.
+    fn frame(&self, app: &mut SolveApp, f: &mut SetupForm, events: Vec<egui::Event>) -> Vec<(egui::accesskit::Role, egui::accesskit::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let (mut run, mut error) = (None, None);
+        let mut out = self.ctx.run_ui(input, |ui| {
+            setup_form(app, ui, f, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+        assert!(run.is_none(), "nothing runs until Save");
+        let nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+        nodes.iter().filter_map(|(_, n)| Some((n.role(), n.bounds()?))).collect()
+    }
+
+    fn press(&self, app: &mut SolveApp, f: &mut SetupForm, target: &str) {
+        let pos = crate::scenario::handle_at(target).unwrap_or_else(|| panic!("{target} is shown"));
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        self.frame(app, f, vec![egui::Event::PointerMoved(pos), button(true)]);
+        self.frame(app, f, vec![button(false)]);
+        self.frame(app, f, Vec::new());
+    }
+}
+
+/// Every kind of stock and of zero draws on the one-page setup form, narrow and wide, with every
+/// box and tick inside the panel (George, 2026-12-23: "Yes, build it like this").
+#[test]
+fn the_setup_form_stays_inside_its_panel_for_every_stock_and_zero() {
+    use crate::manufacture_setup::Origin;
+    use crate::manufacture_stock::STOCK_TYPES;
+    use egui::accesskit::Role;
+    crate::i18n::install();
+    let (mut h, form) = new_setup_open();
+    for width in [280.0, 340.0, 520.0] {
+        let zeros = [Origin::Stock([0, 0, 2]), Origin::Model([1, 1, 0]), Origin::Picks(Vec::new()), Origin::AsSet];
+        for (kind, zero) in (0..STOCK_TYPES.len()).zip(zeros.iter().cycle()) {
+            let panel = Panel::new(width);
+            let mut f = form.clone();
+            (f.stock.kind, f.place.origin) = (kind, zero.clone());
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = panel.frame(&mut h.app, &mut f, Vec::new());
+            }
+            assert_eq!(f.stock.kind, kind, "drawing the form changes nothing");
+            let off: Vec<_> = nodes
+                .iter()
+                .filter(|(role, _)| matches!(role, Role::TextInput | Role::ComboBox | Role::CheckBox | Role::Button | Role::RadioButton))
+                .filter(|(_, b)| b.x0 < -0.5 || b.x1 > f64::from(width) + 0.5)
+                .collect();
+            assert!(off.is_empty(), "{:?} at {width}: {off:?}", STOCK_TYPES[kind].0);
+        }
+    }
+}
+
+/// A picture of the stock sets its shape and keeps "Fixed size" as it was; a dot on the picture
+/// from above sets zero's X and Y and leaves its Z.
+#[test]
+fn stock_pictures_and_zero_dots_set_what_they_show() {
+    use crate::manufacture_setup::Origin;
+    use crate::manufacture_stock::{StockType, index_of};
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    let panel = Panel::new(340.0);
+    f.stock.kind = index_of(StockType::RelativeBox);
+    f.place.origin = Origin::Stock([0, 0, 2]);
+    for _ in 0..3 {
+        panel.frame(&mut h.app, &mut f, Vec::new());
+    }
+    panel.press(&mut h.app, &mut f, "cam:stock-shape:tube");
+    assert_eq!(f.stock.stock_type(), StockType::RelativeTube);
+    f.stock.kind = index_of(StockType::FixedTube);
+    panel.frame(&mut h.app, &mut f, Vec::new());
+    panel.press(&mut h.app, &mut f, "cam:stock-shape:box");
+    assert_eq!(f.stock.stock_type(), StockType::FixedBox, "a fixed size stays a fixed size");
+    assert!(!f.stock.has_blank_size(), "and never starts blank: {:?}", f.stock.size);
+    panel.press(&mut h.app, &mut f, "cam:zero-dot:21");
+    assert_eq!(f.place.origin, Origin::Stock([2, 1, 2]));
+    panel.press(&mut h.app, &mut f, "cam:zero-on:part");
+    assert_eq!(f.place.origin, Origin::Model([2, 1, 2]), "the same place, on the part");
+    panel.press(&mut h.app, &mut f, "cam:zero-dot:00");
+    assert_eq!(f.place.origin, Origin::Model([0, 0, 2]));
+}
+
+/// With no fixture the form says so where the fixture goes and again over Save; a fixture picked
+/// clears both (George, 2026-12-23).
+#[test]
+fn a_setup_with_nothing_holding_the_stock_says_so_twice() {
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    let panel = Panel::new(340.0);
+    for _ in 0..2 {
+        panel.frame(&mut h.app, &mut f, Vec::new());
+    }
+    assert!(crate::scenario::handle_at("cam:fix-asked").is_some());
+    let checks = setup_checks(&h.app.session.doc, &f);
+    assert_eq!(checks.line, tr!("ui.cam.fix_nothing_holds"));
+    assert!(!checks.items.is_empty() && !checks.bad, "said, never in the way of Save");
+    assert!(setup_params(&h.app.session.doc, &f).is_ok());
+    f.workholding.design.push("Clamp".into());
+    assert_eq!(setup_checks(&h.app.session.doc, &f).line, tr!("ui.cam.setup_ready"));
+}
+
+/// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on
+/// the last one's (George, 2026-12-23: nothing blank, and never one picked for him).
+#[test]
+fn a_new_setup_has_no_machine_until_one_is_picked() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    // A machine already in the program is not picked either.
+    let shop = h.app.run("cam.machines.shop", json!({})).unwrap();
+    h.app.run("cam.machine.add", json!({"machine": shop["machines"][0]["id"]})).unwrap();
+    let new_form = |h: &mut Harness| {
+        h.app.start("cam.setup.create");
+        h.frames(2);
+        match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+            Some(Form::Setup(f)) => *f,
+            other => panic!("a setup form: {other:?}"),
+        }
+    };
+    let f = new_form(&mut h);
+    assert_eq!(f.machine.as_deref(), Some(""));
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert_eq!(p["machine"], "");
+    h.app.run("cam.setup.create", p).unwrap();
+    assert_eq!(h.app.session.doc.manufacture.setups[0].machine, None);
+    // The last setup's machine carries over once one was picked.
+    let picked = shop["machines"][1]["id"].as_str().unwrap().to_string();
+    h.app.run("cam.setup.create", json!({"machine": picked})).unwrap();
+    assert_eq!(new_form(&mut h).machine, Some(picked));
 }
 
 /// A new setup's stock and fixtures stay in the view while a number is half typed, and follow the
