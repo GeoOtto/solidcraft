@@ -130,3 +130,21 @@ fn a_machine_shape_is_drawn_as_closed_faces_where_its_body_is_placed() {
     // A shape with no direction draws nothing rather than a smear.
     assert!(shape_quads(&Primitive::Cylinder { base: [0.0; 3], axis: [0.0; 3], radius: 5.0, height: 4.0 }, &shift).is_empty());
 }
+
+/// While it plays or is dragged the stock comes in the quicker drawing; the full one takes its
+/// place once the playback has stood still for a moment (George's laptop, 2026-12-23).
+#[test]
+fn a_playback_that_stands_still_gets_its_stock_drawn_in_full() {
+    let mut st = State { playing: true, at: 5.0, stands: (5.0, 10.0), ..State::default() };
+    assert_eq!(missing_stock(&st, 11.0), Some(false), "playing, nothing drawn yet");
+    st.stock = Some((5.0, Arc::new(ShownStock::default())));
+    assert_eq!(missing_stock(&st, 11.0), None, "playing, the quicker drawing is up");
+    st.playing = false;
+    assert_eq!(missing_stock(&st, 10.1), None, "only just stopped");
+    assert_eq!(missing_stock(&st, 10.3), Some(true), "standing still");
+    st.stock_full = true;
+    assert_eq!(missing_stock(&st, 99.0), None, "the full drawing is up");
+    // Dragged on: the drawing up is for another moment.
+    (st.at, st.stands) = (6.0, (6.0, 100.0));
+    assert_eq!(missing_stock(&st, 100.0), Some(false));
+}

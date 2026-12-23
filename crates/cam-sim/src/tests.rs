@@ -4920,6 +4920,10 @@ fn a_stock_s_picture_is_the_same_on_any_core_count_and_moves_with_its_frame() {
     let one = with_threads(1, || s.picture(1_000_000).unwrap());
     assert_eq!(one, with_threads(4, || s.picture(1_000_000).unwrap()));
     let mesh = s.solid_mesh(1_000_000).unwrap();
+    // The quicker one: the mesh as it is, with as many lines.
+    let plain = s.plain_picture(1_000_000).unwrap();
+    assert_eq!((&plain.positions, &plain.triangles, plain.lines.len()), (&mesh.positions, &mesh.triangles, one.lines.len()));
+    assert!(plain.normals.iter().all(|[a, b, c]| a == b && b == c && a.iter().filter(|v| **v == 0.0).count() == 2));
     assert_eq!((one.triangles.len(), one.normals.len()), (mesh.triangles.len(), mesh.triangles.len()));
     assert!(one.positions.iter().zip(&mesh.positions).all(|(a, b)| a.iter().zip(b).all(|(a, b)| near(*a, *b, s.cell() + 1e-9))));
     assert!(one.normals.iter().flatten().all(|n| near(f64::from(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1.0, 1e-5)));

@@ -41,6 +41,11 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     let slack = 2.0 * 80.0 * 6.0 * (end.cell + still.cell);
     assert!((volume(&end) - volume(&still)).abs() < slack, "{} vs {}", volume(&end), volume(&still));
     assert_eq!(end.operation, op);
+    // The quicker drawing for a moving playback is of the same stock.
+    let moving = player.moving_stock(player.duration(), &go).unwrap();
+    assert!((volume(&moving) - volume(&end)).abs() < 0.02 * volume(&end), "{} vs {}", volume(&moving), volume(&end));
+    assert_eq!((moving.triangles.len(), moving.normals.len(), &moving.operation), (end.triangles.len(), end.normals.len(), &end.operation));
+    assert!(!moving.edges.is_empty());
     // Half way, some of the pocket is cut and some is not, and the stock never grows.
     let mid = player.stock(player.duration() / 2.0, &go).unwrap();
     assert!(volume(&mid) < volume(&start) - 1.0 && volume(&mid) > volume(&end) + 1.0, "{} {} {}", volume(&start), volume(&mid), volume(&end));

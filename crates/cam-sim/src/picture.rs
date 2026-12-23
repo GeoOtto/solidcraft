@@ -81,7 +81,26 @@ impl DexelStock {
     /// As [`DexelStock::solid_mesh`].
     pub fn picture(&self, max_triangles: usize) -> Result<StockPicture, SimError> {
         let mesh = self.solid_mesh(max_triangles)?;
-        Ok(Columns::of(self).picture(mesh))
+        let mut columns = Columns::of(self);
+        columns.find_steps();
+        Ok(columns.picture(mesh))
+    }
+
+    /// [`DexelStock::picture`] with every step shaded as it is and the lines along the grid, for
+    /// a stock that is about to change again: quicker to make.
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn plain_picture(&self, max_triangles: usize) -> Result<StockPicture, SimError> {
+        let mesh = self.solid_mesh(max_triangles)?;
+        let at = |k: u32| mesh.positions.get(k as usize).copied().unwrap_or_default();
+        let normals = each(&mesh.triangles, |t| {
+            let (axis, sign) = facing(t.map(at));
+            let mut own = [0.0f32; 3];
+            own[axis] = sign as f32;
+            [own; 3]
+        });
+        Ok(StockPicture { normals, lines: Columns::of(self).lines(), positions: mesh.positions, triangles: mesh.triangles })
     }
 }
 
@@ -144,8 +163,12 @@ impl<'a> Columns<'a> {
             steps: Default::default(),
         };
         c.find_flats();
-        c.steps = [c.steps(|i, j| c.ends(i, j)), c.steps(|i, j| c.walls(true, i, j)), c.steps(|i, j| c.walls(false, j, i))];
         c
+    }
+
+    /// Lists the steps ([`Columns::steps`]); without them nothing is smoothed.
+    fn find_steps(&mut self) {
+        self.steps = [self.steps(|i, j| self.ends(i, j)), self.steps(|i, j| self.walls(true, i, j)), self.steps(|i, j| self.walls(false, j, i))];
     }
 
     /// The steps at every cell, and past the last column and row for the walls there.
@@ -197,29 +220,45 @@ impl<'a> Columns<'a> {
 
     /// Marks every end that lies in a square of [`FLAT`] columns ending at one height.
     fn find_flats(&mut self) {
+        // The marks of the squares that start in row j, for its FLAT rows.
         let row = |j: usize| {
-            let mut found = Vec::new();
+            let mut found = vec![0u64; FLAT as usize * self.nx as usize];
+            // The ends of column (i, j) that the square before this one held: only this square's
+            // last columns are new.
+            let mut held = 0u64;
             for i in 0..=self.nx - FLAT {
+                let mut next = 0u64;
                 for (k, &(a, b)) in self.col(i, j as i64).iter().enumerate().take(32) {
                     for (top, z) in [(false, a), (true, b)] {
-                        let mut ends = [(0, 0u32); (FLAT * FLAT) as usize];
-                        let whole = ends.iter_mut().enumerate().all(|(n, end)| {
-                            let (x, y) = (i + n as i64 % FLAT, j as i64 + n as i64 / FLAT);
-                            let interval = if n == 0 { Some(k) } else { self.ending(x, y, z, top) };
-                            *end = (self.slot(x, y), 2 * interval.unwrap_or(0) as u32 + u32::from(top));
-                            interval.is_some_and(|k| k < 32)
+                        let new = if held >> (2 * k + usize::from(top)) & 1 == 1 { FLAT - 1 } else { 0 };
+                        let mut marks = [[0u64; FLAT as usize]; FLAT as usize];
+                        let whole = (new..FLAT).all(|dx| {
+                            (0..FLAT).all(|dy| {
+                                let end = self.ending(i + dx, j as i64 + dy, z, top).filter(|&k| k < 32);
+                                marks[dy as usize][dx as usize] = end.map_or(0, |k| 1 << (2 * k + usize::from(top)));
+                                end.is_some()
+                            })
                         });
-                        if whole {
-                            found.extend(ends);
+                        if !whole {
+                            continue;
                         }
+                        for (dy, marks) in marks.iter().enumerate() {
+                            for (dx, mark) in marks.iter().enumerate() {
+                                if let Some(f) = found.get_mut(dy * self.nx as usize + i as usize + dx) {
+                                    *f |= mark;
+                                }
+                            }
+                        }
+                        next |= self.ending(i + 1, j as i64, z, top).filter(|&k| k < 32).map_or(0, |k| 1 << (2 * k + usize::from(top)));
                     }
                 }
+                held = next;
             }
             found
         };
-        for (slot, end) in solidcraft_cam_par::map((self.ny - FLAT + 1).max(0) as usize, row).into_iter().flatten() {
-            if let Some(f) = self.flats.get_mut(slot) {
-                *f |= 1 << end;
+        for (j, found) in solidcraft_cam_par::map((self.ny - FLAT + 1).max(0) as usize, row).into_iter().enumerate() {
+            for (f, mark) in self.flats.iter_mut().skip(j * self.nx as usize).zip(found) {
+                *f |= mark;
             }
         }
     }

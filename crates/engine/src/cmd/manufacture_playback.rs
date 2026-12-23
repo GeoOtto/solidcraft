@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
 use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
-use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
-use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
+use solidcraft_cam_sim::process::{InProcessStock, ProcessOptions, wcs_frame};
+use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, StockPicture, ToolPart};
 use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
@@ -387,11 +387,29 @@ impl Player {
     /// # Errors
     /// Stopped ([`STOPPED`]), or a stock that at this moment has too much detail to draw.
     pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
+        self.stock_drawn(t, stop, InProcessStock::picture)
+    }
+
+    /// [`Player::stock`] in the quicker drawing, for a playback that is moving: its curved walls
+    /// are shaded step by step, its edges are lines all the same.
+    ///
+    /// # Errors
+    /// As [`Player::stock`].
+    pub fn moving_stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
+        self.stock_drawn(t, stop, InProcessStock::plain_picture)
+    }
+
+    fn stock_drawn(
+        &self,
+        t: f64,
+        stop: &AtomicBool,
+        picture: fn(&InProcessStock, usize) -> Result<StockPicture, SimError>,
+    ) -> Result<ShownStock, String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let playback = self.playback();
         let Some(stock) = playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let picture = drawn(self.tenon, &stock).picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let picture = picture(&drawn(self.tenon, &stock), MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
         Ok(shown(&operation, picture, playback.cell(), Vec::new()))
     }

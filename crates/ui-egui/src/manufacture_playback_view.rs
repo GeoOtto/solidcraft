@@ -33,6 +33,10 @@ const FIRST_RUN_SECONDS: f64 = 30.0;
 /// The least time between two stocks asked for while playing, seconds.
 const STOCK_EVERY: f64 = 0.1;
 
+/// How long the playback must stand still before its stock is drawn in full, seconds: while it
+/// plays or is dragged, the stock comes in the quicker drawing ([`Player::moving_stock`]).
+const STILL_FOR: f64 = 0.2;
+
 /// Sides of the tool drawn round its axis.
 const TOOL_SIDES: usize = 24;
 
@@ -80,6 +84,8 @@ struct Preparing {
 
 struct Cutting {
     at: f64,
+    /// Whether it is the full drawing, not the one for a moving playback.
+    full: bool,
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: crate::starting::Worker<Result<ShownStock, String>>,
@@ -111,7 +117,11 @@ struct State {
     moved: Option<f64>,
     /// The stock drawn and the time it is for.
     stock: Option<(f64, Arc<ShownStock>)>,
+    /// Whether the stock drawn is the full drawing.
+    stock_full: bool,
     cutting: Option<Cutting>,
+    /// The playback's time when last looked at, and since when (egui's clock) it stands there.
+    stands: (f64, f64),
     /// When the last stock was asked for.
     asked: f64,
     /// What Simulate found; none until it has looked. Kept when the playback closes.
@@ -307,6 +317,7 @@ fn poll(st: &mut State) {
             && let Some(stock) = answer
         {
             st.stock = Some((c.at, Arc::new(stock)));
+            st.stock_full = c.full;
         }
     }
 }
@@ -316,30 +327,49 @@ fn poll(_: &mut State) {
     let _ = STOPPED;
 }
 
+/// Which drawing of the stock is missing at the playback's time: `Some(true)` for the full one,
+/// `Some(false)` for the quicker one of a playback that is moving, `None` when what is drawn will do.
+fn missing_stock(st: &State, now: f64) -> Option<bool> {
+    let full = !st.playing && now - st.stands.1 >= STILL_FOR;
+    let drawn = st.stock.as_ref().is_some_and(|(t, _)| *t == st.at);
+    (!drawn || (full && !st.stock_full)).then_some(full)
+}
+
 /// Asks for the stock at the playback's time when the one drawn is for another time, one at a
-/// time and no more often than [`STOCK_EVERY`] while playing.
+/// time and no more often than [`STOCK_EVERY`] while playing. A moving playback gets the quicker
+/// drawing; once it stands still the full one is made, and the quicker one stays up till then.
 fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
     let Some((_, player)) = st.player.clone() else { return };
-    if st.cutting.is_some() || st.stock.as_ref().is_some_and(|(t, _)| *t == st.at) {
+    if st.stands.0 != st.at {
+        st.stands = (st.at, now);
+    }
+    if st.cutting.is_some() {
         return;
     }
+    let Some(full) = missing_stock(st, now) else {
+        if !st.playing && !st.stock_full {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((STILL_FOR - (now - st.stands.1)).max(0.01)));
+        }
+        return;
+    };
     if st.playing && now - st.asked < STOCK_EVERY {
         return;
     }
     st.asked = now;
     let (at, flag) = (st.at, Arc::new(AtomicBool::new(false)));
+    let cut = move |stop: &AtomicBool| if full { player.stock(at, stop) } else { player.moving_stock(at, stop) };
     #[cfg(not(target_arch = "wasm32"))]
     {
         let f = flag.clone();
-        if let Ok(worker) = crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || player.stock(at, &f)) {
-            st.cutting = Some(Cutting { at, stop: flag, worker });
+        if let Ok(worker) = crate::starting::Worker::spawn("cam-playback-stock", ctx.clone(), move || cut(&f)) {
+            st.cutting = Some(Cutting { at, full, stop: flag, worker });
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = ctx;
-        if let Ok(stock) = player.stock(at, &flag) {
+        if let Ok(stock) = cut(&flag) {
             st.stock = Some((at, Arc::new(stock)));
+            st.stock_full = full;
         }
     }
 }
