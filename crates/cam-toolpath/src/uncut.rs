@@ -9,13 +9,14 @@ use solidcraft_cam_model::{Move, MoveKind};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
-/// Points across the floor's longer way.
-const ACROSS: usize = 24;
+/// Points across the floor's longer way: at least, and at most on a floor many tools wide.
+const ACROSS: (usize, usize) = (24, 160);
 /// How far over the operation's depth (mm) a cut still counts as at it.
 const AT_DEPTH: f64 = 1e-3;
-/// The share of the floor a tool can reach that may stay uncut before it is said: the few points
-/// that fall on a thin sliver between two passes are not a floor left.
-const LEFT_SHARE: f64 = 0.02;
+/// How many tool radii from every cut a point the tool can stand on is a patch left, however
+/// small beside the floor (Verify Vera, 2026-12-23: a drill can still come down on it), and not a
+/// thin sliver between two passes.
+const PATCH: f64 = 1.1;
 
 /// A floor the moves left: where (the point of it farthest from the floor's sides), and whether
 /// it is most of the floor or a part of it.
@@ -26,9 +27,10 @@ pub struct Uncut {
 }
 
 /// What `moves` leave of `floor` with a cutter of `radius` at the depth `z`: None when it is cut.
-/// Read at points in a grid over the floor. Most of it is left when under half the points were
-/// passed over (a floor too tight for the tool to fill its corners is cut); a part is, when points
-/// the tool can stand on without touching a side were not.
+/// Read at points in a grid over the floor, no coarser than the tool's radius up to a cap. Most of
+/// it is left when under half the points were passed over (a floor too tight for the tool to fill
+/// its corners is cut); a part is, when a point the tool can stand on without touching a side is
+/// more than [`PATCH`] radii from every cut.
 pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f64, z: f64) -> Option<Uncut> {
     let ends: Vec<Vec2> = floor.outer.segs.iter().flat_map(|s| [s.start(), s.point_at(0.5), s.end()]).collect();
     let (mut lo, mut hi) = (*ends.first()?, *ends.first()?);
@@ -36,25 +38,24 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
         lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
         hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
     }
-    let step = (hi.x - lo.x).max(hi.y - lo.y) / ACROSS as f64;
-    if !(step.is_finite() && step > 0.0 && radius > 0.0) {
+    let long = (hi.x - lo.x).max(hi.y - lo.y);
+    if !(long.is_finite() && long > 0.0 && radius > 0.0) {
         return None;
     }
+    let across = ((long / radius).ceil() as usize).clamp(ACROSS.0, ACROSS.1);
     // Along the shorter way at least as many points as show a narrow floor.
-    let count = |span: f64| ((span / step).ceil() as usize).clamp(6, ACROSS);
+    let count = |span: f64| ((span * across as f64 / long).ceil() as usize).clamp(6, across);
     let (nx, ny) = (count(hi.x - lo.x), count(hi.y - lo.y));
-    let sides = |p: Vec2| floor.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
-    let mut left: Vec<(Vec2, f64)> = Vec::new();
+    let (dx, dy) = ((hi.x - lo.x) / nx as f64, (hi.y - lo.y) / ny as f64);
+    let point = |i: usize, j: usize| Vec2::new(lo.x + dx * (i as f64 + 0.5), lo.y + dy * (j as f64 + 0.5));
+    // For each point on the floor, how far its nearest cut is (no farther than it matters).
+    let mut off: Vec<Option<f64>> = Vec::with_capacity(nx * ny);
     for i in 0..nx {
         for j in 0..ny {
-            let at = |k: usize, n: usize, a: f64, b: f64| a + (b - a) * (k as f64 + 0.5) / n as f64;
-            let p = Vec2::new(at(i, nx, lo.x, hi.x), at(j, ny, lo.y, hi.y));
-            if matches!(kernel.region_place(floor, p), Ok(RegionPlace::Inside)) {
-                left.push((p, sides(p)));
-            }
+            off.push(matches!(kernel.region_place(floor, point(i, j)), Ok(RegionPlace::Inside)).then_some(f64::INFINITY));
         }
     }
-    let all = left.len();
+    let reach = PATCH * radius;
     let mut from = moves.first()?.to;
     for m in moves {
         let (at, low) = (from, from[2].max(m.to[2]) <= z + AT_DEPTH);
@@ -63,17 +64,32 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
             continue;
         }
         let Some(cut) = from_above(at, m) else { continue };
-        left.retain(|(p, _)| cut.distance_to(*p) > radius);
-        if left.is_empty() {
-            return None;
+        // Only the points near the cut are measured: inside the box round it.
+        let (a, b) = (cut.start(), cut.end());
+        let (mut near, mut far) = match cut {
+            Seg2::Arc { center, radius, .. } => (center - Vec2::new(radius, radius), center + Vec2::new(radius, radius)),
+            _ => (a, b),
+        };
+        (near, far) = (Vec2::new(near.x.min(far.x), near.y.min(far.y)), Vec2::new(near.x.max(far.x), near.y.max(far.y)));
+        let cells = |lo: f64, d: f64, n: usize, a: f64, b: f64| {
+            let cell = |x: f64| (x - lo) / d - 0.5;
+            (cell(a - reach).ceil().max(0.0) as usize)..((cell(b + reach).floor() + 1.0).clamp(0.0, n as f64) as usize)
+        };
+        for i in cells(lo.x, dx, nx, near.x, far.x) {
+            for j in cells(lo.y, dy, ny, near.y, far.y) {
+                if let Some(Some(d)) = off.get_mut(i * ny + j).filter(|d| d.is_some_and(|d| d > radius)) {
+                    let p = point(i, j);
+                    *d = d.min(if a.dist(b) > 0.0 || matches!(cut, Seg2::Arc { .. }) { cut.distance_to(p) } else { p.dist(b) });
+                }
+            }
         }
     }
-    let deepest = |points: &[(Vec2, f64)]| points.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(p, _)| *p);
-    if 2 * left.len() > all {
-        return deepest(&left).map(|at| Uncut { at, most: true });
-    }
-    left.retain(|(_, d)| *d >= radius);
-    (left.len() as f64 > LEFT_SHARE * all as f64).then(|| deepest(&left)).flatten().map(|at| Uncut { at, most: false })
+    let left = |over: f64| off.iter().enumerate().filter(move |(_, d)| d.is_some_and(|d| d > over)).map(|(k, _)| point(k / ny, k % ny));
+    let sides = |p: Vec2| floor.loops().flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+    let deepest = |points: Vec<Vec2>| points.into_iter().map(|p| (p, sides(p))).max_by(|a, b| a.1.total_cmp(&b.1));
+    let most = 2 * left(radius).count() > off.iter().flatten().count();
+    let (at, room) = deepest(left(if most { radius } else { reach }).collect())?;
+    (most || room >= radius).then_some(Uncut { at, most })
 }
 
 /// A move at the feed from `from` seen from above: a line (of no length for a plunge) or an arc;

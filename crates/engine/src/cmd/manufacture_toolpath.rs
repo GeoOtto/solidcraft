@@ -34,7 +34,7 @@ use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::thread::ThreadHole;
-use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
+use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
@@ -426,6 +426,19 @@ fn walls_beside(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> 
         .is_some_and(|met| !met.is_empty())
 }
 
+/// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
+/// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
+/// part that stays.
+fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from_outside: bool, tool: &Tool) -> FloorSides {
+    if walls_beside(frame, b, face, region) {
+        return if closed_in(frame, b, face, region) { FloorSides::Closed } else { FloorSides::Open };
+    }
+    let fits = |r: &Region2| {
+        solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, std::slice::from_ref(r), -tool.diameter / 2.0).map_or(true, |c| !c.is_empty())
+    };
+    if from_outside || fits(region) { FloorSides::Outline } else { FloorSides::Open }
+}
+
 /// How close beside a floor (mm) [`walls_beside`] looks for the part's walls.
 const BESIDE: f64 = 0.01;
 
@@ -440,19 +453,28 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
         Strategy::Adaptive2d { faces, passes, from_outside, .. } => (faces, passes, *from_outside),
         _ => return Vec::new(),
     };
-    if made.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+    // A rest operation leaves what the tool before it cut: read from its own moves that would be a
+    // floor left (Verify Vera, 2026-12-23). Whoever wires 2D rest in reads the stock here.
+    let rest = matches!(strategy, Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. });
+    if rest || made.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
         return Vec::new();
     }
     // A fixture or another part in the way is named where it stands: only a floor left whole is
     // said again here.
     let kept_off = made.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. } | FindingKind::PartBlocked { .. }));
     let depth = passes.bottom + passes.axial_stock_to_leave;
+    // Read before the loop: with every pick a floor, From outside clears the picks themselves.
+    let beside = |(b, face): (&ModelBody, usize), reference: &str| {
+        floor(frame, b, face, reference).is_ok_and(|regions| regions.iter().all(|r| walls_beside(frame, b, face, r)))
+    };
+    let outside =
+        outside && !faces.iter().filter_map(|f| Some((locate(st, &setup.part_bodies, f, RefKind::Face).ok()?, f))).all(|(at, f)| beside(at, f));
     let mut out = Vec::new();
     for reference in faces {
         // A pick that could not be read is already named in red.
         let Ok((b, face)) = locate(st, &setup.part_bodies, reference, RefKind::Face) else { continue };
-        // From outside the picks are the part that stays, read as they are.
-        let Ok(regions) = (if outside { floor(frame, b, face, reference) } else { cleared_floor(frame, b, face, reference) }) else { continue };
+        // From outside a top is the part that stays, read as it is.
+        let Ok(regions) = (if outside && !beside((b, face), reference) { floor(frame, b, face, reference) } else { cleared_floor(frame, b, face, reference) }) else { continue };
         for region in &regions {
             let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
             if (!left.most && kept_off) || (outside && !walls_beside(frame, b, face, region)) {
@@ -460,7 +482,7 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
             }
             let why = match (left.most, outside) {
                 (true, true) => {
-                    "From outside clears the stock around what you picked and leaves the pick standing, but this pick is a floor beside the part's walls. The floor is not cut: turn From outside off to cut it"
+                    "From outside clears the stock around the top you picked, and this floor beside the part's walls was not reached: pick it in an operation of its own"
                 }
                 (true, false) => "no pass at the bottom depth goes over this floor, so its stock is still there",
                 (false, _) => "part of this floor is left: no pass at the bottom depth goes over it here",
@@ -509,9 +531,41 @@ pub(crate) struct EdgeLoops {
     chamfers: Vec<([f64; 3], f64)>,
     /// How much of each of `loops` was picked (mm along its edges), index for index.
     picked_length: Vec<f64>,
+    /// Points along the picked edges, each with which of `loops` it is on.
+    picked_at: Vec<(usize, Vec2)>,
 }
 
 impl EdgeLoops {
+    /// The note for an outside contour whose picked edge the tool never gets to, `reach` off it
+    /// (the tool's radius and the stock left), because another picked outline touches it or
+    /// stands closer than the tool: the two are cut round as one (Verify Vera, 2026-12-23: never
+    /// silent). Once per operation, at the first such place.
+    fn joined_outlines_note(&self, reach: f64) -> Option<Finding> {
+        use solidcraft_math::prelude::*;
+        let place = |region: &Region2, p: Vec2| Solidcore.region_place(region, p).ok();
+        let off = |region: &Region2, p: Vec2| region.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+        self.picked_at.iter().find_map(|(i, p)| {
+            let (region, _, z) = self.loops.get(*i)?;
+            let seg = region.outer.segs.iter().min_by(|a, b| a.distance_to(*p).total_cmp(&b.distance_to(*p)))?;
+            let t = seg.closest_param(*p);
+            let at = seg.point_at(t);
+            let along = seg.part(t, 1.0).start_tangent().normalized().or_else(|| seg.end_tangent().normalized())?;
+            // The area is on the left of its outline.
+            let centre = at + Vec2::new(along.y, -along.x) * reach;
+            let beside = self.loops.iter().enumerate().filter(|(j, _)| j != i).map(|(_, (other, _, _))| other).find(|other| {
+                // An outline round this one (a boss on a picked floor) is cut on its own.
+                place(other, at) != Some(RegionPlace::Inside)
+                    && (place(other, centre) == Some(RegionPlace::Inside) || off(other, centre) < reach - 1e-3)
+            })?;
+            let text = if off(beside, at) < 1e-3 {
+                "Two picked outlines touch, so they are cut round as one: the wall between them is not cut. Make one Contour for each"
+            } else {
+                "Two picked outlines stand closer together than the tool, so they are cut round as one: the wall between them is not cut"
+            };
+            Some(Finding { at: [at.x, at.y, *z], kind: FindingKind::note(text, &[]) })
+        })
+    }
+
     /// The note for a loop cut all the way round when only some of its edges were picked, once per
     /// operation, at the first such loop (Integrator Iggy, 2026-12-23: never silent).
     fn whole_loop_note(&self) -> Option<Finding> {
@@ -601,7 +655,16 @@ fn chamfer_edge(st: &ModelState, bodies: &[String], frame: &Frame, reference: &s
 
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String], any_level: bool) -> std::result::Result<EdgeLoops, String> {
     use solidcraft_math::prelude::*;
-    let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new(), picked_length: Vec::new() };
+    let mut found = EdgeLoops {
+        loops: Vec::new(),
+        modelled: Vec::new(),
+        used: Vec::new(),
+        top: None,
+        findings: Vec::new(),
+        chamfers: Vec::new(),
+        picked_length: Vec::new(),
+        picked_at: Vec::new(),
+    };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     let mut measured: Vec<(String, usize)> = Vec::new();
     for reference in edges {
@@ -685,6 +748,8 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 hit = true;
                 // One loop once, however many of its edges are picked.
                 let key = (b.name.clone(), face, if face.is_some() { 0 } else { z.to_bits() }, ri, li);
+                let which = picked.iter().position(|k| *k == key).unwrap_or(picked.len());
+                found.picked_at.extend(local.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|t| (which, w[0] + (w[1] - w[0]) * t))));
                 if let Some(i) = picked.iter().position(|k| *k == key) {
                     if let Some(l) = found.picked_length.get_mut(i) {
                         *l += along;
@@ -1896,24 +1961,25 @@ fn geometry(
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
-            // From outside the picks are the part that stays: filling their holes and inside
-            // corners would leave stock there (Verify Vera, 2026-12-23).
-            let read = if from_outside { floor } else { cleared_floor };
             for reference in faces {
-                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((read(frame, b, i, reference)?, b, i))) {
-                    Ok((regions, b, i)) => {
-                        // From outside reads the picks as the part that stays: a floor closed in
-                        // by the part's own walls (a counterbore's) is no part outline, and the
-                        // stock all round it would be cleared (Iggy 2026-12-16, Bill's face 31).
-                        if from_outside && regions.iter().any(|r| closed_in(frame, b, i, r)) {
-                            read_notes.push(Finding {
-                                at: [0.0; 3],
-                                kind: FindingKind::note(
-                                    "From outside clears the stock around what you picked: the picks are read as the part that stays, and this floor is closed in by the part's walls",
-                                    &[],
-                                ),
-                            });
-                        }
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
+                    let sides = |regions: &[Region2]| -> Vec<FloorSides> { regions.iter().map(|r| floor_sides(frame, b, i, r, from_outside, tool)).collect() };
+                    // A top cleared round from outside is the part that stays, read as it is:
+                    // filling its holes and inside corners would leave stock there (Verify Vera,
+                    // 2026-12-23).
+                    let mut regions = floor(frame, b, i, reference)?;
+                    let mut found = sides(&regions);
+                    if found.iter().any(|s| *s != FloorSides::Outline) || !from_outside {
+                        regions = cleared_floor(frame, b, i, reference)?;
+                        found = sides(&regions);
+                    }
+                    Ok((regions, found, b))
+                }) {
+                    Ok((regions, sides, b)) => {
+                        // A floor beside the part's walls is cut itself, never read as the part
+                        // that stays (George's SurfCAM bar, 2026-12-22, and Bill's face 31), off
+                        // the sides it is open on.
+                        g.floors.extend(sides);
                         g.regions.extend(regions);
                         used.push(b.name.clone());
                     }
@@ -1924,35 +1990,54 @@ fn geometry(
             // bottom.
             let mut i = 0;
             while i < g.regions.len() {
-                let within = |j: usize| j != i && lies_in(&g.regions[i], &g.regions[j]) && !(j > i && lies_in(&g.regions[j], &g.regions[i]));
-                if (0..g.regions.len()).any(within) {
+                let cut = |j: usize| g.floors.get(j).is_some_and(|f| *f != FloorSides::Outline);
+                let within = |j: usize| j != i && cut(j) && lies_in(&g.regions[i], &g.regions[j]) && !(j > i && lies_in(&g.regions[j], &g.regions[i]));
+                if cut(i) && (0..g.regions.len()).any(within) {
                     g.regions.remove(i);
+                    g.floors.remove(i);
                 } else {
                     i += 1;
                 }
+            }
+            if from_outside && g.floors.contains(&FloorSides::Closed) && !g.floors.contains(&FloorSides::Outline) {
+                read_notes.push(Finding {
+                    at: [0.0; 3],
+                    kind: FindingKind::note(
+                        "This floor is closed in by the part's walls, so the tool goes down into it instead of coming in from outside the stock",
+                        &[],
+                    ),
+                });
             }
             // From outside also keeps off the whole part, not only the picks: below a picked top
             // face the part can reach further out (Paul's 2-10865 look-alike, 2026-12-19: the
             // floor under a slot across the top was cleared 0.95 mm into the part). Each part
             // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
             // its levels reach.
-            if from_outside && !faces.is_empty() {
+            // A floor with open sides is run off them up to the same prisms.
+            let open = g.floors.contains(&FloorSides::Open);
+            if (from_outside || open) && !faces.is_empty() {
+                let instead = match open {
+                    true => "so its open sides were cut as walls",
+                    false => "so only the picked faces were kept off when clearing from outside",
+                };
                 // A body that can't be read is named red and the rest is cut (Verify Vera on
                 // #539): Simulate does not re-check the part for our own cuts.
                 let not_kept = |name: &str, why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
                 for name in bodies {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
-                        read_notes
-                            .push(not_kept(name, format!("{name} is a mesh, so only the picked faces were kept off when clearing from outside")));
+                        read_notes.push(not_kept(name, format!("{name} is a mesh, {instead}")));
                         continue;
                     }
                     match prisms(frame, b, ObstacleKind::Part) {
                         Ok(p) => g.obstacles.extend(p),
-                        Err(e) => read_notes.push(not_kept(
-                            name,
-                            format!("{name}'s shape could not be read ({e}), so only the picked faces were kept off when clearing from outside"),
-                        )),
+                        Err(e) => read_notes.push(not_kept(name, format!("{name}'s shape could not be read ({e}), {instead}"))),
+                    }
+                }
+                // Nothing to say where the part stands: no floor is run off its open sides.
+                if read_notes.iter().any(|f| matches!(f.kind, FindingKind::PartNotKept { .. })) {
+                    for f in g.floors.iter_mut().filter(|f| **f == FloorSides::Open) {
+                        *f = FloorSides::Closed;
                     }
                 }
             }
@@ -2101,6 +2186,9 @@ fn geometry(
             let mut found = edge_loops(st, bodies, frame, &edges, matches!(strategy, Strategy::Contour2d { .. }))?;
             if let Strategy::Contour2d { open_chain: false, .. } | Strategy::Chamfer2d { open_chain: false, .. } = strategy {
                 findings.extend(found.whole_loop_note());
+            }
+            if let Strategy::Contour2d { side: Side::Outside, passes, .. } = strategy {
+                findings.extend(found.joined_outlines_note(tool.diameter / 2.0 + passes.radial_stock_to_leave));
             }
             found.used.extend(chained);
             found.chamfers.extend(chamfers_met);
@@ -4309,7 +4397,10 @@ fn strategy_toolpath(
                 if let Strategy::Bore { passes, .. } = strategy {
                     cone_reaches(st, &setup.part_bodies, frame, tool, passes, stop, &mut geometry);
                 }
-                let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
+                let (others, mut not_kept) = other_parts(st, setup, frame, strategy, &used);
+                // One red line a body: the picks' own reading may have named it already.
+                let body = |f: &Finding| if let FindingKind::PartNotKept { body, .. } = &f.kind { Some(body.clone()) } else { None };
+                not_kept.retain(|f| !picks.iter().any(|p| body(p).is_some() && body(p) == body(f)));
                 used.extend(others.iter().map(|o| o.name.clone()));
                 geometry.other_parts = others;
                 let trim_stock = if trims { rest_stock } else { None };
