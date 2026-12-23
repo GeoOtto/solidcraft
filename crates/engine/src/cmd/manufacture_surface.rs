@@ -490,8 +490,8 @@ fn make_3d(
             let ae = if optimal_load.is_finite() && *optimal_load > most && cutter.radius > 0.0 { most } else { *optimal_load };
             // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`), those the
             // operation ignores included.
-            let retract_height = fixtures
-                .map_or(passes.retract_height, |f| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, passes.retract_height));
+            let retract_height =
+                fixtures.map_or(passes.retract_height, |f| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, passes.retract_height));
             let clearance_height = passes.clearance_height.max(retract_height);
             let s = Rough3d {
                 top: passes.top,
