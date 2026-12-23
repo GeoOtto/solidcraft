@@ -1589,10 +1589,13 @@ fn program_view(
                         let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
                         crate::icons::paint_icon(ui.painter(), at, tool_icon(t), 1.0);
                         ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                        crate::manufacture_tool_offsets::mark(ui, t);
                     })
                     .response;
                 let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
-                let row = ui.interact(row.rect, id, egui::Sense::click()).on_hover_text(tr!("ui.cam_tool_row_edit_help"));
+                let help = tr!("ui.cam_tool_row_edit_help");
+                let hover = crate::manufacture_tool_offsets::words(t).map_or_else(|| help.to_string(), |words| format!("{words}\n{help}"));
+                let row = ui.interact(row.rect, id, egui::Sense::click()).on_hover_text(hover);
                 if row.double_clicked() {
                     crate::manufacture_tools::edit(app, t);
                 }

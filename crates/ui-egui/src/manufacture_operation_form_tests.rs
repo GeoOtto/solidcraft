@@ -2203,3 +2203,54 @@ fn a_floor_row_says_its_z_and_hovering_a_picked_loop_shows_it_coming_out() {
     assert!(!form.hover_out);
     assert_eq!(form.hover_pick.1.len(), 4);
 }
+
+/// Both ways a library tool goes into a job at another T number (Add from library, and picking it
+/// in an operation), through to the posted program: a wrong H runs the tool at another one's length.
+#[test]
+fn a_library_tool_put_at_another_t_number_posts_its_own_h() {
+    let (mut app, setup) = job();
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "machine": "haas-vf-2ss"}));
+    let library = |id: &str, h: u32, d: u32| {
+        let mut t = end_mill();
+        (t["id"], t["length_offset"], t["diameter_offset"]) = (json!(id), json!(h), json!(d));
+        t
+    };
+    // Add from library: T3 typed as T9.
+    let p = program(&mut app);
+    let tools = [library("listed", 3, 3), library("own-h", 33, 3)];
+    let ticked = tools.iter().map(|t| t["id"].as_str().unwrap().to_string()).collect();
+    let pockets = [("listed".to_string(), "9".to_string()), ("own-h".to_string(), "10".to_string())].into();
+    let added = crate::manufacture_tool_picker::additions(p["tools"].as_array().unwrap(), &tools, &ticked, &pockets).unwrap();
+    run(&mut app, "cam.tools.add", json!({"tools": added}));
+    // Picked in an operation: T3 is taken, so the next free number, T4.
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    take_library_tool(&mut app, &p, &mut form, library("picked", 3, 3));
+    let p = program(&mut app);
+    take_library_tool(&mut app, &p, &mut form, library("picked-own-h", 34, 3));
+    // What follows its T number has no mark; what was set apart keeps its number and is marked.
+    let p = program(&mut app);
+    let apart = |id: &str| crate::manufacture_tool_offsets::apart(p["tools"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap());
+    let marks = ["listed", "own-h", "picked", "picked-own-h"].map(apart);
+    assert_eq!(marks, [None, Some("H33".to_string()), None, Some("H34".to_string())]);
+    let passes = json!({
+        "top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+        "clearance_height": 40.0, "retract_height": 30.0, "ramp_angle": null, "lead_radius": 0.0
+    });
+    let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    for tool in ["listed", "own-h", "picked", "picked-own-h"] {
+        run(&mut app, "cam.operation.create", json!({"setup": setup, "tool": tool, "kind": kind}));
+    }
+    let dir = std::env::temp_dir().join(format!("millmold-h-follows-t-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.nc");
+    let r = run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1234}));
+    let nc = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}: {r}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    // The H each tool is called with, in the order cut.
+    let code = nc.lines().filter(|l| !l.trim_start().starts_with('('));
+    let mut calls: Vec<&str> =
+        code.flat_map(str::split_whitespace).filter(|w| w.strip_prefix('H').is_some_and(|n| n.parse::<u32>().is_ok())).collect();
+    calls.dedup();
+    assert_eq!(calls, ["H9", "H33", "H4", "H34"], "an H set apart from the T number in the library is kept:\n{nc}");
+}

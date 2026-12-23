@@ -1,0 +1,7 @@
+{
+  "en": {
+    "ui.cam_tool_offsets_apart": "This tool is T{number} but the program calls {offsets}, which can be another tool's length or diameter offset.",
+    "ui.cam_tool_offsets_follow": "Set H and D to {number}",
+    "ui.cam_tool_offsets_follow_help": "Set this tool's length and diameter offsets to its T number. Post the program again afterwards."
+  }
+}
