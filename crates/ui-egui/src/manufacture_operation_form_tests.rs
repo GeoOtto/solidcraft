@@ -1946,7 +1946,9 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
     form.stepdown = "7 mm".into();
 
     let (id, params) = form.save_command(&app.session.doc).unwrap();
-    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]), "{params}");
+    // The table has no plunge feed, and the app's own guess never replaces the tool's.
+    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "stepover"]), "{params}");
+    assert_eq!(params["plunge_feed"], 500.0);
     let shown = [params["spindle_rpm"].clone(), params["cutting_feed"].clone(), params["plunge_feed"].clone()];
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let saved = |app: &SolveApp| app.session.doc.manufacture.setups[0].operations[0].clone();
@@ -1955,7 +1957,7 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
         let shown = shown.as_f64().unwrap();
         assert!((got - shown).abs() <= 1e-6 * shown, "saved {got}, shown {shown}");
     }
-    assert_eq!(o.feeds_filled.len(), 4, "{:?}", o.feeds_filled);
+    assert_eq!(o.feeds_filled.len(), 3, "{:?}", o.feeds_filled);
 
     // The table changes; the saved operation opens as it was saved, and says what it is now.
     std::fs::write(dir.join("shop-feeds.json"), table(500).to_string() + " ").unwrap();
