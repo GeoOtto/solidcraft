@@ -25,9 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, HeavyBite, HoleChamfer,
-    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
-    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    AngleSettings, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave,
+    EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy,
+    SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -446,6 +446,15 @@ pub struct OperationForm {
     pub hole_chamfer: bool,
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
+    /// Drilling: the R plane above each hole's top; `None` in the saved operation shows the
+    /// built-in one and is saved as it was while the box still says so.
+    pub drill_feed_height: String,
+    pub(crate) drill_feed_height_unset: bool,
+    /// Drilling: how deep a through hole goes (0 the hole's own depth, 1 the stock's bottom),
+    /// then the point and this much past it.
+    pub drill_depth: usize,
+    pub tip_through: bool,
+    pub break_through: String,
     /// A contour's holding tabs, carried as the operation has them until the form shows them.
     pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
     /// A contour's picked start (design coordinates, mm), carried until the form has its pick button.
@@ -788,6 +797,11 @@ impl OperationForm {
             hole_chamfer: false,
             hole_chamfer_by: 0,
             hole_chamfer_size: len(0.5),
+            drill_feed_height: len(ShopDefaults::default().drill_feed_above),
+            drill_feed_height_unset: false,
+            drill_depth: 0,
+            tip_through: false,
+            break_through: len(0.0),
             contour_tabs: None,
             contour_entry: None,
             chamfer_width: len(0.5),
@@ -903,6 +917,7 @@ impl OperationForm {
         self.finish_stepover = len(d.finish_stepover);
         self.tip_offset = len(d.chamfer_tip_offset);
         self.chamfer_cusp = d.chamfer_cusp;
+        self.drill_feed_height = len(d.drill_feed_above);
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
@@ -1083,8 +1098,13 @@ impl OperationForm {
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
             }
-            Strategy::Drill { holes, cycle, chamfer, .. } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height } => {
                 self.geometry = holes.clone();
+                self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
+                self.drill_feed_height_unset = feed_height.is_none();
+                self.drill_depth = usize::from(*to_stock_bottom);
+                self.tip_through = *tip_through;
+                self.break_through = len(*break_through);
                 self.hole_chamfer = chamfer.is_some();
                 match *chamfer {
                     Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
@@ -1664,7 +1684,21 @@ impl OperationForm {
                 } else {
                     None
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer, tip_through: false, break_through: 0.0 }
+                let above = len(&self.drill_feed_height, tr!("ui.cam_op_drill_feed_height").to_string())?;
+                if above <= 0.0 {
+                    let label = tr!("ui.cam_op_drill_feed_height");
+                    return Err(tr!("ui.cam_op_bad_value", field = label, reason = self.drill_feed_height.trim()).to_string());
+                }
+                let as_saved = self.drill_feed_height_unset && (above - DEFAULT_DRILL_FEED_HEIGHT).abs() < 1e-3;
+                Strategy::Drill {
+                    holes: geometry,
+                    cycle,
+                    chamfer,
+                    tip_through: self.tip_through,
+                    break_through: len(&self.break_through, tr!("ui.cam_op_break_through").to_string())?,
+                    to_stock_bottom: self.drill_depth == 1,
+                    feed_height: (!as_saved).then_some(above),
+                }
             }
         };
         let kind = match (self.orientation, self.work_plane) {
@@ -3899,6 +3933,20 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             form.cycle = shown.get(at).copied().unwrap_or(0);
             if matches!(CYCLES.get(form.cycle).copied(), Some("peck" | "chip_break")) {
                 tip(ui, tr!("ui.cam_op_tip_peck"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck));
+            }
+            tip(ui, tr!("ui.cam_op_tip_drill_feed_height"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_drill_feed_height"), &mut form.drill_feed_height)
+            });
+            // A hole chamfer's depth is the chamfer's own.
+            if !form.hole_chamfer {
+                let to = [tr!("ui.cam_op_drill_to_hole"), tr!("ui.cam_op_drill_to_stock")];
+                tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| {
+                    ui_kit::choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut form.drill_depth, &to)
+                });
+                if CYCLES.get(form.cycle) != Some(&"tap") {
+                    tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through));
+                }
+                tip(ui, tr!("ui.cam_op_tip_break_through"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_break_through"), &mut form.break_through));
             }
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),

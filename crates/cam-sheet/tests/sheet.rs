@@ -396,7 +396,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 entry: None,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0 }),
+        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
