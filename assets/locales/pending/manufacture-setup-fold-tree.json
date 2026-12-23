@@ -1,6 +1,6 @@
 {
   "en": {
-    "ui.cam.fold_setup": "Show or hide this setup's operations"
+    "ui.cam.fold_setup": "Show or hide this setup's toolpaths"
   },
   "ar": {
     "ui.cam.fold_setup": "إظهار عمليات هذا الإعداد أو إخفاؤها"

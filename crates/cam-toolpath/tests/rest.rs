@@ -391,7 +391,7 @@ fn a_contour_stepping_in_cuts_only_the_corners_the_stock_has_and_leaves_what_ful
 fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_are_whole() {
     let (one, _) = arc_end_contour(None, 1, 0);
     let (gone, said) = arc_end_contour(Some(&Nothing), 16, 0);
-    let why = "roughing passes were left out: the setup's stock, less what the operations before cut, doesn't reach there";
+    let why = "roughing passes were left out: the setup's stock, less what the toolpaths before cut, doesn't reach there";
     assert_eq!(said, [format!("15 of 16 {why}")], "the wall pass stays");
     assert!((feed_at(&gone, -6.0) - feed_at(&one, -6.0)).abs() < 1e-6, "only the last pass");
     // With finishing passes every roughing pass goes, and the finishing ones are as they were.

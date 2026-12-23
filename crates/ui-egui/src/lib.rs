@@ -236,7 +236,7 @@ mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 mod manufacture_shop_feeds;
-pub mod manufacture_stock;
+
 mod manufacture_stock_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
@@ -6456,6 +6456,7 @@ impl SolveApp {
                 &self.preferences.ui_font,
             );
         }
+        solidcraft_ui_text::say_operation(self.preferences.cam_say_operation);
         solidcraft_ui_text::scope(&self.preferences.language)
     }
 

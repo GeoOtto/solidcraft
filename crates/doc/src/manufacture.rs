@@ -574,9 +574,9 @@ pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> 
     let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
     if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
         return Err(if probing {
-            format!("a probing operation needs a probe; tool {} is not one", tool.id)
+            format!("a probing toolpath needs a probe; tool {} is not one", tool.id)
         } else {
-            format!("tool {} is a probe; it can only be used by a probing operation", tool.id)
+            format!("tool {} is a probe; it can only be used by a probing toolpath", tool.id)
         });
     }
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
@@ -902,7 +902,7 @@ pub fn is_manual_nc(op: &Operation) -> bool {
 /// no coolant, no hand edits and no work plane.
 fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
     if matches!(op.kind, OperationKind::Positional { .. }) {
-        return Err("a Manual NC entry has no work plane: make it a 3-axis operation".into());
+        return Err("a Manual NC entry has no work plane: make it a 3-axis toolpath".into());
     }
     if !op.tool.trim().is_empty() || op.preset.is_some() {
         return Err("a Manual NC entry has no tool: leave `tool` empty and `preset` unset".into());
@@ -1179,7 +1179,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
 pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), Refusal> {
     use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Lead, LinkKind};
     if edits.len() > MAX_EDITS {
-        return Err(format!("an operation can hold at most {MAX_EDITS} toolpath edits"));
+        return Err(format!("a toolpath can hold at most {MAX_EDITS} toolpath edits"));
     }
     for (i, e) in edits.iter().enumerate() {
         if !name_is_valid(&e.id) {

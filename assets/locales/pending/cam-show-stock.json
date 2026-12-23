@@ -1,6 +1,6 @@
 {
   "en": {
-    "help.cam.show_stock": "Shows the in-process stock: the material left, see-through over the part. Click an operation to see it after that operation. Click a setup, or nothing, to see it after the last operation. It is worked out from the toolpaths, so it follows your edits.",
+    "help.cam.show_stock": "Shows the in-process stock: the material left, see-through over the part. Click a toolpath to see it after that toolpath. Click a setup, or nothing, to see it after the last toolpath. It is worked out from the toolpaths' moves, so it follows your edits.",
     "ui.cam.show_stock": "In-process stock",
     "ui.cam.stock_crashed": "the calculation stopped unexpectedly",
     "ui.cam.stock_failed": "The stock can't be shown: {why}",

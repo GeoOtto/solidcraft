@@ -69,9 +69,11 @@ fn refresh(app: &mut SolveApp) {
     app.prefs_window.cam_defaults = page;
 }
 
-/// Restore Defaults: the built-in values, in the copy being edited (Save writes them).
+/// Restore Defaults: the built-in values, in the copy being edited (Save writes them), and the
+/// built-in word for a toolpath.
 pub(super) fn restore(app: &mut SolveApp) {
     app.prefs_window.cam_defaults.edit = ShopDefaults::default();
+    app.preferences.cam_say_operation = Prefs::default().cam_say_operation;
 }
 
 /// Write the edited values to the shop's file, then read it back.
@@ -100,6 +102,16 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 folder_row(ui, app, "prefs.manufacture.tool_library", "cam_tool_library", |p| &mut p.cam_tool_library);
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
                 folder_row(ui, app, "prefs.manufacture.customers_folder", "cam_customers_folder", |p| &mut p.cam_customers_folder);
+            });
+        });
+        ui_kit::settings_section(ui, "cam_words", tr!(app, "prefs.manufacture.words"), |ui| {
+            ui_kit::settings_form(ui, labels, |ui| {
+                let words = [tr!(app, "prefs.manufacture.toolpath_word_toolpath"), tr!(app, "prefs.manufacture.toolpath_word_operation")];
+                let mut word = usize::from(app.preferences.cam_say_operation);
+                let response = ui_kit::choice_row(ui, tr!(app, "prefs.manufacture.toolpath_word"), "prefs_cam_say_operation", &mut word, &words)
+                    .backing_on_hover_text(tr!(app, "prefs.manufacture.toolpath_word_help"));
+                app.preferences.cam_say_operation = word == 1;
+                crate::scenario::publish_target("prefs:cam_say_operation", response.rect);
             });
         });
         ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {
