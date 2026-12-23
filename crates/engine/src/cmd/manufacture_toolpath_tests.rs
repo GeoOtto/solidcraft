@@ -3155,9 +3155,9 @@ fn a_round_face_beside_a_different_round_is_not_taken_with_it() {
     run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 6.35], [50.8, 0, 6.35]], "radius": 0.25, "body": "Part"}));
     run(&mut s, "solid.fillet", json!({"edges": [[25.4, 0, 12.7]], "radius": 0.125, "body": "Part"}));
     let st = s.world_state().unwrap();
-    let b = &st.body("Part").unwrap().body;
+    let b = st.body("Part").unwrap();
     let round: Vec<usize> =
-        (0..b.face_count()).filter(|i| !matches!(solidcraft_kernel::face_surface(b, *i), Some(FaceSurface::Plane { .. }))).collect();
+        (0..b.body.face_count()).filter(|i| !matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { .. }))).collect();
     assert!(round.len() >= 3, "{round:?}");
     for f in round {
         assert_eq!(whole_round_faces(b, &[f]), vec![f]);
@@ -3169,7 +3169,8 @@ fn a_round_face_beside_a_different_round_is_not_taken_with_it() {
         let kind = |i: usize| matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Cone { .. }));
         let pieces = whole_round_faces(b, &[f]);
         assert!(pieces.len() >= 2 && pieces.iter().all(|p| kind(*p) == kind(f)), "{f}: {pieces:?}");
-    } // The table read once for the body says of each face what asking about it alone does.
+    }
+    // The table read once for the body says of each face what asking about it alone does.
     let table = b.face_pieces();
     assert_eq!(table.len(), b.body.face_count());
     for (f, pieces) in table.iter().enumerate() {
@@ -3206,10 +3207,11 @@ fn time_drilling_a_plate_of_split_holes() {
     let path = dir.path().join("Plate.step");
     std::fs::write(&path, step_export(&[&plate], "SolidCraft").unwrap()).unwrap();
     let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
     run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
     let name = s.world_state().unwrap().bodies[0].name.clone();
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
-    run(&mut s, "cam.setup.create", json!({"part_bodies": [name], "stock_around": {"side": 2.0, "top": 0.0, "bottom": 0.0}}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": [name], "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}}));
     let halves = split_pieces(&s, false);
     let st = s.world_state().unwrap();
     let su = &s.doc.manufacture.setups[0];
@@ -3230,7 +3232,7 @@ fn time_drilling_a_plate_of_split_holes() {
     let mut one = Vec::new();
     for f in &faces {
         if crate::cmd::manufacture_plane::whole_round_faces(b, &[*f]).iter().min() == Some(f) {
-            one.push(split_pieces(&s, false)[faces.iter().position(|g| g == f).unwrap()].clone());
+            one.push(halves[faces.iter().position(|g| g == f).unwrap()].clone());
         }
     }
     for (what, holes) in [("one half of each", &one), ("both halves of each", &halves)] {
