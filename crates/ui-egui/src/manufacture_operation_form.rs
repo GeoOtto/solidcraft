@@ -19,6 +19,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
+use solidcraft_engine::cmd::manufacture_toolpath::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, PROFILE_ANGLE_TOLERANCE_DEG};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
@@ -351,13 +352,6 @@ const ADAPTIVE_LOAD: f64 = 0.1;
 /// default (cam-toolpath `bore::default_pitch`).
 const BORE_PITCH_SHARE: f64 = 0.1;
 
-/// How deep a thread mill cuts a 60° thread when no depth is typed, in pitches: inside, and
-/// outside (cam-toolpath `thread::INTERNAL_DEPTH_PER_PITCH` and `EXTERNAL_DEPTH_PER_PITCH`).
-const THREAD_DEPTHS: [f64; 2] = [0.5413, 0.6134];
-
-/// How far from 60° a thread mill may be ground, in degrees, and still take those depths
-/// (cam-toolpath `thread::PROFILE_ANGLE_TOLERANCE_DEG`).
-const THREAD_ANGLE_TOLERANCE: f64 = 0.5;
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
 
@@ -1827,8 +1821,8 @@ impl OperationForm {
         }
         let named = named_thread(&self.thread);
         let pitch = named.as_ref().map(|t| t.pitch).or_else(|| self.eval(doc, &self.pitch, ValueKind::Length).ok()).filter(|p| *p > 0.0);
-        let sixty = tool.and_then(|t| t.profile_angle).is_none_or(|a| (a.to_degrees() - 60.0).abs() <= THREAD_ANGLE_TOLERANCE);
-        let [inside, outside] = THREAD_DEPTHS;
+        let sixty = tool.and_then(|t| t.profile_angle).is_none_or(|a| (a.to_degrees() - 60.0).abs() <= PROFILE_ANGLE_TOLERANCE_DEG);
+        let [inside, outside] = [INTERNAL_DEPTH_PER_PITCH, EXTERNAL_DEPTH_PER_PITCH];
         let depth = pitch.filter(|_| sixty).map(|p| p * if self.internal { inside } else { outside });
         drive_known(&mut self.thread_depth, &mut self.filled.thread_depth, depth.map(shown), typing);
 
@@ -1850,6 +1844,16 @@ impl OperationForm {
         // A tool that doesn't say how many teeth it has cuts as if it had one.
         let teeth = tool.map(|t| t.thread_teeth.unwrap_or(1).to_string());
         drive_known(&mut self.teeth_per_step, &mut self.filled.teeth_per_step, teeth, typing);
+    }
+
+    /// Clear: no geometry, and nothing measured off it, so no box keeps showing the old hole.
+    fn clear_picks(&mut self) {
+        self.auto_holes = false;
+        self.modelled_chamfer_angle = None;
+        self.geometry.clear();
+        self.walls.clear();
+        self.diameters.clear();
+        self.note = None;
     }
 
     /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
@@ -3360,10 +3364,7 @@ pub(crate) fn show(
             }
         }
         Press::Clear => {
-            form.auto_holes = false;
-            form.modelled_chamfer_angle = None;
-            form.geometry.clear();
-            form.note = None;
+            form.clear_picks();
         }
         Press::Remove(row) => {
             form.auto_holes = false;
