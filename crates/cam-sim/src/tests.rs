@@ -1716,9 +1716,6 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
             }
         }
     }
-    // A view lying flat in the stock's XY is told to read sections.
-    let level = Rigid3::frame(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
-    assert!(stock.view(&level).top_at(0.0, 0.0).is_err());
 }
 
 #[test]
@@ -1727,21 +1724,25 @@ fn a_tilted_view_reads_the_highest_material_near_its_line() {
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
     let cell = stock.dexels.cell();
-    // Tilted 22° and 37° about X (a 3+2 setup), its origin over the block.
-    for (sin, cos) in [(0.375f64, 0.927f64), (0.6, 0.8)] {
+    // Tilted 22° and 37° about X (a 3+2 setup), its origin over the block; then 90°, onto the
+    // front and the back (P-4142's side cuts, 2026-12-23: not read at all, so every plunge fed from
+    // the raw stock's top), a hair off 90°, and 90° onto a corner.
+    let turned = [(0.375f64, 0.927f64, 0.0f64), (0.6, 0.8, 0.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (1.0, 1e-7, 0.0), (1.0, 0.0, 0.6)];
+    for (sin, cos, round) in turned {
         let n = (sin * sin + cos * cos).sqrt();
         let (sin, cos) = (sin / n, cos / n);
-        let frame = Rigid3::frame(Vec3::new(50.0, 20.0, 30.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, cos, sin)).unwrap();
+        let along = Vec3::new((1.0 - round * round).sqrt(), round, 0.0);
+        let frame = Rigid3::frame(Vec3::new(50.0, 20.0, 30.0), along, Vec3::new(-round * cos, along.x * cos, sin)).unwrap();
         let v = stock.view(&frame);
         let zs = frame.vector(Vec3::Z);
         let (xs, ys) = (frame.vector(Vec3::X), frame.vector(Vec3::Y));
-        for (x, y, r) in [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (10.0, -5.0, 5.0), (-30.0, 8.0, 2.0), (0.0, 40.0, 3.0), (200.0, 0.0, 3.0)] {
+        for (x, y, r) in [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (10.0, -5.0, 5.0), (-30.0, 8.0, 2.0), (0.0, 40.0, 3.0), (200.0, 0.0, 3.0), (5.0, -12.0, 3.0), (-20.0, -17.0, 2.0), (12.0, 13.0, 4.0)] {
             let got = v.top_near(x, y, r).unwrap();
             // The highest material point found by sampling within `rr` of the line.
             let o = frame.point(Vec3::new(x, y, 0.0));
             let sampled = |rr: f64| {
                 let mut seen: Option<f64> = None;
-                for k in 0..=1200 {
+                for k in 0..=2400 {
                     let t = -60.0 + 0.05 * k as f64;
                     for a in 0..48 {
                         let ang = a as f64 * std::f64::consts::PI / 24.0;

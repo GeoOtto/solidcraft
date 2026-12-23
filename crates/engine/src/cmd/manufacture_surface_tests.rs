@@ -986,6 +986,38 @@ fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
     assert!(moves[3].kind == MoveKind::Linear && near(moves[3].to, [0.8, 0.0, 3.0]) && moves[3].feed == 300.0, "{moves:?}");
 }
 
+/// A round end is read where it is: over a slope, a step beside it and a thin pin, the height read
+/// is never lower than the lowest the tool may really stand (its end sampled finely), and never
+/// more than a small share of the radius higher; read as a flat disc it stood up to a radius over.
+#[test]
+fn a_round_end_is_read_where_it_touches_the_stock() {
+    let (radius, n) = (3.175, 400);
+    let slope = |x: f64, _y: f64| x;
+    let step = |x: f64, _y: f64| if x > 2.0 { 3.0 } else { 0.0 };
+    let pin = |x: f64, y: f64| if (x - 1.0).hypot(y) < 0.2 { 2.0 } else { 0.0 };
+    let stocks: [&dyn Fn(f64, f64) -> f64; 3] = [&slope, &step, &pin];
+    // The points of the disc, finely: where from the axis, and how far out.
+    let points: Vec<(f64, f64, f64)> = (0..=n)
+        .flat_map(|k| (0..180).map(move |a| (radius * k as f64 / n as f64, (2.0 * a as f64).to_radians())))
+        .map(|(r, a)| (r * a.cos(), r * a.sin(), r))
+        .collect();
+    for (which, height) in stocks.iter().enumerate() {
+        for corner in [radius, 0.8] {
+            let top = |r: f64| Some(points.iter().filter(|p| p.2 <= r + 1e-9).map(|p| height(p.0, p.1)).max_by(f64::total_cmp));
+            let flat = radius - corner;
+            let rise = |r: f64| if r <= flat { 0.0 } else { corner - (corner * corner - (r - flat).powi(2)).max(0.0).sqrt() };
+            let real = points.iter().map(|p| height(p.0, p.1) - rise(p.2)).fold(f64::NEG_INFINITY, f64::max);
+            let got = round_top(top, radius, radius, corner).unwrap().unwrap();
+            assert!(got >= real - 1e-9, "stock {which}, corner {corner}: read {got}, the tool stands at {real}");
+            assert!(got <= real + 0.25 * corner + 0.02, "stock {which}, corner {corner}: read {got}, the tool stands at {real}");
+        }
+    }
+    // Nothing there, not told, and a flat end.
+    assert_eq!(round_top(|_| Some(None), 3.0, 3.0, 3.0), Some(None));
+    assert_eq!(round_top(|_| None, 3.0, 3.0, 3.0), None);
+    assert_eq!(round_top(|r| Some(Some(r)), 3.0, 3.0, 0.0), Some(Some(3.0)));
+}
+
 /// The area of a counter-clockwise outline of lines.
 fn area(regions: &[Region2]) -> f64 {
     regions.iter().flat_map(|g| &g.outer.segs).map(|s| 0.5 * (s.start().x * s.end().y - s.end().x * s.start().y)).sum()
@@ -1055,4 +1087,92 @@ fn adaptive_roughing_on_a_picked_pocket_floor_clears_the_pocket() {
     let cuts = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }));
     let lowest = cuts.map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     assert!((14.0..=14.0 + 2.0 * 0.1 + 1e-6).contains(&lowest), "the floor at 14 is cleared, got {lowest}");
+}
+
+/// A step in the front of a 2 x 2 x 1 in block, roughed from above, then finished from the front
+/// (the trunnion at 90 degrees) with a 1/4 ball. The stock the roughing left is read in that view:
+/// each way down feeds only the last bit over it. The read was refused at exactly 90 degrees, so
+/// all of them fed from in front of the raw block: 12.7 in of straight down on this part, and
+/// hours on P-4142 (2026-12-23). No rapid goes into the stock the roughing left.
+#[test]
+fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
+    const IN: f64 = 25.4;
+    // How much the roughing leaves on the step's wall, half an inch behind the front.
+    let (wall, left) = (-0.5 * IN, 0.01 * IN);
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 2.0 * IN, "width": 2.0 * IN, "height": IN, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 1.4 * IN, "width": 0.5 * IN, "height": 0.6 * IN, "corner": [0.3 * IN, 0, 0.4 * IN], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let mut rougher = end_mill();
+    rougher["diameter"] = json!(0.375 * IN);
+    rougher["shaft_diameter"] = json!(0.375 * IN);
+    let mut ball = end_mill();
+    ball["id"] = json!("T2");
+    ball["number"] = json!(2);
+    ball["kind"] = json!("ball_end_mill");
+    ball["diameter"] = json!(0.25 * IN);
+    ball["shaft_diameter"] = json!(0.25 * IN);
+    ball["corner_radius"] = json!(0.125 * IN);
+    run(&mut s, "cam.tools.add", json!({"tools": [rougher, ball]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "box", "min": [0, 0, 0], "max": [2.0 * IN, 2.0 * IN, IN]}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut toolpath = |tool: &str, kind: Value| -> Toolpath {
+        let op = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 13.0 * IN}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap()
+    };
+    let passes = |top: f64, bottom: f64, stepdown: f64, stepover: f64, left: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": stepdown, "stepover": stepover, "radial_stock_to_leave": left, "axial_stock_to_leave": left,
+               "clearance_height": top + 15.0, "retract_height": top + 5.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    toolpath(
+        "T1",
+        json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 0.1 * IN, "tolerance": 0.1,
+               "boundary": {"boundary": "stock"}, "passes": passes(IN, 0.4 * IN, 0.3 * IN, 0.1 * IN, left)}),
+    );
+    let t = toolpath(
+        "T2",
+        json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -1.0, 0.0],
+               "strategy": {"strategy": "steep_shallow3d", "faces": [], "boundary": {"boundary": "part"}, "slope": 30f64.to_radians(),
+                            "tolerance": 0.01, "passes": passes(0.0, wall, 0.05 * IN, 0.05 * IN, 0.0)}}),
+    );
+    let unread = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not be read"));
+    assert!(t.findings.iter().find(unread).is_none(), "{:?}", t.findings);
+    let (mut downs, mut fed, mut lowest) = (0, 0.0, f64::INFINITY);
+    let mut at: Option<[f64; 3]> = None;
+    for m in t.moves.iter().filter(|m| !m.kind.is_marker()) {
+        if let Some(p) = at
+            && m.kind == MoveKind::Linear
+            && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) < 1e-9
+            && m.to[2] < p[2] - 1e-9
+        {
+            downs += 1;
+            fed += p[2] - m.to[2];
+        }
+        if m.kind == MoveKind::Rapid {
+            lowest = f64::min(lowest, m.to[2]);
+        }
+        at = Some(m.to);
+    }
+    assert!(downs > 0 && lowest < 0.5 * wall, "it comes down at a rapid into the step: {downs} ways down, lowest rapid {} in", lowest / IN);
+    assert!(lowest >= wall + left - 1e-6, "a rapid goes into the stock left on the wall: {} in", lowest / IN);
+    let each = fed / f64::from(downs) / IN;
+    assert!(each < 0.08, "{downs} ways down feed {each} in each, {} in in all", fed / IN);
 }

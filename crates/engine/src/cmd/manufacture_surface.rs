@@ -47,6 +47,11 @@ const MAX_SAMPLE: f64 = 50.0;
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
 pub(crate) const PLUNGE_FROM: f64 = 2.54;
 
+/// Above a 3D finishing pass's start, or above the stock read over it, how high the plunge feed
+/// starts (mm): 0.02 in. A finish comes down thousands of times (P-4142, 2026-12-23: over 12,000),
+/// so the last tenth of an inch at the plunge feed was most of its time.
+pub(crate) const FINISH_FROM: f64 = 0.508;
+
 /// 3D adaptive roughing's levels worked out at the same time (George, 2026-12-07: a 10 x 8 in
 /// plate sat for minutes, one level after another on one core): one level per core on the
 /// kernel's own threads, since a level's clearing calls the kernel. The cores a level does not
@@ -524,7 +529,7 @@ fn make_3d(
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
                 link_z,
-                plunge_from: PLUNGE_FROM,
+                plunge_from: FINISH_FROM,
                 direction: *direction,
                 feed: feeds.cutting,
                 plunge_feed: feeds.plunge,
@@ -631,7 +636,7 @@ fn make_3d(
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
                 link_z,
-                plunge_from: PLUNGE_FROM,
+                plunge_from: FINISH_FROM,
                 direction: *direction,
                 feed: feeds.cutting,
                 plunge_feed: feeds.plunge,
@@ -1163,6 +1168,9 @@ pub(crate) enum StockTops<'a> {
     /// The conservative in-process stock before the operation (Verify Vera: the only stock to
     /// decide from).
     Left(&'a StockLeft<'a>),
+    /// The same for a tool of this `radius` with a round end (a `corner` radius: a ball's is its
+    /// whole radius), read where its end really is: [`round_top`].
+    Round { left: &'a StockLeft<'a>, radius: f64, corner: f64 },
     /// It could not be read: the setup's raw stock top, everywhere.
     Raw(f64),
     /// Nothing could be read: every plunge feeds from where it starts.
@@ -1181,14 +1189,14 @@ impl StockTops<'_> {
     pub(crate) fn near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         match self {
             // The conservative copy shows a wall the finishing tool touches (the part's own, or
-            // one cut to it) up to its wall skin closer than it is: read inside that, or every
-            // pass that starts on a wall feeds down from the wall's top.
-            // The conservative copy shows a wall the finishing tool touches (the part's own, or
             // one roughed to it) closer than it is: by its wall skin, and by what the roughing's
             // fitted outline leaves (up to ~3 roughing tolerances). Read inside both, or every
             // pass that starts on a wall feeds down from the wall's top (Bill, 2026-12-10: 102936
             // Steep and shallow, all 1,524 plunges fed from the stock's top, 25 min).
             StockTops::Left(s) => s.top_near(x, y, (r - s.wall_skin() - WALL_LEFT).max(0.0)).ok(),
+            StockTops::Round { left, radius, corner } => {
+                round_top(|r| left.top_near(x, y, (r - left.wall_skin() - WALL_LEFT).max(0.0)).ok(), r, *radius, *corner)
+            }
             StockTops::Raw(top) => Some(Some(*top)),
             StockTops::Unknown => None,
             #[cfg(test)]
@@ -1202,11 +1210,42 @@ impl StockTops<'_> {
     pub(crate) fn near_whole(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         match self {
             StockTops::Left(s) => s.top_near(x, y, r).ok(),
+            StockTops::Round { left, radius, corner } => round_top(|r| left.top_near(x, y, r).ok(), r, *radius, *corner),
             #[cfg(test)]
             StockTops::GivenWhole(_, f) => f(x, y, r),
             _ => self.near(x, y, r),
         }
     }
+}
+
+/// How many rings a round end is read in ([`round_top`]).
+const END_RINGS: usize = 8;
+
+/// The lowest a round-ended tool's tip may stand over the stock, or `None` for nothing there:
+/// `top(r)` is the stock's top within `r` of its axis, the tool's `radius` has a `corner` radius,
+/// and the stock is asked for within `r` (the radius, or more to cover a stretch moved along).
+/// The stock under the end's rise counts lower by that rise: on a slope, the flat disc's highest
+/// point stands well over where the ball touches, and the tool fed down from there. In rings, each
+/// with the stock's top over all of it and the end's least rise over it, so never too low.
+fn round_top(top: impl Fn(f64) -> Option<Option<f64>>, r: f64, radius: f64, corner: f64) -> Option<Option<f64>> {
+    let extra = r - radius;
+    let corner = corner.min(radius);
+    // Nothing within the whole disc, or a tool with no round end to speak of.
+    let whole = top(r)?;
+    if whole.is_none() || corner <= 0.0 || extra < 0.0 {
+        return Some(whole);
+    }
+    let mut tip = top(radius - corner + extra)?;
+    for k in 1..=END_RINGS {
+        let out = |k: usize| corner * k as f64 / END_RINGS as f64;
+        let rise = corner - (corner * corner - out(k - 1) * out(k - 1)).max(0.0).sqrt();
+        let over = if k == END_RINGS { whole } else { top(radius - corner + out(k) + extra)? };
+        tip = match (tip, over.map(|t| t - rise)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    Some(tip)
 }
 
 /// How far along a pass (in tool radii) [`feed_into_stock`] starts looking for a column clear
