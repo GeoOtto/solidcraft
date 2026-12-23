@@ -514,6 +514,8 @@ fn one_edge_picked_at_each_end_of_a_block_cuts_only_the_two_ends() {
     let setup = inch_setup(&mut s);
     let ends = [0.0, 3.0 * INCH].map(|x| edge_where(&s, |p| p.z.abs() < 1e-9 && (p.x - x).abs() < 1e-9));
     let op = open_contour(&mut s, &setup, &ends, 0.5, 0.0);
+    let notes = findings_of(&mut s, &op);
+    assert!(!notes.iter().any(|(k, _)| k == "pick_left_out"), "{notes:?}");
     let c = cuts_at(&mut s, &op, 0.0);
     let r = 5.0;
     assert!(c.iter().any(|p| (p[0] + r).abs() < 1e-6) && c.iter().any(|p| (p[0] - 3.0 * INCH - r).abs() < 1e-6), "{c:?}");
@@ -1589,7 +1591,9 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
     let strategy: Strategy =
         serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
     let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
-    assert!(left.is_empty(), "{left:?}");
+    // One edge of the floor's four is picked: the whole outline is cut, and said once.
+    let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Only some edges of an outline are picked"));
+    assert!(left.len() == 1 && said(&left[0]), "{left:?}");
     assert_eq!(g.regions.len(), 2, "{:?}", g.regions);
     assert_eq!(g.region_tops.len(), 2);
     let mut tops: Vec<f64> = g.region_tops.iter().map(|z| (z * 1e9).round() / 1e9).collect();
