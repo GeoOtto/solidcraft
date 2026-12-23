@@ -13,6 +13,12 @@ are the definition.
 - Every number is in fixed units, whatever the design shows: **millimetres**, **degrees**,
   **seconds**, **mm/min**, **rpm**. `display_units` (`"mm"` or `"in"`) says which units the
   printed sheet should use; converting is the reader's job (25.4 mm to the inch).
+- `dual_units` true (or missing) means the printed sheet says every dimension in both units,
+  `display_units` first and the other in brackets: `0.4724" [12.000 mm]`, 4 places in inches and
+  3 in millimetres. That is lengths, diameters, stock and part sizes, depths and stick-outs.
+  Positions in a finding's text (`X0.5000`), feeds and speeds stay in `display_units` alone, as
+  the control shows them. The text in `findings`, `warnings` and `before_loading` is already
+  written that way: print it as it is.
 - A value that is not known is `null`, never a guess. Every coordinate (stock, part, fixtures,
   Z values) is in that setup's work coordinate system; Z values of tools are the tool tip.
 - Text (names, descriptions, warnings) is typed by people. Escape it before putting it in HTML.
@@ -34,6 +40,7 @@ are the definition.
 | `version` | integer | `1` |
 | `generator` | string | What wrote it, such as `"SolidCraft 0.56.0"` |
 | `display_units` | `"mm"` or `"in"` | Units to print in |
+| `dual_units` | boolean | Print each dimension in both units (rule above); missing in an older file: true |
 | `job` | object | The job the design was opened for (below); fields `null` when opened by hand |
 | `created` | string or null | When it was written, ISO 8601 UTC (`2026-12-05T16:00:00Z`) |
 | `design` | string or null | The design file's name, no folder |

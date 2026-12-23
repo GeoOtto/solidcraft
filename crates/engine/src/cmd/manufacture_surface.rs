@@ -28,9 +28,10 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
+    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Stock, Tool,
     Toolpath,
 };
+use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_ceiling::setup_ceiling;
@@ -371,7 +372,18 @@ fn make_3d(
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
-            let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
+            // The setup's own stock seen from above, up to its top.
+            let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
+            // Within the stock, the tool's edge reaches the stock's edge from outside: its
+            // center goes a radius past it. Held inside, it could not come round a part nearly
+            // as wide as its bar (George's 1.0 round bar, 2026-12-22: nothing cut, or only the
+            // level over the part). What it reaches past the stock is air, and not cut.
+            let past = match (boundary, &prism) {
+                (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
+                _ => None,
+            };
+            let regions: Vec<Region2> =
+                past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
             // The Adaptive passes reach at most the tool's radius sideways: a larger optimal load
             // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
             // (George, 2026-12-08: Generate never refuses).
@@ -403,13 +415,6 @@ fn make_3d(
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
             // setup's stock as a prism (its extent seen from above, up to its top).
-            let prism = match stock {
-                Some(_) => None,
-                None => face::stock_extent(&setup.stock, work_plane.as_ref()).ok().map(|(lo, hi)| StockPrism {
-                    regions: vec![Region2 { outer: lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), holes: Vec::new() }],
-                    top: hi[2],
-                }),
-            };
             let outside = match (stock, prism.as_ref()) {
                 (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures }),
                 (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures }),
@@ -759,6 +764,44 @@ struct StockPrism {
     top: f64,
 }
 
+impl StockPrism {
+    /// The setup's `stock` seen along the tool axis: a bar standing along it is round, any other
+    /// stock (or a tilted view) the box round it.
+    fn of(stock: &Stock, work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>) -> Option<StockPrism> {
+        let (lo, hi) = face::stock_extent(stock, work_plane).ok()?;
+        let round = match stock {
+            Stock::Cylinder { center, radius, .. } | Stock::Tube { center, outer_radius: radius, .. } if work_plane.is_none() => {
+                Some((Vec2::new(center[0], center[1]), *radius))
+            }
+            _ => None,
+        };
+        let outer = match round {
+            Some((center, radius)) if radius.is_finite() && radius > 0.0 => {
+                Loop2 { segs: vec![Seg2::Arc { center, radius, start: 0.0, sweep: std::f64::consts::TAU }] }
+            }
+            _ => lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]),
+        };
+        Some(StockPrism { regions: vec![Region2 { outer, holes: Vec::new() }], top: hi[2] })
+    }
+
+    /// Its outline grown by `by`: a bar's circle, or a box with its corners kept square.
+    fn grown(&self, by: f64) -> Option<Vec<Region2>> {
+        let outer = &self.regions.first()?.outer;
+        if let [Seg2::Arc { center, radius, start, sweep }] = outer.segs.as_slice() {
+            let arc = Seg2::Arc { center: *center, radius: radius + by, start: *start, sweep: *sweep };
+            return Some(vec![Region2 { outer: Loop2 { segs: vec![arc] }, holes: Vec::new() }]);
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for q in outer.segs.iter().map(Seg2::start) {
+            lo = [lo[0].min(q.x), lo[1].min(q.y)];
+            hi = [hi[0].max(q.x), hi[1].max(q.y)];
+        }
+        let (lo, hi) = ([lo[0] - by, lo[1] - by], [hi[0] + by, hi[1] + by]);
+        (lo[0] < hi[0] && lo[1] < hi[1])
+            .then(|| vec![Region2 { outer: lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), holes: Vec::new() }])
+    }
+}
+
 impl Remaining for StockPrism {
     fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
         Ok(if low > self.top { Vec::new() } else { self.regions.clone() })
@@ -842,7 +885,7 @@ pub(crate) enum StockTops<'a> {
 impl StockTops<'_> {
     /// `Some(top)` of the material within `r` of `(x, y)` (`Some(None)`: none there), `None`
     /// when it can't be told.
-    fn near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+    pub(crate) fn near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         match self {
             // The conservative copy shows a wall the finishing tool touches (the part's own, or
             // one cut to it) up to its wall skin closer than it is: read inside that, or every
@@ -863,7 +906,7 @@ impl StockTops<'_> {
     }
 
     /// As [`StockTops::near`] but over the tool's whole disc, a wall's leftover included.
-    fn near_whole(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+    pub(crate) fn near_whole(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         match self {
             StockTops::Left(s) => s.top_near(x, y, r).ok(),
             #[cfg(test)]
@@ -904,6 +947,38 @@ pub(crate) struct Fed {
     /// Where the first sideways or slanted rapid fed whole through stock starts: the finishing
     /// tool cuts stock no roughing took there.
     pub through: Option<[f64; 3]>,
+}
+
+/// Every rapid straight down (the first move counts as one) stops [`PLUNGE_FROM`] above the stock
+/// within `radius` of it, and the rest of the way is fed at `plunge_feed`; one that ends above it
+/// is left as it is, and so is every other move. For a thread mill or a bore, which comes down in
+/// a hole that may not be open yet.
+pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, plunge_feed: f64) {
+    let mut out = Vec::with_capacity(moves.len());
+    let mut at: Option<[f64; 3]> = None;
+    for m in std::mem::take(moves) {
+        if m.kind.is_marker() {
+            out.push(m);
+            continue;
+        }
+        let to = m.to;
+        let p = at.replace(to).unwrap_or([to[0], to[1], f64::INFINITY]);
+        let down = matches!(m.kind, MoveKind::Rapid) && (to[0] - p[0]).hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2];
+        // Read to the tool's edge less the skin a cut wall shows: beside a finished wall is open.
+        let floor = match tops.near(to[0], to[1], radius).filter(|_| down) {
+            Some(Some(top)) if to[2] < top => top + PLUNGE_FROM,
+            _ => f64::NEG_INFINITY,
+        };
+        if to[2] >= floor {
+            out.push(m);
+            continue;
+        }
+        if floor < p[2] {
+            out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+        }
+        out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+    }
+    *moves = out;
 }
 
 /// Finishing passes (Parallel, Steep and shallow, 3D Contour) are planned against the part

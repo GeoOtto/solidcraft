@@ -793,6 +793,17 @@ fn rib() -> StockTops<'static> {
     StockTops::Given(Box::new(|x: f64, y: f64, r: f64| Some(Some(if (x - 4.5).hypot(y - 1.0) <= 0.05 + r { 5.0 } else { 0.0 }))))
 }
 
+/// A thread mill or a bore comes down at a rapid to over the stock, then feeds; a rapid that ends
+/// above the stock, one up and one across are left as they are.
+#[test]
+fn a_rapid_down_into_stock_is_fed_from_above_it_and_nothing_else_changes() {
+    let mut moves = vec![rapid([4.5, 1.0, 20.0]), rapid([4.5, 1.0, 1.0]), rapid([4.5, 1.0, 20.0]), rapid([0.0, 1.0, 20.0]), rapid([0.0, 1.0, 0.5])];
+    feed_down_into_stock(&mut moves, &rib(), 1.0, 300.0);
+    let zs: Vec<(bool, f64)> = moves.iter().map(|m| (m.kind == MoveKind::Rapid, m.to[2])).collect();
+    assert_eq!(zs, vec![(true, 20.0), (true, 5.0 + PLUNGE_FROM), (false, 1.0), (true, 20.0), (true, 20.0), (true, 0.5)]);
+    assert_eq!(moves[2].feed, 300.0);
+}
+
 /// Verify Vera (2026-12-10): a rapid passing a thin pin that falls between two samples is
 /// still seen, and fed with a note's point; the first move counts as coming straight down; a
 /// rapid just at the stock's top is fed, one well over it is not.

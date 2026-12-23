@@ -398,6 +398,41 @@ impl Layout {
     }
 }
 
+/// The band of the XY plane a leaning tool stands over: every point of the tool is within its
+/// radius of the vertical plane through its axis. The box around a tool leaning across both X and
+/// Y is mostly empty, so its columns are taken from this band instead.
+struct Band {
+    tip: Vec3,
+    /// The way the axis leans in XY (unit), or `None` for one square to it (the box is exact).
+    lean: Option<(f64, f64)>,
+    radius: f64,
+}
+
+impl Band {
+    fn new(tip: Vec3, axis: Vec3, radius: f64) -> Band {
+        let across = (axis.x * axis.x + axis.y * axis.y).sqrt();
+        let lean = (across > 1e-6).then(|| (axis.x / across, axis.y / across));
+        // The slack keeps a column exactly on the edge, which the cut itself then decides.
+        Band { tip, lean, radius: radius + 1e-6 }
+    }
+
+    /// The columns of row `j` within `i0..=i1` that the band crosses, or `None` for none.
+    fn row(&self, g: &Layout, j: usize, i0: usize, i1: usize) -> Option<(usize, usize)> {
+        let Some((lx, ly)) = self.lean else { return Some((i0, i1)) };
+        let (_, y) = g.center(0, j);
+        // Distance from the plane, `(y - tip.y)·lx - (x - tip.x)·ly`, between -radius and radius.
+        let along = (y - self.tip.y) * lx;
+        if ly.abs() < 1e-6 {
+            return Some((i0, i1));
+        }
+        let (a, b) = ((along - self.radius) / ly, (along + self.radius) / ly);
+        let at = |v: f64| (self.tip.x + v - g.x0) / g.cell;
+        let from = at(a.min(b)).ceil().max(i0 as f64);
+        let to = at(a.max(b)).floor().min(i1 as f64);
+        (from <= to).then_some((from as usize, to as usize))
+    }
+}
+
 /// Takes `cut` (any intervals, possibly overlapping) out of a column; returns the length removed.
 fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     if col.is_empty() || cut.is_empty() {
@@ -472,7 +507,9 @@ fn overlap_in(
     let mut cut_inner = Vec::new();
     let mut deepest: Option<f64> = None;
     let mut inner_clear = true;
+    let band = Band::new(tip, axis, cutter.max_radius(part));
     for j in ja..=jb {
+        let Some((i0, i1)) = band.row(g, j, i0, i1) else { continue };
         for i in i0..=i1 {
             let Some(col) = columns.get((j - j0) * g.nx + i) else { continue };
             // A column whose material all lies at or below the lowest the pieces reach meets
@@ -555,12 +592,22 @@ impl Strip<'_> {
     /// columns, mm.
     pub(crate) fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let flutes = |k: ToolPart| k == ToolPart::Flutes;
+        let Some(low) = cutter.lowest_z(tip, axis, flutes) else { return 0.0 };
+        if low >= self.g.top {
+            return 0.0;
+        }
         let Some((lo, hi)) = cutter.bounds(tip, axis, flutes) else { return 0.0 };
         let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
+        let band = Band::new(tip, axis, cutter.max_radius(flutes));
         let mut cut = Vec::new();
         let mut removed = 0.0;
         for j in j0..=j1 {
+            let Some((i0, i1)) = band.row(&self.g, j, i0, i1) else { continue };
             for i in i0..=i1 {
+                // Nothing there to cut: no material, or all of it below the tool.
+                if self.columns.get((j - self.j0) * self.g.nx + i).and_then(|c| c.last()).is_none_or(|top| top.1 <= low) {
+                    continue;
+                }
                 let (x, y) = self.g.center(i, j);
                 cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
                 removed += self.subtract(i, j, &mut cut);
