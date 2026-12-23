@@ -4753,9 +4753,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 })
             })
         });
-        for (line, tone) in tool_fit_lines(doc, form) {
-            ui_kit::status_line(ui, line, tone);
-        }
         let first = suited.first().or(others.first());
         if let Some(t) = from_library {
             press = Press::LibraryTool(t);
@@ -4877,6 +4874,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
                 press = Press::DiameterRange;
             }
+        }
+        for (line, tone) in tool_fit_lines(doc, form) {
+            ui_kit::status_line(ui, line, tone);
         }
         if let Some(note) = &form.note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
