@@ -1520,9 +1520,10 @@ fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
     let op = add_op(&mut s, &setup, engrave);
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let stats = &g["generated"][0]["stats"];
-    // An "I" is cut at 0.2 deep below the face at 20, from the retract plane 2 above it.
+    // An "I" is cut at 0.2 deep below the face at 20, from the retract plane 2 above it; in and
+    // out .400 in over the raw stock's top at 21.
     assert!((stats["z_min"].as_f64().unwrap() - 19.8).abs() < 1e-9, "{stats}");
-    assert!((stats["z_max"].as_f64().unwrap() - 22.0).abs() < 1e-9, "{stats}");
+    assert!((stats["z_max"].as_f64().unwrap() - (21.0 + 10.16)).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.2);
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.paths.iter().any(|p| !p.rapid)));
 }
@@ -3124,10 +3125,13 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         (moves_of(s, &op), findings)
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
-    // Both notes, and in red that nothing drills the hole here.
+    // Both notes, that the retract went over the raw stock 1 mm over the hole, and in red that
+    // nothing drills the hole here.
     let said = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("how many teeth it has") || text.contains("cutting edge feeds"));
     let closed = |f: &&Finding| matches!(f.kind, FindingKind::HoleNotOpen { .. });
-    assert!(findings.len() == 3 && findings.iter().filter(said).count() == 2 && findings.iter().filter(closed).count() == 1, "{findings:?}");
+    let raised = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Retract raised to"));
+    let counts = (findings.len(), findings.iter().filter(said).count(), findings.iter().filter(raised).count(), findings.iter().filter(closed).count());
+    assert_eq!(counts, (4, 2, 1, 1), "{findings:?}");
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
