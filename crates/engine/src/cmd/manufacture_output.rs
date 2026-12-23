@@ -236,6 +236,21 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             unchecked.push(line);
         }
     }
+    // One line for the setup, not one on each operation; the operations are marked only where it
+    // is loose enough to matter.
+    for loose in check.loose {
+        let off = length_words(loose.off, units);
+        let line = format!(
+            "some corners or edges of {} are drawn up to {off} off, so a gouge smaller than that right at one of them is not seen",
+            loose.body
+        );
+        if loose.operations.is_empty() {
+            warnings.push(line);
+        } else {
+            operations.extend(loose.operations.into_iter().map(|op| (op, line.clone())));
+            unchecked.push(line);
+        }
+    }
     if check.cancelled {
         unchecked.push("the part check was stopped before every operation was checked".into());
     }

@@ -53,7 +53,28 @@ pub struct PartCheck {
     /// their holder, shank, rapids and fixtures were. Said as a plain note, not in red: George
     /// (2026-12-10) "We don't have to gouge check if we never gouge".
     pub made_against_part: Vec<String>,
+    /// Part bodies whose corners or edges are looser than the check can see, one for each body,
+    /// whatever the number of operations.
+    pub loose: Vec<LooseCorners>,
 }
+
+/// A part body with a corner or an edge of a looser tolerance than the check's: the kernel takes a
+/// point within that of it as on the part, so a gouge shallower than that, right there, is not
+/// found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LooseCorners {
+    pub body: String,
+    /// The loosest corner's or edge's tolerance, mm.
+    pub off: f64,
+    /// The operations not wholly checked for it: every one checked where `off` is past
+    /// [`LOOSE_ENOUGH_TO_HOLD`], else none (it is said as a plain note).
+    pub operations: Vec<String>,
+}
+
+/// How loose a corner or an edge may be before the operations are marked as not wholly checked,
+/// mm (.002 in). Many imported files have one a thousandth loose, and a mark on every import is
+/// one nobody looks at (Verify Vera, 2026-12-23).
+const LOOSE_ENOUGH_TO_HOLD: f64 = 0.0508;
 
 /// Whether `op`'s toolpath comes from a strategy that drops the tool on the part itself (the 3D
 /// roughing and finishing strategies), untouched by toolpath edits: its flutes cannot go into the
@@ -286,6 +307,18 @@ pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
     notes
 }
 
+/// Part body `body`'s loosest corner or edge, where it is looser than the check's `tolerance` (mm);
+/// no operation is marked for it yet.
+fn loose_corners(name: &str, body: &solidcraft_kernel::Body, tolerance: f64) -> Option<LooseCorners> {
+    if body.is_mesh() {
+        return None;
+    }
+    let corners = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v));
+    let edges = (0..body.edge_count()).filter_map(|e| body.edge_tolerance(e));
+    let off = corners.chain(edges).filter(|t| t.is_finite()).fold(0.0, f64::max);
+    (off > tolerance).then(|| LooseCorners { body: name.to_string(), off, operations: Vec::new() })
+}
+
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
 /// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
 /// operation and often while one is checked; once it says true the operation it stopped in and
@@ -406,6 +439,7 @@ fn check_inner(
     if !missing.is_empty() {
         notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
     }
+    out.loose = su.part_bodies.iter().filter_map(|n| loose_corners(n, &st.body(n)?.body, base.tolerance)).collect();
     // The library fixtures (vises, plates) are checked per operation below, against the boxes
     // the toolpaths keep out of (Bill, 2026-12-17: every op kept saying "not yet against the
     // setup's library fixtures").
@@ -437,6 +471,9 @@ fn check_inner(
             continue;
         };
         out.partly.extend(notes.iter().map(|n| (op_id.clone(), n.clone())));
+        for loose in out.loose.iter_mut().filter(|l| l.off > LOOSE_ENOUGH_TO_HOLD) {
+            loose.operations.push(op_id.clone());
+        }
         // The library fixtures as they are now (files on the shared drive change without the
         // design changing): a setup with some whose key cannot be told is never kept.
         let library = if su.workholding.is_empty() { Some(None) } else { super::manufacture_toolpath::library_fixture_key(s, su, op).map(Some) };
