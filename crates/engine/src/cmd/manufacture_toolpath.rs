@@ -4649,6 +4649,9 @@ fn strategy_toolpath(
         _ => super::manufacture::stock_as_box(s, setup).map(|b| (Setup { stock: b.stock, ..setup.clone() }, b.note, b.part_box)),
     };
     let cut_setup = boxed.as_ref().map_or(setup, |(su, _, _)| su);
+    // Holes the stock before the operation still fills. A stock that can't be read says no, and the
+    // holes are cut as they stand in the part.
+    let filled = |at: [f64; 2], z: f64| left.as_ref().is_some_and(|l| matches!(l.top_near(at[0], at[1], 0.0), Ok(Some(top)) if top > z));
     // 3D Adaptive and the 3D finishing keep clear of the setup's fixtures as 2.5D does.
     let made_3d = {
         let fixtures = match strategy {
@@ -4670,6 +4673,7 @@ fn strategy_toolpath(
             tool,
             rest_stock,
             fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)),
+            left.is_some().then_some(&filled as super::manufacture_surface::Filled<'_>),
             inner,
         )?;
         made.map(|(mut t, mut used)| {

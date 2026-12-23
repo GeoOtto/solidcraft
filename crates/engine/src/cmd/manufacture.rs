@@ -1100,6 +1100,28 @@ fn command_kind(v: &Value) -> Value {
     v
 }
 
+/// The kind a new operation is given in a command, with what the form starts a new one with where
+/// the command leaves it out: a 3D Adaptive cuts only the stock left (`rest`: George's rule of
+/// 2026-12-06, for 3D only; a scripted one roughed stock that was already gone, 2026-12-23), and a
+/// Parallel or Steep and Shallow passes over holes not drilled yet. A saved file, and a command
+/// that changes an operation, read them off (Verify Vera, 2026-12-23).
+fn new_kind(v: &Value) -> Value {
+    let mut v = v.clone();
+    let strategy = match v.get("strategy") {
+        Some(Value::Object(_)) => v.get_mut("strategy"),
+        _ => Some(&mut v),
+    };
+    if let Some(Value::Object(o)) = strategy {
+        let on = match o.get("strategy").and_then(Value::as_str) {
+            Some("adaptive3d") => "rest",
+            Some("parallel3d" | "steep_shallow3d") => "cover_undrilled",
+            _ => return v,
+        };
+        o.entry(on).or_insert(Value::Bool(true));
+    }
+    v
+}
+
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
     serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
@@ -1252,7 +1274,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
         return Err(bad(cmd, "too many operations in this setup"));
     }
-    let kind = read_kind(cmd, &r.kind)?;
+    let kind = read_kind(cmd, &new_kind(&r.kind))?;
     // A Manual NC entry has no tool, speeds, feeds or coolant (plan "Manual NC"); `check_operation`
     // refuses any given to it by name.
     let manual = matches!(
