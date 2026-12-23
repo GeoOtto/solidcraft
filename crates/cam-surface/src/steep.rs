@@ -1852,7 +1852,7 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
 /// contact-point boundary). Left out: stretches steeper than `cut_tan` (a climb up a wall; the
 /// steep contours cut walls), and points where the tool only rolls over a sharp edge (it cuts
 /// nothing there), keeping one rolling point beside each kept stretch so the edge itself is
-/// touched. The pieces left keep the followed points as they were, so every move in them stays
+/// touched; a roll no longer than the tool is wide between two kept stretches stays in. The pieces left keep the followed points as they were, so every move in them stays
 /// proved; they are linked like any two passes.
 #[allow(clippy::too_many_arguments)]
 fn touching_pieces(
@@ -1895,6 +1895,24 @@ fn touching_pieces(
             };
         }
         keep.push(cut);
+    }
+    // A short roll over an outside corner inside a pass stays: the pass goes round the corner in
+    // one, not in two with a lift between them (George, 2026-12-23: "shouldnt the path follow
+    // around instead of two seperate paths").
+    if let Some(r) = roll {
+        let mut from = 0;
+        while from < keep.len() {
+            if keep[from] {
+                from += 1;
+                continue;
+            }
+            let to = (from..keep.len()).find(|&k| keep[k]).unwrap_or(keep.len());
+            let way: f64 = pts[from..=to].windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]).hypot(w[1][2] - w[0][2])).sum();
+            if from > 0 && to < keep.len() && !steep[from..to].iter().any(|s| *s) && way <= 2.0 * (r.corner + r.flat) {
+                keep[from..to].fill(true);
+            }
+            from = to;
+        }
     }
     let mut out = Vec::new();
     let mut run: Vec<[f64; 3]> = Vec::new();

@@ -941,6 +941,52 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
     }
 }
 
+/// The loops at the foot of a block go round its outside corner in one pass, though the tool rolls
+/// over the edge where the two fillets meet (George, 2026-12-23: "shouldnt the path follow around
+/// instead of two seperate paths").
+#[test]
+fn loops_go_round_an_outside_corner_where_two_fillets_meet() {
+    use solidcraft_kernel::BoolOp;
+    let (fillet, r, stepover) = (5.0, 3.175, 0.508);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -5.0), Vec3::new(20.0, 20.0, 0.0)));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -1.0), Vec3::new(20.0, 20.0, 10.0)));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &block, BoolOp::Union)).unwrap();
+    let body = ok(solidcraft_kernel::fillet_radii(&both, &[(Vec3::new(0.0, 10.0, 0.0), fillet), (Vec3::new(10.0, 0.0, 0.0), fillet)]));
+    let part = facets_of(&body, 0.002);
+    let stack = ball(2.0 * r);
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: stepover,
+        stepover,
+        top: 9.0,
+        floor: -4.0,
+        link_z: 14.0,
+        direction: CutDirection::Both,
+        edge_band: Some(EdgeBand { width: 0.15 * 2.0 * r, tool_diameter: 2.0 * r }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &square(12.0), &set, Stop::NEVER).unwrap();
+    let loops: Vec<&Move> = plan
+        .moves
+        .iter()
+        .skip_while(|m| !matches!(&m.kind, MoveKind::Section { name, .. } if name == "Blend passes"))
+        .skip(1)
+        .take_while(|m| !matches!(m.kind, MoveKind::Section { .. }))
+        .collect();
+    // Where a loop crosses the line out from the corner, and lifts beside it.
+    let near = |p: [f64; 3]| p[0] < 0.0 && p[1] < 0.0;
+    let (mut round, mut lifts) = (0, 0);
+    for w in loops.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        let cut = w[1].kind != MoveKind::Rapid && w[1].role != MoveRole::Link;
+        if cut && near(a) && near(b) && (a[0] - a[1]) * (b[0] - b[1]) <= 0.0 && a[0] - a[1] != b[0] - b[1] {
+            round += 1;
+        }
+        lifts += usize::from(near(a) && b[2] > a[2] + 1.0);
+    }
+    assert!(round >= 2 && lifts == 0, "{round} loops go round the corner, {lifts} lifts beside it");
+}
+
 /// A mould-style cavity: a pocket with R6 corners and an R4 fillet round its floor.
 fn cavity_body() -> solidcraft_kernel::Body {
     use solidcraft_kernel::BoolOp;
