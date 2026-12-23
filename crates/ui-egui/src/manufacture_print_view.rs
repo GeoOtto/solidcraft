@@ -13,6 +13,7 @@ use serde_json::Value;
 use solidcraft_theme::Tokens;
 
 use crate::{SolveApp, ui_kit};
+use solidcraft_engine::panels::Zone;
 
 /// The longest side a page is drawn at, pixels: sharp enough to read a callout at twice the size
 /// the view first shows it.
