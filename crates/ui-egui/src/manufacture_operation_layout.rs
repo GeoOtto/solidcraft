@@ -3,19 +3,19 @@
 //! speed and feed, boxes side by side, and boxes beside the picture of the cut. The rows
 //! themselves, their defaults and what is saved stay in `manufacture_operation_form`.
 
-use egui::{FontId, Rect, pos2, vec2};
+use egui::Rect;
 use solidcraft_cam_library::linked::{Edited, Linked, per_rev_kind, relink};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::model::ToolKind;
-use solidcraft_theme::Tokens;
 
 use crate::length_input;
 use crate::manufacture_cut_figure::{self as figure, Cut, CutDim, Scene};
 use crate::manufacture_operation_form::{OperationForm, StrategyChoice, eval_feed, mm_per_min, shown_rpm, tip, trim_number};
+use crate::manufacture_page as page;
+pub(crate) use crate::manufacture_page::{pair, picture_choice, section, watch};
 use crate::manufacture_shop_feeds::ShopField;
 use crate::ui_kit;
-use crate::ui_kit::BackingTooltipExt as _;
 
 /// Whether the form shows the operation types instead of its boxes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,9 +78,6 @@ pub(crate) fn finds(s: StrategyChoice, find: &str) -> bool {
     find.to_lowercase().split_whitespace().all(|w| words.contains(w))
 }
 
-/// Narrowest a type's picture button gets, points.
-const TILE: f32 = 70.0;
-
 /// The operation types as pictures in groups; the one pressed. `now` is lit.
 pub(crate) fn pick_type(ui: &mut egui::Ui, now: Option<StrategyChoice>, find: &mut String) -> Option<StrategyChoice> {
     let mut pressed = None;
@@ -93,18 +90,18 @@ pub(crate) fn pick_type(ui: &mut egui::Ui, now: Option<StrategyChoice>, find: &m
         }
         any = true;
         section(ui, heading);
-        let gap = ui.spacing().item_spacing.x;
-        let across = (((ui.available_width() + gap) / (TILE + gap)).floor() as usize).clamp(2, 6);
-        for (n, line) in shown.chunks(across).enumerate() {
-            ui.push_id((key, n), |ui| {
-                ui.columns(across, |cells| {
-                    for (cell, s) in cells.iter_mut().zip(line) {
-                        if tile(cell, *s, now == Some(*s)) {
-                            pressed = Some(*s);
-                        }
-                    }
-                });
-            });
+        let list: Vec<page::Tile<'_>> = shown
+            .iter()
+            .map(|s| page::Tile {
+                art: page::Art::Icon(picture(*s)),
+                label: s.label(),
+                about: about(*s),
+                on: now == Some(*s),
+                target: format!("cam:op-type:{}", picture(*s)),
+            })
+            .collect();
+        if let Some(s) = page::tiles(ui, key, 6, &list).and_then(|i| shown.get(i)) {
+            pressed = Some(*s);
         }
     }
     if !any {
@@ -113,104 +110,18 @@ pub(crate) fn pick_type(ui: &mut egui::Ui, now: Option<StrategyChoice>, find: &m
     pressed
 }
 
-/// A type's button: its picture over its name.
-fn tile(ui: &mut egui::Ui, s: StrategyChoice, on: bool) -> bool {
-    let t = Tokens::get();
-    let icon = t.space_24 + t.space_16;
-    let size = vec2(ui.available_width(), icon + t.font_small * 2.0 + t.space_12);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let fill = if on {
-        t.selected_bg
-    } else if response.hovered() {
-        t.hover
-    } else {
-        t.control_fill
-    };
-    let line = if on || response.has_focus() { t.form_primary } else { t.control_border };
-    ui.painter().rect(rect, t.control_radius, fill, t.control_border_stroke(line), egui::StrokeKind::Inside);
-    let at = Rect::from_center_size(pos2(rect.center().x, rect.top() + t.space_6 + icon / 2.0), vec2(icon, icon));
-    solidcraft_ui_kit::tint::icon(ui.painter(), at, picture(s), 1.0);
-    let words = Rect::from_min_max(pos2(rect.left() + t.space_2, at.bottom()), rect.right_bottom() - vec2(t.space_2, t.space_2));
-    let ink = if on { t.selected_ink } else { t.form_ink };
-    // One line where it fits, else two smaller ones.
-    let plain = ui.painter().layout_no_wrap(s.label().to_owned(), FontId::proportional(t.font_label), ink);
-    let label = if plain.size().x <= words.width() {
-        plain
-    } else {
-        let mut job = egui::text::LayoutJob::simple(s.label().to_owned(), FontId::proportional(t.font_small), ink, words.width());
-        job.wrap.max_rows = 2;
-        ui.painter().layout_job(job)
-    };
-    let corner = words.center() - label.size() / 2.0;
-    ui.painter().with_clip_rect(words.intersect(ui.clip_rect())).galley(corner, label, ink);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, s.label()));
-    crate::scenario::publish_target(&format!("cam:op-type:{}", picture(s)), rect);
-    response.backing_on_hover_text(about(s)).clicked()
-}
-
 /// The form's head: the operation's picture, its name to type over, its type and Change type.
 /// True when that was pressed.
 pub(crate) fn header(ui: &mut egui::Ui, form: &mut OperationForm) -> bool {
-    let t = Tokens::get();
-    let side = ui_kit::row_height() * 2.0;
-    let mut pressed = false;
-    ui.horizontal_top(|ui| {
-        let (at, _) = ui.allocate_exact_size(vec2(side * 0.8, side), egui::Sense::hover());
-        let shown = Rect::from_center_size(at.center(), vec2(side * 0.75, side * 0.75));
-        solidcraft_ui_kit::tint::icon(ui.painter(), shown, picture(form.strategy), 1.0);
-        ui.vertical(|ui| {
-            let help = tr!("ui.cam_op_tip_name");
-            ui_kit::named_control(ui, tr!("ui.cam_op_name"), |ui| {
-                ui.spacing_mut().text_edit_width = ui.available_width();
-                ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
-            });
-            ui.horizontal(|ui| {
-                ui_kit::text(ui, form.strategy.label(), ui_kit::Text::Inline);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let change = ui_kit::icon_label_button(ui, tr!("ui.cam_op_change_type"), "swap", true, false);
-                    crate::scenario::publish_target("cam:op-change-type", change.rect);
-                    pressed = change.backing_on_hover_text(tr!("ui.cam_op_tip_change_type")).clicked();
-                });
-            });
+    page::head(ui, picture(form.strategy), |ui| {
+        let help = tr!("ui.cam_op_tip_name");
+        ui_kit::named_control(ui, tr!("ui.cam_op_name"), |ui| {
+            ui.spacing_mut().text_edit_width = ui.available_width();
+            ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
         });
-    });
-    ui.add_space(t.space_2);
-    pressed
+        page::head_line(ui, form.strategy.label(), tr!("ui.cam_op_change_type"), "swap", tr!("ui.cam_op_tip_change_type"), "cam:op-change-type")
+    })
 }
-
-/// A section's heading, set off from the rows above it.
-pub(crate) fn section(ui: &mut egui::Ui, words: &str) {
-    ui.add_space(Tokens::get().space_8);
-    let at = ui.scope(|ui| ui_kit::section_heading(ui, words)).response.rect;
-    crate::scenario::publish_target(&format!("cam:op-section:{words}"), at);
-}
-
-/// Two boxes side by side, each label over its box.
-pub(crate) fn pair<T>(ui: &mut egui::Ui, ctx: &mut T, left: impl FnOnce(&mut egui::Ui, &mut T), right: impl FnOnce(&mut egui::Ui, &mut T)) {
-    ui_kit::with_labels_above(ui, |ui| {
-        ui.columns(2, |cells| {
-            if let [a, b] = cells {
-                left(a, ctx);
-                right(b, ctx);
-            }
-        });
-    });
-}
-
-/// Draw `row` and note `dim` as the lit one while the pointer is on it or its box has the keyboard.
-pub(crate) fn watch<R>(ui: &mut egui::Ui, hot: &mut Option<CutDim>, dim: CutDim, row: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let drawn = ui.scope(row);
-    let rect = drawn.response.rect;
-    let typing = ui.ctx().memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|r| rect.contains(r.rect.center()));
-    // The box being typed in stays lit while the pointer rests on another.
-    if typing || (hot.is_none() && ui.rect_contains_pointer(rect)) {
-        *hot = Some(dim);
-    }
-    drawn.inner
-}
-
-/// The narrowest form that has the picture beside its boxes; a narrower one has it over them.
-const BESIDE: f32 = 330.0;
 
 /// The boxes `add` draws beside the picture of the cut they size.
 pub(crate) fn beside_picture<R>(
@@ -219,24 +130,7 @@ pub(crate) fn beside_picture<R>(
     doc: &Document,
     add: impl FnOnce(&mut egui::Ui, &mut OperationForm, &mut Option<CutDim>) -> R,
 ) -> R {
-    let t = Tokens::get();
-    let mut hot = None;
-    let width = ui.available_width();
-    let (pic, out) = if width >= BESIDE {
-        let wide = (width * 0.34).min(190.0);
-        let top = ui.next_widget_position();
-        let area = Rect::from_min_max(pos2(top.x + wide + t.space_8, top.y), pos2(top.x + width, f32::INFINITY));
-        let drawn = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| add(ui, form, &mut hot));
-        let tall = drawn.response.rect.height().clamp(ui_kit::row_height() * 4.0, 230.0);
-        let bottom = drawn.response.rect.bottom().max(top.y + tall);
-        ui.advance_cursor_after_rect(Rect::from_min_max(top, pos2(top.x + width, bottom)));
-        (Rect::from_min_size(top, vec2(wide, tall)), drawn.inner)
-    } else {
-        let (pic, _) = ui.allocate_exact_size(vec2(width, ui_kit::row_height() * 4.0), egui::Sense::hover());
-        (pic, add(ui, form, &mut hot))
-    };
-    paint(ui, form, doc, pic, hot);
-    out
+    page::beside_picture(ui, form, "cam:op-picture", add, |ui, form, pic, hot| paint(ui, form, doc, pic, hot))
 }
 
 fn scene(form: &OperationForm) -> Scene {
@@ -279,7 +173,6 @@ fn paint(ui: &egui::Ui, form: &OperationForm, doc: &Document, pic: Rect, hot: Op
     let cut =
         Cut { scene: scene(form), ball, levels, text: &text, top_word: tr!("ui.cam_op_figure_top"), bottom_word: tr!("ui.cam_op_figure_bottom") };
     figure::paint(ui.painter(), pic, &cut, hot);
-    crate::scenario::publish_target("cam:op-picture", pic);
 }
 
 /// Surface speed and chip load as shown beside the speed and feed they go with. Only the speed
@@ -434,14 +327,6 @@ pub(crate) fn chip_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationFo
     }
 }
 
-/// A row of picture buttons for a short choice, a dropdown where they don't fit.
-pub(crate) fn picture_choice(ui: &mut egui::Ui, label: &str, options: &[&str], icons: &[&str], at: &mut usize) {
-    // The label over the pictures, so three fit in a narrow panel.
-    ui_kit::with_labels_above(ui, |ui| {
-        ui_kit::row(ui, label, |ui| ui_kit::segmented(ui, at, options, ui_kit::Segments { icons, proportional: false, ..Default::default() }));
-    });
-}
-
 /// What works itself out on the page, and what from: the boxes nobody typed in, by where their
 /// numbers come from (George, 2026-12-23: "as much as is possible should be controlled by
 /// parameters"). The shop's table marks its own boxes.
@@ -490,16 +375,12 @@ pub(crate) fn more_line(form: &OperationForm) -> String {
         return tr!("ui.cam_op_tip_more").to_string();
     }
     let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
-    [
+    page::more_line(&[
         (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
         (tr!("ui.cam_op_ramp"), ramp),
         (tr!("ui.cam_op_retract"), form.retract.trim()),
         (tr!("ui.cam_op_clearance"), form.clearance.trim()),
-    ]
-    .iter()
-    .map(|(label, value)| format!("{label} {value}"))
-    .collect::<Vec<_>>()
-    .join(" · ")
+    ])
 }
 
 #[cfg(test)]

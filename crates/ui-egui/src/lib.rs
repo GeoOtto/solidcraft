@@ -233,6 +233,7 @@ pub mod manufacture_manual_form;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_operation_layout;
+mod manufacture_page;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 #[cfg(not(target_arch = "wasm32"))]

@@ -1,0 +1,196 @@
+//! The one-page Manufacture forms' shared pieces (George, 2026-12-23, "everything on one page"):
+//! the head, section headings, picture buttons, boxes side by side, boxes beside the picture they
+//! size, and the closed More fold's line. They take plain words, pictures and values, so the
+//! operation form and the setup form look and work alike; what a box means stays in its form.
+
+use egui::{FontId, Rect, pos2, vec2};
+use solidcraft_theme::Tokens;
+
+use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
+
+/// Narrowest a picture button gets, points.
+const TILE: f32 = 70.0;
+
+/// What a picture button shows: an icon by name.
+#[derive(Clone, Copy)]
+pub(crate) enum Art<'a> {
+    Icon(&'a str),
+}
+
+/// A picture button: its picture over its name.
+pub(crate) struct Tile<'a> {
+    pub art: Art<'a>,
+    pub label: &'a str,
+    /// Said on hover.
+    pub about: &'a str,
+    pub on: bool,
+    /// Its name for the control channel, as `cam:op-type:cam_face`.
+    pub target: String,
+}
+
+/// Picture buttons in a grid of up to `most` across; the place of the one pressed.
+pub(crate) fn tiles(ui: &mut egui::Ui, id: impl egui::AsIdSalt, most: usize, list: &[Tile<'_>]) -> Option<usize> {
+    let gap = ui.spacing().item_spacing.x;
+    let across = (((ui.available_width() + gap) / (TILE + gap)).floor() as usize).clamp(2, most.max(2));
+    let mut pressed = None;
+    ui.push_id(id, |ui| {
+        for (n, line) in list.chunks(across).enumerate() {
+            ui.push_id(n, |ui| {
+                ui.columns(across, |cells| {
+                    for (i, (cell, shown)) in cells.iter_mut().zip(line).enumerate() {
+                        if tile(cell, shown) {
+                            pressed = Some(n * across + i);
+                        }
+                    }
+                });
+            });
+        }
+    });
+    pressed
+}
+
+fn tile(ui: &mut egui::Ui, tile: &Tile<'_>) -> bool {
+    let on = tile.on;
+    let t = Tokens::get();
+    let icon = t.space_24 + t.space_16;
+    let size = vec2(ui.available_width(), icon + t.font_small * 2.0 + t.space_12);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = if on {
+        t.selected_bg
+    } else if response.hovered() {
+        t.hover
+    } else {
+        t.control_fill
+    };
+    let line = if on || response.has_focus() { t.form_primary } else { t.control_border };
+    ui.painter().rect(rect, t.control_radius, fill, t.control_border_stroke(line), egui::StrokeKind::Inside);
+    let at = Rect::from_center_size(pos2(rect.center().x, rect.top() + t.space_6 + icon / 2.0), vec2(icon, icon));
+    let Art::Icon(icon) = tile.art;
+    solidcraft_ui_kit::tint::icon(ui.painter(), at, icon, 1.0);
+    let words = Rect::from_min_max(pos2(rect.left() + t.space_2, at.bottom()), rect.right_bottom() - vec2(t.space_2, t.space_2));
+    let ink = if on { t.selected_ink } else { t.form_ink };
+    // One line where it fits, else two smaller ones.
+    let plain = ui.painter().layout_no_wrap(tile.label.to_owned(), FontId::proportional(t.font_label), ink);
+    let label = if plain.size().x <= words.width() {
+        plain
+    } else {
+        let mut job = egui::text::LayoutJob::simple(tile.label.to_owned(), FontId::proportional(t.font_small), ink, words.width());
+        job.wrap.max_rows = 2;
+        ui.painter().layout_job(job)
+    };
+    let corner = words.center() - label.size() / 2.0;
+    ui.painter().with_clip_rect(words.intersect(ui.clip_rect())).galley(corner, label, ink);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tile.label));
+    crate::scenario::publish_target(&tile.target, rect);
+    response.backing_on_hover_text(tile.about).clicked()
+}
+
+/// A form's head: its picture, then what `add` draws beside it (the name to type over, and a line
+/// under it).
+pub(crate) fn head<R>(ui: &mut egui::Ui, icon: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let t = Tokens::get();
+    let side = ui_kit::row_height() * 2.0;
+    let out = ui
+        .horizontal_top(|ui| {
+            let (at, _) = ui.allocate_exact_size(vec2(side * 0.8, side), egui::Sense::hover());
+            let shown = Rect::from_center_size(at.center(), vec2(side * 0.75, side * 0.75));
+            solidcraft_ui_kit::tint::icon(ui.painter(), shown, icon, 1.0);
+            ui.vertical(add).inner
+        })
+        .inner;
+    ui.add_space(t.space_2);
+    out
+}
+
+/// The line under a head's name: what the form is of, and one button at the right. True when
+/// that was pressed.
+pub(crate) fn head_line(ui: &mut egui::Ui, subtitle: &str, button: &str, icon: &str, help: &str, target: &str) -> bool {
+    let mut pressed = false;
+    ui.horizontal(|ui| {
+        ui_kit::text(ui, subtitle, ui_kit::Text::Inline);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let drawn = ui_kit::icon_label_button(ui, button, icon, true, false);
+            crate::scenario::publish_target(target, drawn.rect);
+            pressed = drawn.backing_on_hover_text(help).clicked();
+        });
+    });
+    pressed
+}
+
+/// A section's heading, set off from the rows above it.
+pub(crate) fn section(ui: &mut egui::Ui, words: &str) {
+    ui.add_space(Tokens::get().space_8);
+    let at = ui.scope(|ui| ui_kit::section_heading(ui, words)).response.rect;
+    crate::scenario::publish_target(&format!("cam:op-section:{words}"), at);
+}
+
+/// Two boxes side by side, each label over its box.
+pub(crate) fn pair<T>(ui: &mut egui::Ui, ctx: &mut T, left: impl FnOnce(&mut egui::Ui, &mut T), right: impl FnOnce(&mut egui::Ui, &mut T)) {
+    ui_kit::with_labels_above(ui, |ui| {
+        ui.columns(2, |cells| {
+            if let [a, b] = cells {
+                left(a, ctx);
+                right(b, ctx);
+            }
+        });
+    });
+}
+
+/// Draw `row` and note `dim` as the lit one while the pointer is on it or its box has the keyboard.
+pub(crate) fn watch<D: Copy, R>(ui: &mut egui::Ui, hot: &mut Option<D>, dim: D, row: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let drawn = ui.scope(row);
+    let rect = drawn.response.rect;
+    let typing = ui.ctx().memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|r| rect.contains(r.rect.center()));
+    // The box being typed in stays lit while the pointer rests on another.
+    if typing || (hot.is_none() && ui.rect_contains_pointer(rect)) {
+        *hot = Some(dim);
+    }
+    drawn.inner
+}
+
+/// The narrowest form that has the picture beside its boxes; a narrower one has it over them.
+const BESIDE: f32 = 330.0;
+
+/// The boxes `add` draws beside the picture they size, which `paint` draws after them with the
+/// lit box.
+pub(crate) fn beside_picture<C, D, R>(
+    ui: &mut egui::Ui,
+    ctx: &mut C,
+    target: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut C, &mut Option<D>) -> R,
+    paint: impl FnOnce(&egui::Ui, &C, Rect, Option<D>),
+) -> R {
+    let t = Tokens::get();
+    let mut hot = None;
+    let width = ui.available_width();
+    let (pic, out) = if width >= BESIDE {
+        let wide = (width * 0.34).min(190.0);
+        let top = ui.next_widget_position();
+        let area = Rect::from_min_max(pos2(top.x + wide + t.space_8, top.y), pos2(top.x + width, f32::INFINITY));
+        let drawn = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| add(ui, ctx, &mut hot));
+        let tall = drawn.response.rect.height().clamp(ui_kit::row_height() * 4.0, 230.0);
+        let bottom = drawn.response.rect.bottom().max(top.y + tall);
+        ui.advance_cursor_after_rect(Rect::from_min_max(top, pos2(top.x + width, bottom)));
+        (Rect::from_min_size(top, vec2(wide, tall)), drawn.inner)
+    } else {
+        let (pic, _) = ui.allocate_exact_size(vec2(width, ui_kit::row_height() * 4.0), egui::Sense::hover());
+        (pic, add(ui, ctx, &mut hot))
+    };
+    paint(ui, ctx, pic, hot);
+    crate::scenario::publish_target(target, pic);
+    out
+}
+
+/// A row of picture buttons for a short choice, a dropdown where they don't fit.
+pub(crate) fn picture_choice(ui: &mut egui::Ui, label: &str, options: &[&str], icons: &[&str], at: &mut usize) {
+    // The label over the pictures, so three fit in a narrow panel.
+    ui_kit::with_labels_above(ui, |ui| {
+        ui_kit::row(ui, label, |ui| ui_kit::segmented(ui, at, options, ui_kit::Segments { icons, proportional: false, ..Default::default() }));
+    });
+}
+
+/// A closed fold's line: the settings most often looked for in it, with their values.
+pub(crate) fn more_line(rows: &[(&str, &str)]) -> String {
+    rows.iter().map(|(label, value)| format!("{label} {value}")).collect::<Vec<_>>().join(" · ")
+}
