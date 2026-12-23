@@ -172,16 +172,25 @@ pub fn face(area: Rect, cutter: Cutter, passes: &Passes, feeds: &Feeds) -> Resul
     let s = passes.stepover;
     let Rows { first, rows, xa, xb } = rows(area, cutter, s)?;
     let levels = depth_levels(passes)?;
+    // The rows of one level, zigzag: (from x, to x, y).
+    let mut order: Vec<(f64, f64, f64)> =
+        (0..rows).map(|k| (first + s * k as f64, k % 2 == 0)).map(|(y, ahead)| if ahead { (xa, xb, y) } else { (xb, xa, y) }).collect();
     let mut path = Path::new(*feeds);
     for (i, &z) in levels.iter().enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
-        path.retract_and_enter(cad_values::Vec2::new(xa, first), z, passes.retract_height, passes.clearance_height);
-        for k in 0..rows {
-            let y = first + s * k as f64;
-            let (from, to) = if k % 2 == 0 { (xa, xb) } else { (xb, xa) };
+        match order.first() {
+            // Each level after the first steps straight down where the last one ended, past the
+            // area's end, and runs back the other way (Paul's 2-10865 look-alike, 2026-12-19: the
+            // shop's facing zigzags down at one Y instead of rapiding back each step).
+            Some(&(x, _, y)) if i > 0 => path.line([x, y, z], feeds.plunge),
+            Some(&(x, _, y)) => path.retract_and_enter(cad_values::Vec2::new(x, y), z, passes.retract_height, passes.clearance_height),
+            None => {}
+        }
+        for &(from, to, y) in &order {
             path.line([from, y, z], feeds.cutting);
             path.line([to, y, z], feeds.cutting);
         }
+        order = order.iter().rev().map(|&(from, to, y)| (to, from, y)).collect();
     }
     Ok(path.finish(passes.clearance_height))
 }
