@@ -1178,7 +1178,10 @@ pub fn begin_output(s: &Session, command: &str, params: &Value) -> Result<Output
         "cam.post" => ("cam.post", crate::schema::read::<PostParams>("cam.post", params)?.setup),
         other => return Err(bad(other, "only cam.simulate and cam.post run as a job")),
     };
-    the_setup(command, s, &setup)?;
+    // Only whether it is there: what the_setup adds is worked out on the worker.
+    if s.doc.manufacture.setup(&setup).is_none() {
+        return Err(bad(command, format!("no setup {setup:?}")));
+    }
     Ok(OutputJob { session: s.scratch(), command, params: params.clone() })
 }
 
