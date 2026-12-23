@@ -652,10 +652,12 @@ mod raw_stock {
         assert!(named, "{found}");
     }
 
-    /// The lowest a rapid of `m` goes across, in inches.
+    /// The lowest a rapid of `m` goes across, in inches. A canned cycle's place is the hole's top;
+    /// the control leaves the tool at its R plane.
     fn lowest_across(m: &[Move]) -> f64 {
+        let end = |q: &Move| if let MoveKind::Cycle { retract, .. } = q.kind { retract } else { q.to[2] };
         let across = m.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]) > 1e-6);
-        across.map(|w| w[1].to[2].min(w[0].to[2]) / IN).fold(f64::INFINITY, f64::min)
+        across.map(|w| w[1].to[2].min(end(&w[0])) / IN).fold(f64::INFINITY, f64::min)
     }
 
     /// Every operation is gone through, and every miss said at once.
