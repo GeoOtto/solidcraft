@@ -1799,12 +1799,14 @@ fn dropdown_menu_width(
     } else {
         dimension(ui.available_width())
     };
+    let mut cut_short = false;
     let selected_text = if leading_icon.is_some() {
         // A long value is cut short with "…", as a plain one is, instead of widening the form.
         let room = width - t.space_24 - t.space_8 - (t.space_16 + t.space_6);
         let fits = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.font_label), t.form_ink).size().x <= room;
         let mut shown = current.to_owned();
         if !fits(&shown) {
+            cut_short = true;
             let mut chars: Vec<char> = current.chars().collect();
             while !chars.is_empty() && !fits(&format!("{}…", chars.iter().collect::<String>().trim_end())) {
                 chars.pop();
@@ -1813,6 +1815,13 @@ fn dropdown_menu_width(
         }
         egui::WidgetText::from(leading_icon_text(&shown))
     } else {
+        if !compact {
+            // The room the box leaves its text: inside its padding, beside its arrow.
+            let spacing = ui.spacing();
+            let room = width - 2.0 * spacing.button_padding.x - spacing.icon_width - spacing.icon_spacing;
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            cut_short = ui.painter().layout_no_wrap(current.to_owned(), font, t.form_ink).size().x > room - 1.0;
+        }
         current.into()
     };
     let widget = ui.make_persistent_id(egui::IdSalt::new(&id));
@@ -1850,7 +1859,8 @@ fn dropdown_menu_width(
         info.current_text_value = Some(current.to_owned());
         info
     });
-    response
+    // The end that was cut off can be what tells two values apart (a tool's corner radius).
+    if cut_short { response.backing_on_hover_text(current) } else { response }
 }
 
 /// Selection target state; filled targets retain their reserved trailing space.

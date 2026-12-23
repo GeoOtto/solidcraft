@@ -935,10 +935,7 @@ fn show_axes(ui: &mut egui::Ui, f: &mut Placement, read: Option<&solidcraft_engi
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut at = choices.iter().position(|c| c == row).unwrap_or(0);
         let id = format!("cam_setup_axis_{}", AXIS_NAMES[i]);
-        // A clicked spot's words can be longer than the box, which cuts them short.
-        let row_choice = ui_kit::choice_row(ui, solidcraft_ui_text::tr_by_id(labels[i]), &id, &mut at, &names)
-            .on_hover_text(names.get(at).copied().unwrap_or_default());
-        if row_choice.changed()
+        if ui_kit::choice_row(ui, solidcraft_ui_text::tr_by_id(labels[i]), &id, &mut at, &names).changed()
             && let Some(c) = choices.get(at)
         {
             *row = c.clone();
