@@ -1,6 +1,7 @@
 //! Joining a vise to the part from the setup form: the clicks, the card's rows, and which vise
 //! the setup's work offset follows.
 
+use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use serde_json::json;
 use solidcraft_engine::doc::manufacture::model::{FixtureUse, SetupFinding, ZeroGeometry};
 
@@ -147,6 +148,18 @@ fn what_is_wrong_with_a_joint_is_said_by_the_vises_name() {
     assert!(lines.iter().all(|l| l.contains("VISE")) && lines[0].contains(&tenths(&doc, 25.4)), "{lines:?}");
 }
 
+/// Where handle `name` is once the view has stopped turning to the setup, which it does when the
+/// pointer first comes over it.
+fn at_rest(h: &mut crate::scenario::Harness, name: &str) -> Pos2 {
+    h.frames(3);
+    h.step(&json!({"move": {"handle": name}})).unwrap();
+    h.frames(60);
+    let was = crate::scenario::handle_at(name).unwrap_or_else(|| panic!("{name} is drawn"));
+    h.frames(10);
+    assert_eq!(crate::scenario::handle_at(name), Some(was), "the view is still");
+    was
+}
+
 /// The whole thing in the window, in a new setup and in a saved one: a click on the vise, one on
 /// the part, and the vise is joined there and still drawn.
 #[test]
@@ -161,8 +174,8 @@ fn a_click_on_the_vise_and_one_on_the_part_join_it() {
             add(doc, &mut f.workholding, &vise());
             f.workholding.build.joining = Some(Joining { id: "vise".into(), point: None, wrong: None });
         });
-        h.frames(3);
-        assert!(crate::scenario::handle_at("cam-jaw-0-top").is_some(), "the middle of the jaws' top");
+        // The middle of the jaws' top.
+        at_rest(&mut h, "cam-jaw-0-top");
         h.step(&json!({"click": {"handle": "cam-jaw-0-top"}})).unwrap();
         h.frames(2);
         assert_eq!(rows(&h).build.joining.as_ref().and_then(|j| j.point), Some(JawPoint::default()), "saved: {saved}");
@@ -194,7 +207,7 @@ fn a_drag_slides_the_vise_along_the_part() {
         Some(length_input::eval(&h.app.session.doc, &j.along, Kind::Length).unwrap())
     }
     let drag = |h: &mut crate::scenario::Harness, by: [f32; 2]| {
-        let from = crate::scenario::handle_at("cam-slide-vise").expect("the vise's handle");
+        let from = at_rest(h, "cam-slide-vise");
         h.step(&json!({"drag": [[from.x, from.y], [from.x + by[0], from.y + by[1]]]})).unwrap();
         h.frames(3);
     };
@@ -202,7 +215,7 @@ fn a_drag_slides_the_vise_along_the_part() {
     typed(&mut h, |doc, f| {
         add(doc, &mut f.workholding, &vise());
     });
-    h.frames(3);
+    at_rest(&mut h, "cam-slide-vise");
     h.step(&json!({"click": {"handle": "cam-slide-vise"}})).unwrap();
     h.frames(2);
     assert_eq!(along(&h), None, "still placed by itself");
@@ -212,14 +225,22 @@ fn a_drag_slides_the_vise_along_the_part() {
     drag(&mut h, [80.0, 0.0]);
     let second = along(&h).unwrap();
     assert!((second - 2.0 * first).abs() < 0.5 * first.abs(), "goes on from where it was: {first} then {second}");
-    // Esc in the middle of a drag puts it back, and the form stays open.
-    if let Some(Form::Setup(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
-        let along = &mut f.workholding.uses[0].joined.as_mut().unwrap().along;
-        let typed = std::mem::replace(along, "3 in".into());
-        let line = ([0.0; 3], [1.0, 0.0, 0.0]);
-        f.workholding.build.sliding =
-            Some(crate::manufacture_vise_slide::Sliding { id: "vise".into(), line, grab: 0.0, start: second, typed, first: None });
-    }
-    h.step(&json!({"key": "Escape"})).unwrap();
+    // Esc with the button still down puts it back, and moving on then does nothing.
+    let from = at_rest(&mut h, "cam-slide-vise");
+    let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let across = |h: &mut crate::scenario::Harness, x: f32| {
+        for i in 1..=8 {
+            h.frame_with(vec![Event::PointerMoved(from + vec2(x * i as f32 / 8.0, 0.0))]);
+        }
+    };
+    h.frame_with(vec![button(from, true)]);
+    across(&mut h, 80.0);
+    assert!(along(&h).unwrap() > second, "a third drag");
+    let key = |pressed: bool| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.frame_with(vec![key(true), key(false)]);
+    assert_eq!(along(&h), Some(second), "Esc puts it back");
+    across(&mut h, -80.0);
+    h.frame_with(vec![button(from, false)]);
+    h.frames(2);
     assert_eq!(along(&h), Some(second));
 }
