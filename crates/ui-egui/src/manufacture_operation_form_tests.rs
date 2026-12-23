@@ -1320,6 +1320,80 @@ fn a_thread_mill_takes_the_thread_named_on_the_print_or_a_typed_pitch() {
     assert!(form.command(&app.session.doc).is_err());
 }
 
+/// The job's first tool, made another one.
+fn set_tool(app: &mut SolveApp, tool: Tool) {
+    let doc = std::sync::Arc::make_mut(&mut app.session.doc);
+    std::sync::Arc::make_mut(&mut doc.manufacture).tools[0] = tool;
+}
+
+/// George, 2026-12-23: nothing blank. A thread mill's boxes show what will be cut, and are still
+/// saved as automatic, so another hole, thread or tool brings its own.
+#[test]
+fn a_thread_mills_boxes_show_what_it_will_cut() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let mut mill = app.session.doc.manufacture.tools[0].clone();
+    (mill.kind, mill.thread_pitch, mill.thread_teeth, mill.profile_angle) = (ToolKind::ThreadMill, Some(1.27), Some(4), None);
+    set_tool(&mut app, mill.clone());
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let holes = refs_from_selection(&wcs(&app, &st, &setup), &all, Geometry::Holes).refs;
+    let shown = |app: &SolveApp, mm: f64| crate::length_input::shown(&app.session.doc, mm);
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.pitch.clone(), form.teeth_per_step.as_str()), (shown(&app, 1.27), "4"), "the tool's own");
+    assert_eq!((form.major.as_str(), form.thread_top.as_str(), form.thread_bottom.as_str()), ("", "", ""), "no hole picked yet");
+
+    form.geometry = holes.clone();
+    measure(&mut app, &mut form);
+    form.drive_defaults(&app.session.doc);
+    // A .3150 hole and a .0500 pitch: .0271 deep a side, so .3691 major; the hole is .7874 deep.
+    assert!((inch(&app, &form.thread_depth) - 0.027065).abs() < 1e-4, "{}", form.thread_depth);
+    assert!((inch(&app, &form.major) - 0.36909).abs() < 2e-4, "{}", form.major);
+    assert!((inch(&app, &form.thread_top) - inch(&app, &form.thread_bottom) - 0.7874).abs() < 2e-4);
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    for key in ["major_diameter", "thread_depth", "top", "bottom", "teeth_per_step"] {
+        assert_eq!(params["kind"][key], Value::Null, "{key} stays automatic");
+    }
+    // Clear takes the hole's numbers with the hole.
+    form.clear_picks();
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.major.as_str(), form.thread_top.as_str(), form.thread_bottom.as_str()), ("", "", ""));
+    form.geometry = holes.clone();
+    measure(&mut app, &mut form);
+
+    // A named thread brings its own, and a second one after it; both are saved with the thread.
+    for (name, major, depth) in [("1/2-13 UNC-2B", 0.5, 0.5413 / 13.0), ("3/8-16 UNC-2B", 0.375, 0.5413 / 16.0)] {
+        form.thread = name.into();
+        form.drive_defaults(&app.session.doc);
+        assert!((inch(&app, &form.major) - major).abs() < 1e-4, "{name}: {}", form.major);
+        assert!((inch(&app, &form.thread_depth) - depth).abs() < 1e-4, "{name}: {}", form.thread_depth);
+        let (_, params) = form.command(&app.session.doc).unwrap();
+        assert!((params["kind"]["major_diameter"].as_f64().unwrap() / 25.4 - major).abs() < 1e-9);
+    }
+
+    // Holes that differ have no one number; typed amounts stay and are saved.
+    form.walls = vec![[0.0, -10.0, 8.0], [0.0, -12.0, 8.0]];
+    form.thread_depth = "0.03 in".into();
+    form.teeth_per_step = "2".into();
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.thread_top.clone(), form.thread_bottom.as_str()), (shown(&app, 0.0), ""));
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert!((kind["thread_depth"].as_f64().unwrap() - 0.762).abs() < 1e-9);
+    assert_eq!((kind["teeth_per_step"].as_u64(), kind["bottom"].clone()), (Some(2), Value::Null));
+
+    // A mill that isn't 60 degrees has no standard depth: the box waits for one.
+    mill.profile_angle = Some(55f64.to_radians());
+    set_tool(&mut app, mill);
+    let mut other = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
+    other.drive_defaults(&app.session.doc);
+    assert_eq!(other.thread_depth, "");
+}
+
 #[test]
 fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() {
     let (mut app, setup) = job();
@@ -3273,6 +3347,24 @@ fn a_new_roughing_operation_leaves_stock_by_its_tool() {
     saved.editing = Some("op".into());
     saved.drive_defaults(doc);
     assert_eq!(saved.radial_stock, shown(0.0));
+}
+
+/// A face group set to Cut starts with what the rest of the toolpath leaves; the same number never
+/// becomes the clearance of a group set back to Avoid.
+#[test]
+fn a_group_set_to_cut_leaves_what_the_toolpath_leaves() {
+    let stock = ["0.02 in", "0.01 in"];
+    let mut g = GroupForm { role: 1, faces: Vec::new(), first: "0 in".into(), second: String::new() };
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.02 in", "0.01 in"));
+    g.role = 0;
+    g.role_changed(1, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0 in", "0 in"));
+    // A typed amount stays.
+    g.first = "0.1 in".into();
+    g.role = 1;
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.1 in", "0.01 in"));
 }
 
 #[test]

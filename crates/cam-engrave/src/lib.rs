@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod font;
+pub mod snap;
 
 use solidcraft_cam_model::{
     Engrave, EngraveContent, Finding, FindingKind, LeftOutChar, Move, MoveKind, Operation, OperationKind, Strategy, Toolpath,
@@ -89,6 +90,14 @@ pub fn check_text(text: &str) -> Result<(), EngraveError> {
 /// Whether one character can be engraved.
 pub fn allowed(c: char) -> bool {
     c.is_ascii_alphanumeric() || NATIVE_PUNCTUATION.contains(c)
+}
+
+/// `text` with the other dashes a file name or a pasted number brings (en and em dashes, the minus
+/// sign, the hyphens of typeset text) as the plain `-` the machine has, so a part number keeps
+/// its dash.
+#[must_use]
+pub fn plain_dashes(text: &str) -> String {
+    text.chars().map(|c| if matches!(c, '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}') { '-' } else { c }).collect()
 }
 
 /// What an engraving can cut of `content`, and what it leaves out. A text keeps, in order, each

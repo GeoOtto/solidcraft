@@ -234,6 +234,7 @@ pub mod manufacture_manual_form;
 pub mod manufacture_material;
 mod manufacture_on_machine;
 pub mod manufacture_operation_form;
+mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 #[cfg(not(target_arch = "wasm32"))]
@@ -7489,8 +7490,8 @@ mod picker_test_support;
 mod test_support;
 
 /// Commands that `SolveApp::start` runs with values it works out itself (a toggle's new state,
-/// the selected component or body), or offers a menu of (the selection filter's mode), although
-/// their schema requires them. Command search lists
+/// the selected component or body), offers a menu of (the selection filter's mode) or opens a form
+/// for (a new toolpath), although their schema requires them. Command search lists
 /// them (#9734); `start_special_cases_stay_in_command_search` keeps this list in step with
 /// `start`.
 const STARTED_WITH_VALUES: &[&str] = &[
@@ -7498,6 +7499,7 @@ const STARTED_WITH_VALUES: &[&str] = &[
     "browser.opacity",
     "browser.show_hidden_at",
     "browser.visibility",
+    "cam.operation.create",
     "component.move_features",
     "component.relink",
     "drawing.sketch.create",

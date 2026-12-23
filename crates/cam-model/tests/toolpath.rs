@@ -189,6 +189,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::ImportCutsDeeper { by: 0.2, cell: 0.05, at_least: false },
         FindingKind::ImportLeavesMore { by: 0.2, cell: 0.05, at_least: true },
         FindingKind::ImportCompareCoarse { cell: 0.1 },
+        // Raw stock over the part cut with the first pass.
+        FindingKind::DeepFirstCut { over: 12.7, depth: 19.05 },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,

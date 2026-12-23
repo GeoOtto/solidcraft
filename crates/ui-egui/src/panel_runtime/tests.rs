@@ -751,10 +751,84 @@ fn a_layout_saved_before_the_wide_panels_still_opens_them() {
     for section in &old.sections {
         assert_eq!(now.sections.iter().find(|kept| kept.id == section.id), Some(section), "and so do their panels");
     }
-    // Reset Layout has both closed; a panel in use comes back with it.
+    // A laptop's window: tabs of one spot when there is no room for both, never dropped.
+    let kept = |h: &crate::scenario::Harness| {
+        let sections = layout(h).sections;
+        let front = NEW.iter().filter(|id| width(h, id).is_some_and(|width| width >= 320.0)).count();
+        front >= 1 && NEW.iter().all(|id| sections.iter().any(|section| section.tabs.iter().any(|tab| tab.0 == *id)))
+    };
+    h.call("ui.resize", serde_json::json!({"width": 1280, "height": 720}));
+    h.frames(30);
+    assert!(kept(&h), "both are still there at 1280 by 720");
+    // Reset Layout has them closed; a panel in use comes back with it.
+    crate::manufacture_window::open(&mut h.app);
+    h.frames(30);
     h.app.run_panel_command("layout.reset", &serde_json::json!({})).unwrap();
     h.frames(30);
-    assert!(NEW.iter().all(|id| width(&h, id).is_some()), "still there after Reset Layout");
+    assert!(kept(&h), "still there after Reset Layout");
+    let frame = h.app.universal_panel_frame().unwrap();
+    let setups = frame.layout.sections.iter().find(|section| section.instance.0 == "manufacture");
+    assert_eq!(setups.map(|section| section.zone), Some(Zone::Left), "and the setups' own panel, on the left");
+}
+
+/// On a laptop's screen the Tools, the Print Callouts and a toolpath's form share one spot as tabs;
+/// where there is room, the callouts stay beside the form.
+#[test]
+fn the_manufacture_panels_share_the_side_of_a_small_window() {
+    let start = |width: u32, height: u32| {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", serde_json::json!({"width": width, "height": height}));
+        h.app.run("solid.box", serde_json::json!({"length": 40, "width": 30, "height": 20})).unwrap();
+        crate::manufacture_window::open(&mut h.app);
+        h.frames(10);
+        h
+    };
+    let shown = |h: &crate::scenario::Harness| {
+        const SHARED: [&str; 3] = ["manufacture-form", "manufacture-tools", "print-callouts"];
+        let frame = h.app.universal_panel_frame().unwrap();
+        let mut ids: Vec<String> = frame.layout.sections.iter().map(|section| section.instance.0.clone()).collect();
+        ids.retain(|id| SHARED.contains(&id.as_str()));
+        ids.sort();
+        ids
+    };
+    let mut h = start(1366, 768);
+    h.app.start("cam.tools.library");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-tools"]);
+    h.app.start("print.rows");
+    h.frames(20);
+    assert_eq!(shown(&h), ["print-callouts"], "the one just opened is in front");
+    // The Tools button brings its tab back, and so does the callouts' own.
+    h.app.start("cam.tools.library");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-tools"]);
+    h.app.start("print.rows");
+    h.frames(20);
+    assert_eq!(shown(&h), ["print-callouts"], "brought to the front, not closed");
+    h.app.start("cam.tools.library");
+    h.frames(20);
+    h.app.start("cam.setup.create");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-form"]);
+    let frame = h.app.universal_panel_frame().unwrap();
+    let side = |zone: Zone| frame.layout.sections.iter().filter(|section| section.zone == zone).map(|section| section.outer.size.width).fold(0.0, f32::max);
+    let left = 1366.0 - side(Zone::Left) - side(Zone::Right);
+    assert!(left > 1366.0 * 0.4, "the view keeps its room: {left}");
+    crate::manufacture_window::close_form(&mut h.app);
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-tools"], "the tab the form was opened over");
+    assert!(crate::manufacture_print_rows::open(&h.app), "nothing was closed");
+
+    let mut h = start(1920, 1080);
+    h.app.start("print.rows");
+    h.frames(20);
+    h.app.start("cam.setup.create");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-form", "print-callouts"], "read beside the form");
+    h.app.start("print.rows");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-form"], "in front already, its button closes it");
 }
 
 /// Saved production preferences holding the user layout "Mine" and a 320-point browser column:

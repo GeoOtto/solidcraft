@@ -199,9 +199,10 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
             "contour",
             "em",
             contour_moves,
-            // The plate's top front edge, and a curve that is on nothing.
+            // The plate's top outline, and a loop that is on nothing (whole loops: an open chain
+            // stays an imported toolpath).
             json!({"kind": "contour2d", "top": 20, "bottom": 10, "side": "outside",
-                   "picks": {"edges": [{"kind": "line", "from": [0, 0, 20], "to": [60, 0, 20]}, {"kind": "line", "from": [0, 0, 50], "to": [10, 0, 50]}]}}),
+                   "picks": {"edges": rectangles(&[(0.0, 0.0, 60.0, 40.0, 20.0), (0.0, 0.0, 10.0, 10.0, 50.0)])}}),
         ),
         (
             "drill",
@@ -247,10 +248,10 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     // What the job didn't give is named once.
     assert!(ops[0].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("default was used for") && g.contains("step-over")));
 
-    // The contour takes the top front edge; the curve that is on nothing is a gap.
+    // The contour takes the top outline; the loop that is on nothing is a gap.
     let OperationKind::ThreeAxis(Strategy::Contour2d { edges, .. }) = &ops[2].kind else { panic!("{:?}", ops[2].kind) };
-    assert_eq!(edges.len(), 1, "{edges:?}");
-    assert!(ops[2].imported.as_ref().unwrap().gaps.iter().any(|g| g == "1 of 2 picked curves are not on this model"));
+    assert_eq!(edges.len(), 4, "{edges:?}");
+    assert!(ops[2].imported.as_ref().unwrap().gaps.iter().any(|g| g == "4 of 8 picked curves are not on this model"));
 
     // The drill takes the hole's wall, not anything wider above it; the drill fits.
     let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.0).abs() < 1e-9));
@@ -557,6 +558,16 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
     let read = run(&mut s, "cam.toolpath", json!({"operation": op}));
     let shown: Vec<&str> = read["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str()).collect();
     assert!(shown.contains(&"import_not_compared") && !shown.contains(&"import_cuts_deeper"), "{shown:?}");
+    // So does the list in the panel, on every ask.
+    for _ in 0..2 {
+        let listed: Vec<String> = crate::cmd::manufacture_toolpath::shown_toolpaths(&s)
+            .iter()
+            .filter(|t| t.operation == op)
+            .flat_map(|t| t.findings.iter())
+            .map(|f| serde_json::to_value(&f.kind).unwrap()["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert!(listed.iter().any(|k| k == "import_not_compared") && !listed.iter().any(|k| k == "import_cuts_deeper"), "{listed:?}");
+    }
     let before = s.doc.manufacture.setups[si].operations[0].id.clone();
     assert!(s.execute("cam.toolpath", &json!({"operation": before})).is_err());
     let after = kinds(&mut s);

@@ -675,6 +675,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::DeepFirstCut { over, depth } => tr!("ui.cam.finding.deep_first_cut", depth = &write(*depth), over = &write(*over)).to_string(),
         FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {
             tr!("ui.cam.finding.import_cuts_deeper", by = &write(*by), cell = &write(*cell)).to_string()
         }
@@ -728,7 +729,7 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
         return r.interact(egui::Sense::click()).clicked();
     }
     let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
-    crate::manufacture_warnings::summary_line(app, ui, of, &warning_lines(app, operation))
+    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings_of(app, operation)))
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's

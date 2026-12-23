@@ -569,7 +569,21 @@ struct ContentExtent {
     flow: Flow,
     composer: Option<f32>,
 }
+/// How the toolpath and setup form, the Tools and the Print Callouts share the side of a window too
+/// small for them side by side (`sync_shared_side`).
+#[derive(Default)]
+struct SharedSide {
+    shown: [bool; SHARED_SIDE.len()],
+    /// The one opened last, or asked for: it goes in front.
+    lead: Option<Product>,
+    bring: bool,
+    /// Whether they still have to be looked at for room.
+    settle: bool,
+    /// The tab the form was opened over, shown again when the form closes.
+    behind_form: Option<Product>,
+}
 struct ProductionSnapshot {
+    shared_side: SharedSide,
     document: DocumentId,
     sketch_owner: Option<(DocumentId, u64)>,
     sketch_placement_attempt: Option<(u64, LogicalRect, u64)>,
@@ -602,6 +616,7 @@ impl ProductionState {
     fn new(app: &crate::SolveApp) -> PanelResult<Self> {
         Ok(Self(Rc::new(RefCell::new(ProductionSnapshot {
             document: DocumentId::new(app.session.document_id.clone())?,
+            shared_side: SharedSide::default(),
             panel_addition_attempts: Default::default(),
             visible: Product::all_map(|product| product.visible(app)),
             sketch_owner: None,
@@ -883,11 +898,12 @@ pub(crate) fn after_layout_replace(app: &mut crate::SolveApp, reset: bool) -> Pa
     let Some(state) = integration.production.as_ref() else { return Ok(()) };
     let layout = integration.runtime().layout().layout();
     let mut snapshot = state.0.try_borrow_mut().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?;
-    for product in [Product::ManufactureForm, Product::ManufactureTools, Product::PrintCallouts] {
+    for product in [Product::Manufacture, Product::ManufactureForm, Product::ManufactureTools, Product::PrintCallouts] {
         if product.visible(app) && layout.instances.iter().any(|panel| panel.id.0 == product.id() && !panel.requested_open) {
             snapshot.visible[product.index()] = false;
         }
     }
+    snapshot.shared_side.settle = true;
     Ok(())
 }
 
@@ -1253,7 +1269,141 @@ pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResu
         app.render_workspace.view.inspector_visibility_request = None;
     }
     sync_sketch_options(app)?;
+    sync_shared_side(app)?;
     sync_bom(app)
+}
+
+/// The Manufacture panels a machinist works in one at a time.
+const SHARED_SIDE: [Product; 3] = [Product::ManufactureForm, Product::ManufactureTools, Product::PrintCallouts];
+/// The least share of the window's width left to the view, and the least height of a panel in a
+/// stack. With less, the panels of [`SHARED_SIDE`] become tabs of one.
+const VIEW_SHARE: f32 = 0.375;
+const STACKED_HEIGHT: f32 = 320.0;
+
+/// Bring the Manufacture panel `id` to the front when it is open behind another tab or folded.
+/// `false` when it is in front already, or closed.
+pub(crate) fn bring_to_front(app: &crate::SolveApp, id: &str) -> bool {
+    let Some(product) = SHARED_SIDE.into_iter().find(|product| product.id() == id) else { return false };
+    let Some(integration) = app.panel_runtime.as_ref() else { return false };
+    let Some(state) = integration.production.as_ref() else { return false };
+    let layout = integration.runtime().layout().layout();
+    let behind = layout.sections.iter().any(|section| section.tabs.iter().any(|tab| tab.0 == id) && (section.collapsed || section.active.0 != id));
+    if let (true, Ok(mut snapshot)) = (behind, state.0.try_borrow_mut()) {
+        snapshot.shared_side.lead = Some(product);
+        snapshot.shared_side.bring = true;
+    }
+    behind
+}
+
+/// On a laptop's screen the form, the Tools and the Print Callouts side by side left a strip of the
+/// view, and stacked they showed a row each. When one opens and there isn't the room, they become
+/// tabs of one panel, the one just opened in front; closing the form shows the tab it was opened
+/// over. With the room each keeps its own place, so the callouts are read beside a form.
+fn sync_shared_side(app: &mut crate::SolveApp) -> PanelResult<()> {
+    let Some(integration) = app.panel_runtime.as_ref() else { return Ok(()) };
+    let Some(state) = integration.production.clone() else { return Ok(()) };
+    let mut snapshot = state.0.try_borrow_mut().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?;
+    let layout = integration.runtime().layout().layout();
+    let revision = integration.runtime().layout().inspect().revision;
+    let side = &mut snapshot.shared_side;
+    let home = |product: Product| layout.sections.iter().find(|section| section.tabs.iter().any(|tab| tab.0 == product.id()));
+    let in_front = |product: Product| home(product).is_some_and(|section| !section.collapsed && section.active.0 == product.id());
+    let mut mutations = Vec::new();
+    for (index, product) in SHARED_SIDE.into_iter().enumerate() {
+        let shown = product.visible(app);
+        let before = std::mem::replace(&mut side.shown[index], shown);
+        if shown && !before {
+            side.lead = Some(product);
+            side.bring = true;
+            side.settle = true;
+        } else if !shown && before && product == Product::ManufactureForm {
+            side.lead = side.behind_form.take().filter(|under| under.visible(app));
+            side.bring = side.lead.is_some();
+        }
+    }
+    if !Product::ManufactureForm.visible(app) {
+        side.behind_form =
+            SHARED_SIDE.into_iter().find(|product| product.visible(app) && in_front(*product) && home(*product).is_some_and(|section| section.tabs.len() > 1));
+    }
+    let Some(lead) = side.lead.filter(|lead| lead.visible(app)) else { return Ok(()) };
+    if home(lead).is_none() {
+        return Ok(());
+    }
+    if std::mem::take(&mut side.bring) && !in_front(lead) {
+        if let Some(section) = home(lead).filter(|section| section.collapsed) {
+            mutations.push(Mutation::Collapse { section: section.id.clone(), collapsed: false });
+        }
+        mutations.push(Mutation::Activate { instance: InstanceId::new(lead.id())? });
+    } else if side.settle
+        && let Some(frame) = app.universal_panel_frame()
+    {
+        // Judged on what is on screen, once it shows the layout as it now is.
+        let placed: Vec<_> = frame.layout.sections.iter().filter(|panel| panel.zone.side()).collect();
+        let mut open = Vec::new();
+        for product in SHARED_SIDE.into_iter().filter(|product| product.visible(app) && in_front(*product)) {
+            let Some(section) = home(product).filter(|section| section.location.zone().side()) else { continue };
+            let Some(panel) = placed.iter().find(|panel| panel.instance.0 == product.id()) else { return Ok(()) };
+            let Some(column) = section.column.as_ref().and_then(|column| layout.column(column).ok()) else { continue };
+            if panel.section != section.id {
+                return Ok(());
+            }
+            open.push((product, section, column, panel.outer));
+        }
+        let capacity = frame.layout.capacity;
+        let mut columns: Vec<LogicalRect> = Vec::new();
+        for panel in &placed {
+            if !columns.iter().any(|column| (column.origin.x - panel.outer.origin.x).abs() < 1.0) {
+                columns.push(panel.outer);
+            }
+        }
+        let left = capacity.size.width - columns.iter().map(|column| column.size.width).sum::<f32>();
+        let floor = frame
+            .layout
+            .sections
+            .iter()
+            .filter(|panel| panel.zone == Zone::Bottom)
+            .map(|panel| panel.outer.origin.y)
+            .fold(capacity.origin.y + capacity.size.height, f32::min);
+        // The widest stays; the others join it, one at a time.
+        open.sort_by(|a, b| b.2.width.total_cmp(&a.2.width));
+        let crowded = open.split_first().and_then(|(stays, rest)| {
+            rest.iter().find(|joins| {
+                if joins.2.id != stays.2.id {
+                    return left < capacity.size.width * VIEW_SHARE;
+                }
+                let stacked = placed.iter().filter(|panel| (panel.outer.origin.x - joins.3.origin.x).abs() < 1.0).count().max(1);
+                (floor - capacity.origin.y) / (stacked as f32) < STACKED_HEIGHT
+            })
+            .map(|joins| (stays, joins))
+        });
+        if let Some((stays, joins)) = crowded {
+            let least = integration.runtime().layout().registry().get(&PanelKind::new(joins.0.kind())?)?.min_size.width;
+            if stays.2.width < least {
+                mutations.push(Mutation::SetColumnWidth { column: stays.2.id.clone(), width: least });
+            }
+            mutations.push(Mutation::Move {
+                instance: InstanceId::new(joins.0.id())?,
+                destination: Destination::JoinTab { section: stays.1.id.clone(), index: stays.1.tabs.len() },
+            });
+            if lead == Product::ManufactureForm {
+                side.behind_form = [stays.0, joins.0].into_iter().find(|product| *product != lead);
+            }
+            side.bring = true;
+        } else {
+            side.settle = false;
+        }
+    }
+    drop(snapshot);
+    if mutations.is_empty() {
+        return Ok(());
+    }
+    if let Err(reason) = app.dispatch_panel_layout(LayoutAction::Apply { expected_revision: Some(revision), mutations }) {
+        log::warn!("the Manufacture panels could not share the side ({:?}: {})", reason.rule, reason.detail);
+        if let Ok(mut snapshot) = state.0.try_borrow_mut() {
+            snapshot.shared_side.settle = false;
+        }
+    }
+    Ok(())
 }
 
 fn sync_bom(app: &mut crate::SolveApp) -> PanelResult<()> {

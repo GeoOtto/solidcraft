@@ -300,10 +300,13 @@ pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpa
 /// [`with_stock_check`] for a command that only reads: no toolpath is made, so when one before it
 /// is not current the compare reads "not yet compared" (Verify Vera on cam-preview-import-1224).
 pub(super) fn with_stock_check_as_kept(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
-    stock_checked(s, op_id, toolpath, |setup, op| {
-        chain_with(s, setup, op, |o| {
-            super::manufacture_toolpath::cached(s, st, o).map(|(t, _)| t).ok_or_else(|| "it has no current toolpath".to_string())
-        })
+    stock_checked(s, op_id, toolpath, |setup, op| kept_chain(s, st, setup, op))
+}
+
+/// [`chain_toolpaths`] from the toolpaths kept, making none.
+fn kept_chain(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
+    chain_with(s, setup, op, |o| {
+        super::manufacture_toolpath::current_toolpath_in(s, st, o).ok_or_else(|| "it has no current toolpath".to_string())
     })
 }
 
@@ -313,20 +316,7 @@ fn stock_checked(
     toolpath: Arc<Toolpath>,
     chain: impl Fn(&Setup, &Operation) -> std::result::Result<Chain, String>,
 ) -> Arc<Toolpath> {
-    let m = &s.doc.manufacture;
-    let Some((si, oi)) = m.find_operation(op_id) else { return toolpath };
-    let Some(setup) = m.setups.get(si) else { return toolpath };
-    let Some(op) = setup.operations.get(oi) else { return toolpath };
-    let Some(c) = op.imported.as_ref().and_then(|i| i.compared.as_ref()) else { return toolpath };
-    let Some(kept) = &c.stock_key else { return toolpath };
-    let shown = findings(c);
-    if !shown.iter().all(|f| toolpath.findings.contains(f)) {
-        return toolpath;
-    }
-    let now = chain(setup, op).map(|chain| stock_key(m, &chain));
-    if now.as_ref() == Ok(kept) {
-        return toolpath;
-    }
+    let Some(shown) = old_compare(s, op_id, |shown| shown.iter().all(|f| toolpath.findings.contains(f)), chain) else { return toolpath };
     let mut t = (*toolpath).clone();
     for f in &shown {
         if let Some(k) = t.findings.iter().position(|x| x == f) {
@@ -336,6 +326,60 @@ fn stock_checked(
     let at = t.moves.first().map_or([0.0; 3], |m| m.to);
     t.findings.push(Finding { at, kind: FindingKind::ImportNotCompared });
     Arc::new(t)
+}
+
+/// The findings of `op_id`'s kept compare when the stock it read air from has changed since, as
+/// `chain` gives it; `None` while it still holds, or when its findings are not `there` to take back.
+fn old_compare(
+    s: &Session,
+    op_id: &str,
+    there: impl Fn(&[Finding]) -> bool,
+    chain: impl Fn(&Setup, &Operation) -> std::result::Result<Chain, String>,
+) -> Option<Vec<Finding>> {
+    let m = &s.doc.manufacture;
+    let (si, oi) = m.find_operation(op_id)?;
+    let setup = m.setups.get(si)?;
+    let op = setup.operations.get(oi)?;
+    let c = op.imported.as_ref()?.compared.as_ref()?;
+    let kept = c.stock_key.as_ref()?;
+    let shown = findings(c);
+    if !there(&shown) {
+        return None;
+    }
+    let now = chain(setup, op).map(|chain| stock_key(m, &chain));
+    (now.as_ref() != Ok(kept)).then_some(shown)
+}
+
+/// The operations whose kept compare is out of date, each with the findings to take back, for one
+/// design's revision and count of toolpaths made.
+type OldCompares = Arc<Vec<(String, Vec<Finding>)>>;
+static OLD_COMPARES: Mutex<Option<((u64, u64, u64), OldCompares)>> = Mutex::new(None);
+
+/// [`with_stock_check_as_kept`] for the findings the panel lists: `ops`, those shown. The panel
+/// asks every frame, so the answer is worked out only when the design changes or a toolpath is
+/// made. Not to be called while the kept toolpaths are held.
+pub(super) fn old_compares(s: &Session, st: &ModelState, ops: &[&str]) -> OldCompares {
+    let compared = |id: &str| {
+        s.doc.manufacture.find_operation(id).and_then(|(si, oi)| s.doc.manufacture.setups.get(si)?.operations.get(oi)).is_some_and(|o| {
+            o.imported.as_ref().and_then(|i| i.compared.as_ref()).is_some_and(|c| c.stock_key.is_some())
+        })
+    };
+    // Hardly any design has one: nothing more is asked then.
+    if !ops.iter().any(|o| compared(o)) {
+        return OldCompares::default();
+    }
+    let key = (s.uid, s.doc_revision(), super::manufacture_toolpath::toolpaths_made());
+    let lock = || OLD_COMPARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((k, old)) = &*lock()
+        && *k == key
+    {
+        return old.clone();
+    }
+    let all = s.doc.manufacture.setups.iter().flat_map(|su| &su.operations).filter(|o| !o.suppressed && compared(&o.id));
+    let old: OldCompares =
+        Arc::new(all.filter_map(|o| old_compare(s, &o.id, |_| true, |setup, op| kept_chain(s, st, setup, op)).map(|f| (o.id.clone(), f))).collect());
+    *lock() = Some((key, old.clone()));
+    old
 }
 
 /// The XY area a compare of the two toolpaths covers: both cuts' reach, and the larger tool's

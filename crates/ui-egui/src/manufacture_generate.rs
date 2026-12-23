@@ -36,6 +36,8 @@ pub(crate) struct Generating {
     /// How far each operation has got (index as in `operations`): `None` until it starts, then 0
     /// to 1, and 1 once it is done. Several are made at once when they don't read one another.
     at: Arc<Mutex<Vec<Option<f64>>>>,
+    /// When each operation started (index as in `operations`), for the seconds beside it.
+    began: Arc<Mutex<Vec<Option<web_time::Instant>>>>,
     done: mpsc::Receiver<GenerateDone>,
 }
 
@@ -61,34 +63,36 @@ pub(crate) enum Started {
     Done(Result<Value, String>),
 }
 
-/// Starts `cam.operation.generate` with `params` on a worker thread.
-pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value) -> Started {
+/// Starts `cam.operation.generate` with `params` on a worker thread; `first` (the picked
+/// operation) is made before the others.
+pub(crate) fn start(app: &mut SolveApp, ctx: &egui::Context, params: Value, first: Option<&str>) -> Started {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use solidcraft_engine::cmd::manufacture_toolpath::begin_generate;
         let job = match begin_generate(&app.session, &params) {
-            Ok(job) => job,
+            Ok(job) => job.first(first),
             Err(e) => return Started::Done(Err(e.to_string())),
         };
         if let Some(g) = spawn(app, job, params.clone(), ctx) {
             return Started::Working(g);
         }
     }
-    let _ = ctx;
+    let _ = (ctx, first);
     Started::Done(app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params))
 }
 
-/// Starts making `ops` again on a worker thread, as live toolpath updates do after an edit.
+/// Starts making `ops` again on a worker thread, as live toolpath updates do after an edit, the
+/// picked one (`first`) before the others.
 /// `None` when nothing could start (none of them left, the browser, no thread).
-pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[String]) -> Option<Generating> {
+pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[String], first: Option<&str>) -> Option<Generating> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_operations(&app.session, ops).ok()?;
+        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_operations(&app.session, ops).ok()?.first(first);
         spawn(app, job, serde_json::json!({"operations": ops}), ctx)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (app, ctx, ops);
+        let _ = (app, ctx, ops, first);
         None
     }
 }
@@ -100,12 +104,18 @@ fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::Gene
     let stop = Arc::new(AtomicBool::new(false));
     let each: Arc<Vec<AtomicBool>> = Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect());
     let at = Arc::new(Mutex::new(vec![None::<f64>; operations.len()]));
+    let began = Arc::new(Mutex::new(vec![None; operations.len()]));
     let (tx, rx) = mpsc::channel();
-    let (worker_each, worker_at, worker_ctx) = (each.clone(), at.clone(), ctx.clone());
+    let (worker_each, worker_at, worker_began, worker_ctx) = (each.clone(), at.clone(), began.clone(), ctx.clone());
     std::thread::Builder::new()
         .name("generate toolpaths".into())
         .spawn(move || {
             let progress = |i: usize, f: f64| {
+                if let Ok(mut began) = worker_began.lock()
+                    && let Some(slot) = began.get_mut(i)
+                {
+                    slot.get_or_insert_with(web_time::Instant::now);
+                }
                 if let Ok(mut at) = worker_at.lock()
                     && let Some(slot) = at.get_mut(i)
                 {
@@ -121,7 +131,7 @@ fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::Gene
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, done: rx })
+    Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, began, done: rx })
 }
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the
@@ -153,6 +163,25 @@ pub(crate) fn making_setup(app: &SolveApp, setup: &str) -> bool {
 }
 
 impl Generating {
+    /// As while `operations` are being made, each `at` of the way, without making them; it ends
+    /// when the sender is dropped.
+    #[cfg(test)]
+    pub(crate) fn pretend(operations: &[&str], at: f64) -> (mpsc::Sender<GenerateDone>, Self) {
+        let (tx, done) = mpsc::channel();
+        let g = Generating {
+            params: Value::Null,
+            operations: operations.iter().map(|o| o.to_string()).collect(),
+            stop: Arc::default(),
+            each: Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect()),
+            started_as: vec![None; operations.len()],
+            looked_at: None,
+            at: Arc::new(Mutex::new(vec![Some(at); operations.len()])),
+            began: Arc::default(),
+            done,
+        };
+        (tx, g)
+    }
+
     /// Asks the worker to stop; it does between pieces of work, keeping what it finished.
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -201,6 +230,25 @@ impl Generating {
     pub(crate) fn now(&self) -> Now<'_> {
         let at = self.at.lock().map(|a| a.clone()).unwrap_or_default();
         now_of(&self.operations, &at)
+    }
+
+    /// How long `operation` has been made for, s; none until it starts.
+    pub(crate) fn seconds(&self, operation: &str) -> Option<f64> {
+        let k = self.operations.iter().position(|o| o == operation)?;
+        self.began.lock().ok()?.get(k).copied().flatten().map(|t| t.elapsed().as_secs_f64())
+    }
+
+    /// Stops the work on `operation` alone: its open form has newer values than it is made from.
+    pub(crate) fn drop_operation(&self, operation: &str) {
+        let Some(k) = self.operations.iter().position(|o| o == operation) else { return };
+        if let Some(f) = self.each.get(k) {
+            f.store(true, Ordering::Relaxed);
+        }
+        if let Ok(mut at) = self.at.lock()
+            && let Some(slot) = at.get_mut(k)
+        {
+            *slot = Some(1.0);
+        }
     }
 
     /// For an operation's row: how far it has got while it is being made, `Some(None)` while it
@@ -259,6 +307,17 @@ pub(crate) fn progress_text(now: &Now<'_>, name: impl Fn(&str) -> String) -> Str
         )
         .to_string(),
     }
+}
+
+/// `line` with how long the work has taken so far, counting in whole seconds: "Generating: 12% ·
+/// 1 min 5 s". Asks for the repaint that moves it on, so it counts through a step that reports
+/// nothing (George, 2026-12-23: nearly two minutes with no sign that it was working).
+pub(crate) fn with_seconds(ctx: &egui::Context, line: &str, seconds: Option<f64>) -> String {
+    let Some(s) = seconds else { return line.to_string() };
+    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    let whole = s.max(0.0).floor();
+    let time = if whole < 60.0 { format!("{whole} s") } else { crate::manufacture_toolpath_view::time_text(whole) };
+    format!("{line} · {time}")
 }
 
 /// A fraction as a whole percentage, for the progress text.
@@ -461,7 +520,7 @@ mod tests {
         let mut h = Harness::new();
         let (setup, op) = faced(&mut h);
         let ctx = h.ctx.clone();
-        let (params, answer, stopped) = finish(start(&mut h.app, &ctx, json!({"setup": setup})));
+        let (params, answer, stopped) = finish(start(&mut h.app, &ctx, json!({"setup": setup}), None));
         assert_eq!(params["setup"], setup.as_str());
         assert!(stopped.is_empty());
         let answer = answer.unwrap();
@@ -477,12 +536,13 @@ mod tests {
         let mut h = Harness::new();
         let (setup, op) = faced(&mut h);
         let ctx = h.ctx.clone();
-        let Started::Done(Err(e)) = start(&mut h.app, &ctx, json!({"operation": "nope"})) else { panic!("refused at once") };
+        let Started::Done(Err(e)) = start(&mut h.app, &ctx, json!({"operation": "nope"}), None) else { panic!("refused at once") };
         assert!(e.contains("nope"), "{e}");
         // Stopped before it starts: nothing made, the operation listed as not made yet.
-        let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup})) else { panic!("a worker") };
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup}), None) else { panic!("a worker") };
         assert!(job.row(&op).is_none_or(|f| f.is_none_or(|f| (0.0..1.0).contains(&f))));
         assert!(job.row("not in this generate").is_none());
+        assert!(job.seconds("not in this generate").is_none());
         job.stop();
         assert!(job.stopping());
         let (_, answer, stopped) = finish(Started::Working(job));
@@ -510,7 +570,7 @@ mod tests {
             .to_string();
         crate::manufacture_window::open(&mut h.app);
         let ctx = h.ctx.clone();
-        let Started::Working(job) = start(&mut h.app, &ctx, json!({"operation": bad})) else { panic!("a worker") };
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"operation": bad}), None) else { panic!("a worker") };
         let mut job = Some(job);
         let mut done = None;
         for _ in 0..60_000 {
@@ -550,6 +610,7 @@ mod tests {
             started_as: vec![op_text(&h.app, &op), None],
             looked_at: Some(h.app.session.doc_revision()),
             at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
+            began: Arc::default(),
             done: rx,
         };
         // Nothing changed: nothing stops.
@@ -574,6 +635,7 @@ mod tests {
             started_as: vec![op_text(&h.app, &op), None],
             looked_at: None,
             at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
+            began: Arc::default(),
             done: rx2,
         };
         h.app.run("cam.operation.delete", json!({"operation": op})).unwrap();
@@ -596,6 +658,7 @@ mod tests {
             started_as: vec![None],
             looked_at: None,
             at: Arc::new(Mutex::new(vec![None])),
+            began: Arc::default(),
             done: rx,
         };
         let (_, answer, stopped) = tick(&mut Some(job)).expect("taken up");
@@ -609,13 +672,29 @@ mod tests {
         let (setup, op) = faced(&mut h);
         crate::manufacture_window::open(&mut h.app);
         let ctx = h.ctx.clone();
-        let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup})) else { panic!("a worker") };
+        let Started::Working(job) = start(&mut h.app, &ctx, json!({"setup": setup}), None) else { panic!("a worker") };
         assert!(!making(&h.app, &op));
         if let Some(w) = h.app.manufacture.as_mut() {
             w.generating = Some(job);
         }
         assert!(making(&h.app, &op) && !making(&h.app, "other"));
         assert!(making_setup(&h.app, &setup) && !making_setup(&h.app, "other"));
+    }
+
+    /// The row says it is generating, with the seconds counting, from the moment the work starts:
+    /// before the strategy has reported anything, never "Waiting to generate" (George, 2026-12-23).
+    #[test]
+    fn a_started_toolpath_counts_its_seconds_before_it_reports_progress() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate(&h.app.session, &json!({"operation": op})).unwrap();
+        let told = Mutex::new(Vec::new());
+        job.run_each(&[AtomicBool::new(false)], &|i, f| told.lock().unwrap().push((i, f)));
+        assert_eq!(told.lock().unwrap().first(), Some(&(0, 0.0)), "told at the start");
+        assert_eq!(with_seconds(&h.ctx, "Generating: 0%", Some(0.4)), "Generating: 0% · 0 s");
+        assert_eq!(with_seconds(&h.ctx, "Generating: 9%", Some(59.99)), "Generating: 9% · 59 s");
+        assert_eq!(with_seconds(&h.ctx, "Generating: 9%", Some(111.2)), "Generating: 9% · 1 min 51 s");
+        assert_eq!(with_seconds(&h.ctx, "Waiting", None), "Waiting");
     }
 
     #[test]

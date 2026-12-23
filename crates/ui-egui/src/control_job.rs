@@ -3359,7 +3359,7 @@ mod tests {
             let got = frames_until(&mut h, &reply);
             assert_eq!(got["ok"], true, "{command}: {got}");
         }
-        assert!(dir.join("a.sheet.json").is_file(), "the post wrote its files");
+        assert!(dir.join("Setup sheet").join("a.sheet.json").is_file(), "the post wrote its files");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

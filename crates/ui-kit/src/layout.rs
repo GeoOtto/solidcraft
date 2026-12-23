@@ -605,7 +605,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
     let control_rect = egui::Rect::from_min_max(egui::pos2((label_rect.right() + gutter).min(rect.right()), rect.top()), rect.max);
     let known_by = match steady_row_id(ui, text) {
-        Some(id) => egui::UiBuilder::new().id(id),
+        Some(id) => egui::UiBuilder::new().scope_id(id),
         None => egui::UiBuilder::new().id_salt(text),
     };
     let result = ui

@@ -71,8 +71,8 @@ macro_rules! graphics_preferences {
             /// for `diagnostics.profile` (docs/perf.md). Off by default: nothing is recorded.
             profile_operations: bool = false, PAGE_GRAPHICS => check_tr("prefs.profile_operations");
             /// The selection's length, area or distance in the view's bottom right corner (#7000). Off by
-            /// default.
-            quick_measure: bool = false, PAGE_GRAPHICS;
+            /// default, on in the shop's build ([`crate::fork_options::QUICK_MEASURE`]).
+            quick_measure: bool = crate::fork_options::QUICK_MEASURE, PAGE_GRAPHICS;
             /// Draw reference geometry such as inactive sketches and datum planes through shaded bodies.
             /// Off by default to preserve the depth-tested viewport behaviour.
             reference_geometry_through_bodies: bool = false, PAGE_GRAPHICS => check_id("prefs.graphics_page.reference_geometry_through_bodies");
