@@ -1899,7 +1899,7 @@ fn a_thread_mill_rapids_down_only_in_a_hole_already_open() {
     let lowest = |s: &mut Session| -> f64 {
         run(s, "cam.operation.generate", json!({"operation": op}));
         let (mut from, mut lowest) = (f64::INFINITY, f64::INFINITY);
-        for m in moves_of(s, &op).iter().filter(|m| !m.kind.is_marker()) {
+        for m in moves_of(s, &op).iter() {
             let z = m.to[2] / IN;
             if matches!(m.kind, MoveKind::Rapid) && z < from {
                 lowest = lowest.min(z);

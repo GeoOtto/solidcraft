@@ -401,10 +401,6 @@ pub fn feed_down(moves: &mut Vec<Move>, tops: &dyn StockTops, radius: f64, insid
     let mut changed = 0;
     let mut at: Option<[f64; 3]> = None;
     for m in std::mem::take(moves) {
-        if m.kind.is_marker() {
-            out.push(m);
-            continue;
-        }
         let to = m.to;
         let first = at.is_none();
         let p = at.replace(to).unwrap_or([to[0], to[1], f64::INFINITY]);
