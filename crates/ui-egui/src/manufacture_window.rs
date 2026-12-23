@@ -116,6 +116,12 @@ impl ManufactureWindow {
     pub(crate) fn is_on(&self, document: &str) -> bool {
         self.document == document
     }
+
+    /// Open `form`. What was said before it opened (no tools yet, no setup) is not about it.
+    fn open_form(&mut self, form: Form) {
+        self.error = None;
+        self.form = Some(form);
+    }
 }
 
 /// The unit Manufacture reads and shows lengths in: the shop's (Preferences, units for new
@@ -198,7 +204,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Setup(Box::new(form)));
+                w.open_form(Form::Setup(Box::new(form)));
             }
         }
         // A Manual NC entry goes right after the picked operation (plan "Manual NC finish").
@@ -207,7 +213,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             let form = new_manual_form(app, &p);
             if let Some(w) = &mut app.manufacture {
                 match form {
-                    Ok(f) => w.form = Some(Form::Manual(Box::new(f))),
+                    Ok(f) => w.open_form(Form::Manual(Box::new(f))),
                     Err(e) => w.error = Some(e),
                 }
             }
@@ -217,7 +223,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             let form = new_operation_form(app, &p, operation_type(id));
             if let Some(w) = &mut app.manufacture {
                 match form {
-                    Ok(f) => w.form = Some(Form::Operation(Box::new(f))),
+                    Ok(f) => w.open_form(Form::Operation(Box::new(f))),
                     Err(e) => w.error = Some(e),
                 }
             }
@@ -226,7 +232,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
         "cam.tools.library" => crate::manufacture_tools::open(app),
         "cam.fixtures.library" => {
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Fixtures(Box::default()));
+                w.open_form(Form::Fixtures(Box::default()));
             }
         }
         _ => {}
@@ -991,19 +997,24 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let checks = matches!(w.form, Some(Form::Operation(_))).then(|| w.live.checks(&app.session.doc)).flatten();
     let stop = with_pinned_checks(ui, "cam_form", error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
-        ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| match w.form.take() {
-            Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
-            Some(Form::Operation(mut f)) => {
-                w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
-            }
-            Some(Form::SaveTemplate(mut f)) => {
-                w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
-            }
-            Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
-            Some(Form::Manual(mut f)) => {
-                w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
-            }
-            None => {}
+        let icons = crate::manufacture_label_icons::for_label;
+        // A box keeps the cursor and what is typed in it until the person leaves it, whatever
+        // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
+        ui_kit::with_label_icons(ui, icons, |ui| {
+            ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
+                Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+                Some(Form::Operation(mut f)) => {
+                    w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+                }
+                Some(Form::SaveTemplate(mut f)) => {
+                    w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+                }
+                Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
+                Some(Form::Manual(mut f)) => {
+                    w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
+                }
+                None => {}
+            })
         });
     });
     // A slow toolpath need not be waited for.
@@ -1315,7 +1326,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
                 let shop = setup_defaults(app);
-                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
+                w.open_form(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
         RowAction::NewOperation(setup) => {
@@ -1332,7 +1343,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 )
                 .seeded(&app.session.doc, program, shop);
                 form.choosing = crate::manufacture_operation_layout::Choosing::First;
-                w.form = Some(Form::Operation(Box::new(form)));
+                w.open_form(Form::Operation(Box::new(form)));
             }
         }
         RowAction::SaveTemplate(setup) => {
@@ -1343,18 +1354,19 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 .find(|s| s["id"] == *setup)
                 .map(|s| text(&s["name"]).to_string())
                 .unwrap_or_default();
-            w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
+            w.open_form(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::NewManual { setup, after } => {
             w.pick = Some(match &after {
                 Some(op) => Pick::Operation(op.clone()),
                 None => Pick::Setup(setup.clone()),
             });
-            w.form =
-                Some(Form::Manual(Box::new(crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref()))));
+            let form = crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref());
+            w.open_form(Form::Manual(Box::new(form)));
         }
         RowAction::EditOperation(id) => {
             let shop = shop_defaults(app);
+            w.error = None;
             // A Manual NC entry has its own short form.
             w.form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
                 Some(f) => Some(Form::Manual(Box::new(f))),

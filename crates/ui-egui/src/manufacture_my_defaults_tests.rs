@@ -154,6 +154,29 @@ fn a_new_toolpath_opens_with_them_and_a_share_follows_the_tool() {
     near(mm(doc, &form.stepover), 3.81);
 }
 
+/// Roughing's own stock to leave goes by the tool; a person's default comes before it, and Back
+/// lets it go by the tool again.
+#[test]
+fn it_comes_before_the_stock_roughing_leaves_by_itself() {
+    let (mut app, setup) = job();
+    let mut form = new_form(&mut app, &setup, S::Adaptive, "half");
+    let doc = &app.session.doc;
+    form.drive_defaults(doc);
+    near(mm(doc, &form.radial_stock), 0.508);
+    let mut mine = saved(&[(F::WallStock, S::Adaptive, Amount::OfDiameter(0.1))]);
+    follow(doc, &mut form, &mine);
+    form.drive_defaults(doc);
+    near(mm(doc, &form.radial_stock), 1.27);
+    near(mm(doc, &form.axial_stock), 0.508);
+    form.mine.asked.push((F::WallStock, Ask::Back));
+    act(doc, &mut form, &mut mine);
+    near(mm(doc, &form.radial_stock), 0.508);
+    pick_tool(doc, &mut form, "quarter");
+    follow(doc, &mut form, &mine);
+    form.drive_defaults(doc);
+    near(mm(doc, &form.radial_stock), 0.254);
+}
+
 /// Changing the type of a new toolpath takes the last type's defaults out again.
 #[test]
 fn another_type_gets_its_own_defaults_or_the_shops() {

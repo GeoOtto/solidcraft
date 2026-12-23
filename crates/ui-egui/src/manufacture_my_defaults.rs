@@ -802,6 +802,8 @@ fn fill(form: &mut OperationForm, field: Field, value: Held) {
         F::Stepdown => (form.filled.stepdown, form.wall_cusp_typed) = (None, false),
         F::Stepover => form.cusp_typed = false,
         F::BorePitch => form.filled.bore_pitch = None,
+        F::WallStock => form.filled.radial_stock = None,
+        F::FloorStock => form.filled.axial_stock = None,
         _ => {}
     }
 }
@@ -820,6 +822,8 @@ fn fill_shop(form: &mut OperationForm, field: Field, value: Held) {
         F::Stepdown => (form.filled.stepdown, form.wall_cusp_typed) = (text, false),
         F::Stepover => form.cusp_typed = false,
         F::BorePitch => form.filled.bore_pitch = text,
+        F::WallStock => form.filled.radial_stock = text,
+        F::FloorStock => form.filled.axial_stock = text,
         _ => {}
     }
 }
@@ -992,7 +996,7 @@ pub(crate) fn row<R>(
         Vec::new()
     };
     let before = field.get(form);
-    let id = ui.id().with(("cam_my_default", field.word()));
+    let id = ui.scope_id().with(("cam_my_default", field.word()));
     let drawn = ui_kit::with_row_menu(ui, id, menu, |ui| add(ui, form));
     let after = field.get(form);
     if before != after {
@@ -1141,7 +1145,7 @@ pub(crate) fn setup_row(
     } else {
         Vec::new()
     };
-    let id = ui.id().with(("cam_my_default", field.word()));
+    let id = ui.scope_id().with(("cam_my_default", field.word()));
     let drawn = ui_kit::with_row_menu(ui, id, menu, |ui| add(ui, text));
     if let (Some(kept), Some(now)) = (&kept, read(text).map(Amount::Mm))
         && same(doc, field, kept, &now)
