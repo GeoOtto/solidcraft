@@ -216,7 +216,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let r: InspectParams = crate::schema::read(CMD, p)?;
     let (si, oi) = s.doc.manufacture.find_operation(&r.operation).ok_or_else(|| bad(CMD, format!("no operation {:?}", r.operation)))?;
     let t = current_toolpath(s, &r.operation)
-        .ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
+        .ok_or_else(|| bad(CMD, "this toolpath is not generated or is out of date: generate it first (cam.operation.generate)"))?;
     let m = t.moves.get(r.index).ok_or_else(|| bad(CMD, format!("`move`: the toolpath has {} moves", t.moves.len())))?;
     let setup = &s.doc.manufacture.setups[si];
     let op = &setup.operations[oi];

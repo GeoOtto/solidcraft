@@ -580,7 +580,7 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
     let shop = Shop::kept(&r.folder, false);
     let (q, g, chosen) = cut
         .and_then(|c| shop.suggest(m, setup, tool, c))
-        .ok_or_else(|| bad(CMD, "this kind of operation takes no speeds and feeds from the table"))?;
+        .ok_or_else(|| bad(CMD, "this kind of toolpath takes no speeds and feeds from the table"))?;
     let speeds = [(FeedField::SpindleRpm, &g.spindle_rpm), (FeedField::CuttingFeed, &g.cutting_feed), (FeedField::PlungeFeed, &g.plunge_feed)];
     let steps = [(FeedField::Stepover, &g.stepover), (FeedField::Stepdown, &g.stepdown)];
     let preset = chosen.and_then(|i| tool.presets.get(i));

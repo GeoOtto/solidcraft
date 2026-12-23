@@ -3020,7 +3020,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     let mut tapered = tool();
     tapered.taper_angle = Some(1f64.to_radians());
     let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo);
-    assert_eq!(not_made(e), "No toolpath made: tool 1 is tapered; this operation takes straight tools");
+    assert_eq!(not_made(e), "No toolpath made: tool 1 is tapered; this toolpath takes straight tools");
     tapered.taper_angle = Some(0.0);
     assert!(
         generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo).is_ok()

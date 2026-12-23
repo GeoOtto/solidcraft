@@ -603,7 +603,7 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
             }
             let why = match (left.most, outside) {
                 (true, true) => {
-                    "From outside clears the stock around the top you picked, and this floor beside the part's walls was not reached: pick it in an operation of its own"
+                    "From outside clears the stock around the top you picked, and this floor beside the part's walls was not reached: pick it in a toolpath of its own"
                 }
                 (true, false) => "no pass at the bottom depth goes over this floor, so its stock is still there",
                 (false, _) => "part of this floor is left: no pass at the bottom depth goes over it here",
@@ -4896,7 +4896,7 @@ fn strategy_toolpath(
     // planned on the kernel's threads at once. Told once; later calls do nothing.
     solidcraft_cam_toolpath::adaptive::use_spreader(pieces_at_once);
     let mfg = &s.doc.manufacture;
-    let setup = mfg.setups.get(si).ok_or("the operation's setup is gone")?;
+    let setup = mfg.setups.get(si).ok_or("the toolpath's setup is gone")?;
     let op_id = op.id.as_str();
     // Only a Manual NC entry comes without its tool (`made_toolpath`).
     let need_tool = || tool.ok_or_else(|| format!("its tool {:?} is not in the program", op.tool));
@@ -5111,7 +5111,7 @@ fn strategy_toolpath(
                             used.extend(read);
                             toolpath
                         }
-                        None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
+                        None => super::manufacture_scribe::nothing_scribed(op, "this scribe toolpath does not have a fixed tool axis"),
                     },
                     // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                     // operation's avoid distances; a fixture it ignores is a note instead.
@@ -5251,7 +5251,7 @@ fn start_over_stock<'a>(
         None => {
             let (_, hi) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane.as_ref()).ok()?;
             let why = unread.map(|w| format!(" ({w})")).unwrap_or_default();
-            let text = format!("The stock left by the operations before could not be read{why}: it starts from above the raw stock's top");
+            let text = format!("The stock left by the toolpaths before could not be read{why}: it starts from above the raw stock's top");
             notes.push(Finding { at: [first.x, first.y, hi[2]], kind: FindingKind::note(&text, &[]) });
             (StockTops::Raw(hi[2]), 0.0)
         }
@@ -5428,7 +5428,7 @@ fn feed_finishing(
         (None, Some(top)) => (
             StockTops::Raw(top),
             Some(format!(
-                "The stock left by the operations before could not be read{}: plunges feed from above the raw stock's top. Check that the roughing has run",
+                "The stock left by the toolpaths before could not be read{}: plunges feed from above the raw stock's top. Check that the roughing has run",
                 unread.map(|why| format!(" ({why})")).unwrap_or_default()
             )),
         ),
@@ -5447,7 +5447,7 @@ fn feed_finishing(
             Finding {
                 at,
                 kind: FindingKind::note(
-                    "This finishing operation cuts stock no roughing has taken: moves between passes that met it go up and over it. Check that the roughing runs before it",
+                    "This finishing toolpath cuts stock no roughing has taken: moves between passes that met it go up and over it. Check that the roughing runs before it",
                     &[],
                 ),
             },
@@ -5494,7 +5494,7 @@ pub(crate) fn library_fixture_hits(
     t: &Toolpath,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
     use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
-    let to_frame = wcs_to_operation(op).ok_or_else(|| "the operation's work plane could not be read".to_string())?;
+    let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     let mut keepout = fixture_keepout(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, &|| false);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
@@ -6404,7 +6404,7 @@ pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<Generate
     const CMD: &str = "cam.operation.generate";
     let operations: Vec<String> = ops.iter().filter(|o| s.doc.manufacture.find_operation(o).is_some()).cloned().collect();
     if operations.is_empty() {
-        return Err(bad(CMD, "no operation to generate"));
+        return Err(bad(CMD, "no toolpath to generate"));
     }
     let state = s.world_state()?;
     let params = GenerateParams { operation: None, setup: None, dependents: false, also: Vec::new() };
@@ -6543,7 +6543,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let st = s.world_state()?;
     let (t, stats) =
-        cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
+        cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this toolpath is not generated or is out of date: generate it first (cam.operation.generate)"))?;
     let t = super::manufacture_import_compare::with_stock_check_as_kept(s, &st, &r.operation, with_findings_now(s, &r.operation, t));
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)

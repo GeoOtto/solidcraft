@@ -1,6 +1,6 @@
 {
   "en": {
-    "help.cam.tools.library": "Opens the job's tools: their sizes, speeds and feeds, and which operations use them. Use it to add tools from the library, or to change or remove one.",
+    "help.cam.tools.library": "Opens the job's tools: their sizes, speeds and feeds, and which toolpaths use them. Use it to add tools from the library, or to change or remove one.",
     "ui.cam_op_tool_none": "Pick a tool",
     "ui.cam_op_tools_machine": "Shop tools for {machine}",
     "ui.cam_op_tools_more": "{count} more: type in the find box to narrow the list.",
@@ -68,7 +68,7 @@
     "ui.cam_tools_pick_to_help": "Show only tools this diameter or smaller. Blank shows every big one.",
     "ui.cam_tools_remove": "Remove",
     "ui.cam_tools_remove_help": "Take this tool out of the job. The library keeps its own.",
-    "ui.cam_tools_remove_used": "Operations use this tool. Give them another tool first, then remove it.",
+    "ui.cam_tools_remove_used": "Toolpaths use this tool. Give them another tool first, then remove it.",
     "ui.cam_tools_rpm": "{value} rpm",
     "ui.cam_tools_sfm": "{value} SFM",
     "ui.cam_tools_show_all": "All {count}",
@@ -80,7 +80,7 @@
     "ui.cam_tools_show_mills": "Mills {count}",
     "ui.cam_tools_show_mills_help": "Show only end mills and other milling tools.",
     "ui.cam_tools_show_not_used": "Not used {count}",
-    "ui.cam_tools_show_not_used_help": "Show only tools no operation uses.",
+    "ui.cam_tools_show_not_used_help": "Show only tools no toolpath uses.",
     "ui.cam_tools_speed": "Speed",
     "ui.cam_tools_strip_heading": "In this job: {count}",
     "ui.cam_tools_strip_open": "Job tools",
