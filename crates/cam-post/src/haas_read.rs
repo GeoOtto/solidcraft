@@ -18,6 +18,10 @@
 //! - under TCPC a `G01` at the machine's top feed is read as a rapid: that is how the post writes
 //!   one there, since Haas allows no rapid with G234 on.
 //!
+//! - cutter compensation (`G41`/`G42 D` until `G40`): an operation posted with Wear or Inverse wear
+//!   writes the tool's centre at nominal size, so its moves are read as written, which is where the
+//!   tool goes while its wear offset is 0. [`read_back_posted`] is told which operations those are.
+//!
 //! Not followed move by move, and said so in a finding: engraved text (`G47`, the control's own
 //! letters), the Renishaw probing cycles (`G65 P9811`..`P9816` and the angle cycle `P9843`,
 //! which end where they started; the protected move `P9810` is read as a feed move), the checks
@@ -27,7 +31,9 @@
 //! that angle). Any other `G68` (a typed angle, or a variable with no
 //! check) is unread and X and Y are unknown until `G69`; an `IF` that is not a `#3000` alarm is
 //! unread. A block the reader does not know is a
-//! finding with its line, never skipped silently; the blocks after it are still read.
+//! finding with its line, never skipped silently; the blocks after it are still read. A `G41`/`G42`
+//! in any other operation writes the part's edge, and the control moves the tool off it by an offset
+//! the program doesn't hold: X and Y are unknown until `G40`.
 //!
 //! What a typed Manual NC line can hold that this post never writes, and the reader will not guess
 //! at, is a finding too: an incremental (`G91`) move on an axis whose place is not known (that axis
@@ -37,7 +43,7 @@
 //! `G20`/`G21` (read as inch, said once, since the control's Setting 9 may not be).
 
 use solidcraft_cam_model::manual::{Word, words};
-use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
+use solidcraft_cam_model::{Compensation, Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
 
 use crate::format::comment_text;
 use crate::haas::MM_PER_INCH;
@@ -68,6 +74,18 @@ pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBa
     read_back_probed(text, machine, operations, &[])
 }
 
+/// [`read_back`], told each operation's cutter compensation, so the moves under `G41`/`G42` in one
+/// posted with Wear or Inverse wear are followed. Two operations of one name read as one: they are
+/// followed only when both write the tool's centre.
+pub fn read_back_posted(text: &str, machine: &Machine, operations: &[(&str, Compensation)]) -> NcReadBack {
+    let names: Vec<&str> = operations.iter().map(|(name, _)| *name).collect();
+    let mut r = Reader::new(machine, &names);
+    let edge = |name: &String| operations.iter().any(|(o, comp)| *comp == Compensation::Control && comment_text(o) == *name);
+    r.centre_comp = r.sections.iter().filter(|name| !edge(name)).cloned().collect();
+    r.read(text);
+    r.out
+}
+
 /// An operation's name as its comment in the program, and as [`NcMotion::section`] gives it.
 #[must_use]
 pub fn operation_comment(name: &str) -> String {
@@ -86,10 +104,7 @@ pub fn operation_comment(name: &str) -> String {
 pub fn read_back_probed(text: &str, machine: &Machine, operations: &[&str], probed: &[(u32, f64)]) -> NcReadBack {
     let mut r = Reader::new(machine, operations);
     r.probed = probed.to_vec();
-    for (i, raw) in text.lines().enumerate() {
-        r.line = i + 1;
-        r.read_line(raw.trim());
-    }
+    r.read(text);
     r.out
 }
 
@@ -150,6 +165,10 @@ struct Reader {
     /// A `G68` the reader can't follow is in force: X and Y stay unknown until `G69`, so the
     /// moves under it are left out of the check rather than checked unturned.
     turned_unknown: bool,
+    /// The operations whose `G41`/`G42` moves are the tool's centre ([`read_back_posted`]).
+    centre_comp: Vec<String>,
+    /// `G41`/`G42` is in force on a part edge: X and Y stay unknown until `G40`.
+    comp_edge: bool,
     /// The values the probed variables are taken to hold ([`read_back_probed`]).
     probed: Vec<(u32, f64)>,
     /// A `G68` followed by a probed value: the centre X Y (mm, in the work offset) and the angle
@@ -213,8 +232,18 @@ impl Reader {
             units_named: false,
             guards: Vec::new(),
             turned_unknown: false,
+            centre_comp: Vec::new(),
+            comp_edge: false,
             probed: Vec::new(),
             turn: None,
+        }
+    }
+
+    /// Every line of the program, in order.
+    fn read(&mut self, text: &str) {
+        for (i, raw) in text.lines().enumerate() {
+            self.line = i + 1;
+            self.read_line(raw.trim());
         }
     }
 
@@ -273,7 +302,7 @@ impl Reader {
                 self.unknown.retain(|u| *u != l);
             }
         }
-        if self.turned_unknown {
+        if self.turned_unknown || self.comp_edge {
             self.lose_xy(&mut to);
         }
         self.at = to;
@@ -390,6 +419,7 @@ impl Reader {
         let mut motion = None;
         let mut engrave = false;
         let mut dwell = false;
+        let mut comp = None;
         for &g in &b.g {
             match g {
                 0 => motion = Some(Motion::Rapid),
@@ -414,7 +444,9 @@ impl Reader {
                     self.turned_unknown = false;
                     self.turn = None;
                 }
-                40 | 94 => {}
+                40 => self.comp_edge = false,
+                41 | 42 => comp = Some(g),
+                94 => {}
                 43 => {
                     let h = b.get('H').and_then(whole).ok_or("G43 has no H word")?;
                     self.h = Some(h);
@@ -451,6 +483,9 @@ impl Reader {
                 93 => return Err("inverse time feed (G93) is not read yet".into()),
                 g => return Err(format!("G{g} is not a code this reader knows")),
             }
+        }
+        if let Some(g) = comp {
+            self.compensation(g, b, motion.or(self.motion))?;
         }
         if let Some(f) = b.get('F') {
             self.feed = self.length(f);
@@ -510,6 +545,24 @@ impl Reader {
         Ok(())
     }
 
+    /// `G41`/`G42 D`: nothing to follow where the program's X and Y are the tool's centre; else they
+    /// are lost until `G40`.
+    fn compensation(&mut self, g: u32, b: &Block, motion: Option<Motion>) -> Result<(), String> {
+        if !self.section.as_ref().is_some_and(|name| self.centre_comp.contains(name)) {
+            self.comp_edge = true;
+            let what = format!("G{g}: the control moves the tool off the programmed line by its offset, which the program doesn't hold");
+            self.out.findings.push(NcFinding::NotFollowed { line: self.line, what });
+        }
+        self.needs_g17("cutter compensation");
+        if b.get('D').and_then(whole).is_none() {
+            return Err(format!("G{g} has no D word"));
+        }
+        if !matches!(motion, Some(Motion::Rapid | Motion::Linear)) {
+            return Err(format!("G{g} comes on over a straight move, not on an arc or in a cycle"));
+        }
+        Ok(())
+    }
+
     /// The axes a block's words put the machine at, in the current coordinates. An incremental
     /// word on an axis whose place is not known moves the machine somewhere nobody knows: that
     /// axis becomes unknown, and the line is named.
@@ -562,6 +615,8 @@ impl Reader {
                 let rapid = self.tcpc && self.top_feed > 0.0 && (self.feed - self.top_feed).abs() < FEED_SAME;
                 self.move_to(if rapid { NcMotionKind::Rapid } else { NcMotionKind::Linear }, to);
             }
+            // Off the arc by an offset nobody knows here: only where Z ends is known.
+            Motion::Cw | Motion::Ccw if self.comp_edge => self.move_to(NcMotionKind::Linear, to),
             Motion::Cw | Motion::Ccw => {
                 let start = self.at.xyz().ok_or("an arc whose start is not known")?;
                 // The plane's two offset words, which axes they are, and its normal.

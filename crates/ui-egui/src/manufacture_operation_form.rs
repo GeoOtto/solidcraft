@@ -6496,10 +6496,14 @@ fn draw_probe_size(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm,
     }
     tip(ui, tr!("ui.cam_op_tip_probe_stock_left"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_stock_left"), &mut form.probe_stock_left));
     if corrects {
-        tip(ui, tr!("ui.cam_op_tip_probe_limit"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_limit"), &mut form.probe_limit));
+        my_defaults::row(doc, ui, form, Own::CorrectionLimit, |ui, form| {
+            tip(ui, tr!("ui.cam_op_tip_probe_limit"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_limit"), &mut form.probe_limit))
+        });
     } else {
-        tip(ui, tr!("ui.cam_op_tip_probe_size_tolerance"), |ui| {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_size_tolerance"), &mut form.probe_size_tolerance)
+        my_defaults::row(doc, ui, form, Own::SizeTolerance, |ui, form| {
+            tip(ui, tr!("ui.cam_op_tip_probe_size_tolerance"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_size_tolerance"), &mut form.probe_size_tolerance)
+            })
         });
     }
 }

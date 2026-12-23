@@ -1537,6 +1537,8 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
