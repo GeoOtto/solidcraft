@@ -75,6 +75,8 @@ pub struct ManufactureWindow {
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
     /// How many operations the last Generate's Stop left unmade.
     stopped: usize,
+    /// A Generate asked from a menu, started on the worker once none is being made.
+    pub(crate) queued_generate: Option<Value>,
     /// The open operation form's toolpath, made while it is open.
     pub(crate) live: crate::manufacture_live::Live,
     /// Toolpaths made again after an edit to the design ("Live toolpath updates"; on unless
@@ -135,7 +137,25 @@ pub fn open(app: &mut SolveApp) {
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
+        queued_generate: None,
     });
+}
+
+/// Asks the MANUFACTURE window (opened when there is none for this design) to make `params`'
+/// Generate on its worker (with its progress and Stop), after any being made. `false` only when no
+/// window could be had: the caller then runs it itself.
+pub(crate) fn queue_generate(app: &mut SolveApp, params: &Value) -> bool {
+    // With no window for this design yet (another design's, or none), it is opened first: the
+    // generate is still made on its worker.
+    open(app);
+    let document = app.session.document_id.clone();
+    match app.manufacture.as_mut().filter(|w| w.document == document) {
+        Some(w) => {
+            w.queued_generate = Some(params.clone());
+            true
+        }
+        None => false,
+    }
 }
 
 /// A ribbon button: Program shows or hides the setups and operations panel, New Setup opens it on
@@ -668,6 +688,18 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             w.error = result.err();
         }
     }
+    // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
+    // for the one being made.
+    if w.queued_generate.is_some() && w.live_generating
+        && let Some(job) = &w.generating
+    {
+        job.stop();
+    }
+    if w.generating.is_none()
+        && let Some(params) = w.queued_generate.take()
+    {
+        apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
+    }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over. The
     // operation whose form is open waits for its OK.
@@ -780,7 +812,7 @@ pub(crate) fn shop_error(error: &str) -> &str {
 
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
-fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let side = solidcraft_theme::Tokens::get().space_8 as i8;
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
 }
@@ -1281,6 +1313,7 @@ fn program_view(
             ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
         }
     });
+    crate::manufacture_print_rows::panel_section(app, ui);
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
