@@ -629,6 +629,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         home_centre: None,
         proshop_resources: vec![],
         tool_library: None,
+        tool_setter: None,
     }
 }
 

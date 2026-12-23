@@ -540,6 +540,8 @@ pub(crate) struct Pass {
     pub line: Vec<OnFace>,
     /// Past the faces, in line with them: only a guide, with no metal of its own to leave.
     pub guide_only: bool,
+    /// The first and last places are past the faces, in line with the pass.
+    pub guide_ends: bool,
 }
 
 impl Pass {
@@ -547,7 +549,7 @@ impl Pass {
     fn spots(&self, cutters: &Cutters, clear: f64) -> (Vec<Vec<Spot>>, bool) {
         let mut out = vec![Vec::new()];
         let mut undercut = false;
-        for on in &self.line {
+        for (i, on) in self.line.iter().enumerate() {
             // At a pole the normal can't be told: the places either side say enough.
             let Some(n) = on.n else { continue };
             if n[2] < -crate::blend::UPRIGHT {
@@ -558,7 +560,7 @@ impl Pass {
             } else if let (Some(c), Some(tip), Some(run)) =
                 (centre_of(*on, cutters.of(on.face), clear), tip_of(*on, cutters.of(on.face)), out.last_mut())
             {
-                run.push(Spot { c, tip, hold: self.guide_only });
+                run.push(Spot { c, tip, hold: self.guide_only || (self.guide_ends && (i == 0 || i + 1 == self.line.len())) });
             }
         }
         out.retain(|l| l.len() >= 2);
@@ -808,7 +810,8 @@ fn follow_passes(
             for part_of in parts {
                 let mut points: Vec<[f64; 3]> = Vec::new();
                 for w in part_of.windows(2) {
-                    if w[0].0.hold {
+                    // Past the faces' edge there may be nothing under the tool to rest on.
+                    if w[0].0.hold || w[1].0.hold {
                         level(part, stack, w, s, &mut points, stop)?;
                         continue;
                     }
