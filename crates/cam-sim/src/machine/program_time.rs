@@ -459,7 +459,7 @@ mod tests {
         }
         fn time(&self, m: &Machine, o: &TimeOptions) -> NcTime {
             program_time(
-                &NcReadBack { motions: self.motions.clone(), findings: Vec::new()0254, sections: self.sections.clone() },
+                &NcReadBack { motions: self.motions.clone(), findings: Vec::new(), sections: self.sections.clone() },
                 m,
                 o,
                 &|| false,
