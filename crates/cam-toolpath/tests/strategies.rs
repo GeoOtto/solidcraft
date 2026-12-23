@@ -4732,7 +4732,7 @@ fn a_contour_goes_round_and_down_between_depths_and_lifts_where_it_cannot() {
     assert!(!lifts(&round) && round.iter().all(|m| m.kind != MoveKind::Rapid), "{round:?}");
     assert!(matches!(down.kind, MoveKind::Arc { .. }) && down.role == solidcraft_cam_model::MoveRole::LeadIn, "{down:?}");
     // 5 mm down over half a 2 mm circle, 8.0 mm of arc: slowed so it drops at the plunge feed.
-    let along = (2.0 * PI).hypot(5.0);
+    let along = (4.0 * PI * PI + 25.0).sqrt();
     assert!((down.feed * 5.0 / along - feeds().plunge).abs() < 1e-6, "{}", down.feed);
     assert!(lifts(&between_two_depths(Some(0.05), false, None)), "a ramp starts from the depth above");
     assert!(lifts(&between_two_depths(None, true, None)), "an open chain ends away from where it starts");
