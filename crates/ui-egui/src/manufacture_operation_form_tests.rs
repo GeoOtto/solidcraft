@@ -432,6 +432,7 @@ fn a_bore_and_a_trace_save_and_read_back() {
     }
     // The number All takes is read for the picked holes, whatever number is typed, and only holes
     // have the row.
+    bore.bore_passes = "100".into();
     refresh_bore_count(&app, &mut bore);
     assert_eq!(bore.bore_count.read.unwrap().all, None, "a 10 mm tool in the 8 mm hole");
     let mut small = end_mill();
