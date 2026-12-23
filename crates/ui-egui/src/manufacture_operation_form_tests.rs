@@ -2137,15 +2137,15 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Loop), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
     assert!(!form.contour_open_chain, "a loop leaves it off");
     form.geometry.clear();
-    // One edge picked alone keeps its whole-loop meaning: unticked, so the whole outline is cut.
+    // One edge picked alone is cut alone (Fusion comparison part 7, 2026-12-22).
     click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-6 && q.z.abs() < 1e-6);
     live_pick(&mut app, &mut form, true);
     refresh_shown(&app, &mut form);
     assert_eq!(form.geometry.len(), 1, "{:?}", form.geometry);
     assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Edge), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
-    assert!(!form.contour_open_chain, "one edge alone leaves it off");
+    assert!(form.contour_open_chain, "one edge alone ticks it");
     let (_, params) = form.command(&app.session.doc).unwrap();
-    assert_ne!(params["kind"]["open_chain"], true, "written as a whole loop: {params}");
+    assert_eq!(params["kind"]["open_chain"], true, "{params}");
     // Set by hand, the picks no longer move it.
     form.open_chain_set = true;
     form.contour_open_chain = true;

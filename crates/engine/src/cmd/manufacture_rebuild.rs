@@ -280,7 +280,7 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
 /// on one side, and every loop the same side. Otherwise `Err` says why.
 fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let found = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
+    let found = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, true).map_err(|_| "its picked edges don't close into level loops")?;
     // An edge whose loop doesn't close is a finding to a contour; here every loop must close.
     if !found.findings.is_empty() {
         return Err("its picked edges don't close into level loops");

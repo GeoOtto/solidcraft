@@ -5479,6 +5479,7 @@ fn contour_outside(p: Passes) -> Strategy {
         finish_stepover: 0.0,
         tabs: None,
         entry: None,
+        open_chain: false,
     }
 }
 
@@ -5667,7 +5668,7 @@ mod open_chains {
         Obstacle {
             kind: ObstacleKind::Part,
             name: "part".into(),
-            regions: vec![region(rect(112.0, -20.0, 114.0, 10.0), vec![])],
+            regions: vec![region(rect(106.0, -20.0, 108.0, 10.0), vec![])],
             bottom: -10.0,
             top: 0.0,
         }
@@ -5725,12 +5726,40 @@ mod open_chains {
         assert!(near(c[c.len() - 1].1, [-13.0, -7.0]), "{c:?}");
     }
 
+    /// One 10 mm piece in the middle of the front edge: straight on would run 50 mm and more along
+    /// edges nobody picked, so the pass curves off toward the air and out.
+    #[test]
+    fn a_short_edge_on_a_long_part_leaves_by_the_near_side_of_the_stock() {
+        let mut oc = front(true, false);
+        oc.chain = vec![Seg2::Line { a: v(45.0, 0.0), b: v(55.0, 0.0) }];
+        let (moves, findings) = run(&[oc], 0.0, &[]);
+        assert!(findings.is_empty(), "{findings:?}");
+        let c = cuts(&moves, -10.0);
+        // A quarter arc of the tool's radius and 1 mm (6) from each end of the piece to y -11,
+        // where the tool is 1 mm clear of the stock (front at -5), and 1 mm straight out.
+        assert!(near(c[0].0, [61.0, -12.0]) && near(c[c.len() - 1].1, [39.0, -12.0]), "{c:?}");
+        assert_eq!(c.iter().filter(|s| s.2).count(), 2, "{c:?}");
+        assert!(c.iter().all(|s| s.0[1] <= -5.0 + 1e-6 && s.1[1] <= -5.0 + 1e-6), "{c:?}");
+    }
+
+    /// A wall past the start that straight on would hit, with room to curve off before it.
+    #[test]
+    fn a_part_past_an_end_is_curved_away_from_where_there_is_room() {
+        let mut wall = wall_past_start();
+        wall.regions = vec![region(rect(112.0, -20.0, 114.0, 10.0), vec![])];
+        let (moves, findings) = run(&[front(true, false)], 0.0, &[&wall]);
+        assert!(findings.is_empty(), "{findings:?}");
+        let c = cuts(&moves, -10.0);
+        assert!(near(c[0].0, [106.0, -12.0]), "{c:?}");
+        assert!(near(c[c.len() - 1].1, [-11.0, -5.0]), "{c:?}");
+    }
+
     #[test]
     fn a_part_past_an_end_stops_the_pass_there_and_says_so() {
         let wall = Obstacle {
             kind: ObstacleKind::Part,
             name: "part".into(),
-            regions: vec![region(rect(-14.0, -20.0, -12.0, 10.0), vec![])],
+            regions: vec![region(rect(-8.0, -20.0, -6.0, 10.0), vec![])],
             bottom: -10.0,
             top: 0.0,
         };
@@ -5755,7 +5784,7 @@ mod open_chains {
             "{plunge:?}"
         );
         // A stopped end where the pass lifts off is not a plunge.
-        let wall_end = Obstacle { regions: vec![region(rect(-14.0, -20.0, -12.0, 10.0), vec![])], ..wall_past_start() };
+        let wall_end = Obstacle { regions: vec![region(rect(-8.0, -20.0, -6.0, 10.0), vec![])], ..wall_past_start() };
         let (_, findings) = run(&[front(true, false)], 0.0, &[&wall_end]);
         assert!(!note_texts(&findings).iter().any(|t| t.contains("straight down")), "{findings:?}");
     }
