@@ -22,13 +22,13 @@ fn names(folder: &Path) -> Vec<String> {
 fn a_different_program_of_the_same_name_goes_to_the_archive_and_the_same_one_changes_nothing() {
     let (root, op) = op_folder("replace");
     let name = "7501-201.a_OP50-1A.nc".to_string();
-    assert!(file_programs(50, &op, &[(name.clone(), "FIRST")]).unwrap().is_empty());
+    assert!(file_programs(Some(50), &op, &[(name.clone(), "FIRST")]).unwrap().is_empty());
     // Posted again unchanged: nothing moves.
-    assert!(file_programs(50, &op, &[(name.clone(), "FIRST")]).unwrap().is_empty());
+    assert!(file_programs(Some(50), &op, &[(name.clone(), "FIRST")]).unwrap().is_empty());
     let archive = root.join("G-Code").join("Archive G-code");
     assert!(!archive.exists());
     // Posted different: the old one is in the archive, the new one alone in the op's folder.
-    let notes = file_programs(50, &op, &[(name.clone(), "SECOND")]).unwrap();
+    let notes = file_programs(Some(50), &op, &[(name.clone(), "SECOND")]).unwrap();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(names(&op), vec![name.clone()]);
     assert_eq!(std::fs::read_to_string(op.join(&name)).unwrap(), "SECOND");
@@ -36,7 +36,7 @@ fn a_different_program_of_the_same_name_goes_to_the_archive_and_the_same_one_cha
     assert!(kept.len() == 1 && kept[0].starts_with("OP50 7501-201.a_OP50-1A (replaced "), "{kept:?}");
     assert_eq!(std::fs::read_to_string(archive.join(&kept[0])).unwrap(), "FIRST");
     // Again within the minute: both old ones are kept.
-    file_programs(50, &op, &[(name, "THIRD")]).unwrap();
+    file_programs(Some(50), &op, &[(name, "THIRD")]).unwrap();
     assert_eq!(names(&archive).len(), 2);
     std::fs::remove_dir_all(&root).unwrap();
 }
@@ -45,10 +45,10 @@ fn a_different_program_of_the_same_name_goes_to_the_archive_and_the_same_one_cha
 fn a_program_that_cant_be_archived_stays_where_it_was() {
     let (root, op) = op_folder("stuck");
     let name = "P_OP50-1A.nc".to_string();
-    file_programs(50, &op, &[(name.clone(), "FIRST")]).unwrap();
+    file_programs(Some(50), &op, &[(name.clone(), "FIRST")]).unwrap();
     // The archive's name is taken by a file, so nothing can be moved into it.
     std::fs::write(root.join("G-Code").join("Archive G-code"), "x").unwrap();
-    assert!(file_programs(50, &op, &[(name.clone(), "SECOND")]).is_err());
+    assert!(file_programs(Some(50), &op, &[(name.clone(), "SECOND")]).is_err());
     assert_eq!(names(&op), vec![name.clone()], "no staged file is left");
     assert_eq!(std::fs::read_to_string(op.join(&name)).unwrap(), "FIRST");
     std::fs::remove_dir_all(&root).unwrap();

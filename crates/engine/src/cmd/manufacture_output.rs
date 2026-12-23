@@ -644,8 +644,13 @@ pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
     setup.op_number.or_else(|| sheet::op_number_in(&setup.name)).or(job.op_number)
 }
 
+/// The folder in the job's sheet folder for programs of a setup with no op number, beside the
+/// `OP<n>` ones.
+const NO_OP_FOLDER: &str = "No op number";
+
 /// Where a post writes: the program file and the folder it is in. `path` wins; else the job's
-/// sheet folder's `OP<n>` folder, with the file named like the sheet.
+/// sheet folder's `OP<n>` folder ([`NO_OP_FOLDER`] when the setup has no op number), with the
+/// file named like the sheet.
 pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: Option<u32>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
     if let Some(path) = path {
         let path = path.trim();
@@ -664,8 +669,7 @@ pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: O
         .sheet_folder
         .as_deref()
         .ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
-    let op = op.ok_or_else(|| bad(cmd, "the setup has no op number: give it one (or OP<n> in its name), or give `path`"))?;
-    let folder = Path::new(base).join(format!("OP{op}"));
+    let folder = Path::new(base).join(op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| format!("OP{op}")));
     let file = folder.join(format!("{stem}.{ext}"));
     Ok((folder, file))
 }
@@ -757,7 +761,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, display_units(s), w.cancel);
     post_notes.extend(on_machine.alerts);
     // Said for the op's own folder, where the other setup's program is moved to the archive.
-    if r.path.is_none() || r.program_number.is_some() {
+    if r.path.is_none() || r.program_number.is_some() || op.is_none() {
         post_notes.extend(names.alerts);
     }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
@@ -823,7 +827,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     ensure_folder(CMD, &sheet_folder, true)?;
     // In the op's folder a different program of the same name goes to the archive first; a file
     // named in `path` is written as asked.
-    if let (None, Some(op)) = (&r.path, op) {
+    if r.path.is_none() {
         let named: Vec<(String, &str)> = files
             .iter()
             .zip(&programs)
