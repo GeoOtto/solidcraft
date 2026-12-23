@@ -3031,9 +3031,32 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let r: GenerateParams = crate::schema::read(CMD, p)?;
     let ops = operations_asked(s, &r)?;
     let st = s.world_state()?;
-    let made = make_all(s, &st, &ops, Flags::None, &|_, _| {});
+    // Run for a control request off the window's thread, its Cancel (`control.cancel`, the chip's
+    // Stop) stops the work between pieces, as the window's own Stop does (P-4142: a 37 minute
+    // generate could not be stopped).
+    let watch = solidcraft_doc::progress::current();
+    let flags = watch.as_deref().map_or(Flags::None, |p| Flags::All(p.cancelled_flag()));
+    let made = make_all(s, &st, &ops, flags, &|_, _| {});
+    // Stopped, it says so and names what it did not make: never a plain answer with some left out
+    // (Verify Vera on the P-4142 fix). What it made is kept all the same.
+    if !made.stopped.is_empty() {
+        return Err(bad(CMD, format!("stopped: {}", stopped_note(s, &made.stopped))));
+    }
     answer(s, &r, made)
 }
+
+/// What a stopped `cam.operation.generate` says of the operations `stopped` it left: "the
+/// toolpaths made before the stop are kept; not generated: Face, Pocket" (by their names).
+pub fn stopped_note(s: &Session, stopped: &[String]) -> String {
+    let names: Vec<String> = stopped
+        .iter()
+        .map(|op| s.doc.manufacture.find_operation(op).map_or_else(|| op.clone(), |(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()))
+        .collect();
+    format!("{STOPPED_KEPT}{}", names.join(", "))
+}
+
+/// Where [`stopped_note`] names the operations left, for a reply that passes it on.
+pub const STOPPED_KEPT: &str = "the toolpaths made before the stop are kept; not generated: ";
 
 /// `cam.operation.generate` made off the window's thread, from a copy of the session: the
 /// toolpaths it makes join the session's own (the copy shares its design and revision), so the
