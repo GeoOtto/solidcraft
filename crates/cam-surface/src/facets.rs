@@ -32,6 +32,8 @@ const MAX_CELLS: usize = 4_000_000;
 const BLOCK: usize = 8;
 /// Cells along a side of a quarter of a block (see `Facets::quarter_extent`).
 const QUARTER: usize = BLOCK / 2;
+/// Triangles in a run of the cells' lists, and runs in a long run (see `Facets::run_extent`).
+const RUN: usize = 16;
 /// Places [`Facets::first_look`] looks, and the most facets it looks at in each.
 const FIRST_LOOKS: usize = 3;
 const FIRST_LOOK_FACETS: usize = 16;
@@ -140,6 +142,10 @@ pub struct Facets {
     block_extent: Vec<Extent>,
     /// The same of each quarter of a block (`QUARTER` x `QUARTER` cells).
     quarter_extent: Vec<Extent>,
+    /// The same of each run of `RUN` entries of `items`, and of each `RUN` runs: a small detail on
+    /// a big part puts very many triangles in one cell, passed over a run at a time.
+    run_extent: Vec<Extent>,
+    long_run_extent: Vec<Extent>,
     /// The same of every triangle.
     all: Extent,
     bounds: Option<Box3>,
@@ -311,6 +317,27 @@ fn out_of_reach(pc: &Piece, t: &Tri, a: [f64; 2], b: [f64; 2], z: f64) -> bool {
         None => true,
         Some(h) => t.zmax - h <= z,
     }
+}
+
+/// Whether the tool stands clear over the whole plane of triangle `t`, with its tip at `a` and at
+/// `b`: then it does all along the straight move between them (its height over a plane is linear
+/// along the move), and nothing on the triangle reaches it. Settles the long thin triangles of a
+/// cone or a cylinder, of which very many stand near the tool and only the one it leans on is close.
+#[inline]
+fn over_its_plane(pc: &Piece, t: &Tri, a: P3, b: P3) -> bool {
+    // As `out_of_reach`; and a near upright plane says little and rounds badly.
+    if !(pc.slope >= 0.0 && pc.corner >= 0.0 && t.n[2] > 1e-3) {
+        return false;
+    }
+    let (sx, sy) = (t.n[0] / t.n[2], t.n[1] / t.n[2]);
+    let s = (sx * sx + sy * sy).sqrt();
+    // The place on the profile that comes nearest the plane: where it has the plane's slope.
+    let rho = touch_radius(pc, s).min(pc.radius);
+    let Some(h) = pc.height(rho) else { return false };
+    // Far above rounding, far below the room any move is given.
+    let near = 1e-7;
+    // Written so that a number that is not one keeps the triangle.
+    [a, b].iter().all(|tip| t.p[0][2] - sx * (tip[0] - t.p[0][0]) - sy * (tip[1] - t.p[0][1]) + rho * s - h <= tip[2] - near)
 }
 
 /// Whether triangle `t` stays under the plane the tool's surface leans on where it comes nearest
@@ -528,6 +555,7 @@ impl Facets {
         let mut fill = starts.clone();
         let mut items = vec![0u32; starts.last().copied().unwrap_or(0) as usize];
         let mut extent = vec![Extent::NONE; nx * ny];
+        let mut run_extent = vec![Extent::NONE; items.len().div_ceil(RUN)];
         for (k, t) in tris.iter().enumerate() {
             let (i0, i1, j0, j1) = span(t);
             let own = if (i1 - i0).max(j1 - j0) >= BLOCK {
@@ -539,6 +567,7 @@ impl Facets {
                 for j in j0..=j1 {
                     let c = i * ny + j;
                     items[fill[c] as usize] = k as u32;
+                    run_extent[fill[c] as usize / RUN].join(&own);
                     fill[c] += 1;
                     extent[c].join(&own);
                 }
@@ -554,11 +583,31 @@ impl Facets {
                 quarter_extent[(i / QUARTER) * qy + j / QUARTER].join(&extent[i * ny + j]);
             }
         }
+        let mut long_run_extent = vec![Extent::NONE; run_extent.len().div_ceil(RUN)];
+        for (r, e) in run_extent.iter().enumerate() {
+            long_run_extent[r / RUN].join(e);
+        }
         let mut all = Extent::NONE;
         for e in &block_extent {
             all.join(e);
         }
-        Ok(Facets { tris, bound, origin, cell, nx, ny, starts, items, extent, block_extent, quarter_extent, all, bounds })
+        Ok(Facets {
+            tris,
+            bound,
+            origin,
+            cell,
+            nx,
+            ny,
+            starts,
+            items,
+            extent,
+            block_extent,
+            quarter_extent,
+            run_extent,
+            long_run_extent,
+            all,
+            bounds,
+        })
     }
 
     /// The cells of a level's grid (`n × m` of side `cell` from `origin`, cell `(i, j)` at
@@ -632,8 +681,24 @@ impl Facets {
                         if !worth[(i % BLOCK) / QUARTER][(j % BLOCK) / QUARTER] || skip(&self.extent[c]) {
                             continue;
                         }
-                        for &k in &self.items[self.starts[c] as usize..self.starts[c + 1] as usize] {
-                            let t = &self.tris[k as usize];
+                        let (mut at, end) = (self.starts[c] as usize, self.starts[c + 1] as usize);
+                        // Few enough are asked one by one.
+                        let runs = end - at > 2 * RUN;
+                        let mut asked = usize::MAX;
+                        while at < end {
+                            if runs && at / RUN != asked {
+                                asked = at / RUN;
+                                if (at.is_multiple_of(RUN * RUN) || at == self.starts[c] as usize) && skip(&self.long_run_extent[asked / RUN]) {
+                                    at = (asked / RUN + 1) * RUN * RUN;
+                                    continue;
+                                }
+                                if skip(&self.run_extent[asked]) {
+                                    at = (asked + 1) * RUN;
+                                    continue;
+                                }
+                            }
+                            let t = &self.tris[self.items[at] as usize];
+                            at += 1;
                             // A triangle in several cells is taken in the first of them asked
                             // about (a cell passed over is no higher than its triangles).
                             if (t.first[0] as usize).max(i0) != i || (t.first[1] as usize).max(j0) != j {
@@ -710,6 +775,7 @@ impl Facets {
                         let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
                         if its != group
                             || misses(&pc, t.lo, t.hi, t.zmax, [x, y], [x, y], floor.get())
+                            || over_its_plane(&pc, t, [x, y, floor.get()], [x, y, floor.get()])
                             || under_the_tool(&pc, t, [x, y, floor.get()], [x, y, floor.get()])
                             || out_of_reach(&pc, t, [x, y], [x, y], floor.get())
                         {
@@ -815,6 +881,7 @@ impl Facets {
                         let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
                         if its != group
                             || misses(&pc, t.lo, t.hi, t.zmax, [a[0], a[1]], [b[0], b[1]], low + TOUCH)
+                            || over_its_plane(&pc, t, a, b)
                             || under_the_tool(&pc, t, a, b)
                             || out_of_reach(&pc, t, [a[0], a[1]], [b[0], b[1]], low + TOUCH)
                         {
@@ -1042,23 +1109,7 @@ mod tests {
             p(0.0, 0.2, 0.0, 1.0, 1.5, Part::Flutes),
         ] {
             let stack = Stack { pieces: vec![flutes, holder], groups: vec![vec![flutes.grown(0.3, 0.1), holder]] };
-            let all = |x: f64, y: f64, moved: P3| {
-                let mut best: Option<(f64, P3, P3)> = None;
-                for group in 0..2 {
-                    for raw in stack.group(group) {
-                        let pc = raw.grown(facets.bound, facets.bound);
-                        for t in facets.tris.iter().filter(|t| t.group as usize == group) {
-                            let q = t.p.map(|q| sub(q, moved));
-                            if let Some((z, at)) = tri_drop(&pc, &q, t.n, x, y)
-                                && best.is_none_or(|b| z > b.0)
-                            {
-                                best = Some((z, at, t.n));
-                            }
-                        }
-                    }
-                }
-                best
-            };
+            let all = |x: f64, y: f64, moved: P3| of_every_facet(&facets, &stack, x, y, moved);
             for _ in 0..25 {
                 let a = [22.0 * next() - 11.0, 22.0 * next() - 11.0];
                 let want = all(a[0], a[1], [0.0; 3]);
@@ -1090,6 +1141,132 @@ mod tests {
             }
         }
         assert!(clear > 10 && hit > 10, "{clear} clear, {hit} hits");
+    }
+
+    /// The height, place and normal the tool gets at `(x, y)` asking every facet in turn, each
+    /// first moved by `-moved`.
+    fn of_every_facet(facets: &Facets, stack: &Stack, x: f64, y: f64, moved: P3) -> Option<(f64, P3, P3)> {
+        let mut best: Option<(f64, P3, P3)> = None;
+        for group in 0..=stack.groups.len() {
+            for raw in stack.group(group) {
+                let pc = raw.grown(facets.bound, facets.bound);
+                for t in facets.tris.iter().filter(|t| t.group as usize == group) {
+                    let q = t.p.map(|q| sub(q, moved));
+                    if let Some((z, at)) = tri_drop(&pc, &q, t.n, x, y)
+                        && best.is_none_or(|b| z > b.0)
+                    {
+                        best = Some((z, at, t.n));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// A small countersink in a big plate puts hundreds of long thin triangles in one cell of the
+    /// index. What is passed over there (runs of a cell's list, triangles whose plane the tool
+    /// clears) changes no height and no move, along the cone just off it, on it and in it.
+    #[test]
+    fn a_small_countersink_in_a_big_plate_gets_the_answers_every_facet_gives() {
+        let n = 260;
+        let ring = |r: f64, z: f64, i: usize| {
+            let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+            [30.0 + r * a.cos(), 40.0 + r * a.sin(), z]
+        };
+        let mut mesh = Vec::new();
+        for i in 0..n {
+            for (a, b, group) in [((5.5, -12.0), (5.5, -5.0), 0), ((5.5, -5.0), (10.5, 0.0), 1), ((10.5, 0.0), (400.0, 0.0), 0)] {
+                mesh.push(([ring(a.0, a.1, i), ring(b.0, b.1, i), ring(b.0, b.1, i + 1)], group));
+                mesh.push(([ring(a.0, a.1, i), ring(b.0, b.1, i + 1), ring(a.0, a.1, i + 1)], group));
+            }
+        }
+        let facets = Facets::new(mesh, 0.00125).unwrap();
+        let most = facets.starts.windows(2).map(|w| w[1] - w[0]).max().unwrap() as usize;
+        assert!(most > 4 * RUN, "the fullest cell holds {most}");
+        let v = vec![Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes }];
+        let stack = Stack { pieces: v.clone(), groups: vec![v] };
+        let (mut clear, mut hit) = (0, 0);
+        for k in 0..60 {
+            let a = 0.1 + 0.37 * k as f64;
+            let r = 2.7 + 0.12 * k as f64;
+            let tip = |a: f64| [30.0 + r * a.cos(), 40.0 + r * a.sin()];
+            let (p, q) = (tip(a), tip(a + 0.05));
+            let want = of_every_facet(&facets, &stack, p[0], p[1], [0.0; 3]).unwrap();
+            let got = facets.touching(&stack, p[0], p[1]).unwrap();
+            assert_eq!(got.drop.z.map(f64::to_bits), Some(want.0.to_bits()), "height at {p:?}");
+            for off in [-0.01, 0.0005, 0.01] {
+                let z = want.0 + off;
+                let fits = facets.fits_at(&stack, p[0], p[1], z).unwrap() == Fit::Proved;
+                assert_eq!(fits, off > 0.0, "{off} over the height at {p:?}");
+                let (from, to) = ([p[0], p[1], z], [q[0], q[1], z]);
+                let over = (0..=40)
+                    .filter_map(|j| of_every_facet(&facets, &stack, p[0], p[1], sub(to, from).map(|v| v * j as f64 / 40.0)))
+                    .fold(f64::NEG_INFINITY, |m, w| m.max(w.0))
+                    - z;
+                match facets.move_clear(&stack, from, to).unwrap() {
+                    MoveCheck::Clear => {
+                        clear += 1;
+                        assert!(over <= 2.0 * TOUCH, "called clear, {over} into the part at {p:?}");
+                    }
+                    _ => {
+                        hit += 1;
+                        assert!(over > -1e-4, "called a hit, {over} off the part at {p:?}");
+                    }
+                }
+            }
+        }
+        assert!(clear > 30 && hit > 30, "{clear} clear, {hit} hits");
+    }
+
+    /// The tool clear of a triangle's whole plane ([`over_its_plane`]) stands on the triangle
+    /// nowhere along the move, and is found clear from a hair over it: random triangles, most of
+    /// them long and thin, under ball, bull, flat and cone-tipped pieces.
+    #[test]
+    fn a_tool_clear_of_a_triangles_plane_never_stands_on_the_triangle() {
+        let mut seed = 0x91a7_2026_1223_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let (mut over, mut looked, mut just) = (0, 0, 0);
+        for case in 0..20_000 {
+            let pc = match case % 4 {
+                0 => Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                1 => Piece { lift: 0.0, flat: 2.0, corner: 1.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                2 => Piece { lift: 0.5, flat: 3.0, corner: 0.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                _ => Piece { lift: 0.0, flat: 0.2, corner: 0.0, slope: 1.0, radius: 3.0, part: Part::Flutes },
+            };
+            let mut v = |w: f64| [w * (next() - 0.5), w * (next() - 0.5), 0.6 * w * (next() - 0.5)];
+            let (o, along) = (v(5.0), v(if case % 3 == 0 { 4.0 } else { 400.0 }));
+            let p = [o, [o[0] + along[0], o[1] + along[1], o[2] + along[2]], v(5.0)];
+            let Some(n) = normal(&p) else { continue };
+            let t = Tri { p, n, lo: [0.0; 2], hi: [0.0; 2], zmax: 0.0, group: 0, first: [0, 0] };
+            let (a, b) = (v(8.0), v(8.0));
+            if over_its_plane(&pc, &t, a, b) {
+                over += 1;
+                for k in 0..=32 {
+                    let at = [0, 1, 2].map(|i| a[i] + k as f64 / 32.0 * (b[i] - a[i]));
+                    if let Some((z, _)) = tri_drop(&pc, &p, n, at[0], at[1]) {
+                        looked += 1;
+                        assert!(z <= at[2], "case {case}: clear of the plane, but it stands at {z} at {at:?}");
+                    }
+                }
+            }
+            // Where it touches inside the triangle, it is over the plane from a hair higher.
+            if n[2] > 0.01
+                && let Some((z, at)) = tri_drop(&pc, &p, n, a[0], a[1])
+                && inside_xy(&p, at[0], at[1])
+                && p.iter().zip(p.iter().cycle().skip(1)).all(|(u, w)| {
+                    let l = (w[0] - u[0]).hypot(w[1] - u[1]);
+                    ((w[0] - u[0]) * (at[1] - u[1]) - (w[1] - u[1]) * (at[0] - u[0])).abs() > 1e-6 * l
+                })
+            {
+                just += 1;
+                let (low, high) = ([a[0], a[1], z - 1e-5], [a[0], a[1], z + 1e-5]);
+                assert!(!over_its_plane(&pc, &t, low, low) && over_its_plane(&pc, &t, high, high), "case {case}");
+            }
+        }
+        assert!(over > 2_000 && looked > 5_000 && just > 200, "{over} over, {looked} looked at, {just} touching");
     }
 
     /// The height a triangle holds the tool at is never over its tangent ([`climb`]) anywhere along

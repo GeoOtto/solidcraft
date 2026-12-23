@@ -4217,6 +4217,9 @@ pub(crate) fn asked_hole_cuts(
     tool: &Tool,
 ) -> Option<(solidcraft_cam_sim::HoleCuts, Vec<String>)> {
     use solidcraft_doc::manufacture::model::DrillCycle;
+    // A thread's name gives the sizes left blank, as it does for the toolpath.
+    let (named, _) = super::manufacture_thread_name::sized(op);
+    let op = &*named;
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return None,
