@@ -3109,6 +3109,9 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
     let plain =
         contour::contour(&K, &geo.regions, Cutter { radius: r, centre_cutting: None }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER)
             .unwrap();
+    // Its second depth comes down at rapid to just over the first: the tool has been there.
+    let plain = solidcraft_cam_toolpath::entry::rapids_down(plain, &solidcraft_cam_toolpath::entry::ClearEntry::of(&tool(), Some(1.0)).unwrap());
+    assert!(plain.iter().any(|m| m.kind == MoveKind::Rapid && (m.to[2] + 2.5 - 0.508).abs() < 1e-9));
     assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
 }
 
@@ -4965,4 +4968,128 @@ fn a_chamfer_runs_along_an_edge_with_another_part_body_close_beside_it() {
     assert!(!blocked(&clear), "{:?}", clear.findings);
     assert!(clear.moves.iter().any(|m| m.to[2] < 0.0 && m.to[1] > 40.0));
     assert!(blocked(&close), "{:?}", close.findings);
+}
+
+/// Cuts a 0.5 mm grid of `setup`'s stock (100 x 50, top 1) with `moves` and a flat tool of radius
+/// 5, and says how far each rapid's tool ran into stock still there (the deepest), and how much of
+/// the straight-down travel was fed.
+fn rapids_in_stock_and_fed_down(moves: &[Move]) -> (f64, f64) {
+    let (nx, ny, r) = (201usize, 101usize, 5.0);
+    let mut top = vec![1.0f64; nx * ny];
+    let under = |p: Vec2, reach: f64| {
+        let cells = |c: f64, n: usize| ((c - reach) * 2.0).ceil().max(0.0) as usize..((((c + reach) * 2.0).floor() + 1.0).max(0.0) as usize).min(n);
+        cells(p.x, nx)
+            .flat_map(move |i| cells(p.y, ny).map(move |j| (i, j)))
+            .filter(move |&(i, j)| v(i as f64 / 2.0, j as f64 / 2.0).dist(p) <= reach)
+            .map(|(i, j)| i * ny + j)
+            .collect::<Vec<_>>()
+    };
+    let (mut worst, mut fed) = (0.0f64, 0.0);
+    let mut from = moves[0].to;
+    for m in moves {
+        let (a, b) = (v(from[0], from[1]), v(m.to[0], m.to[1]));
+        let points: Vec<(Vec2, f64)> = match m.kind {
+            MoveKind::Rapid | MoveKind::Linear => {
+                let n = (a.dist(b) / 0.25).ceil().max(1.0) as usize;
+                (0..=n).map(|k| k as f64 / n as f64).map(|t| (a + (b - a) * t, from[2] + (m.to[2] - from[2]) * t)).collect()
+            }
+            MoveKind::Arc { center, ccw, .. } => {
+                let c = v(center[0], center[1]);
+                let (s, e) = ((a - c).y.atan2((a - c).x), (b - c).y.atan2((b - c).x));
+                let turn = if ccw { (e - s).rem_euclid(TAU) } else { -(s - e).rem_euclid(TAU) };
+                let turn = if turn.abs() < 1e-9 { if ccw { TAU } else { -TAU } } else { turn };
+                let radius = a.dist(c);
+                let n = (radius * turn.abs() / 0.25).ceil().max(1.0) as usize;
+                (0..=n)
+                    .map(|k| k as f64 / n as f64)
+                    .map(|t| (c + v((s + turn * t).cos(), (s + turn * t).sin()) * radius, from[2] + (m.to[2] - from[2]) * t))
+                    .collect()
+            }
+            _ => continue,
+        };
+        if m.kind == MoveKind::Rapid {
+            for (p, z) in points {
+                for k in under(p, r - 0.3) {
+                    worst = worst.max(top[k] - z);
+                }
+            }
+        } else {
+            if a.dist(b) < 1e-9 {
+                fed += (from[2] - m.to[2]).max(0.0);
+            }
+            for (p, z) in points {
+                for k in under(p, r) {
+                    top[k] = top[k].min(z);
+                }
+            }
+        }
+        from = m.to;
+    }
+    (worst, fed)
+}
+
+#[test]
+fn a_descent_rapids_down_over_floor_already_cut_and_never_into_stock() {
+    // SurfCAM row 18 (2026-12-23): 116 in fed straight down at 5 in/min, nearly all of it through
+    // air, since every descent fed from 0.2 over the stock. Four levels 4 deep each.
+    let part = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
+    let pocket = Geometry { regions: vec![region(rect(5.0, 5.0, 95.0, 45.0), vec![rect(45.0, 20.0, 55.0, 30.0)])], ..Default::default() };
+    let p = Passes { lead_radius: 2.0, ..passes(0.0, -16.0, 4.0, 4.0) };
+    let contour = |tabs| Strategy::Contour2d {
+        edges: vec![],
+        passes: p.clone(),
+        side: Side::Outside,
+        stepovers: 3,
+        finish_passes: 1,
+        finish_stepover: 0.5,
+        tabs,
+        entry: None,
+    };
+    let tabs = Tabs { placement: TabPlacement::Even { count: 3 }, width: 6.0, height: 6.0, ramp: false };
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p.clone(),
+        optimal_load: 1.5,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    // How many times the descents drop 20 or so from the feed height, fed before.
+    for (name, s, geo) in [
+        ("contour", contour(None), &part),
+        ("contour with tabs", contour(Some(tabs)), &part),
+        ("pocket", Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false }, &pocket),
+        ("adaptive", adaptive(false), &pocket),
+        ("adaptive from outside", adaptive(true), &part),
+    ] {
+        let mut long = tool();
+        (long.flute_length, long.shoulder_length, long.body_length) = (22.0, 25.0, 40.0);
+        let tp = generate(&K, &setup(), &op(s.clone()), &long, geo).unwrap();
+        let (worst, fed) = rapids_in_stock_and_fed_down(&tp.moves);
+        assert!(worst <= 1e-6, "{name}: a rapid runs {worst} into stock");
+        let down =
+            |m: &[Move]| m[0].to[0] == m[1].to[0] && m[0].to[1] == m[1].to[1] && m[1].kind == MoveKind::Linear && m[1].to[2] < m[0].to[2] - 1e-9;
+        let descents = tp.moves.windows(2).filter(|m| down(m)).count();
+        println!("{name}: {descents} descents, {fed:.2} fed down");
+        // Fed from 6.08 to the first level's 4 deep once per ring at most; past it only the gap.
+        let first = tp.moves.windows(2).filter(|m| down(m) && m[0].to[2] > 1.0).count();
+        assert!(first < descents, "{name}: every descent of {descents} fed from over the stock");
+        // A stubby tool in a fat holder goes down only where it has been.
+        let mut stub = long.clone();
+        stub.body_length = 6.0;
+        stub.flute_length = 6.0;
+        stub.holder = Some(solidcraft_cam_model::Holder {
+            description: "fat".into(),
+            product_id: None,
+            segments: vec![solidcraft_cam_model::HolderSegment { height: 50.0, lower_diameter: 40.0, upper_diameter: 40.0 }],
+        });
+        let tp = generate(&K, &setup(), &op(s), &stub, geo).unwrap();
+        for (i, m) in tp.moves.iter().enumerate().filter(|(_, m)| m.kind == MoveKind::Rapid && m.to[2] < -5.0) {
+            let been = tp.moves[..i].iter().any(|b| {
+                matches!(b.kind, MoveKind::Linear | MoveKind::Arc { .. }) && v(b.to[0], b.to[1]).dist(v(m.to[0], m.to[1])) < 1e-6 && b.to[2] < m.to[2]
+            });
+            // Up out of the cut is where it has just been.
+            assert!(been, "{name}: the holder is rapided down at {:?}", m.to);
+        }
+    }
 }

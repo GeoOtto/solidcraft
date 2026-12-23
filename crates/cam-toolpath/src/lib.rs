@@ -35,6 +35,7 @@ pub mod contour;
 mod dilate;
 pub mod drill;
 pub mod engagement;
+pub mod entry;
 mod error;
 pub mod face;
 pub mod figures;
@@ -963,6 +964,19 @@ fn made<K: Regions>(
         | Strategy::SteepShallow3d { .. } => {
             return Err(ToolpathError::Unsupported("3D strategies here (cam-surface makes them)"));
         }
+    };
+    // Descents feed only the last bit over floor this operation has cut (SurfCAM row 18).
+    let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok();
+    let moves = match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. } => match entry::ClearEntry::of(tool, stock_top.map(|top| top.max(passes.top))) {
+            Some(e) => entry::rapids_down(moves, &e),
+            None => moves,
+        },
+        _ => moves,
     };
     // Named where the operation starts cutting (a fixture that can't be sectioned has no place
     // of its own); a checked fixture a strategy doesn't keep out of yet, at the fixture.
