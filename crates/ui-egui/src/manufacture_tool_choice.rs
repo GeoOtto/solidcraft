@@ -200,7 +200,7 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     let words = match (reading, state.find.trim().is_empty()) {
                         (true, _) => tr!("ui.cam_tools_pick_reading"),
                         (false, false) => tr!("ui.cam_op_tools_none_found"),
-                        (false, true) if strategy == StrategyChoice::Probe => tr!("ui.cam_op_no_probes"),
+                        (false, true) if strategy.is_probe() => tr!("ui.cam_op_no_probes"),
                         (false, true) => tr!("ui.cam_op_tools_none"),
                     };
                     ui_kit::text(ui, words, ui_kit::Text::Note("cam_op_tools_none"));

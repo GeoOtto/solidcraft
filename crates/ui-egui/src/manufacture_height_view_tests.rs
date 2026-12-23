@@ -51,7 +51,7 @@ fn a_box_that_does_not_read_draws_no_plane() {
 
 #[test]
 fn a_form_without_passes_draws_no_heights() {
-    for strategy in [StrategyChoice::Drill, StrategyChoice::Engrave, StrategyChoice::Probe] {
+    for strategy in [StrategyChoice::Drill, StrategyChoice::Engrave, StrategyChoice::Probe, StrategyChoice::ProbeGeometry] {
         let mut app = app_with_form(strategy);
         assert!(form(&app).is_none(), "{strategy:?}");
         // Nothing to move either.
