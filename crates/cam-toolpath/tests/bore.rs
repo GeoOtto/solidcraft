@@ -764,3 +764,36 @@ fn the_first_helix_of_two_is_as_small_as_leaves_no_ring_more() {
     // One ring that clears the hole is still one ring.
     is(&radii(19.0, 4.0, &mill(10.0)), &[4.5]);
 }
+
+/// Whether an earlier toolpath gets down to a bore's bottom on its centre: what tells a core that
+/// stays put from one that drops loose when the hole is bored from both sides.
+#[test]
+fn an_earlier_toolpath_reaches_a_bore_s_bottom_only_near_its_centre_and_as_deep() {
+    use solidcraft_cam_model::{DrillCycle, ManualAction};
+    use solidcraft_cam_toolpath::bore::reaches;
+    let at = |z: f64| [AT.x, AT.y, z];
+    // One pass 10 deep in a 30 mm hole with a 10 mm mill.
+    let mut p = passes();
+    p.bottom = -10.0;
+    let (ring, _) = run(&[hole(30.0, None)], &BoreSpec { radial_passes: Some(1), ..spec(true) }, &p, &mill(10.0));
+    assert!(reaches(&ring, 5.0, at(-10.0), 15.0) && reaches(&ring, 5.0, at(-9.0), 15.0));
+    assert!(!reaches(&ring, 5.0, at(-11.0), 15.0), "1 mm is left under it");
+    // The same ring beside a hole 40 mm away.
+    assert!(!reaches(&ring, 5.0, [AT.x + 40.0, AT.y, -5.0], 15.0));
+    // The ring alone never crosses the middle: a 5 mm hole there is not touched.
+    assert!(!reaches(&ring, 5.0, at(-5.0), 2.5));
+    let drill = |x: f64| {
+        vec![Move { kind: MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 12.0, retract: 2.0 }, ..Move::rapid([x, AT.y, 0.0]) }]
+    };
+    assert!(reaches(&drill(AT.x), 2.0, at(-12.0), 4.0) && !reaches(&drill(AT.x), 2.0, at(-12.5), 4.0));
+    assert!(!reaches(&drill(AT.x + 7.0), 2.0, at(-5.0), 4.0));
+    // A straight cut passing over between its ends.
+    let across = [Move::rapid([AT.x - 50.0, AT.y + 3.0, -6.0]), Move::rapid([AT.x + 50.0, AT.y + 3.0, -6.0])];
+    assert!(reaches(&across, 2.0, at(-6.0), 4.0) && !reaches(&across, 0.5, at(-6.0), 2.0));
+    // Typed code can cut anywhere; a stop cuts nothing; a tilted tool isn't read.
+    let manual = |action| [Move { kind: MoveKind::Manual { action }, ..Move::rapid(at(0.0)) }];
+    assert!(reaches(&manual(ManualAction::PassThrough { lines: vec!["G1 Z-1.".into()] }), 5.0, at(-50.0), 1.0));
+    assert!(!reaches(&manual(ManualAction::OptionalStop), 5.0, at(0.0), 1.0));
+    assert!(reaches(&[Move { axis: [1.0, 0.0, 0.0], ..Move::rapid(at(9.0)) }], 1.0, at(-50.0), 1.0));
+    assert!(!reaches(&[], 5.0, at(0.0), 1.0));
+}

@@ -1026,7 +1026,8 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
         _ => false,
     });
     // Part metal on the axis just under the wall's foot is the hole's floor; so is the metal a bore
-    // that stops short of the foot leaves under it (a .005 in skin holds the core on a through hole).
+    // that stops short of the foot leaves under it (a .005 in skin holds the core on a through
+    // hole), until [`bore_starts`] finds something before it that cut up into it.
     let foot = h.top - h.depth;
     let under = frame.point_out([h.at.x, h.at.y, foot - UNDER_FLOOR]);
     let floor = internal
@@ -1113,7 +1114,7 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 #[allow(clippy::too_many_arguments)]
 fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry) -> bool {
     let op = &setup.operations[oi];
-    let Strategy::Bore { internal, passes, .. } = strategy else { return true };
+    let Strategy::Bore { internal, passes, radial_passes, .. } = strategy else { return true };
     let plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
@@ -1202,7 +1203,54 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             b.start_top = m.top;
         }
     }
+    if make && radial_passes.is_some() {
+        loosen_cores(s, st, setup, oi, frame, bottom, g);
+    }
     true
+}
+
+/// A bore of operation `oi` that stops short of its hole's foot, down at `bottom`, leaves its core
+/// on the metal below only when nothing before it cut up into that bottom: bored from both sides,
+/// the two meet and the core drops loose (Verify Vera on #694). Takes [`BoreHole::floor`] off where
+/// an operation before it, in this setup or one its stock comes from, gets there on that centre, or
+/// where that can't be told. The part's own floor under a bore is left as it is.
+fn loosen_cores(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, bottom: f64, g: &mut Geometry) {
+    let program = &s.doc.manufacture;
+    let on_part = |b: &BoreHole| {
+        let p = frame.point_out([b.at.x, b.at.y, bottom - UNDER_FLOOR]);
+        setup
+            .part_bodies
+            .iter()
+            .filter_map(|n| st.body(n))
+            .any(|x| matches!(x.body.classify_point(Vec3 { x: p[0], y: p[1], z: p[2] }), Ok(solidcraft_kernel::PointClass::Inside)))
+    };
+    let mut held: Vec<&mut BoreHole> = g.bores.iter_mut().filter(|b| b.floor && !on_part(b)).collect();
+    if held.is_empty() {
+        return;
+    }
+    let followed =
+        program.setups.iter().position(|x| x.id == setup.id).is_some_and(|si| super::manufacture_stock_check::stock_chain(program, si).is_ok());
+    if !followed {
+        held.iter_mut().for_each(|b| b.floor = false);
+        return;
+    }
+    let before = setups_before(program, setup);
+    let here = setup.operations.iter().take(oi).map(|o| (setup, o));
+    for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
+        let off = if from.id == setup.id { UNDER_FLOOR } else { PICKED_UP_AGAIN };
+        let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_of(s, st, &earlier.id).ok());
+        let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
+        held.retain_mut(|b| {
+            b.floor = read.as_ref().is_some_and(|(f, (toolpath, _, _))| {
+                let at = f.point_in(frame.point_out([b.at.x, b.at.y, bottom]));
+                // Seen from a tool that comes in at a slant, the bore's bottom also stands this
+                // much higher at its rim.
+                let slant = len(cross(f.z, frame.z)) * b.diameter / 2.0;
+                !solidcraft_cam_toolpath::bore::reaches(&toolpath.moves, cutter, [at[0], at[1], at[2] + slant + off], b.diameter / 2.0 + off)
+            });
+            b.floor
+        });
+    }
 }
 
 /// What [`bore_passes`] reads for a bore that may not be saved yet.
@@ -1272,7 +1320,10 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         ae_limit: None,
     };
     let counts = || g.bores.iter().filter_map(|b| solidcraft_cam_toolpath::bore::passes_in(b, &spec, passes, tool));
-    Some(BorePasses { applies: !g.bores.is_empty() || (g.wall_loops.is_empty() && g.open_slots.is_empty()), all: counts().min().zip(counts().max()).filter(|_| known) })
+    Some(BorePasses {
+        applies: !g.bores.is_empty() || (g.wall_loops.is_empty() && g.open_slots.is_empty()),
+        all: counts().min().zip(counts().max()).filter(|_| known),
+    })
 }
 
 fn strategy_of(op: &Operation) -> Option<&Strategy> {
