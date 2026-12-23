@@ -1253,12 +1253,20 @@ pub(crate) fn edge_chains(
             if solids.len() > 1 {
                 let (own_above, own_below) = (own(CHAIN_PROBE)?, own(-CHAIN_PROBE)?);
                 let (l, r) = (hits(&inner, &own_above, &own_below)?, hits(&outer, &own_above, &own_below)?);
+                let turned = (left < right && r < l) || (right < left && l < r);
+                let over = if turned || (left == right && l != r) { sections(z, CHAIN_HAIR, None).ok() } else { None };
                 // Another body a hair higher than this one's top edge, as a STEP's welded parts
-                // are, is no wall to run along: the side it leaves is this body's own metal.
-                if ((left < right && r < l) || (right < left && l < r))
-                    && let Ok(above) = sections(z, CHAIN_HAIR, None)
-                {
-                    let (over_l, over_r) = (hits(&inner, &above, below)?, hits(&outer, &above, below)?);
+                // are, is no wall to run along: the side it leaves is this body's own metal. Not
+                // read there, nothing says which it is.
+                if turned {
+                    let Some(over) = &over else {
+                        leave(
+                            &mut out,
+                            "the bodies beside this pick could not be read just over it, so the open contour cannot tell which side to cut from",
+                        );
+                        continue;
+                    };
+                    let (over_l, over_r) = (hits(&inner, over, below)?, hits(&outer, over, below)?);
                     if over_l == over_r {
                         (left, right) = (over_l, over_r);
                     }
@@ -1266,12 +1274,13 @@ pub(crate) fn edge_chains(
                 // Another body stands against a stretch of the edge: the edge's own body says which
                 // side is out, and the tool is kept off the other body, so the rest of the edge is
                 // cut. Room is looked for only at the level where its own body has metal on one side
-                // and none on the other: over a wall's foot, not in the base it stands on.
+                // and none on the other: over a wall's foot, not in the base it stands on, nor in a
+                // base a hair higher than the foot.
                 if left == right && l != r {
                     let out = if r < l { &outer } else { &inner };
                     let whole = out.iter().map(region_area).sum::<f64>();
                     let mut room = false;
-                    for (own, all) in [(&own_above, above), (&own_below, below)] {
+                    for (own, all) in [(&own_above, over.as_ref().unwrap_or(above)), (&own_below, below)] {
                         room |= meets(&inner, own)? != meets(&outer, own)? && metal(out, all)? < 0.99 * whole;
                     }
                     if room {

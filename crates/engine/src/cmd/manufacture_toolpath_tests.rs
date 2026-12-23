@@ -3519,21 +3519,29 @@ fn a_walls_foot_on_its_base_with_a_rib_against_part_of_it_is_cut_beside_the_rib(
     let (mut s, setup) = weldment();
     run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 10, "corner": [12, 20, 12], "operation": "new", "body_name": "Rib"}));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Base", "Left", "Right", "Bar", "Pin", "Arm", "Rib"]}));
-    let edge = {
+    // The right wall's foot stands .002 mm under the base's top beside it (at Z 11.998).
+    let edge_of = |s: &Session, wall: &str, x: f64| {
         let st = s.world_state().unwrap();
-        let b = st.body("Left").unwrap();
+        let b = st.body(wall).unwrap();
         let names = solidcraft_doc::naming::edge_names(b);
-        let foot = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 12.0).abs() < 0.01 && (p.x - 12.0).abs() < 0.01);
+        let foot = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 12.0).abs() < 0.01 && (p.x - x).abs() < 0.01);
         let at = b.body.edge_faces_and_points().iter().position(|(_, pts)| foot(pts)).unwrap();
-        format_geometry_ref("Left", &names[at])
+        format_geometry_ref(wall, &names[at])
     };
-    let kind =
-        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(16.0, 12.0), "side": "outside", "open_chain": true});
+    let contour = |edge: String| json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(16.0, 12.0), "side": "outside", "open_chain": true});
+    let kind = contour(edge_of(&s, "Left", 12.0));
     let op = add_op(&mut s, &setup, kind);
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let low = cuts_at(&mut s, &op, 12.0);
     assert!(low.iter().any(|p| p[1] < 15.02) && low.iter().any(|p| p[1] > 44.98), "{low:?}");
     assert!(low.iter().all(|p| (p[0] - 17.0).abs() < 0.02 && (p[1] < 15.02 || p[1] > 44.98)), "{low:?}");
+
+    let kind = contour(edge_of(&s, "Right", 108.0));
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let low = cuts_at(&mut s, &op, 12.0);
+    assert!(low.iter().any(|p| p[1] < 1.0) && low.iter().any(|p| p[1] > 59.0), "{low:?}");
+    assert!(low.iter().all(|p| (p[0] - 103.0).abs() < 0.02), "{low:?}");
 }
 
 #[test]

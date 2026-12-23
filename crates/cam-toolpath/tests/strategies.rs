@@ -6771,6 +6771,35 @@ fn a_contour_keeps_out_of_the_picked_part_standing_over_its_edges() {
     assert!(!note(&make(&Geometry { lowest_pick: Some(-5.0), ..plain })), "nothing left out, nothing said");
 }
 
+#[test]
+fn a_contour_keeps_a_face_mill_and_a_tools_shank_off_the_picked_part_over_its_edges() {
+    // George's weldment (2026-12-23): 32 contours with a face mill ran into the part where it
+    // stood over the picked edge, .689 in at worst, and rapids crossed it there.
+    let plain = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], ..Default::default() };
+    let r = tool().diameter / 2.0;
+    let short = Tool { flute_length: 4.0, ..tool() };
+    let face_mill = Tool { kind: ToolKind::FaceMill, ..short.clone() };
+    let necked = Tool { shaft_diameter: 2.0 * r - 2.0, ..short.clone() };
+    // The part beside the floor's end from the floor up, and hanging over it from 6 up, past the
+    // flutes. A neck 1 mm in from the cutter lets it that much closer.
+    for (what, tool, bottom, off) in [
+        ("face mill at a wall", &face_mill, -5.0, r),
+        ("face mill under an overhang", &face_mill, 1.0, r),
+        ("end mill's shank under an overhang", &short, 1.0, r),
+        ("end mill's neck under an overhang", &necked, 1.0, r - 1.0),
+    ] {
+        let (a, b) = ([100.0, 0.0, bottom], [140.0, 50.0, 30.0]);
+        let own = OwnSection { name: "Part".into(), regions: vec![region(rect(100.0, 0.0, 140.0, 50.0), vec![])], bottom, top: 30.0, over: None };
+        let make = |g: &Geometry| generate(&K, &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), tool, g).unwrap();
+        assert!(nearest_below(&make(&plain), a, b) < off - 1.0, "{what}: the part is not in the way to begin with");
+        let tp = make(&Geometry { own_part: vec![own], ..plain.clone() });
+        let near = nearest_below(&tp, a, b);
+        assert!(near.is_finite() && near >= off - 0.02, "{what}: {near} from the part");
+        assert!(near < off + 0.5, "{what}: {near}, further off than it needs to be");
+        assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Part")), "{what}: {:?}", tp.findings);
+    }
+}
+
 /// Fixtures the operation ignores: cuts are not kept off them.
 struct Ignoring(Boxes);
 

@@ -132,17 +132,17 @@ pub fn corner_heights(corner_radius: f64) -> Vec<f64> {
 }
 
 /// The cutter's own radius `h` over its tip: its corner or its cone, then its flutes. None over
-/// the flutes: the shank and holder are left to Simulate. None too for a cutter whose outline
-/// this does not draw (a dovetail under its overhang).
+/// the flutes ([`shank_radius`]). None too for a cutter whose outline this does not draw (a
+/// dovetail under its overhang).
 fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
-    use ToolKind::{BallEndMill, BullNoseEndMill, ChamferMill, CounterSink, FlatEndMill, SlotMill, SpotDrill};
+    use ToolKind::{BallEndMill, BullNoseEndMill, ChamferMill, CounterSink, FaceMill, FlatEndMill, SlotMill, SpotDrill};
     let ok = |v: f64| v.is_finite() && v > 0.0;
     if !ok(tool.diameter) || (ok(tool.flute_length) && h > tool.flute_length) {
         return None;
     }
     let r = tool.diameter / 2.0;
     match tool.kind {
-        FlatEndMill | BallEndMill | BullNoseEndMill | SlotMill => {}
+        FlatEndMill | BallEndMill | BullNoseEndMill | FaceMill | SlotMill => {}
         ChamferMill | CounterSink | SpotDrill => {
             let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3)?;
             let flat = tool.tip_diameter.filter(|d| ok(*d)).unwrap_or(0.0) / 2.0;
@@ -156,6 +156,15 @@ fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
         return Some(r - corner + (corner * corner - up * up).max(0.0).sqrt());
     }
     Some(r)
+}
+
+/// The tool's radius over its flutes: its shank, or a face mill's body, as wide as the cutter where
+/// it is no thinner or not known. A holder wider than that is left to Simulate, as a contour down a
+/// tall wall is still made with it.
+fn shank_radius(tool: &Tool) -> Option<f64> {
+    let ok = |d: &f64| d.is_finite() && *d > 0.0;
+    let cutter = Some(tool.diameter).filter(ok)?;
+    Some(Some(tool.shaft_diameter).filter(ok).map_or(cutter, |d| d.min(cutter)) / 2.0)
 }
 
 /// How far a cut may touch an other part body before it counts as in the way (mm): a wall flush
@@ -282,11 +291,12 @@ fn grown_apart<K: Regions>(kernel: &K, sets: Vec<Vec<Region2>>, by: f64) -> Resu
 }
 
 /// The height every link and rapid must stay at or above: over the tallest fixture by the axial
-/// avoid distance, the ones the operation ignores included, and over the highest other part body
-/// by [`PART_CLEAR_OVER`].
+/// avoid distance, the ones the operation ignores included, and over the highest other part body,
+/// or the picked one where it stands over its edges, by [`PART_CLEAR_OVER`].
 fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
     let over = fixtures.top().filter(|t| t.is_finite()).map(|t| t + avoid_of(fixtures).axial);
-    let parts = fixtures.parts().iter().map(|o| o.top + PART_CLEAR_OVER).filter(|t| t.is_finite());
+    let tops = fixtures.parts().iter().map(|o| o.top).chain(fixtures.own_part().iter().map(|s| s.top));
+    let parts = tops.map(|t| t + PART_CLEAR_OVER).filter(|t| t.is_finite());
     // Those the operation ignores too: its cuts are not kept off them, its links go over them.
     let ignored = fixtures.ignored().and_then(clear_height);
     over.into_iter().chain(parts).chain(ignored).reduce(f64::max)
@@ -552,7 +562,8 @@ impl<'a> KeepOut<'a> {
             // The widest the cutter is beside this slab: at its top, or as far up as the flutes go.
             let low = (s.bottom - z).max(0.0);
             let flutes = if self.tool.flute_length > 0.0 { self.tool.flute_length } else { f64::INFINITY };
-            let Some(r) = cutter_radius_at(&self.tool, (s.top - z).min(flutes).max(low)) else { continue };
+            let wide = if low > flutes { shank_radius(&self.tool) } else { cutter_radius_at(&self.tool, (s.top - z).min(flutes)) };
+            let Some(r) = wide else { continue };
             let by = r + past - PART_TOUCH;
             if by <= 0.0 {
                 continue;

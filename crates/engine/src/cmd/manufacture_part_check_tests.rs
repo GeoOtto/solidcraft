@@ -56,6 +56,48 @@ fn a_pocket_inside_its_floor_meets_nothing() {
 }
 
 #[test]
+fn a_face_mills_contour_round_a_floor_between_higher_walls_meets_nothing() {
+    // George's weldment (2026-12-23): 32 contours with a 2 in face mill, .35 in of flute on a .75
+    // in shank, ran and rapided into walls standing over the picked edge. A floor 126 x 60 at Z 12
+    // between two walls 30 high and 12 thick, all one body; its outline followed at the floor.
+    let mut s = crate::Session::default();
+    let mut block = |x: f64, z: f64, length: f64, height: f64, how: &str| {
+        let mut p = json!({"length": length, "width": 60, "height": height, "corner": [x, 0, z], "operation": how, "body_name": "Part"});
+        if how == "join" {
+            p["targets"] = json!(["Part"]);
+        }
+        run(&mut s, "solid.box", p);
+    };
+    block(0.0, 0.0, 150.0, 12.0, "new");
+    block(0.0, 12.0, 12.0, 30.0, "join");
+    block(138.0, 12.0, 12.0, 30.0, "join");
+    let mut mill = end_mill("T1");
+    for (what, value) in [("diameter", 50.8), ("flute_length", 8.89), ("shaft_diameter", 19.05)] {
+        mill[what] = json!(value);
+    }
+    mill["kind"] = json!("face_mill");
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let foot = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let foot = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 12.0).abs() < 1e-6 && (p.x - 12.0).abs() < 1e-6);
+        let at = b.body.edge_faces_and_points().iter().position(|(_, pts)| foot(pts)).unwrap();
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[at])
+    };
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [foot], "passes": passes(16.0, 12.0), "side": "outside"});
+    add_op(&mut s, &setup, kind);
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let cut = toolpaths[0].1.moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 12.0).abs() < 1e-6).count();
+    assert!(cut > 1, "the floor's two free sides are cut: {:?}", toolpaths[0].1);
+    let check = coarse(&s, &setup, &toolpaths, &never);
+    assert!(check.hits.is_empty(), "{:?}", check.hits);
+}
+
+#[test]
 fn a_cut_through_the_part_is_a_gouge_placed_in_the_design() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
