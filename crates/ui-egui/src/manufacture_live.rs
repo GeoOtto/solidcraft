@@ -65,6 +65,18 @@ impl Live {
         (self.seen.as_ref().map(|s| &s.0) == Some(seen)).then(|| (tr!("ui.cam.draft_not_generated", why = why).to_string(), true))
     }
 
+    /// Whether the form's toolpath is being made now (Stop is shown beside it).
+    pub(crate) fn generating(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Stops the form's toolpath being made: not started again until a value changes.
+    pub(crate) fn stop(&mut self) {
+        if let Some(job) = self.job.take() {
+            self.failed = Some((job.for_seen.clone(), tr!("ui.cam.draft_stopped").to_string()));
+        }
+    }
+
     /// Forgets the form (closed, or live toolpaths switched off), stopping any work on it.
     pub(crate) fn clear(&mut self) {
         *self = Live::default();
@@ -122,14 +134,19 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         return;
     }
+    // Not tried again until something changes (looked for before the store, which every repaint
+    // would otherwise copy the program to search).
+    if live.failed.as_ref().is_some_and(|(f, _)| *f == seen) {
+        return;
+    }
     // Made already (or saved unchanged): shown without making it again.
     if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
         live.shown = Some((t, true));
         live.failed = None;
         return;
     }
-    // Not tried again until something changes; and a Generate in hand goes first.
-    if live.failed.as_ref().is_some_and(|(f, _)| *f == seen) || generating {
+    // A Generate in hand goes first.
+    if generating {
         return;
     }
     live.failed = None;

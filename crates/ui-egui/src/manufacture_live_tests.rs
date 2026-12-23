@@ -122,6 +122,32 @@ fn a_form_that_cannot_be_made_says_why_and_waits_for_a_change() {
 }
 
 #[test]
+fn stop_ends_the_forms_toolpath_and_a_change_starts_it_again() {
+    let mut h = Harness::new();
+    let (setup, saved) = faced(&mut h);
+    let mut live = Live::default();
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1500.0;
+    let draft = (setup, draft);
+    let mut now = PAUSE_S;
+    tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), 0.0, false);
+    tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), now, false);
+    assert!(live.generating(), "started after the pause");
+    live.stop();
+    assert!(!live.generating());
+    assert!(live.status().is_some_and(|(line, _)| line.contains(&tr!("ui.cam.draft_stopped").to_string())));
+    // Not started again while nothing changes.
+    now += 10.0;
+    tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), now, false);
+    assert!(!live.generating());
+    // A change starts it again after the pause, and it is made.
+    let mut changed = draft.clone();
+    changed.1.cutting_feed = 1600.0;
+    tick_until(&h, &mut live, &changed, &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
+    assert!(live.status().is_none());
+}
+
+#[test]
 fn saved_operations_are_made_again_once_per_edit_after_the_pause() {
     let ctx = egui::Context::default();
     let mut saved = Saved::default();

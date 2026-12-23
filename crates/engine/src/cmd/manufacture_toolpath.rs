@@ -49,18 +49,21 @@ const MEASURE: TypedContract<MeasureParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.generate", "Generate Toolpath", crate::checked!("cam.operation.generate", generate))
+        .icon("cam_generate")
         .contract(&GENERATE)
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
         .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
+        .icon("cam_generate")
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
         .noundo()
         .read_only()
         .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max}, toolpath (refused until generated, or once what it was made from changed)"),
     CommandSpec::new("cam.geometry.measure", "Measure Machining Geometry", crate::checked!("cam.geometry.measure", measure))
+        .icon("measure")
         .contract(&MEASURE)
         .output(output_schema_for::<MeasureResult>)
         .noundo()
@@ -1176,12 +1179,104 @@ fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> st
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// What its moves do, for their colour: a path holds moves of one role.
+    pub role: ShownRole,
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
     /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
     /// there (the first point: the first piece's), so a click on a piece names its move.
     pub moves: Vec<usize>,
+}
+
+/// What a drawn move does, each drawn in its own colour (George, 2026-12-11: "everything should
+/// have its own color", only cutting blue).
+///
+/// Read from each move's `shown_role` (cam-model, Theo): what the strategy tagged it, else worked
+/// out from the move (straight down the tool axis a plunge, up a retract, else a cut). The
+/// view's colour key lists them in [`ShownRole::ALL`] order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShownRole {
+    Cut,
+    Rapid,
+    Link,
+    LeadIn,
+    LeadOut,
+    Ramp,
+    Plunge,
+    Retract,
+    Cycle,
+    Probe,
+}
+
+impl ShownRole {
+    /// Every role, in the order the colour key lists them.
+    pub const ALL: [ShownRole; 10] = [
+        ShownRole::Cut,
+        ShownRole::Rapid,
+        ShownRole::Link,
+        ShownRole::LeadIn,
+        ShownRole::LeadOut,
+        ShownRole::Ramp,
+        ShownRole::Plunge,
+        ShownRole::Retract,
+        ShownRole::Cycle,
+        ShownRole::Probe,
+    ];
+
+    /// Its place in [`ShownRole::ALL`].
+    pub fn index(self) -> usize {
+        ShownRole::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+/// The role of the drawn piece of move `m` that starts at `a` (toolpath coordinates), from the
+/// move's own [`Move::shown_role`](solidcraft_doc::manufacture::model::Move::shown_role) (what the
+/// strategy tagged, else worked out from the move); `rapid` when the drawing made it a rapid (a
+/// cycle's moves to and from its R plane are, and stay the cycle's colour).
+fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3]) -> ShownRole {
+    use solidcraft_doc::manufacture::model::ShownMove;
+    match m.shown_role(a) {
+        ShownMove::Drill => ShownRole::Cycle,
+        ShownMove::Probe => ShownRole::Probe,
+        _ if rapid => ShownRole::Rapid,
+        ShownMove::Rapid => ShownRole::Rapid,
+        ShownMove::Link => ShownRole::Link,
+        ShownMove::LeadIn => ShownRole::LeadIn,
+        ShownMove::LeadOut => ShownRole::LeadOut,
+        ShownMove::Ramp => ShownRole::Ramp,
+        ShownMove::Plunge => ShownRole::Plunge,
+        ShownMove::Retract => ShownRole::Retract,
+        ShownMove::Cut | ShownMove::None => ShownRole::Cut,
+    }
+}
+
+/// `p` cut where the role of its pieces changes: each part holds one role, sharing its end point
+/// with the next.
+fn split_by_role(t: &Toolpath, p: solidcraft_cam_toolpath::figures::Polyline) -> Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> {
+    let role_of = |k: usize| {
+        let i = p.moves.get(k).copied().unwrap_or(0);
+        match (t.moves.get(i), p.points.get(k.wrapping_sub(1))) {
+            (Some(m), Some(a)) => piece_role(m, p.rapid, *a),
+            _ => if p.rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        }
+    };
+    let mut out: Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> = Vec::new();
+    for k in 1..p.points.len() {
+        let role = role_of(k);
+        match out.last_mut() {
+            Some((r, pts, moves)) if *r == role => {
+                pts.push(p.points[k]);
+                moves.push(p.moves.get(k).copied().unwrap_or(0));
+            }
+            _ => out.push((
+                role,
+                vec![p.points[k - 1], p.points[k]],
+                vec![p.moves.get(k - 1).copied().unwrap_or(0), p.moves.get(k).copied().unwrap_or(0)],
+            )),
+        }
+    }
+    out
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -1228,6 +1323,14 @@ struct Entry {
     paths: Arc<Vec<DisplayPath>>,
     axis: Option<(Vec3, Vec3)>,
     findings: Arc<Vec<ShownFinding>>,
+    /// Made for an open form's unsaved values (a draft), not for the saved operation.
+    draft: bool,
+}
+
+/// Whether `s` is a draft's scratch session: its revision counted down from `u64::MAX` by
+/// [`begin_generate_draft`] ([`DRAFT_REVISION`]), far above any design's.
+fn is_draft(s: &Session) -> bool {
+    s.doc_revision() > u64::MAX / 2
 }
 
 /// Toolpaths kept, for every open design together; the oldest go first.
@@ -1333,6 +1436,11 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some(s.doc_revision());
+        // Current for the design's own operation (OK saved the draft's values): it is that
+        // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
+        if !is_draft(s) {
+            e.draft = false;
+        }
     }
     ok
 }
@@ -1849,6 +1957,14 @@ fn made_toolpath(
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
+        let draft = is_draft(s);
+        // Full: drafts of operations the design doesn't have (a new operation's form cancelled)
+        // go before any toolpath of the design's. A draft's own session holds its draft, so only
+        // the design's tells.
+        if kept.len() >= MAX_KEPT && !draft {
+            let mfg = &s.doc.manufacture;
+            kept.retain(|e| !(e.session == s.uid && e.draft && mfg.find_operation(&e.operation).is_none()));
+        }
         if kept.len() >= MAX_KEPT {
             let extra = kept.len() + 1 - MAX_KEPT;
             kept.drain(..extra);
@@ -1868,6 +1984,7 @@ fn made_toolpath(
             paths,
             axis,
             findings,
+            draft,
         });
     }
     Ok((toolpath, stats, false))
@@ -2366,12 +2483,16 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
     let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
         .into_iter()
-        .map(|p| DisplayPath {
-            rapid: p.rapid,
-            feed: p.feed,
-            moves: p.moves,
-            points: p
-                .points
+        .flat_map(|p| {
+            let (rapid, feed) = (p.rapid, p.feed);
+            split_by_role(t, p).into_iter().map(move |(role, points, moves)| (rapid, feed, role, points, moves))
+        })
+        .map(|(rapid, feed, role, points, moves)| DisplayPath {
+            rapid,
+            role,
+            feed,
+            moves,
+            points: points
                 .into_iter()
                 .map(|q| {
                     let d = frame.point_out(q);
@@ -2606,6 +2727,46 @@ pub fn out_of_date_operations(s: &Session) -> Vec<String> {
     out
 }
 
+/// The last toolpath made for each operation that has one but none current now (something it
+/// depends on changed), not suppressed, in program order: drawn faded, as out of date, while its
+/// new one is made (George, 2026-12-08: the old path marked out of date). A draft made for an
+/// open form's unsaved values is never one: it was not the saved operation's.
+pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let mut last: Option<(usize, u64)> = None;
+        let mut now = false;
+        for i in 0..kept.len() {
+            let Some(e) = kept.get_mut(i) else { continue };
+            if e.session != s.uid || e.operation != op.id {
+                continue;
+            }
+            if current(s, st.as_deref(), e) {
+                now = true;
+                break;
+            }
+            if !e.draft && last.is_none_or(|(_, made)| made < e.made) {
+                last = Some((i, e.made));
+            }
+        }
+        if now {
+            continue;
+        }
+        if let Some(e) = last.and_then(|(l, _)| kept.get(l)) {
+            out.push(ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+            });
+        }
+    }
+    out
+}
+
 /// The operations live toolpath updates make: every live operation whose toolpath is not
 /// current, those never generated in this session included. A design opened from a file keeps no
 /// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
@@ -2666,6 +2827,7 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     let state = s.world_state()?;
     let mut session = s.scratch();
     Arc::make_mut(&mut session.doc).manufacture = Arc::new(mfg);
+    // Counted down from the top: [`is_draft`] tells a draft's session by it.
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
     let params = GenerateParams { operation: Some(draft.id.clone()), setup: None };
     Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })
