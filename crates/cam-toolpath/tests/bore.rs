@@ -655,7 +655,11 @@ fn a_wide_pocket_is_bored_in_rings_inside_out_never_past_its_walls_and_all_clear
             let near_corner =
                 [(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (30.0, 70.0), (0.0, 70.0)].iter().any(|c| (p.x - c.0).abs() < 1.6 && (p.y - c.1).abs() < 1.6);
             let off_walls = p.x >= 0.6 && p.y >= 0.6 && (p.x <= 79.4 || p.y > 30.0) && (p.y <= 29.4 || p.x <= 29.4) && p.y <= 69.4;
-            if in_floor && !near_corner && off_walls && !bottom.iter().any(|c| ((c.x - p.x).det_powi(2) + (c.y - p.y).det_powi(2)).sqrt() <= 5.0 + 0.05) {
+            if in_floor
+                && !near_corner
+                && off_walls
+                && !bottom.iter().any(|c| ((c.x - p.x).det_powi(2) + (c.y - p.y).det_powi(2)).sqrt() <= 5.0 + 0.05)
+            {
                 missed.push(p);
             }
         }
