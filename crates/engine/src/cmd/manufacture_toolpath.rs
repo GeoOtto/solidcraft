@@ -41,7 +41,7 @@ pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEP
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+    Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
 };
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -3650,7 +3650,8 @@ fn starts_over_stock(strategy: &Strategy) -> bool {
 /// and shallow, 3D Contour: their plunges feed from above the stock left, see
 /// [`super::manufacture_surface::feed_into_stock`]) or a 2D contour of several roughing passes
 /// ([`trims_to_stock`]: they are cut only where stock is left) or one that comes down over holes
-/// ([`starts_over_stock`]), the setups whose operations make the stock
+/// ([`starts_over_stock`]) or a 2D one whose heights raw stock may stand over
+/// ([`super::manufacture_over_stock`]), the setups whose operations make the stock
 /// it starts from, first to run first: its own, and before it each setup whose leftover stock
 /// that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
@@ -3666,7 +3667,8 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
                     | Strategy::SteepShallow3d { .. }
                     | Strategy::Contour3d { .. }
             ) || trims_to_stock(st)
-                || starts_over_stock(st),
+                || starts_over_stock(st)
+                || super::manufacture_over_stock::reads_stock(mfg, si, oi),
         ),
         OperationKind::MultiAxis(_) => (false, false),
     };
@@ -4591,7 +4593,8 @@ fn strategy_toolpath(
     // top (each said in a note); a stop still stops it.
     let trims = trims_to_stock(strategy);
     let over_stock = starts_over_stock(strategy);
-    let goes_on = finishing || trims || over_stock;
+    let lifts = super::manufacture_over_stock::links(strategy).is_some();
+    let goes_on = finishing || trims || over_stock || lifts;
     let mut unread: Option<String> = None;
     let before = match &chain {
         Some(chain) => {
@@ -4693,6 +4696,7 @@ fn strategy_toolpath(
             (t, used)
         })
     };
+    let mut heights_said = false;
     let (mut raw, mut used) =
         match made_3d {
             Some(mut made) => {
@@ -4771,6 +4775,20 @@ fn strategy_toolpath(
                 raw.findings.extend(picks);
                 raw.findings.extend(not_kept);
                 raw.findings.extend(lift_notes);
+                // Before the ways down are fed: a lifted move down starts from the new height.
+                if let Some(links) = strategy_of(op).and_then(super::manufacture_over_stock::links)
+                    && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
+                    && let Ok((_, hi)) = solidcraft_cam_toolpath::face::stock_extent(&cut_setup.stock, work_plane.as_ref())
+                {
+                    use super::manufacture_over_stock::{deep_first_cut, lift};
+                    let floor = geometry.threads.iter().map(|t| t.top).reduce(f64::min).map_or(links.floor, |t| links.floor.max(t));
+                    let cut_before = oi > 0 || matches!(setup.stock, Stock::FromSetup { .. });
+                    let over = standing_stock(left.as_ref(), 0.5 * tool.diameter.max(0.0), &raw.moves, hi[2], cut_before);
+                    let deep = super::manufacture_heights::passes_of(&op.kind).and_then(|p| deep_first_cut(p, &raw.moves, &over));
+                    let lifted = lift(&mut raw.moves, &over, floor, feeds.plunge);
+                    heights_said = deep.is_some() || lifted.is_some();
+                    raw.findings.extend(deep.into_iter().chain(lifted));
+                }
                 if let Some(tops) = tops
                     && !matches!(strategy, Strategy::Drill { .. })
                     && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
@@ -4800,6 +4818,9 @@ fn strategy_toolpath(
         None => {}
     }
     let first = raw.moves.first().map_or([0.0; 3], |m| m.to);
+    // One that only checks its heights over the stock rests on nothing, and more stock lifts it
+    // more: an operation before that could not be read is named only when it did.
+    let skipped = if lifts && !trims && !over_stock && !heights_said { Vec::new() } else { skipped };
     raw.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
     // A rest toolpath also depends on the bodies the setups before it cut and start from.
     for k in chain.iter().flatten() {
@@ -4818,6 +4839,25 @@ fn stock_read(ends: &ProcessEnds, setup: &str, skipped: &[(String, String)]) -> 
     ends.after_setup(setup)?.fingerprint().hash(&mut h);
     skipped.hash(&mut h);
     Some(h.finish())
+}
+
+/// The stock a 2D operation's heights must clear: what the operations before it left (`left`),
+/// or, when that can't be read here, the raw stock everywhere (its top is `raw_top`).
+fn standing_stock<'a>(
+    left: Option<&'a super::manufacture_surface::StockLeft<'a>>,
+    radius: f64,
+    moves: &[Move],
+    raw_top: f64,
+    cut_before: bool,
+) -> super::manufacture_over_stock::Standing<'a> {
+    use super::manufacture_surface::StockTops;
+    let at = moves.first().map_or([0.0; 3], |m| m.to);
+    let (tops, skin, edge) = match left.filter(|l| l.top_near(at[0], at[1], radius).is_ok()) {
+        Some(l) => (StockTops::Left(l), l.floor_skin(), 3.0 * l.wall_skin()),
+        None => (StockTops::Raw(raw_top), 0.0, 0.0),
+    };
+    let blind = cut_before && matches!(tops, StockTops::Raw(_));
+    super::manufacture_over_stock::Standing { tops, skin, edge, raw_top, radius, blind }
 }
 
 /// What [`start_over_stock`] found for an operation.
