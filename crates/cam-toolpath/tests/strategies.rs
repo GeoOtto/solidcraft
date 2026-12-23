@@ -1598,6 +1598,203 @@ fn adaptive_links_run_only_over_floor_already_cut() {
     assert!(over.is_empty(), "{} links points over uncut stock, first {:?}", over.len(), over.first());
 }
 
+/// George's clamp (2026-12-23): a long step between two walls, open to the air at its ends, was cut
+/// in passes across it, each with its way back. It is cut along its length now: circles walk up
+/// its middle, then long passes run up one side and down the other. An open floor little longer
+/// than it is wide keeps its fronts.
+#[test]
+fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
+    let (r, ae, z) = (3.0, 1.2, -2.0);
+    let feeds =
+        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    // The circles, the feed time, and the cutting along and across, of a floor `long` x `wide`
+    // between walls, the air off both ends; or off every side of the stock, two blocks standing in
+    // it with the floor between them.
+    let cut = |long: f64, wide: f64, blocks: bool| {
+        let floor = if blocks {
+            let block = |low: f64| rect(1.0, low, long - 1.0, low + 20.0);
+            [region(rect(-10.0, -30.0, long + 10.0, wide + 30.0), vec![block(-20.0), block(wide)])]
+        } else {
+            [region(rect(-10.0, 0.0, long + 10.0, wide), vec![])]
+        };
+        let tc = offset_regions(&K, &floor, -r).unwrap();
+        let edge = r + 0.01;
+        let air = if blocks {
+            vec![region(rect(-90.0, -90.0, long + 90.0, 90.0), vec![rect(-edge, -20.0 - edge, long + edge, wide + 20.0 + edge)])]
+        } else {
+            vec![region(rect(-90.0, -90.0, -edge, 90.0), vec![]), region(rect(long + edge, -90.0, long + 90.0, 90.0), vec![])]
+        };
+        let material = [region(rect(0.0, -20.0, long, wide + 20.0), vec![])];
+        let (moves, _) = adaptive::clear_level_air(
+            &K,
+            adaptive::Area::ToolCentre(&tc),
+            Some(&material),
+            Cutter { radius: r, centre_cutting: None },
+            z,
+            ae,
+            &feeds,
+            &entry,
+            adaptive::FrontStyle::default(),
+            Stop::NEVER,
+            &|_| {},
+            None,
+            Some(&air),
+        )
+        .unwrap();
+        let cuts = level_cuts(&moves, z);
+        for i in 0..=(2.0 * long) as usize {
+            for j in 0..=(2.0 * (wide - 0.2)) as usize {
+                // Off the walls by .1: the tool's round leaves no stock there.
+                let q = v(i as f64 / 2.0, 0.1 + j as f64 / 2.0);
+                assert!(cuts.iter().any(|s| s.distance_to(q) <= r + 1e-6), "{long} x {wide}: {q:?} left uncut");
+            }
+        }
+        let up_the_middle = |m: &&Move| match m.kind {
+            MoveKind::Arc { center, .. } => {
+                (center[1] - wide / 2.0).abs() < 1e-6 && ((m.to[0] - center[0]).hypot(m.to[1] - center[1]) - 0.75 * r).abs() < 1e-6
+            }
+            _ => false,
+        };
+        let circles = moves.iter().filter(up_the_middle).count();
+        let (mut along, mut across) = (0.0, 0.0);
+        for w in moves.windows(2) {
+            let d = [w[1].to[0] - w[0].to[0], w[1].to[1] - w[0].to[1]];
+            if w[1].role == solidcraft_cam_model::MoveRole::Cut && w[1].kind == MoveKind::Linear {
+                along += d[0].abs();
+                across += d[1].abs();
+            }
+        }
+        (circles, along, across, lifts_and_minutes(&moves, 5.0).1)
+    };
+    let (circles, along, across, minutes) = cut(120.0, 30.0, false);
+    // A circle every stepover up the 120. Then the 24 the tool's centre has across, less the 4.5
+    // the circles took, in passes 1.2 apart, and one along each wall: 18.25 passes, each 126 long
+    // with the tool's radius at each end.
+    assert!(circles as f64 >= 0.9 * 120.0 / ae, "{circles} circles up the lane");
+    assert!((along - 18.25 * 126.0).abs() < 126.0 && across < 0.1 * along, "{along} along, {across} across");
+    // It took 5.49 min in passes across; a fifth less at least.
+    assert!(minutes < 0.8 * 5.49, "{minutes} min");
+    assert_eq!(cut(50.0, 40.0, false).0, 0, "an open floor cut from a lane");
+    let (circles, along, across, _) = cut(120.0, 30.0, true);
+    assert!(circles as f64 >= 0.9 * 120.0 / ae, "{circles} circles up the lane between blocks");
+    assert!(across < 0.3 * along, "{along} along, {across} across");
+}
+
+/// Runs each job on its own thread, as the engine does on the kernel's.
+fn on_own_threads(n: usize, job: &(dyn Fn(usize) + Sync)) {
+    std::thread::scope(|s| {
+        for i in 0..n {
+            s.spawn(move || job(i));
+        }
+    });
+}
+
+/// Verify Vera (2026-12-23): corridors that bend, end at a wall, stand side by side in the stock
+/// round the part, or are met by the air at one small spot. Swept in order over a grid of the
+/// stock: no fast link, rapid or straight way down meets stock, all the floor the tool reaches is
+/// cut, and the moves are the same on one thread and on several.
+#[test]
+fn corridors_of_every_shape_are_cut_clean_and_never_entered_over_stock() {
+    let (r, ae, z) = (3.0, 1.2, -2.0);
+    let feeds =
+        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+    let ramp_angle = Some(3f64.to_radians());
+    let entry = adaptive::Entry { from: 0.0, ramp_angle, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let edge = r + 0.01;
+    let poly = |p: &[(f64, f64)]| Loop2 {
+        segs: (0..p.len()).map(|i| Seg2::Line { a: v(p[i].0, p[i].1), b: v(p[(i + 1) % p.len()].0, p[(i + 1) % p.len()].1) }).collect(),
+    };
+    let round = |low: f64, high: f64| vec![region(rect(-60.0, -60.0, 160.0, 160.0), vec![rect(-edge, low - edge, 100.0 + edge, high + edge)])];
+    let ends = vec![region(rect(-60.0, -60.0, -edge, 160.0), vec![]), region(rect(100.0 + edge, -60.0, 160.0, 160.0), vec![])];
+    let blocks = vec![rect(1.0, 0.0, 99.0, 12.0), rect(1.0, 32.0, 99.0, 44.0), rect(1.0, 68.0, 99.0, 80.0)];
+    // The floor, the stock (0 to 100 along), the air for the tool's centre, and how many
+    // corridors get a lane.
+    let cases: Vec<(&str, Region2, (f64, f64), Vec<Region2>, usize)> = vec![
+        ("bent", region(poly(&[(-9.0, 0.0), (50.0, 0.0), (109.0, 9.0), (109.0, 35.0), (50.0, 26.0), (-9.0, 26.0)]), vec![]), (-20.0, 60.0), ends, 1),
+        ("blind", region(rect(-9.0, 0.0, 100.0, 26.0), vec![]), (-20.0, 60.0), vec![region(rect(-60.0, -60.0, -edge, 160.0), vec![])], 1),
+        ("side by side", region(rect(-9.0, -9.0, 109.0, 89.0), blocks.clone()), (0.0, 80.0), round(0.0, 80.0), 2),
+        // Air at the corridor's end too small to come down in: in by the helix, over no air.
+        ("a small way in", region(rect(-7.0, 0.0, 100.0, 26.0), vec![]), (-20.0, 60.0), vec![region(rect(-3.5, 12.8, -edge, 13.2), vec![])], 0),
+    ];
+    for (name, floor, (low, high), air, lanes) in cases {
+        let tc = offset_regions(&K, std::slice::from_ref(&floor), -r).unwrap();
+        let material = [region(rect(0.0, low, 100.0, high), vec![])];
+        let cut = |spread: Option<adaptive::Spread<'_>>| {
+            adaptive::clear_level_air(
+                &K,
+                adaptive::Area::ToolCentre(&tc),
+                Some(&material),
+                Cutter { radius: r, centre_cutting: None },
+                z,
+                ae,
+                &feeds,
+                &entry,
+                adaptive::FrontStyle::default(),
+                Stop::NEVER,
+                &|_| {},
+                spread,
+                Some(&air),
+            )
+            .unwrap()
+        };
+        let (moves, found) = cut(None);
+        assert_eq!((moves.clone(), found), cut(Some(&on_own_threads)), "{name}: other moves on several threads");
+        let lane_circle = |m: &&Move| match m.kind {
+            MoveKind::Arc { center, .. } => ((m.to[0] - center[0]).hypot(m.to[1] - center[1]) - 0.75 * r).abs() < 1e-6,
+            _ => false,
+        };
+        let circles = moves.iter().filter(lane_circle).count() as f64;
+        assert!(if lanes == 0 { circles < 10.0 } else { circles >= 0.8 * lanes as f64 * 100.0 / ae }, "{name}: {circles} circles");
+        // The stock in cells .5 across, by their middles.
+        let (nx, ny) = (200usize, (2.0 * (high - low)) as usize);
+        let mid = |i: usize, j: usize| v(0.25 + 0.5 * i as f64, low + 0.25 + 0.5 * j as f64);
+        let mut stands = vec![true; nx * ny];
+        let take = |stands: &mut Vec<bool>, p: Vec2, size: f64, cut: bool| {
+            let mut met = 0;
+            let span = |a: f64, n: usize| (((a - size) * 2.0).floor().max(0.0) as usize, (((a + size) * 2.0).ceil().max(0.0) as usize).min(n));
+            let ((i0, i1), (j0, j1)) = (span(p.x, nx), span(p.y - low, ny));
+            for i in i0..i1 {
+                for j in j0..j1 {
+                    if stands[i * ny + j] && mid(i, j).dist(p) <= size {
+                        met += 1;
+                        stands[i * ny + j] = !cut;
+                    }
+                }
+            }
+            met
+        };
+        for w in moves.windows(2) {
+            let (from, m) = (w[0].to, &w[1]);
+            let down = m.to[2] <= z + 1e-9 && from[2] > z + 1e-9 && (from[0] - m.to[0]).hypot(from[1] - m.to[1]) < 1e-9;
+            let fast = m.kind == MoveKind::Rapid || (m.role != solidcraft_cam_model::MoveRole::Cut && m.feed > feeds.cutting);
+            let points = if down { vec![v(m.to[0], m.to[1])] } else { cut_points_at(w, z, 0.25) };
+            for p in points {
+                if fast || down {
+                    assert_eq!(take(&mut stands, p, r - 0.3, false), 0, "{name}: {m:?} from {from:?} meets stock at {p:?}");
+                }
+                take(&mut stands, p, r + 1e-6, true);
+            }
+        }
+        // The tool reaches a cell where its centre, off the walls, comes within its radius.
+        let reached = |q: Vec2| {
+            (0..36).any(|k| {
+                (0..=6).any(|d| {
+                    let p = q + Vec2::from_angle(f64::from(k) * 10f64.to_radians()) * (f64::from(d) * (r - 0.1) / 6.0);
+                    tc.iter().any(|t| K.region_place(t, p).unwrap() == RegionPlace::Inside)
+                })
+            })
+        };
+        let left: Vec<Vec2> = (0..nx)
+            .flat_map(|i| (0..ny).map(move |j| (i, j)))
+            .filter(|&(i, j)| stands[i * ny + j])
+            .map(|(i, j)| mid(i, j))
+            .filter(|&q| K.region_place(&floor, q).unwrap() == RegionPlace::Inside && reached(q))
+            .collect();
+        assert!(left.is_empty(), "{name}: {} cells left, first {:?}", left.len(), left.first());
+    }
+}
+
 /// Verify Vera (2026-12-22): a rounder front that keeps stalling halves its round, and once half
 /// is under one stepover goes straight to the round it falls back to; with none (no seed: 0) it
 /// gets there in a few tries, not hundreds.
