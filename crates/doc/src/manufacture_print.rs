@@ -40,6 +40,28 @@ pub struct PrintRecord {
     /// The print's own units, which the rows' `listed` numbers are in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<PrintUnits>,
+    /// How those units were told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_from: Option<UnitsFrom>,
+}
+
+/// How a print's units were told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitsFrom {
+    /// A person said.
+    Given,
+    /// Its values carry the other unit in brackets.
+    Bracketed,
+    /// Its notes name the unit.
+    Note,
+    /// It doesn't say, and the model's sizes fit in mm.
+    Model,
+    /// It doesn't say: inches.
+    Default,
+    /// A word a newer build saved: as when nothing was kept.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One balloon of a print, as it stands on the model.
@@ -374,9 +396,12 @@ mod tests {
         }))
         .expect("a feature");
         let row = PrintRow { number: 3, listed: Some(Box::new(listed.clone())), ..PrintRow::default() };
-        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units: Some(PrintUnits::Inches), ..PrintRecord::default() };
+        let (units, units_from) = (Some(PrintUnits::Inches), Some(UnitsFrom::Default));
+        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units, units_from, ..PrintRecord::default() };
         let text = serde_json::to_string(&record).expect("written");
-        assert!(text.contains(r#""units":"in""#), "{text}");
+        assert!(text.contains(r#""units":"in","units_from":"default""#), "{text}");
+        let newer: PrintRecord = serde_json::from_str(&text.replace("\"default\"", "\"guessed\"")).expect("a newer build's word opens");
+        assert_eq!(newer.units_from, Some(UnitsFrom::Unknown));
         let back: PrintRecord = serde_json::from_str(&text).expect("read");
         assert_eq!(back, record);
         let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1,"rows":[{"number":3}]}"#).expect("read");

@@ -264,6 +264,7 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
             }
         });
     }
+    read_units(ui, print, plane, busy, &mut out.ask);
     zero(ui, print, plane, busy, &len, &mut out.ask);
     let rows: Vec<&Value> = print["rows"].as_array().into_iter().flatten().collect();
     ui.horizontal_wrapped(|ui| {
@@ -359,6 +360,33 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
             Some(id) if id == "ui.print_rows.read_other" => *ask = Some(Ask::ReadOther),
             Some(id) if id == "ui.print_rows.read_scan" => *ask = Some(Ask::ReadScan),
             _ => {}
+        }
+    });
+}
+
+/// The unit the print was read in, why when the print doesn't say, and the press that reads it in
+/// the other one. A scan is read off its picture, with its own file: the line alone.
+fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mut Option<Ask>) {
+    let metric = match print["units"].as_str() {
+        Some("mm") => true,
+        Some("in") => false,
+        _ => return,
+    };
+    let text = match (metric, print["units_from"].as_str()) {
+        (true, Some("model")) => tr!("ui.print_rows.units_model"),
+        (false, Some("default")) => tr!("ui.print_rows.units_default"),
+        (true, _) => tr!("ui.print_rows.units_mm"),
+        (false, _) => tr!("ui.print_rows.units_in"),
+    };
+    let scan = print["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["scan"] == true));
+    ui.horizontal_wrapped(|ui| {
+        ui_kit::text(ui, text, ui_kit::Text::Note("print_rows_units"));
+        if scan {
+            return;
+        }
+        let (label, units) = if metric { (tr!("ui.print_rows.read_in_in"), "in") } else { (tr!("ui.print_rows.read_in_mm"), "mm") };
+        if tip(ui_kit::icon_label_action(ui, label, Some("refresh"), !busy, false), tr!("ui.print_rows.read_in_tip")).clicked() {
+            *ask = Some(Ask::ReadIn { plane, units });
         }
     });
 }
