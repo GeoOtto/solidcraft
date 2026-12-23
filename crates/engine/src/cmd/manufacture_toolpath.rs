@@ -1041,7 +1041,7 @@ fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) ->
     let clear = section_clearance(b);
     let slabs: Vec<[f64; 2]> = levels.windows(2).map(|w| [w[0], w[1]]).filter(|[_, top]| *top > floor).collect();
     // Each slab on its own, so they are read on every core.
-    let read = solidcraft_cam_par::try_map(slabs.len(), |i| {
+    let read = solidcraft_cam_par::try_map(slabs.len(), |i| -> std::result::Result<_, String> {
         let Some(&[bottom, top]) = slabs.get(i) else { return Ok(None) };
         // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
         // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
