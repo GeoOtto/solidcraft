@@ -351,7 +351,24 @@ pub(crate) fn stay_down_within<K: Regions>(
         return Ok(false);
     }
     let budget = link::stay_down_budget(passes.retract_height - z, feeds.cutting, feeds.plunge).max(at_least);
-    let Some(points) = link::route_legs(kernel, swept, ends, Vec2::new(at[0], at[1]), to, budget, legs_only)? else { return Ok(false) };
+    let from = Vec2::new(at[0], at[1]);
+    let mut points = link::route_legs(kernel, swept, ends, from, to, budget, legs_only)?;
+    if let (Some(split), Some(way)) = (split, points.as_ref()) {
+        let mut a = from;
+        let mut fits = true;
+        for &b in way {
+            fits &= split.takes(kernel, a, b)?;
+            a = b;
+        }
+        // Its end legs cut a long way: the way wholly over swept floor instead, if there is one.
+        if !fits
+            && ends.is_some()
+            && let Some(over_swept) = link::route_legs(kernel, split.swept, None, from, to, budget, false)?
+        {
+            points = Some(over_swept);
+        }
+    }
+    let Some(points) = points else { return Ok(false) };
     let Some(split) = split else {
         path.tagged(solidcraft_cam_model::MoveRole::Link, |path| {
             for q in points {
@@ -374,6 +391,16 @@ pub(crate) struct SweptSplit<'a> {
     pub swept: &'a [Region2],
     pub fast: f64,
     pub cut: f64,
+    /// The most of one straight link (mm) that may run where the tool has not swept yet: a link may
+    /// step into the pass it leads to, but a long one would cut its own way through the stock.
+    pub step: f64,
+}
+
+impl SweptSplit<'_> {
+    /// Whether the straight link `a`-`b` keeps to swept floor but for its last [`Self::step`].
+    pub(crate) fn takes<K: Regions>(&self, kernel: &K, a: Vec2, b: Vec2) -> Result<bool, ToolpathError> {
+        Ok(a.dist(b) <= self.step || (1.0 - swept_until(kernel, self.swept, a, b)?) * a.dist(b) <= self.step)
+    }
 }
 
 /// A straight link from where `path` is to `to` at `z`: at `split.fast` while the tool's centre
