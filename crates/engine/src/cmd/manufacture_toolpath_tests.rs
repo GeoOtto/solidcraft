@@ -4536,3 +4536,129 @@ fn time_drilling_a_plate_of_split_holes() {
         timed(&format!("Drill's holes, {what} named"), &|| geometry(&st, su, &frame, &strategy, &tool).unwrap().0.holes.len());
     }
 }
+
+/// An early operation edited: the ones after it keep their toolpaths where the stock they read
+/// answers as it did (a drill away from the change, a rest roughing above it), a 3D finishing
+/// pass has only its feeding down done again, and whatever was kept is, findings and all, the
+/// toolpath made from nothing, on one core and on four.
+#[test]
+fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
+    let (mut s, setup) = boss();
+    for (at, radius) in [([5.0, 25.0], 4.0), ([25.0, 5.0], 2.0)] {
+        let hole = json!({"radius": radius, "height": 10, "base": [at[0], at[1], 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cylinder", hole);
+    }
+    let wall = |s: &Session, r: f64| face_named(s, move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-6));
+    let (far, near) = (wall(&s, 4.0), wall(&s, 2.0));
+    let mut tools = [tool_of("wide", 7, "drill", 5.0), tool_of("narrow", 8, "drill", 4.0), tool_of("small", 9, "flat_end_mill", 4.0)];
+    for t in &mut tools[..2] {
+        t["tip_angle"] = json!(118.0_f64.to_radians());
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": tools}));
+    let drill = |hole: &str| json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let bore = |bottom: f64| {
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [far], "internal": true, "passes": {"top": 17.0, "bottom": bottom, "stepdown": 2.0,
+            "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 30.0, "retract_height": 22.0,
+            "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let finish = |strategy: &str| {
+        let mut k = boss_rough(false);
+        for key in ["optimal_load", "rest"] {
+            k.as_object_mut().unwrap().remove(key);
+        }
+        k["strategy"] = json!(strategy);
+        k["passes"]["stepover"] = json!(2.0);
+        k["passes"]["bottom"] = json!(10.0);
+        if strategy == "parallel3d" {
+            k["angle"] = json!(0.0);
+        }
+        k
+    };
+    let mut rough = boss_rough(false);
+    rough["passes"]["bottom"] = json!(14.0);
+    // Nothing picked, so nothing is made: the ones after it that read the stock name it.
+    let nothing = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [], "optimal_load": 1.0,
+        "passes": boss_rough(false)["passes"].clone()});
+    let unmade = add_op(&mut s, &setup, nothing);
+    let wide = add_op_with(&mut s, &setup, "wide", drill(&far));
+    let deep = add_op_with(&mut s, &setup, "small", bore(6.0));
+    let first = add_op(&mut s, &setup, rough);
+    let drilled = add_op_with(&mut s, &setup, "narrow", drill(&near));
+    let rest = add_op_with(&mut s, &setup, "small", boss_rough(true));
+    let parallel = add_op(&mut s, &setup, finish("parallel3d"));
+    let contour = add_op(&mut s, &setup, finish("contour3d"));
+    let all = [&unmade, &wide, &deep, &first, &drilled, &rest, &parallel, &contour].map(Clone::clone);
+
+    // The toolpaths kept now, and those the finishing ones were fed from.
+    let made = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"setup": setup}));
+        let kept = store();
+        let newest = |op: &String| kept.iter().rev().find(|e| e.session == s.uid && e.operation == *op).unwrap();
+        all.iter().map(|op| (newest(op).raw.clone(), newest(op).unfed.clone())).collect::<Vec<_>>()
+    };
+    let fresh = |s: &mut Session, was: &[(Arc<Toolpath>, Option<Arc<Unfed>>)], what: &str| {
+        for cores in [1, 4] {
+            let mut again = s.scratch();
+            again.uid = u64::MAX - cores as u64;
+            store().retain(|e| e.session != again.uid);
+            stocks().retain(|e| e.session != again.uid);
+            let scratch = solidcraft_cam_par::with_threads(cores, || made(&mut again));
+            for ((op, a), b) in all.iter().zip(was).zip(&scratch) {
+                assert!(*a.0 == *b.0, "{what}: {op} on {cores} cores is not the toolpath made from nothing");
+            }
+        }
+    };
+    let kept = |a: &(Arc<Toolpath>, Option<Arc<Unfed>>), b: &(Arc<Toolpath>, Option<Arc<Unfed>>)| Arc::ptr_eq(&a.0, &b.0);
+    let only_fed = |a: &(Arc<Toolpath>, Option<Arc<Unfed>>), b: &(Arc<Toolpath>, Option<Arc<Unfed>>)| {
+        a.1.as_ref().zip(b.1.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    };
+    let (d, r, p, c) = (4, 5, 6, 7);
+
+    let one = made(&mut s);
+    assert!([one[d].0.moves.len(), one[r].0.moves.len(), one[p].0.moves.len(), one[c].0.moves.len()].iter().all(|n| *n > 0));
+    fresh(&mut s, &one, "as first made");
+
+    // Another feed: the same stock, everything after it kept.
+    run(&mut s, "cam.operation.update", json!({"operation": deep, "cutting_feed": 321.0}));
+    let fed = made(&mut s);
+    assert!([d, r, p, c].iter().all(|&i| kept(&one[i], &fed[i])), "a feed leaves the same stock");
+    fresh(&mut s, &fed, "another feed");
+
+    // Deeper, away from the drill and under all the rest roughing reads.
+    run(&mut s, "cam.operation.update", json!({"operation": deep, "kind": bore(3.0)}));
+    let deeper = made(&mut s);
+    assert!(kept(&fed[d], &deeper[d]), "the drill's own hole is as it was");
+    assert!(kept(&fed[r], &deeper[r]), "the rest roughing's levels are as they were");
+    assert!(only_fed(&fed[p], &deeper[p]) && only_fed(&fed[c], &deeper[c]));
+    fresh(&mut s, &deeper, "bored deeper");
+
+    // A wider drill on the very same path: more is cut, still away from the other hole.
+    Arc::make_mut(&mut s.doc_mut().manufacture).tools.iter_mut().filter(|t| t.id == "wide").for_each(|t| {
+        t.diameter = 7.5;
+        t.shaft_diameter = 7.5;
+    });
+    let wider = made(&mut s);
+    assert!(kept(&deeper[d], &wider[d]));
+    fresh(&mut s, &wider, "a wider drill");
+
+    // The operation nothing could be made for renamed: those that name it name it as it is now.
+    run(&mut s, "cam.operation.update", json!({"operation": unmade, "name": "Another name"}));
+    let renamed = made(&mut s);
+    let names = |t: &Toolpath| t.findings.iter().any(|f| matches!(&f.kind, FindingKind::RestSkipped { operation, .. } if operation == "Another name"));
+    assert!([d, r, p, c].iter().all(|&i| names(&renamed[i].0)));
+    fresh(&mut s, &renamed, "renamed");
+
+    // The roughing switched off: material stands over the drill again.
+    let switch = |s: &mut Session, off: bool| run(s, "cam.operation.update", json!({"operation": first, "suppressed": off}));
+    let off = |s: &mut Session| {
+        switch(s, true);
+        run(s, "cam.operation.generate", json!({"setup": setup}));
+        store().iter().rev().find(|e| e.session == s.uid && e.operation == drilled).unwrap().raw.clone()
+    };
+    let over = off(&mut s);
+    let start = |t: &Toolpath| t.moves.iter().find_map(|m| if let MoveKind::Cycle { retract, .. } = &m.kind { Some(*retract) } else { None }).unwrap();
+    assert!(start(&over) > start(&renamed[d].0) + 1.0, "{} over {}", start(&over), start(&renamed[d].0));
+    switch(&mut s, false);
+    let back = made(&mut s);
+    assert!([d, r, p, c].iter().all(|&i| *back[i].0 == *renamed[i].0), "back as it was");
+}
