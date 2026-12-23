@@ -35,7 +35,6 @@ use solidcraft_doc::manufacture::model::{
     BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock, Strategy,
     SurfaceGroup, SurfaceRole, Tool, ToolKind, Toolpath,
 };
-use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 use solidcraft_math::{Rigid3, Vec3};
 
@@ -480,16 +479,14 @@ fn make_3d(
                 _ => None,
             };
             let regions: Vec<Region2> = past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
-            // The Adaptive passes reach at most the tool's radius sideways: a larger optimal load
-            // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
-            // (George, 2026-12-08: Generate never refuses).
-            let load_note = (optimal_load.is_finite() && *optimal_load > cutter.radius && cutter.radius > 0.0).then(|| {
-                FindingKind::note(
-                    "Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes",
-                    &[*optimal_load, cutter.radius],
-                )
-            });
-            let ae = if load_note.is_some() { cutter.radius } else { *optimal_load };
+            // The most side load the passes take without leaving stock standing: a larger optimal load
+            // is cut at that and said, never refused (George, 2026-12-08: Generate never refuses).
+            let style = solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp;
+            let most = solidcraft_cam_toolpath::adaptive::most_load(style) * cutter.radius;
+            let load_note = (optimal_load.is_finite() && *optimal_load > most + 1e-6 && cutter.radius > 0.0)
+                .then(|| FindingKind::note(solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE, &[*optimal_load, most]));
+            // (A load typed as exactly the most can come out a rounding past it.)
+            let ae = if optimal_load.is_finite() && *optimal_load > most && cutter.radius > 0.0 { most } else { *optimal_load };
             // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
             let over = fixtures.and_then(|f| f.top().filter(|t| t.is_finite()).map(|t| t + f.avoid().axial));
             let retract_height = over.map_or(passes.retract_height, |o| passes.retract_height.max(o));
@@ -507,7 +504,7 @@ fn make_3d(
                 // The 2D Adaptive engine as it cuts (George 2026-12-16: "I want 3d adaptive to
                 // use the 2d adaptive engine"; then "cut like Fusion": passes grown from the
                 // entry, narrow slots in circles).
-                style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
+                style,
                 fine_stepdown: *fine_stepdown,
                 flats,
                 floors,

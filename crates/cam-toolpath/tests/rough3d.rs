@@ -10,8 +10,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError,
-    WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d,
+    Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -1695,4 +1695,61 @@ fn samples(from: [f64; 3], m: &solidcraft_cam_model::Move, step: f64) -> Vec<[f6
             [q.x, q.y, from[2] + t * (m.to[2] - from[2])]
         })
         .collect()
+}
+
+/// A side load over the tool's radius (George's .600 in on a .75 in tool is 1.6 of it) clears every
+/// level as far as a light one does: no post of stock is left where passes meet. Both entered from
+/// outside the stock and down a ramp in it.
+#[test]
+fn a_heavy_side_load_clears_every_level_like_a_light_one() {
+    const CELL: f64 = 0.4;
+    let stock = BoxStock { half: 30.0, top: 16.0 };
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, SPHERE));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 10.0)));
+    let (dome, boss) = (facets_of(&[&sphere, &plate], 0.0125), facets_of(&[&block, &plate], 0.0125));
+    let run = |part: &solidcraft_cam_surface::facets::Facets, load: f64, outside: bool| {
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let s = Rough3d { style: FrontStyle::Sharp, ae: load * 5.0, ..settings() };
+        let outside = outside.then_some(Outside { stock: &stock as &dyn Remaining, fixtures: None, past_boundary: true });
+        let got = match rough_outside(&K, part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, None, None, outside) {
+            Ok(g) => g.moves,
+            Err(e) => panic!("{load}: {e}"),
+        };
+        // The cells of the square the tool covered whole or part, level by level.
+        let n = (60.0 / CELL) as usize;
+        let points = level_points(&got);
+        [12.0, 8.0, 4.0].map(|z| {
+            let mut cut = vec![f64::INFINITY; n * n];
+            for q in points.iter().filter(|q| (q[2] - z).abs() < 0.3) {
+                let cells = |c: f64| (((c - 5.5 + 30.0) / CELL).max(0.0) as usize)..(((c + 5.5 + 30.0) / CELL).max(0.0) as usize).min(n);
+                for i in cells(q[0]) {
+                    for j in cells(q[1]) {
+                        let at = |k: usize| (k as f64 + 0.5) * CELL - 30.0;
+                        cut[i * n + j] = cut[i * n + j].min((at(i) - q[0]).hypot(at(j) - q[1]));
+                    }
+                }
+            }
+            cut
+        })
+    };
+    std::thread::scope(|scope| {
+        for (name, part) in [("dome", &dome), ("boss", &boss)] {
+            for outside in [true, false] {
+                let run = &run;
+                scope.spawn(move || {
+                    let light = run(part, 0.4, outside);
+                    for load in [1.0, 1.3, 1.6] {
+                        for (level, (a, b)) in light.iter().zip(run(part, load, outside)).enumerate() {
+                            let took = a.iter().filter(|d| **d < 5.0).count();
+                            assert!(took > 1000, "{name}, level {level}: only {took} cells cut");
+                            let left = a.iter().zip(&b).filter(|(x, y)| **x < 4.9 && **y > 5.1).count();
+                            assert_eq!(left, 0, "{name}, outside {outside}, load {load} of the radius, level {level}: {left} cells left");
+                        }
+                    }
+                });
+            }
+        }
+    });
 }
