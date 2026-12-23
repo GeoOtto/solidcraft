@@ -3878,8 +3878,9 @@ fn another_feed_or_speed_is_the_same_cut_and_anything_a_run_reads_is_not() {
     changed[1] = other;
     assert!(ends(&changed) == was, "the same stock and the same reports");
 
-    let edits: [(&str, fn(&mut Toolpath)); 9] = [
+    let edits: [(&str, fn(&mut Toolpath)); 10] = [
         ("operation", |t| t.operation.push('x')),
+        ("a control profile", |t| t.control_profile = Some(t.moves.clone())),
         ("tool", |t| t.tool.push('x')),
         ("work plane", |t| t.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]))),
         ("a move less", |t| drop(t.moves.remove(1))),

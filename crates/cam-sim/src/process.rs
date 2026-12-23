@@ -373,13 +373,18 @@ impl ProcessEnds {
 /// Whether `a` and `b` cut the same and are checked the same: a run of one leaves the stock and
 /// gives the report the other's would, so either's may stand for both.
 ///
-/// Only what no run reads may differ: feeds, the spindle speed, the coolant, the notes, and the
-/// profile posted for the control's own compensation. Each field is named, so a new one does not
-/// compile until it is decided here; one a run might read is compared.
+/// Only what no run reads may differ: feeds, the spindle speed, the coolant and the notes. The
+/// profile posted for the control's own compensation is not cut, but a run lists it as left out
+/// where it doesn't fit the moves. Each field is named, so a new one does not compile until it is
+/// decided here; one a run might read is compared.
 #[must_use]
 pub fn same_cut(a: &Toolpath, b: &Toolpath) -> bool {
-    let Toolpath { operation, tool, spindle_rpm: _, coolant: _, work_plane, moves, findings: _, control_profile: _ } = a;
-    *operation == b.operation && *tool == b.tool && *work_plane == b.work_plane && same_moves(moves, &b.moves)
+    let Toolpath { operation, tool, spindle_rpm: _, coolant: _, work_plane, moves, findings: _, control_profile } = a;
+    let same_profile = match (control_profile, &b.control_profile) {
+        (Some(a), Some(b)) => same_moves(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    *operation == b.operation && *tool == b.tool && *work_plane == b.work_plane && same_moves(moves, &b.moves) && same_profile
 }
 
 /// [`same_cut`] of two lists of moves: as many, each the same but for its feed (a report points

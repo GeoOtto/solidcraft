@@ -5454,7 +5454,8 @@ fn strategy_toolpath(
     // as they were.
     let stock = before.as_ref().and_then(|(p, skipped)| stock_read(p, &setup.id, skipped)).filter(|_| left.is_some());
     let own = chain.as_ref().and_then(|_| own_key(s, op_id));
-    let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, note, part)| (note.as_str(), *part)), &skipped);
+    let cut_before = oi > 0 || matches!(setup.stock, Stock::FromSetup { .. });
+    let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, note, part)| (note.as_str(), *part)), &skipped, cut_before);
     let last = own.and_then(|own| {
         let kept = store();
         let same = || {
@@ -5612,7 +5613,6 @@ fn strategy_toolpath(
                 {
                     use super::manufacture_over_stock::{deep_first_cut, lift};
                     let floor = geometry.threads.iter().map(|t| t.top).reduce(f64::min).map_or(links.floor, |t| links.floor.max(t));
-                    let cut_before = oi > 0 || matches!(setup.stock, Stock::FromSetup { .. });
                     let over = standing_stock(left.as_ref(), 0.5 * tool.diameter.max(0.0), &raw.moves, hi[2], cut_before);
                     let deep = super::manufacture_heights::passes_of(&op.kind).and_then(|p| deep_first_cut(p, &raw.moves, &over));
                     let lifted = lift(&mut raw.moves, &over, floor, feeds.plunge);
@@ -5674,11 +5674,13 @@ fn strategy_toolpath(
 
 /// What the strategy is given besides what [`own_key`] names, as one number: `op` with its
 /// heights worked out, `setup` with its stock as a box where it had to be one (`note`: what is
-/// said of it), and the operations before it left out of its stock, which its findings name.
-fn inputs_of(op: &Operation, setup: &Setup, note: Option<(&str, bool)>, skipped: &[(String, String)]) -> super::manufacture_surface::Digest {
+/// said of it), the operations before it left out of its stock, which its findings name, and
+/// whether anything was cut before it (`cut_before`), which [`standing_stock`] goes by where the
+/// stock can't be read.
+fn inputs_of(op: &Operation, setup: &Setup, note: Option<(&str, bool)>, skipped: &[(String, String)], cut_before: bool) -> super::manufacture_surface::Digest {
     let mut op = op.clone();
     op.edits.clear();
-    super::manufacture_surface::digest(&(op, &setup.stock, note, skipped))
+    super::manufacture_surface::digest(&(op, &setup.stock, note, skipped, cut_before))
 }
 
 /// Everything an operation reads of the operations before it through their stock, as one number:
