@@ -29,6 +29,7 @@ A built fixture is a list of pieces with their places and jaws. Picking one in a
 - Step 2 of `place()` also works upward: an unplaced use whose parent is placed, stands on the parent. This runs in the same loop, so riser on riser on table settles whichever end is known.
 - An idle use's jaws open as typed, else as the model is drawn (step 1b's rule).
 - With no use holding stock, the group stands where its root's `at` says.
+- With no use holding stock and nothing standing on it, a plate or riser picked first stands with its first joint point (its own origin when it has none) under the middle of the stock's bottom, so it shows before a vise is on it.
 - `agree()` still refuses a use placed two different ways.
 
 ### Files
@@ -63,12 +64,15 @@ Pieces 1 to 3 are the first thing George can use.
 George, 2026-12-22 22:30 UTC: "we should also have soft jaws in that we can use and boolean from the setup". Asked how much clearance around the part, he said "no clearance".
 
 - **Blanks are jaw versions** (`JawSet` with its own model) and are picked like any other jaws. The library already has three: the V562M's stepped soft jaws, and the 5OL1540CM's B-3 and large B-4. The two for the 5OL1540CM have no seat yet; each needs its floor and grip height before stock can stand in them.
-- **Cut to the part**, a button on a vise holding stock in blank soft jaws. It takes the part (or the in-process stock, for a first side) where it sits in that setup, and cuts it out of each jaw with the kernel's exact boolean. Fields: grip depth (starts at the blank's grip height) and clearance (starts at **0**, an exact cut). The jaws are cut at the opening they are machined at, and that opening is kept with them.
-- **The recipe is kept, not only the result**: `FixtureUse.cut_jaws: Option<CutJaws { set, depth, clearance, opening, model, made_from }>`. `made_from` is a fingerprint of the part's shape, its place in the jaws and the blank. When one of them changes, the jaws are cut again with the setup; until then a yellow finding says they are out of date. A cut that fails leaves the last good jaws and says why.
-- **The blank stays blank.** The cut jaws are the use's own model. Saving the built fixture writes that model beside the library's others and keeps it with that fixture only.
-- **Programming the jaws**: the cut jaws can be brought in as bodies of a Design component, so an ordinary setup machines them. The same thing answers sharp inside corners an end mill can't reach: they show up there, and the pocket's own radii are the programmer's to add.
-- **Contact is not a collision.** At clearance 0 the pocket and the part share faces. The part-in-fixture check, the fixture solids check and the tool checks must read shared faces with no common volume as clear, with a test on a real part: planar walls, a cylinder and a freeform face. A tool that cuts to the part's face over the jaw's top still gouges the jaw and is still said.
-- The part must lift out: a pocket with an undercut along the way the part goes in is a yellow finding.
+- **The recipe is kept, never a model** (changed while building, 2026-12-22): `FixtureConfig.cut: Option<JawCut { into, clearance, to }>`, a "Cut the jaws to the part" tick on the vise holding the stock. The jaws are cut again from the part as it is now each time they are drawn or checked, so there is no saved cut model to go out of date and no file beside the library's. `into` is how far the part goes into each jaw and takes the place of `grip_inset`; the grip depth is the vise's own; `clearance` starts at **0**, an exact cut.
+- **Cut straight down.** The pocket is what the jaw reaches of the held shape, carried up out of the jaw's top (the kernel's exact `swept_volume`), then an exact boolean. An undercut, chamfer or radius below the widest place never leaves metal over the part, so the part always lifts out. Where the kernel can't carry the shape up, the part's own shape is cut and a yellow finding says why.
+- **What is held**: the stock when it is a body of the design, else the part bodies with a yellow finding (`FinishedPart`), since a first side holds a blank.
+- **The real jaws don't follow the part.** `to: Option<HeldShape { volume, min, max, faces }>` is what the jaws were set to when the setup was saved. When the part no longer matches, a yellow finding says it has changed since these jaws were set and to check the real jaws. Saving the setup's fixtures sets it again.
+- **Contact is not a collision, a real overlap is.** At clearance 0 pocket and part share faces with no common volume. The held-zone check skips a cut fixture; what the part still shares with any of its bodies (the vise's base, a jaw below the cut) is a `PartInWorkholding` finding.
+- **Red findings**: a part set deeper than half a jaw's width (`TooFarIn`), less than 1/8 in of metal behind the pocket (`ThinBehind`), a jaw the part doesn't reach (`NotReached`).
+- **Toolpaths** keep out of the whole blank jaw, as of any vise, so none enters the pocket over the part, and what that takes away is named by the finding every fixture gives (`FixtureBlocked`). Cutting closer than the blank is a later piece.
+- **In a saved fixture** the tick and its numbers are kept and `to` is not. Picked in another job, the jaws are cut to that job's part and the reply says so.
+- **Programming the jaws** themselves is a later piece: the cut jaws brought in as bodies of a Design component, so an ordinary setup machines them.
 
 ## Where a fixture sits on the machine
 
