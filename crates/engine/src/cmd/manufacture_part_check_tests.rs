@@ -10,7 +10,7 @@ use solidcraft_cam_sim::PartCheckOptions;
 
 use super::{PartCheck, check_with, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
-use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, floor_face, mv, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, floor_face, hole_face, mv, passes, plate, run};
 
 fn never() -> bool {
     false
@@ -534,4 +534,106 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
     }
     let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
     assert!(gouges(&check) > 0, "{check:?}");
+}
+
+/// `op`'s toolpath on the plate checked as made, and with every move shifted by `by`.
+fn as_made_and_shifted(s: &mut crate::Session, setup: &str, op: &str, by: [f64; 3]) -> (PartCheck, PartCheck) {
+    let toolpaths = setup_toolpaths(s, setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| o == op).expect("the operation's toolpath");
+    assert!(!t.moves.is_empty(), "{:?}", t.findings);
+    let mut moved = (**t).clone();
+    for m in &mut moved.moves {
+        for (to, by) in m.to.iter_mut().zip(by) {
+            *to += by;
+        }
+        if let MoveKind::Arc { center, .. } = &mut m.kind {
+            for (c, by) in center.iter_mut().zip(by) {
+                *c += by;
+            }
+        }
+    }
+    (coarse(s, setup, &[(op.to_string(), t.clone())], &never), coarse(s, setup, &[(op.to_string(), Arc::new(moved))], &never))
+}
+
+/// Tapping, thread milling and a hole chamfer in the plate's own 6 mm hole (10 deep at Z20): the
+/// thread or chamfer asked for is no gouge; past the floor, off the hole or too big still is
+/// (Iggy, 2026-12-22: an M5 tap read as 34 gouges, a thread mill and a spot drill likewise).
+#[test]
+fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
+    let (mut s, setup) = plate();
+    let tool_of = |id: &str, number: u32, kind: &str, diameter: f64| {
+        let mut t = end_mill(id);
+        t["number"] = json!(number);
+        t["kind"] = json!(kind);
+        t["diameter"] = json!(diameter);
+        t["shaft_diameter"] = json!(4.0);
+        t
+    };
+    let mut tap = tool_of("T2", 2, "tap", 7.0);
+    tap["thread_pitch"] = json!(1.0);
+    let mut big = tool_of("T3", 3, "tap", 8.0);
+    big["thread_pitch"] = json!(1.25);
+    let no_pitch = tool_of("T4", 4, "tap", 7.0);
+    let mut mill = tool_of("T5", 5, "thread_mill", 4.0);
+    mill["thread_teeth"] = json!(1);
+    let mut spot = tool_of("T6", 6, "spot_drill", 10.0);
+    spot["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    spot["shaft_diameter"] = json!(10.0);
+    let mut drill = tool_of("T7", 7, "drill", 6.2);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [tap, big, no_pitch, mill, spot, drill]}));
+    let hole = hole_face(&s);
+    let op = |s: &mut crate::Session, tool: &str, kind: serde_json::Value| {
+        let made = run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": tool, "spindle_rpm": 800.0, "cutting_feed": 800.0, "plunge_feed": 800.0, "kind": kind}),
+        );
+        made["operation"].as_str().unwrap().to_string()
+    };
+    let tapping = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "tap", "rigid": true}});
+    let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
+
+    // A 6.2 tap drill in the 6 hole, a tenth past the model all round: a gouge until an M7 x 1
+    // is tapped there (comparison part 8's 6.75 drill in an M8 hole modelled at 6.647).
+    let drilling = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let drilled = op(&mut s, "T7", drilling);
+    let (before, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(gouges(&before) > 0, "nothing threads the hole: {before:?}");
+
+    let tapped = op(&mut s, "T2", tapping.clone());
+    let (after, beside) = as_made_and_shifted(&mut s, &setup, &drilled, [0.5, 0.0, 0.0]);
+    assert!(after.hits.is_empty() && after.partly.is_empty(), "{after:?}");
+    assert!(gouges(&beside) > 0, "half a millimetre off the hole: {beside:?}");
+    let (made, deeper) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -1.0]);
+    assert!(made.hits.is_empty() && made.partly.is_empty() && made.unchecked.is_empty(), "{made:?}");
+    assert!(gouges(&deeper) > 0, "a millimetre past the floor: {deeper:?}");
+    let (_, beside) = as_made_and_shifted(&mut s, &setup, &tapped, [-10.0, 0.0, 0.0]);
+    assert!(gouges(&beside) > 0, "not in its hole: {beside:?}");
+
+    // An M8 x 1.25 needs 6.375 at the least here: the 6 hole is too small, said and still red.
+    let wrong = op(&mut s, "T3", tapping.clone());
+    let (made, _) = as_made_and_shifted(&mut s, &setup, &wrong, [0.0; 3]);
+    assert!(gouges(&made) > 0 && made.partly.iter().any(|(o, why)| *o == wrong && why.contains("too small for this tap")), "{made:?}");
+    // A tap whose pitch is not known is checked as modelled, and said, also when the kept answer is read.
+    let unknown = op(&mut s, "T4", tapping);
+    let (made, again) = as_made_and_shifted(&mut s, &setup, &unknown, [0.0; 3]);
+    assert!(gouges(&made) > 0 && made.partly.iter().any(|(_, why)| why.contains("no pitch")), "{made:?}");
+    assert_eq!(made, again);
+
+    // M7 x 1 milled: the default major is the 6 hole plus two 0.5413 depths.
+    let milled = op(&mut s, "T5", json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": 1.0}));
+    let (made, across) = as_made_and_shifted(&mut s, &setup, &milled, [0.5, 0.0, 0.0]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    assert!(gouges(&across) > 0, "half a millimetre wide of the thread: {across:?}");
+
+    let chamfered = op(
+        &mut s,
+        "T6",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0},
+               "chamfer": {"by": "width", "width": 0.5}}),
+    );
+    let (made, deeper) = as_made_and_shifted(&mut s, &setup, &chamfered, [0.0, 0.0, -0.5]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    assert!(gouges(&deeper) > 0, "half a millimetre deeper than the chamfer asked for: {deeper:?}");
 }
