@@ -1338,3 +1338,37 @@ fn refused_save_says(why: &str) {
     let strip_bottom = f64::from(400.0 - ui_kit::row_height() * 1.6);
     assert!(reason.y1 + f64::from(solidcraft_theme::Tokens::get().space_6) <= strip_bottom + 0.5, "cut off: {reason:?} {strip_bottom}");
 }
+
+/// A new setup's stock and fixtures stay in the view while a number is half typed, and follow the
+/// next good one; what is drawn is then marked old, so nothing is saved from it (George,
+/// 2026-12-23: the fixture shows before the setup is saved).
+#[test]
+fn a_half_typed_number_leaves_the_setup_drawn() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(mut f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a new setup's form") };
+    let drawn = |f: &SetupForm| f.preview.as_ref().and_then(|(_, p)| p.as_ref()?.made.as_ref().map(|m| m.0.stock.clone()));
+    refresh_preview(&h.app, &mut f, None);
+    let first = drawn(&f).expect("an unsaved setup is drawn");
+    let side = f.stock.side.clone();
+    f.stock.side = "1 +".into();
+    assert!(setup_params(&h.app.session.doc, &f).is_err());
+    for _ in 0..2 {
+        refresh_preview(&h.app, &mut f, None);
+        assert_eq!(drawn(&f).as_ref(), Some(&first), "still drawn as it was");
+        assert!(f.preview.as_ref().is_some_and(|(p, _)| p.is_null()), "marked old");
+    }
+    f.stock.side = "7 mm".into();
+    refresh_preview(&h.app, &mut f, None);
+    assert_ne!(drawn(&f).unwrap(), first, "follows the number once it reads");
+    f.stock.side = side;
+    refresh_preview(&h.app, &mut f, None);
+    assert_eq!(drawn(&f).unwrap(), first);
+    // No part: nothing to draw round.
+    f.place.part.clear();
+    refresh_preview(&h.app, &mut f, None);
+    assert!(f.preview.is_none());
+}
