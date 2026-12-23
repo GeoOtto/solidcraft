@@ -643,7 +643,8 @@ fn changes(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Where the parts stand out of their `copies`: a casting that measures short leaves nothing to
 /// machine there. Each flat or round face of a copy is held against the part's own face there, at
-/// a point on it.
+/// one point on it. A face that is still where the part has it is passed over first, so only the
+/// faces that were changed cost anything.
 pub fn short_of_part(s: &Session, copies: &[String]) -> Vec<ShortFace> {
     let st = s.model.state();
     let mut out = Vec::new();
@@ -651,19 +652,42 @@ pub fn short_of_part(s: &Session, copies: &[String]) -> Vec<ShortFace> {
         let Some((part, copy)) = copied_from(s, copy).and_then(|p| Some((st.body(&p)?, st.body(copy)?))) else { continue };
         let theirs: Vec<(FaceSurface, usize)> =
             (0..part.body.face_count()).filter_map(|i| face_surface(&part.body, i).map(|f| (f, i))).collect();
-        for face in (0..copy.body.face_count()).filter_map(|i| face_of(&st, copy, i)) {
-            out.extend(short_face(part, copy, &theirs, &face));
+        let names = solidcraft_doc::naming::face_names(copy);
+        for (index, spot) in solidcraft_doc::naming::face_spots(copy).into_iter().enumerate() {
+            let (Some(spot), Some(name)) = (spot, names.get(index)) else { continue };
+            let Some(n) = copy.body.face_normal_at(index, spot.point).ok().flatten() else { continue };
+            let surface = face_surface(&copy.body, index);
+            if surface.as_ref().is_none_or(|own| !unmoved(part, &theirs, own, spot.point, n)) {
+                let face = Picked { body: copy.name.clone(), name: name.clone(), index, point: spot.point, surface };
+                out.extend(short_face(part, copy, &theirs, &face, n));
+            }
         }
     }
     out
 }
 
-fn short_face(part: &ModelBody, copy: &ModelBody, theirs: &[(FaceSurface, usize)], face: &Picked) -> Option<ShortFace> {
-    // Out of the casting's metal at the face, to where the part has the same face.
-    let n = copy.body.face_normal_at(face.index, face.point).ok().flatten()?;
+/// Whether the part has a face where the copy's face `own` is at `p`, looking the same way (`n`).
+fn unmoved(part: &ModelBody, theirs: &[(FaceSurface, usize)], own: &FaceSurface, p: Vec3, n: Vec3) -> bool {
+    theirs.iter().any(|(f, i)| {
+        let same = match (own, f) {
+            (FaceSurface::Plane { .. }, FaceSurface::Plane { normal, point }) => {
+                along(normal.vec(), n) && (*point - p).dot(n).abs() <= NO_MOVE
+            }
+            (FaceSurface::Cylinder { origin, axis, radius }, FaceSurface::Cylinder { origin: o, axis: a, radius: r }) => {
+                (radius - r).abs() <= NO_MOVE && along(a.vec(), axis.vec()) && on_axis(*o, *origin, axis.vec())
+            }
+            _ => false,
+        };
+        same && part.body.face_normal_at(*i, p).ok().flatten().is_some_and(|m| m.dot(n) > 1.0 - SAME_SIZE)
+    })
+}
+
+/// How far the part stands out past the copy's `face`, along `n`: out of the casting's metal
+/// there, to where the part has the same face.
+fn short_face(part: &ModelBody, copy: &ModelBody, theirs: &[(FaceSurface, usize)], face: &Picked, n: Vec3) -> Option<ShortFace> {
     let stands_out = |by: f64| {
         let halfway = face.point + n * (by / 2.0);
-        by > SHORT && part.body.contains(halfway) && !copy.body.contains(halfway)
+        part.body.contains(halfway) && !copy.body.contains(halfway)
     };
     // The nearest of the part's faces that lies that far out and looks the same way.
     let faces_there = |i: usize, by: f64| {
@@ -684,7 +708,7 @@ fn short_face(part: &ModelBody, copy: &ModelBody, theirs: &[(FaceSurface, usize)
             let there = theirs.iter().filter_map(|(f, i)| match f {
                 FaceSurface::Plane { normal, point } if along(normal.vec(), n) => {
                     let by = (*point - face.point).dot(n);
-                    (stands_out(by) && faces_there(*i, by)).then_some((by, 0.0))
+                    (by > SHORT && faces_there(*i, by) && stands_out(by)).then_some((by, 0.0))
                 }
                 _ => None,
             });
@@ -697,7 +721,7 @@ fn short_face(part: &ModelBody, copy: &ModelBody, theirs: &[(FaceSurface, usize)
             let there = theirs.iter().filter_map(|(f, i)| match f {
                 FaceSurface::Cylinder { origin: o, axis: a, radius: r } if along(a.vec(), axis.vec()) && on_axis(*o, origin, axis.vec()) => {
                     let by = if hole { radius - r } else { r - radius };
-                    (stands_out(by) && faces_there(*i, by)).then_some((by, 2.0 * r))
+                    (by > SHORT && faces_there(*i, by) && stands_out(by)).then_some((by, 2.0 * r))
                 }
                 _ => None,
             });
