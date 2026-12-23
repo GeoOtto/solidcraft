@@ -314,6 +314,14 @@ fn an_outside_contour_goes_round_a_boss_picked_with_the_floor_it_stands_on() {
         assert!(loops.iter().any(|l| near(l) > 24.0), "round the floor");
     }
     assert_eq!(round(&[floor(), region(rect(60.0, 0.0, 90.0, 40.0), vec![])]).len(), 1);
+    // Both are led onto and off on an arc (Verify Vera, 2026-12-23: the boss, standing inside the
+    // floor's outline, was gone straight down onto).
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.lead_radius = 2.0;
+    let picks = [floor(), Region2 { outer: Loop2::circle(Vec2::new(30.0, 20.0), 5.0), holes: Vec::new() }];
+    let moves = contour::contour(&K, &picks, Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap();
+    let leads = |role| moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. }) && m.to[2] == -5.0).count();
+    assert_eq!((leads(solidcraft_cam_model::MoveRole::LeadIn), leads(solidcraft_cam_model::MoveRole::LeadOut)), (2, 2));
 }
 
 #[test]
