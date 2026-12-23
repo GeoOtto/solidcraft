@@ -35,8 +35,8 @@ pub struct FeedsSuggested {
     /// The table's words for the tool and the kind of cut.
     pub tool_kind: String,
     pub cut: String,
-    /// Each `{field, value, from}`; `from.kind` is shop_row, nearest_diameter, tool_preset or
-    /// built_in, with its words in `row`, `name` or `why`. From a row, `why` beside it is the
+    /// Each `{field, value, from}`; `from.kind` is shop_row, nearest_diameter, tool_preset,
+    /// materials_file or built_in, with its words in `row`, `name`, `material` or `why`. From a row, `why` beside it is the
     /// row's `{tool_kind, diameter, material, parts}`: its tool, size in mm, material and how many
     /// of the shop's parts it was read from.
     #[schemars(with = "Vec<Value>")]
