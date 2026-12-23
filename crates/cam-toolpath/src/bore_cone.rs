@@ -53,6 +53,16 @@ pub fn corner_of(tool: &Tool) -> Option<f64> {
     (c.is_finite() && c > 1e-3).then_some(c)
 }
 
+/// How far from the hole's middle `tool` sweeps while it touches the top edge of `cone`: a round
+/// corner sticks out past the edge it touches (.037 in for a 1/4 ball on a 45 degree countersink).
+/// The edge itself for a tool with no round corner, which cuts nothing here.
+#[must_use]
+pub fn swept_radius(cone: &Cone, tool: &Tool) -> f64 {
+    let (r, edge) = (tool.diameter / 2.0, cone.top_diameter / 2.0);
+    let touch = corner_of(tool).and_then(|corner| Touch::new(cone, r, corner));
+    touch.map_or(edge, |t| edge.max(t.tool(cone.top, 0.0).0 + r))
+}
+
 /// The depth down Z a turn that leaves ridges `cusp` high on a wall leaning so that its cosine
 /// is `cos`, cut by a corner of radius `corner`.
 pub fn cusp_pitch(corner: f64, cusp: f64, cos: f64) -> f64 {

@@ -3541,6 +3541,44 @@ fn a_bore_starts_over_a_counterbore_not_cut_yet() {
     assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, the stock's top is 1.04");
 }
 
+/// A countersink bored under a counterbore with .015 in left on its wall (Verify Vera): the ball
+/// sticks out past the countersink's edge into that stock, so no rapid ends beside it.
+#[test]
+fn a_countersink_s_rapid_ends_over_the_stock_left_on_the_counterbore_s_wall() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    run(&mut s, "solid.chamfer", json!({"edges": [[1.133 * IN, IN, 0.704 * IN]], "distance": 0.075, "body": "Part"}));
+    let cone = face_named(&s, |f| matches!(f, FaceSurface::Cone { .. }));
+    let mut ball = end_mill("ball");
+    ball["number"] = json!(3);
+    ball["kind"] = json!("ball_end_mill");
+    for (key, inches) in [
+        ("diameter", 0.25),
+        ("shaft_diameter", 0.25),
+        ("corner_radius", 0.125),
+        ("flute_length", 1.5),
+        ("shoulder_length", 1.6),
+        ("body_length", 2.0),
+        ("overall_length", 4.0),
+    ] {
+        ball[key] = json!(inches * IN);
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [ball]}));
+    let mut make = |tool: &str, face: &str, top: f64, bottom: f64, left: f64| {
+        let heights = json!({"top": top * IN, "bottom": bottom * IN, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": left * IN,
+            "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0});
+        add_op_with(&mut s, &setup, tool, json!({"kind": "three_axis", "strategy": "bore", "holes": [face], "passes": heights}))
+    };
+    make("mill", &bore, 1.04, 0.704, 0.015);
+    make("mill", &hole, 0.704, 0.0, 0.0);
+    let op = make("ball", &cone, 0.704, 0.629, 0.0);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let moves = moves_of(&mut s, &op);
+    assert!(moves.iter().any(|m| m.to[2] < 0.65 * IN), "the countersink is cut");
+    let lowest_rapid = moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+    assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, beside stock standing to 1.04");
+}
+
 /// One top edge of a 3 x 2 x .5 in block chamfered alone (Open chain ticked on a 2D Chamfer): only
 /// that side is cut, one pass from end to end beside it; unticked, the edge means its whole loop.
 #[test]

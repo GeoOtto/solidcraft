@@ -4227,15 +4227,17 @@ fn start_over_stock<'a>(
     }
     let mut op = op.clone();
     if matches!(strategy_of(&op), Some(Strategy::Bore { internal: true, .. })) {
+        // Over the whole hole; on a cone the tool sticks out past the hole's edge.
+        let across = |b: &BoreHole| b.cone.as_ref().map_or(0.5 * b.diameter, |c| solidcraft_cam_toolpath::bore_cone::swept_radius(c, tool));
         let standing = g
             .bores
             .iter()
-            .filter_map(|b| tops.near(b.at.x, b.at.y, 0.5 * b.diameter).flatten().map(|top| (b.at, top)))
+            .filter_map(|b| tops.near(b.at.x, b.at.y, across(b)).flatten().map(|top| (b.at, top)))
             .max_by(|a, b| a.1.total_cmp(&b.1));
         // Where its rapid down may end: over all that stands anywhere over the holes. Slots' and
         // pockets' walls are not read here, so with any of those the whole stock's top counts.
         if !g.bores.is_empty() && g.wall_loops.is_empty() && g.open_slots.is_empty() {
-            let over: Option<Vec<Option<f64>>> = g.bores.iter().map(|b| tops.near_whole(b.at.x, b.at.y, 0.5 * b.diameter)).collect();
+            let over: Option<Vec<Option<f64>>> = g.bores.iter().map(|b| tops.near_whole(b.at.x, b.at.y, across(b))).collect();
             g.bore_material_top = over.map(|o| o.into_iter().flatten().fold(f64::NEG_INFINITY, f64::max));
         }
         if let (Some((at, top)), Some(p)) = (standing, super::manufacture_heights::passes_mut(&mut op.kind))
