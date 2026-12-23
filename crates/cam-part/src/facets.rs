@@ -80,7 +80,9 @@ const LOOKS: [[f64; 3]; 6] =
 const LOOK_STEPS: usize = 24;
 
 /// The most splits one bound of a bare spline face takes: past it the bound so far stands, and
-/// where that says too little the exact part does.
+/// where that says too little the exact part does. Where a mesh's open edge is asked whether it
+/// lies along a bare face the bound so far may let a gap count as lying along it: it only runs out
+/// within a few slacks of that face, too near for a gap that matters (Verify Vera, 2026-12-23).
 const GAP_SPLITS: usize = 150;
 
 /// The most splits of a bare spline face's patches one look past it takes.
@@ -170,20 +172,21 @@ impl FacetSolid {
         if !(chord.is_finite() && chord > 0.0 && gate.is_finite() && gate >= 0.0) {
             return Err((Box::new(exact), format!("facets of {chord} mm, gate {gate} mm")));
         }
-        FacetSolid::read(exact, chord, gate, false)
+        FacetSolid::read(exact, chord, gate, false, &[])
     }
 
-    /// [`FacetSolid::from_part`]; `meshes` takes a mesh body on its own triangles too.
-    fn read(exact: PartSolid, chord: f64, gate: f64, meshes: bool) -> Result<FacetSolid, (Box<PartSolid>, String)> {
+    /// [`FacetSolid::from_part`], or with `stock` [`FacetSolid::for_stock`]: a mesh body on its own
+    /// triangles too, and no face bare. The triangles of the faces `left_out` are left out (tests).
+    fn read(exact: PartSolid, chord: f64, gate: f64, stock: bool, left_out: &[usize]) -> Result<FacetSolid, (Box<PartSolid>, String)> {
         let mut bodies = Vec::with_capacity(exact.members.len());
         for m in &exact.members {
-            if m.body.is_mesh() && !meshes {
+            if m.body.is_mesh() && !stock {
                 return Err((Box::new(exact), "a mesh body is measured as it is".into()));
             }
-            match Facets::of(m, chord, &[]) {
+            match Facets::of(m, chord, left_out) {
                 // Beside a bare face the value may stand well below the true one until the exact
                 // part is asked, and a stock never asks it.
-                Ok(f) if meshes && !f.bare.is_empty() => {
+                Ok(f) if stock && !f.bare.is_empty() => {
                     return Err((Box::new(exact), format!("{} face(s) could not be made into facets", f.bare.len())));
                 }
                 Ok(f) => bodies.push(f),
@@ -206,7 +209,7 @@ impl FacetSolid {
         if !(chord.is_finite() && chord > 0.0) {
             return Err((Box::new(exact), format!("facets of {chord} mm")));
         }
-        FacetSolid::read(exact, chord, f64::MAX, true)
+        FacetSolid::read(exact, chord, f64::MAX, true, &[])
     }
 
     /// The most a solid read by [`FacetSolid::for_stock`] stands outside the body, mm.
@@ -219,9 +222,14 @@ impl FacetSolid {
     /// those faces bare: for tests.
     #[cfg(test)]
     pub(crate) fn with_bare_faces(exact: PartSolid, chord: f64, gate: f64, left_out: &[usize]) -> Result<FacetSolid, String> {
-        let m = exact.members.first().ok_or("no body")?;
-        let bodies = vec![Facets::of(m, chord, left_out)?];
-        Ok(FacetSolid { exact, bodies, gate })
+        FacetSolid::read(exact, chord, gate, false, left_out).map_err(|(_, why)| why)
+    }
+
+    /// [`FacetSolid::for_stock`] of a one-body part as if the mesher had left out `left_out`: for
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn stock_with_bare_faces(exact: PartSolid, chord: f64, left_out: &[usize]) -> Result<FacetSolid, String> {
+        FacetSolid::read(exact, chord, f64::MAX, true, left_out).map_err(|(_, why)| why)
     }
 
     /// How many faces have no facets: near them the check is slower.

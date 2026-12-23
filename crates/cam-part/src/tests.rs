@@ -1786,6 +1786,23 @@ fn an_stl_body_as_stock_is_read_on_its_own_triangles() {
     assert!(crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 1), 0.01).is_err());
 }
 
+/// A body with a face the mesher leaves out is checked as a part with that face bare, but never
+/// read as stock off its facets: a stock does not ask the exact part, and without it the value
+/// beside a bare face stands too low.
+#[test]
+fn a_body_with_a_bare_face_is_never_read_as_stock_off_its_facets() {
+    for (name, body) in parts_of_every_face() {
+        let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+        assert!(crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[]).is_ok(), "{name}");
+        for face in 0..body.face_count() {
+            let part = crate::FacetSolid::with_bare_faces(solid(), 0.01, 0.01, &[face]).unwrap();
+            assert_eq!(part.bare_faces(), 1);
+            let why = crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[face]).map(|s| s.bare_faces());
+            assert!(why.as_ref().is_err_and(|w| w.starts_with("1 face(s)")), "{name} face {face}: {why:?}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "timing, run by hand"]
 fn time_a_body_stock_on_the_exact_part_and_on_facets() {
