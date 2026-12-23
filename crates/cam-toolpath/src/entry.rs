@@ -22,6 +22,7 @@ use solidcraft_math::prelude::*;
 use crate::face::Rect;
 use crate::fixtures::Column;
 use crate::geom2::TOL;
+use crate::uncut::from_above;
 
 /// How far (mm) over floor already cut a descent goes on at the plunge feed: 0.02 in.
 pub const ENTRY_GAP: f64 = 0.508;
@@ -165,7 +166,7 @@ impl ClearEntry {
         if away {
             return None;
         }
-        Some((plan_of(m, a, b)?, a, b, from.to[2].max(m.to[2])))
+        Some((from_above(from.to, m)?, a, b, from.to[2].max(m.to[2])))
     }
 }
 
@@ -200,24 +201,5 @@ fn passes_over(cut: &Seg2, a: Vec2, b: Vec2, q: Vec2, reach: f64) -> bool {
         Seg2::Arc { center, radius, .. } => (center.dist(q) - radius).abs() <= reach && cut.distance_to(q) <= reach,
         _ if a.dist(b) > TOL => cut.distance_to(q) <= reach,
         _ => q.dist(b) <= reach,
-    }
-}
-
-/// A feed move from `a` to `b` as seen from above.
-fn plan_of(m: &Move, a: Vec2, b: Vec2) -> Option<Seg2> {
-    match &m.kind {
-        MoveKind::Linear => Some(Seg2::Line { a, b }),
-        MoveKind::Arc { center, normal, ccw } => {
-            let c = Vec2::new(center[0], center[1]);
-            let (from, to) = (a - c, b - c);
-            let turn = from.cross(to).atan2(from.dot(to));
-            let round = std::f64::consts::TAU;
-            // Seen from above; a whole turn ends where it starts.
-            let left = *ccw == (normal[2] > 0.0);
-            let turn = if left { turn } else { -turn };
-            let turn = if turn <= 1e-9 { turn + round } else { turn };
-            Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.atan2(from.x), sweep: if left { turn } else { -turn } })
-        }
-        _ => None,
     }
 }

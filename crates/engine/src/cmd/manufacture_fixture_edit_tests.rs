@@ -299,7 +299,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
         on: None,
         parallels: None,
     };
-    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None }];
     setup
 }
 
@@ -373,9 +373,9 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
 fn a_model_is_copied_in_once_and_never_over_another_file() {
     let lib = folder();
     let outside = folder();
-    write_vise(outside.path(), "Kurt DX6:web?.step");
+    write_vise(outside.path(), "Kurt DX6#web+.step");
     let mut s = Session::default();
-    let from = outside.path().join("Kurt DX6:web?.step").to_string_lossy().into_owned();
+    let from = outside.path().join("Kurt DX6#web+.step").to_string_lossy().into_owned();
     let first = run(&mut s, "cam.fixtures.import_model", json!({"folder": path(&lib), "from": from, "kind": "vise"}));
     assert_eq!(first["path"], "vises/Kurt DX6_web_.step");
     assert_eq!(first["copied"], true);
@@ -385,7 +385,7 @@ fn a_model_is_copied_in_once_and_never_over_another_file() {
     assert_eq!(again["copied"], false);
     // A different file of the same name gets a number; the first is untouched.
     let before = std::fs::read(lib.path().join("vises/Kurt DX6_web_.step")).unwrap();
-    write_boxes(&outside.path().join("Kurt DX6:web?.step"), &[("Body", [0, 0, 0], [10, 10, 10])]);
+    write_boxes(&outside.path().join("Kurt DX6#web+.step"), &[("Body", [0, 0, 0], [10, 10, 10])]);
     let other = run(&mut s, "cam.fixtures.import_model", json!({"folder": path(&lib), "from": from, "kind": "vise"}));
     assert_eq!(other["path"], "vises/Kurt DX6_web_ (2).step");
     assert_eq!(std::fs::read(lib.path().join("vises/Kurt DX6_web_.step")).unwrap(), before);
@@ -394,6 +394,8 @@ fn a_model_is_copied_in_once_and_never_over_another_file() {
     let there = run(&mut s, "cam.fixtures.import_model", json!({"folder": path(&lib), "from": inside, "kind": "plate"}));
     assert_eq!(there["path"], "vises/Kurt DX6_web_.step");
     assert_eq!(there["copied"], false);
+    // Characters Windows refuses in a file name are cleaned too, as a name from another PC may have.
+    assert_eq!(safe_file_name(Path::new("Kurt DX6:web?.step")).as_deref(), Some("Kurt DX6_web_.step"));
     // Not STEP, not there.
     std::fs::write(outside.path().join("notes.txt"), b"hi").unwrap();
     let txt = outside.path().join("notes.txt").to_string_lossy().into_owned();

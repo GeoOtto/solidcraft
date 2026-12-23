@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick};
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -90,6 +90,12 @@ pub struct TemplateFixture {
     /// with three vises keeps G54, G55 and G56, one per vise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<WorkOffset>,
+    /// It holds no stock (`FixtureUse::idle`): the second vise of a built fixture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
+    /// The built fixture it came from (`FixtureUse::group`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<FixtureGroup>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -297,7 +303,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             }
             o => o,
         };
-        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset });
+        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset, idle: w.idle, group: w.group.clone() });
     }
     // A second or third vise with no place of its own (a VF-2SS template's three vises, G54 to
     // G56): the first holds the stock, the next stand on the table beside the one before, as Add
@@ -306,7 +312,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
     // Ones that could not be placed: never stood beside, never taken for the holder.
     let mut unplaced: Vec<usize> = Vec::new();
     for i in 0..uses.len() {
-        let seated = |u: &FixtureUse| u.def.seat.is_some() && u.config.on.is_none();
+        let seated = |u: &FixtureUse| u.def.seat.is_some() && u.config.on.is_none() && !u.idle;
         if !seated(&uses[i]) || uses[i].at.is_some() {
             continue;
         }
@@ -561,6 +567,8 @@ fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, na
                 config: u.config.clone(),
                 at: u.at,
                 offset: u.offset,
+                idle: u.idle,
+                group: u.group.clone(),
                 extra: Map::new(),
             })
             .collect(),

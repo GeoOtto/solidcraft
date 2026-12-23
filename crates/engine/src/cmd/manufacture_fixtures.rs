@@ -39,6 +39,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .read_only()
         .doc_only()
         .params("folder: the fixture library folder → name, fixtures: [CAM-model fixture], problems: [{index, id?, message}], newer, default_fixture, hashes: [each entry's hash, the `was` of cam.fixtures.save/remove]"),
+    CommandSpec::new("cam.fixtures.check", "Check Fixture Library", crate::checked!("cam.fixtures.check", check_library))
+        .icon("cam_fixture")
+        .contract(&LIBRARY)
+        .output(output_schema_for::<FixtureLibraryCheck>)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("folder: the fixture library folder → fixtures: [{id, name, gaps: [plain lines]}] (only fixtures lacking something), complete: how many lack nothing, problems: [entries the build can't read]. Lists each fixture missing its ProShop link, zero points, jaw versions or model file"),
     CommandSpec::new("cam.fixtures.add", "Add Fixture", crate::checked!("cam.fixtures.add", add))
         .icon("import")
         .contract(&ADD)
@@ -191,6 +199,30 @@ fn library(_s: &mut Session, p: &Value) -> Result<Value> {
     Ok(
         json!({"name": read.imported.library.name, "fixtures": fixtures, "problems": problems, "newer": read.imported.newer.is_some(), "default_fixture": default, "hashes": hashes, "fixed_jaw_back": back}),
     )
+}
+
+/// `cam.fixtures.check`: each library fixture that still lacks something the shop needs
+/// (`solidcraft_cam_fixture::edit::library_gaps`, and its model file in the folder), so the
+/// library can be finished fixture by fixture. Reads only.
+fn check_library(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.check";
+    let r: FixtureLibraryParams = crate::schema::read(CMD, p)?;
+    let read = read_library(CMD, &r.folder, true)?;
+    let mut fixtures = Vec::new();
+    let mut complete = 0usize;
+    for def in &read.imported.library.fixtures {
+        let mut gaps = fixture::edit::library_gaps(def);
+        if !(fixture::model_path_is_valid(&def.model.path) && Path::new(&r.folder).join(&def.model.path).is_file()) {
+            gaps.push(format!("its model file {:?} is not in the library folder", def.model.path));
+        }
+        if gaps.is_empty() {
+            complete += 1;
+        } else {
+            fixtures.push(json!({"id": def.id, "name": def.name, "gaps": gaps}));
+        }
+    }
+    let problems = read.imported.problems.iter().map(|p| json!({"index": p.index, "id": p.id, "message": p.message})).collect::<Vec<_>>();
+    Ok(json!({"fixtures": fixtures, "complete": complete, "problems": problems}))
 }
 
 fn add(_s: &mut Session, p: &Value) -> Result<Value> {

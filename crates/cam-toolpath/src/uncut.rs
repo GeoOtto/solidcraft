@@ -58,29 +58,17 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
     let reach = PATCH * radius;
     let mut from = moves.first()?.to;
     for m in moves {
-        let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
-        let low = from[2].max(m.to[2]) <= z + AT_DEPTH;
+        let (at, low) = (from, from[2].max(m.to[2]) <= z + AT_DEPTH);
         from = m.to;
-        // The cut, and the box round it: only the points near it are measured.
-        let (cut, (mut near, mut far)) = match &m.kind {
-            MoveKind::Linear if low => (Seg2::Line { a, b }, (a, b)),
-            MoveKind::Arc { center, normal, ccw } if low => {
-                let c = Vec2::new(center[0], center[1]);
-                let (from, to) = (a - c, b - c);
-                let turn = std::f64::consts::TAU;
-                let round = (to.y.atan2(to.x) - from.y.atan2(from.x)).rem_euclid(turn);
-                let round = if round < 1e-9 { turn } else { round };
-                let sweep = if *ccw == (normal[2] >= 0.0) {
-                    round
-                } else if turn - round < 1e-9 {
-                    -turn
-                } else {
-                    round - turn
-                };
-                let r = Vec2::new(from.length(), from.length());
-                (Seg2::Arc { center: c, radius: r.x, start: from.y.atan2(from.x), sweep }, (c - r, c + r))
-            }
-            _ => continue,
+        if !low {
+            continue;
+        }
+        let Some(cut) = from_above(at, m) else { continue };
+        // Only the points near the cut are measured: inside the box round it.
+        let (a, b) = (cut.start(), cut.end());
+        let (mut near, mut far) = match cut {
+            Seg2::Arc { center, radius, .. } => (center - Vec2::new(radius, radius), center + Vec2::new(radius, radius)),
+            _ => (a, b),
         };
         (near, far) = (Vec2::new(near.x.min(far.x), near.y.min(far.y)), Vec2::new(near.x.max(far.x), near.y.max(far.y)));
         let cells = |lo: f64, d: f64, n: usize, a: f64, b: f64| {
@@ -102,4 +90,29 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
     let most = 2 * left(radius).count() > off.iter().flatten().count();
     let (at, room) = deepest(left(if most { radius } else { reach }).collect())?;
     (most || room >= radius).then_some(Uncut { at, most })
+}
+
+/// A move at the feed from `from` seen from above: a line (of no length for a plunge) or an arc;
+/// None for a rapid.
+pub(crate) fn from_above(from: [f64; 3], m: &Move) -> Option<Seg2> {
+    let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
+    match &m.kind {
+        MoveKind::Linear => Some(Seg2::Line { a, b }),
+        MoveKind::Arc { center, normal, ccw } => {
+            let c = Vec2::new(center[0], center[1]);
+            let (from, to) = (a - c, b - c);
+            let turn = std::f64::consts::TAU;
+            let round = (to.y.atan2(to.x) - from.y.atan2(from.x)).rem_euclid(turn);
+            let round = if round < 1e-9 { turn } else { round };
+            let sweep = if *ccw == (normal[2] >= 0.0) {
+                round
+            } else if turn - round < 1e-9 {
+                -turn
+            } else {
+                round - turn
+            };
+            Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.atan2(from.x), sweep })
+        }
+        _ => None,
+    }
 }

@@ -11,13 +11,15 @@
 //! strategy needs to skip air and machine only what is left. Its sections are a superset of the
 //! model's material, so a strategy that trusts them never misses stock the model holds.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::obstacle::Obstacle;
-use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded_from};
+use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -357,13 +359,14 @@ fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> 
     }
 }
 
-/// A setup's starting stock.
+/// A setup's starting stock, or `None` when `cancel` answered while a body was being read.
 pub(crate) fn start_stock<'a>(
     setup: &Setup,
     earlier_end: &dyn Fn(&str) -> Option<&'a InProcessStock>,
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
-) -> Result<InProcessStock, SimError> {
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<InProcessStock>, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     // A grid too fine for the stock stays "too much work", so a caller can try a larger cell.
     let named_err = |e: SimError| match e {
@@ -381,24 +384,28 @@ pub(crate) fn start_stock<'a>(
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
             let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
-            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame })
+            Ok(Some(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame }))
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
             let dexels = DexelStock::round(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
-            Ok(InProcessStock { dexels, frame })
+            Ok(Some(InProcessStock { dexels, frame }))
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
             let inner = if inner_radius - g > 0.0 { inner_radius - g } else { 0.0 };
             let dexels = DexelStock::round(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
-            Ok(InProcessStock { dexels, frame })
+            Ok(Some(InProcessStock { dexels, frame }))
         }
-        Stock::Body { body } => {
-            let solid =
-                bodies.iter().find(|(name, _)| name == body).map(|(_, s)| *s).ok_or_else(|| named(format!("no solid was given for body {body}")))?;
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let solid = bodies
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, s)| *s)
+                .ok_or_else(|| named(format!("no solid was given for body {}", stock.bodies().join(", "))))?;
             // The body's box in the WCS: its design box's corners brought in, plus a margin.
             let (lo, hi) = solid.bounds();
             let back = frame.inverse();
@@ -416,8 +423,8 @@ pub(crate) fn start_stock<'a>(
             let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
             let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
             let grown = Grown(solid, g + pad);
-            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(named_err)?;
-            Ok(InProcessStock { dexels, frame })
+            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell, cancel).map_err(named_err)?;
+            Ok(dexels.map(|dexels| InProcessStock { dexels, frame }))
         }
         Stock::FromSetup { setup: earlier, cuts } => {
             let mut stock =
@@ -435,14 +442,14 @@ pub(crate) fn start_stock<'a>(
                 };
                 stock.dexels.saw_cut(p, n).map_err(named_err)?;
             }
-            Ok(stock)
+            Ok(Some(stock))
         }
     }
 }
 
 /// A solid grown by `.1` all round: its signed distance less the growth, which is exact in sign
 /// for the grown solid and changes no faster than the solid's own.
-struct Grown<'a>(&'a dyn Obstacle, f64);
+struct Grown<'a>(&'a (dyn Obstacle + Sync), f64);
 
 impl Obstacle for Grown<'_> {
     fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
@@ -495,6 +502,89 @@ impl Obstacle for Grown<'_> {
     }
 }
 
+/// The hits in one setup that are certain, whatever the grid: a [`StockModel::Conservative`] run
+/// can only say "may touch" of an overlap no deeper than the skin it keeps, and a cutter a whole
+/// skin into a corner of the raw stock reads the same as one brushing its own cut. Here the setup
+/// is run on its [`StockModel::Centre`] stock, whose columns hold only material that is really
+/// there on their centre lines, and the moves in `asked` (each operation's move indices) are
+/// checked with the tool drawn in by `inside` mm all round. A hit is therefore a point of real
+/// material at least that far inside the real tool, as long as the stock and the cuts are drawn
+/// within `inside` of true: the caller adds how far a body stock's solid stands outside the body.
+/// Its depth is how much material the tool meets along the stock's Z on the deepest column.
+///
+/// Only what can be certain is answered, by operation in program order; the rest is left as the
+/// Conservative run has it. Nothing is answered for a setup that starts from an earlier setup's
+/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that is
+/// tilted (its cuts are sampled, which can leave material the tool really took) or that cannot be
+/// simulated, and at the first move that could not be followed. `None` when `cancel` answered.
+///
+/// # Errors
+/// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
+pub fn sure_hits(
+    setup: &SetupRun<'_>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<Vec<(String, Vec<SimEvent>)>>, SimError> {
+    let mut out = Vec::new();
+    // The last operation asked about: the ones after it need not be run.
+    let Some(last) = setup.operations.iter().rposition(|o| asked.get(&o.toolpath.operation).is_some_and(|m| !m.is_empty())) else {
+        return Ok(Some(out));
+    };
+    let mut from = setup.setup.clone();
+    match &mut from.stock {
+        Stock::FromSetup { .. } => return Ok(Some(out)),
+        // [`start_stock`] keeps the wedges beside a dovetail tenon as material, and they are air:
+        // only the block above the tenon is certain, so only that is looked at.
+        Stock::Box { min, max, tenon } => {
+            if let Some(t) = tenon.take() {
+                min[2] += t.height;
+                // Also for a height that is no number.
+                if !(min[2] < max[2]) {
+                    return Ok(Some(out));
+                }
+            }
+        }
+        _ => {}
+    }
+    let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
+    let Some(mut stock) = start_stock(&from, &|_| None, bodies, &options, cancel)? else { return Ok(None) };
+    let none = BTreeSet::new();
+    for op in setup.operations.iter().take(last + 1) {
+        if cancel() {
+            return Ok(None);
+        }
+        let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &stock.frame) else { break };
+        // Along the stock's Z the cuts are exact at each column.
+        if !stands_along_z(&tp) {
+            break;
+        }
+        let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
+        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }));
+        let Ok(report) = run else { break };
+        // A move that could not be followed cut nothing here: what comes after it may meet
+        // material that move takes away.
+        let lost = report.left_out.iter().map(|l| l.move_index).min();
+        let events: Vec<SimEvent> = report.events.into_iter().filter(|e| lost.is_none_or(|m| e.move_index < m)).collect();
+        if !events.is_empty() {
+            out.push((op.toolpath.operation.clone(), events));
+        }
+        if lost.is_some() {
+            break;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Whether the tool stands along the stock's Z on every move of a toolpath brought into the
+/// stock's frame ([`into_stock`]).
+fn stands_along_z(tp: &Toolpath) -> bool {
+    let plane = tp.work_plane.is_none_or(|(_, _, z)| (z[0].abs() + z[1].abs()) < 1e-9 && z[2] > 0.0);
+    plane && tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0)
+}
+
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the
 /// motion from its own frame to the stock's, so cycles and arcs keep their meaning.
 pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -> Result<Toolpath, SimError> {
@@ -504,7 +594,8 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 }
 
 /// Simulates every setup in order and keeps the stock before and after each operation.
-/// `bodies` gives a solid (in the design's coordinates) for each body a [`Stock::Body`] names.
+/// `bodies` gives a solid (in the design's coordinates) for each [`Stock::Body`], under its
+/// [`Stock::solid_name`]: all of its bodies as one solid.
 /// `cancel` is asked before each operation; once it answers true the run stops and says so.
 ///
 /// Nothing stops the run before the end (George's rule, 2026-12-08: Simulate runs to the end and
@@ -518,7 +609,7 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 /// cell: nothing can be made, and a coarser cell may do.
 pub fn run(
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessStock, SimError> {
@@ -551,7 +642,7 @@ pub fn run(
 /// As [`run`].
 pub fn run_ends(
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessEnds, SimError> {
@@ -571,7 +662,7 @@ pub fn run_ends(
 pub fn run_from(
     prior: &ProcessEnds,
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessEnds, SimError> {
@@ -631,7 +722,7 @@ fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, 
 #[allow(clippy::type_complexity)]
 fn run_core(
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
     mut ends: ProcessEnds,
@@ -659,8 +750,12 @@ fn run_core(
             },
             _ => {
                 let earlier_end = |id: &str| ends.setups.iter().find(|e| e.setup == id).map(|e| &e.end);
-                let start = match start_stock(s.setup, &earlier_end, bodies, options) {
-                    Ok(start) => start,
+                let start = match start_stock(s.setup, &earlier_end, bodies, options, cancel) {
+                    Ok(Some(start)) => start,
+                    Ok(None) => {
+                        ends.complete = false;
+                        return Ok(ends);
+                    }
                     // A grid past the work cap: nothing can be made at this cell, and the caller
                     // may try a coarser one.
                     Err(e @ SimError::TooMuchWork(_)) => return Err(e),

@@ -1,0 +1,1 @@
+Blend's passes step in from the edges of the picked faces over their facets, within a bound of the tolerance, as every 3D toolpath asks the faces (George's decision card 2026-12-08, cam-plan/Plan - CAM speed (2026-12-08).md)

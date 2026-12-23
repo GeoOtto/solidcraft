@@ -720,3 +720,23 @@ fn probing_is_refused_on_the_mazak_until_its_cycles_are_cited() {
     let r = run_setup(&mill(), &setup(54), &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), Some(&TestTable));
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe top" && why.contains("move 2 is a probe move")), "{r:?}");
 }
+
+/// As on the Haas ([`super::a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line`]),
+/// for the length offset alone: this post writes no D.
+#[test]
+fn a_tool_renumbered_without_its_length_offset_is_posted_with_a_red_line() {
+    let mut t = tools();
+    t[0].number = 9;
+    t[0].length_offset = 5;
+    t[0].diameter_offset = 5;
+    let cut = path("Contour", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, -0.1), 20.0), rapid(p(0.0, 0.0, 1.0))]);
+    let run =
+        |t: &[Tool]| run_warned(&mill(), &setup(54), t, std::slice::from_ref(&cut), PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let (text, warnings) = run(&t);
+    assert_eq!(words_of(&text, 'H', "G43"), [5.0], "{text}");
+    assert_eq!(warnings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["T9 (1/2 FLAT EM) runs with H5: H5 is not T9's own offset"]);
+    assert!(text.contains("(WARNING: T9 [1/2 FLAT EM] RUNS WITH H5: H5 IS NOT T9'S OWN)\n(OFFSET)"), "{text}");
+    // D alone differs, and this post writes none: nothing is said.
+    t[0].length_offset = 9;
+    assert!(run(&t).1.is_empty() && run(&tools()).1.is_empty());
+}
