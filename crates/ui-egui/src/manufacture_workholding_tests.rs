@@ -427,7 +427,7 @@ fn opening_a_saved_setup_moves_no_vise() {
     let (tall, short) = (Some(100.0), Some(20.0));
     let saved = |grip: Option<f64>| {
         let config = FixtureConfig { grip, ..plain_config() };
-        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None }];
+        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None }];
         edit_fields(&doc, &json!({ "workholding": uses }))
     };
     let grip = |f: &WorkholdingFields| config_of(&doc, &f.uses[0]).unwrap().grip;

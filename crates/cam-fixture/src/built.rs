@@ -256,6 +256,7 @@ impl<'a> Expander<'a> {
                             offset: None,
                             idle: def.seat.is_some(),
                             group: Some(self.group.clone()),
+                            joined: None,
                         });
                         if self.out.uses.len() > MAX_PIECES {
                             return Err(format!("it comes to more than {MAX_PIECES} fixtures"));

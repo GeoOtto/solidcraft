@@ -600,7 +600,7 @@ pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<Fixtu
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
         let at = if u.table { Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?) } else { None };
         let offset = typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone() });
+        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone(), joined: None });
     }
     Ok(out)
 }
@@ -1296,6 +1296,7 @@ pub fn settle_places(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
             offset: None,
             idle: u.idle,
             group: None,
+            joined: None,
         });
         let found = solidcraft_engine::cmd::manufacture_fixture_solids::table_place(&app.session, params, &beside, new.as_ref(), folder.as_deref());
         let len = |mm: f64| length_input::shown(&app.session.doc, mm);
