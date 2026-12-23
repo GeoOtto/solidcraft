@@ -938,14 +938,25 @@ fn finishing_passes_over_a_hole_until_it_is_drilled() {
     let read = |s: &Session, op: &str| {
         let (t, _, _) = toolpath_of(s, &s.world_state().unwrap(), op).unwrap();
         let low = |x: f64| {
-            let near = |m: &&solidcraft_doc::manufacture::model::Move| m.kind == MoveKind::Linear && (m.to[0] - x).hypot(m.to[1] - 20.0) < 1.9;
-            t.moves.iter().filter(near).map(|m| m.to[2]).fold(f64::INFINITY, f64::min)
+            // Along each cut, not at its ends alone: one across a flat floor is a single long move.
+            t.moves
+                .windows(2)
+                .filter(|w| w[1].kind == MoveKind::Linear)
+                .flat_map(|w| {
+                    (0..=100).map(move |k| {
+                        let f = k as f64 / 100.0;
+                        [0, 1, 2].map(|c| w[0].to[c] + f * (w[1].to[c] - w[0].to[c]))
+                    })
+                })
+                .filter(|p| (p[0] - x).hypot(p[1] - 20.0) < 1.9)
+                .map(|p| p[2])
+                .fold(f64::INFINITY, f64::min)
         };
         let said = t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("1 hole(s) not drilled yet")));
         (low(15.0), low(42.0), said)
     };
     let (hole, pocket, said) = read(&s, &covered);
-    assert!(hole >= 10.0 - 1e-6 && said, "still full: passed over and said ({hole}, {said})");
+    assert!((10.0 - 1e-6..10.2).contains(&hole) && said, "still full: passed over and said ({hole}, {said})");
     assert!((pocket - 7.0).abs() < 0.2, "a shallow round pocket is cut to its floor: {pocket}");
     let (hole, _, said) = read(&s, &open);
     assert!(hole < 9.0 && !said, "with the option off it goes in ({hole}, {said})");
