@@ -234,14 +234,19 @@ fn view_busy() -> bool {
 }
 
 /// Where the print goes: left of the panels docked on the right, so the list it is linked with is
-/// never under it. `large` also takes the space over the ribbon and the panels on the left.
+/// never under it, and below the ribbon. `large` also takes the space over the ribbon and over the
+/// panels on the left.
 fn room(app: &SolveApp, viewport: egui::Rect, large: bool) -> egui::Rect {
-    let content = crate::shell::content_rect(app, viewport);
-    let free = crate::shell::workspace_content(app, content);
-    if !free.is_positive() {
-        return content;
+    let mut room = crate::shell::content_rect(app, viewport);
+    let docked = app.universal_panel_frame().map(|frame| frame.layout.sections.clone()).unwrap_or_default();
+    let sides = || docked.iter().map(|s| (s.zone, crate::panel_runtime::egui_rect(s.outer)));
+    if let Some(left) = sides().filter(|(zone, _)| *zone == Zone::Right).map(|(_, r)| r.left()).reduce(f32::min) {
+        room.max.x = left.max(room.left() + 352.0);
     }
-    if large { egui::Rect::from_min_max(content.min, egui::pos2(free.right(), content.bottom())) } else { free }
+    if !large && let Some(top) = sides().filter(|(zone, _)| *zone == Zone::Left).map(|(_, r)| r.top()).reduce(f32::min) {
+        room.min.y = top.clamp(room.top(), room.center().y);
+    }
+    room
 }
 
 /// The width that shows the whole page as large as `room` (the space over the model) takes; the
