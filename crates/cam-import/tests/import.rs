@@ -274,6 +274,27 @@ fn no_stock_and_extended_offsets_are_reported_and_read() {
 }
 
 #[test]
+fn a_fusion_chamfer_mill_comes_in_by_its_side_angle_and_a_disagreement_is_said() {
+    let read_with = |taper: Value, tip: Value| {
+        let mut j = job("inch", vec![op("o1", "em", "m.json")]);
+        j["tools"][0]["kind"] = json!("chamfer_mill");
+        j["tools"][0]["taper_angle"] = taper;
+        j["tools"][0]["tip_angle"] = tip;
+        let read = read(&bundle(&j, &[("m.json", contour())])).unwrap();
+        assert_eq!(read.operations.len(), 1, "{:?}", read.notes);
+        let said: Vec<String> = read.notes.iter().filter(|n| matches!(n, Note::ToolCheck { .. })).map(ToString::to_string).collect();
+        (read.tools[0].tip_angle.unwrap().to_degrees().round(), said)
+    };
+    let deg = |d: f64| json!(d.to_radians());
+    assert_eq!(read_with(deg(45.0), Value::Null), (90.0, vec![]));
+    assert_eq!(read_with(Value::Null, deg(90.0)), (90.0, vec![]));
+    assert_eq!(read_with(deg(45.0), deg(90.0)), (90.0, vec![]));
+    let (point, said) = read_with(deg(45.0), deg(60.0));
+    assert_eq!(point, 60.0);
+    assert!(said.len() == 1 && said[0].contains("60 degrees") && said[0].contains("45 degrees"), "{said:?}");
+}
+
+#[test]
 fn a_bad_tool_is_left_out_with_its_operations() {
     let mut j = job("inch", vec![op("o1", "em", "m.json")]);
     j["tools"][0]["diameter"] = json!(-1.0);

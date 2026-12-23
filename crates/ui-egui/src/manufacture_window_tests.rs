@@ -99,7 +99,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
-    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form", "solidcraft.manufacture_tools"] {
         let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
         assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
@@ -370,6 +370,8 @@ fn each_operation_type_button_opens_its_own_form() {
         ("cam.operation.drill", StrategyChoice::Drill),
         ("cam.operation.adaptive3d", StrategyChoice::Adaptive3d),
         ("cam.operation.steep_shallow", StrategyChoice::SteepShallow),
+        ("cam.operation.flow", StrategyChoice::Flow),
+        ("cam.operation.blend", StrategyChoice::Blend),
     ] {
         assert_eq!(operation_type(id), Some(strategy));
         h.app.start(id);
@@ -855,6 +857,8 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
         "trace",
         "adaptive3d",
         "parallel3d",
+        "flow3d",
+        "blend3d",
         "scallop3d",
         "pencil3d",
         "contour3d",
@@ -973,6 +977,32 @@ fn every_tool_type_has_its_own_shape_icon() {
     assert_eq!(tool_icon(&json!({})), "cam_tool");
 }
 
+#[test]
+fn a_long_forms_scroll_bar_runs_in_the_side_room_not_over_its_fields() {
+    // A form taller than the panel, drawn with its side room as the docked panel draws it.
+    let ctx = egui::Context::default();
+    let (mut field_right, mut room_right, mut panel_right) = (0.0, 0.0, 0.0);
+    let mut out = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), ..Default::default() },
+        |ui| {
+            panel_right = ui.max_rect().right();
+            side_room(ui, |ui| {
+                room_right = ui.max_rect().right();
+                with_pinned_buttons(ui, "cam_test_form", None, |ui| {
+                    for k in 0..40 {
+                        let r = ui.add(egui::TextEdit::singleline(&mut format!("field {k}")).desired_width(f32::INFINITY));
+                        field_right = f32::max(field_right, r.rect.right());
+                    }
+                });
+            });
+        },
+    );
+    out.textures_delta.clear();
+    // The fields end where the side room starts, as before; the scroll bar has the side room.
+    assert!((field_right - room_right).abs() < 0.5, "fields end at {field_right}, room at {room_right}");
+    assert!(panel_right - field_right >= side_space() - 0.5, "panel {panel_right}, fields {field_right}");
+}
+
 /// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size
 /// stock starts its sizes at the stock around the part; a typed size stays; a tube's bore starts
 /// at half its outside and a dovetail's tenon at two thirds of the blank across it.
@@ -994,6 +1024,8 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     let inch = |v: f64| length_input::shown(&doc, v * 25.4);
     f.stock.side = "0.1".into();
     f.stock.kind = index_of(StockType::FixedBox);
+    // The form's own 0, in the shop's unit.
+    let no_top = f.stock.fixed_top.clone();
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
     // A typed size stays; only the blank ones are filled.
@@ -1005,9 +1037,26 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     f.stock.tenon_width.clear();
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.tenon_width, inch(0.8));
-    // A tube: its outside around the part, its bore half of that.
-    f.stock.kind = index_of(StockType::FixedTube);
+    // The tenon is under the part, so a dovetail blank's height has it too: 0.5 + 0.08.
+    f.stock.size[2].clear();
     fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size[2], inch(0.58));
+    // Extra on top around the part stays on top, and the bottom's stays at the bottom.
+    assert_eq!(f.stock.fixed_top, no_top);
+    (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
+    f.stock.size[2].clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.125"));
+    // One typed stays.
+    f.stock.size[2].clear();
+    f.stock.fixed_top = "0.05".into();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.05"));
+    // A tube: its outside around the part, its bore half of that; its top as the box's.
+    f.stock.kind = index_of(StockType::FixedTube);
+    f.stock.fixed_top = inch(0.0);
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.fixed_top, "0.125");
     assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
     let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
     assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
@@ -1072,4 +1121,62 @@ fn a_stock_from_selection_takes_bodies_and_components() {
     let e = crate::manufacture_stock::edit_fields(&h.app.session.doc, &json!({"id": "s", "stock": stock}), f.stock.bodies.clone(), vec![]);
     assert_eq!((e.stock_type(), &e.picked), (StockType::Body, &f.stock.picked));
     assert_eq!(crate::manufacture_stock::stock_param(&h.app.session.doc, &e).unwrap(), None);
+}
+
+/// A picked stock body that is gone from the design shows in the list, ticked and marked as gone,
+/// and once unticked the setup saves (Verify Vera on #683).
+#[test]
+fn a_stock_body_gone_from_the_design_can_be_unticked() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    let mut last = Value::Null;
+    for (name, size) in [("Part", 1.0), ("Blank", 2.0), ("Tab", 0.5)] {
+        last = h.app.run("solid.box", json!({"length": size, "width": size, "height": size, "body_name": name})).unwrap()["feature"].clone();
+    }
+    let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
+    h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock})).unwrap();
+    h.app.run("timeline.delete", json!({"feature": last.to_string()})).unwrap();
+    let answer = h.app.run("cam.program", json!({})).unwrap();
+    let setup = &answer["program"]["setups"][0];
+    let bodies: Vec<String> = ["Part", "Blank"].map(String::from).to_vec();
+    let mut f = crate::manufacture_stock::edit_fields(&h.app.session.doc, setup, bodies, vec![]);
+    let rows = [("Part", false), ("Blank", false), ("Tab", true)].map(|(b, gone)| (b.to_string(), gone));
+    assert_eq!(f.body_rows(), rows);
+    assert_eq!(f.picked, ["Blank", "Tab"], "still ticked, so opening the form changes nothing");
+    assert_eq!(crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap(), None);
+    f.toggle_picked(&["Tab".to_string()]);
+    assert_eq!(f.body_rows(), rows[..2]);
+    let (key, stock) = crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap().unwrap();
+    h.app.run("cam.setup.update", json!({"setup": setup["id"], key: stock})).unwrap();
+    let saved = h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(saved["program"]["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
+}
+
+/// Why Save was refused shows right over Save and Cancel, in view however long the form is and
+/// wherever it is scrolled to (a hands-on try, 2026-12-22: it was only at the form's top).
+#[test]
+fn a_refused_save_says_why_beside_the_buttons() {
+    crate::i18n::install();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let why = tr!("ui.cam.machine_pick_first").to_string();
+    let mut out = ctx.run_ui(input, |ui| {
+        with_pinned_buttons(ui, "test_form", Some(&why), |ui| {
+            for _ in 0..80 {
+                ui.label("a field");
+            }
+            form_buttons(ui, || Err("never pressed".into()), &mut None, &mut None);
+        });
+    });
+    out.textures_delta.clear();
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let bounds = |text: &str| {
+        let found = nodes.iter().find(|(_, n)| n.value() == Some(text) || n.label() == Some(text));
+        found.unwrap_or_else(|| panic!("{text}")).1.bounds().unwrap()
+    };
+    let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
+    assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
 }

@@ -5,11 +5,12 @@
 //! Read with [`crate::waterline::level`]: a plain cylinder of the grown radius, its bottom below
 //! every face, fits wherever no face lies within that radius across the axis, so the places it
 //! does not fit are the outline grown by the radius. The level's cells are a square grid, so the
-//! cylinder is widened by a cell to keep the whole grown outline inside, and the stair-stepped
-//! loops are thinned to straight runs within a cell. The outline only says where the tool's
+//! cylinder is widened by a cell to keep the whole grown outline inside, and by one more for the
+//! thinning of the stair-stepped loops to straight runs within a cell. The outline only says where the tool's
 //! centre may go; every point of the toolpath is still proved clear of the part by the drops and
 //! checks, so a cell too much or too little here is never a gouge.
 
+use crate::region::holds;
 use crate::stack::{Part, Piece, Stack};
 use crate::{search::Surface, Stop, SurfaceError};
 
@@ -22,25 +23,44 @@ const MIN_CELL: f64 = 0.1;
 /// outline seen from above, grown by `grow` (mm, at least 0). Through-holes are left in (the tool
 /// centre may cross them: nothing under the tool is ever cut). Empty when the part has no faces.
 pub fn outline(part: &dyn Surface, grow: f64, stop: Stop) -> Result<Vec<Vec<[f64; 2]>>, SurfaceError> {
+    // A loop inside another one is inside what that one already takes in, its holes filled: three
+    // chamfers picked together, one ring inside another, gave a boundary that was refused, and
+    // nothing was cut (home PC, 2026-12-23).
+    let loops = outline_with_holes(part, grow, stop)?;
+    let outer: Vec<_> = loops.into_iter().filter(|lp| area(lp) > 0.0).collect();
+    let nested = |k: usize| outer.iter().enumerate().any(|(j, lp)| j != k && outer.get(k).and_then(|o| o.first()).is_some_and(|&q| holds(std::slice::from_ref(lp), q, q, 0.0)));
+    let keep: Vec<bool> = (0..outer.len()).map(|k| !nested(k)).collect();
+    Ok(outer.into_iter().zip(keep).filter_map(|(lp, k)| k.then_some(lp)).collect())
+}
+
+/// [`outline`] with the holes in it kept, clockwise: where the tool's centre would be more than
+/// `grow` from every face. For faces picked on their own, what a ring of them goes round is another
+/// surface, not to be cut.
+pub fn outline_with_holes(part: &dyn Surface, grow: f64, stop: Stop) -> Result<Vec<Vec<[f64; 2]>>, SurfaceError> {
     if !(grow.is_finite() && grow >= 0.0) {
         return Err(SurfaceError::Parameter { name: "boundary offset", value: grow });
     }
     let Some(b) = part.bounds() else { return Ok(Vec::new()) };
     let side = (b.max[0] - b.min[0]).max(b.max[1] - b.min[1]).max(0.0);
     let cell = (side / CELLS).max(MIN_CELL);
-    let radius = grow + cell;
+    // A cell for the level's own squares and one for the thinning, whose straight runs may cut a
+    // cell inside the loop: the outline stands at `grow` or past it everywhere, never short of it.
+    // (Short of it at a wall, the tool's centre may not go where it touches the wall: one end face
+    // of a bar picked alone was never cut, with nothing said; SurfCAM row 260, 2026-12-23.)
+    let radius = grow + 2.0 * cell;
     let stack = Stack { pieces: vec![Piece::cylinder(radius, 0.0, Part::Flutes)], groups: Vec::new() };
     let pad = radius + 2.0 * cell;
     let (min, max) = ([b.min[0] - pad, b.min[1] - pad], [b.max[0] + pad, b.max[1] + pad]);
     let z = b.min[2] - cell;
     let level = crate::waterline::level(part, &stack, z, min, max, cell, 0.25 * cell, stop)?;
     // The allowed region is around the part, so its loops round the part run clockwise (the
-    // part on their right). The box's own edge, if the level gives it, runs counter-clockwise
-    // and is left out, as are loops inside through-holes.
+    // part on their right), and counter-clockwise inside a hole. The box's own edge runs
+    // counter-clockwise too, round everything, and is left out.
+    let round = |lp: &[[f64; 2]]| lp.iter().any(|q| q[0] <= min[0] + 0.5 * cell || q[1] <= min[1] + 0.5 * cell);
     let mut loops: Vec<Vec<[f64; 2]>> = level
         .loops
         .into_iter()
-        .filter(|lp| lp.len() >= 3 && area(lp) < 0.0)
+        .filter(|lp| lp.len() >= 3 && !(area(lp) > 0.0 && round(lp)))
         .map(|mut lp| {
             lp.reverse();
             thin(&lp, cell)
@@ -48,7 +68,7 @@ pub fn outline(part: &dyn Surface, grow: f64, stop: Stop) -> Result<Vec<Vec<[f64
         .filter(|lp| lp.len() >= 3)
         .collect();
     // Unsettled cells are left out of the allowed region, so they are already inside the outline.
-    loops.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    loops.sort_by(|a, b| area(b).abs().total_cmp(&area(a).abs()));
     Ok(loops)
 }
 

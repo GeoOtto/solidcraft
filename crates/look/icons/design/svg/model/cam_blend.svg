@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Blend finishing</title>
+  <path d="M8 40L42 48L56 26L56 32L42 54L8 46Z" fill="#b8c3cf"/>
+  <path d="M8.00 40.00L24.00 22.00L56.00 26.00L42.00 48.00Z" fill="#e2e8ef"/>
+  <path d="M8 40L42 48L56 26L56 32L42 54L8 46Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8 40L24 22L56 26L42 48Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M15.84 38.08L26.72 25.84L48.48 28.56L38.96 43.52Z" fill="none" stroke="#236ead" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M25.15 35.80L29.95 30.40L39.55 31.60L35.35 38.20Z" fill="none" stroke="#236ead" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
