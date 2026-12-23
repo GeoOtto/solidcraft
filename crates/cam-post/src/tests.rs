@@ -2351,6 +2351,48 @@ fn control_comp_checks_the_centre_path_and_posts_the_part_edge() {
 }
 
 #[test]
+fn a_wear_comp_program_reads_back_to_its_moves_and_a_control_one_is_named() {
+    use crate::haas::{read_back, read_back_posted};
+    use solidcraft_cam_model::{NcFinding, NcMotionKind};
+    let (centre, edge) = rounded_square();
+    let ends = |moves: &[Move]| -> Vec<[f64; 3]> { moves.iter().filter(|m| !m.kind.is_marker()).map(|m| m.to).collect() };
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.0001 * IN);
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let text = post_comp(comp, path("Contour", "em", 5000.0, centre.clone()), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+        let r = read_back_posted(&text, &vf2(), &[("Contour name", comp)]);
+        assert!(r.findings.is_empty(), "{:?}\n{text}", r.findings);
+        // Every move's end is read, in order, the arcs with their centres.
+        let mut read = r.motions.iter().filter_map(|m| m.target.xyz());
+        for end in ends(&centre) {
+            assert!(read.any(|at| near(at, end)), "{end:?} is not read\n{text}");
+        }
+        assert!(r.motions.iter().any(|m| matches!(m.kind, NcMotionKind::Arc { .. })), "{text}");
+        // Not told which operations write the centre, or two of one name that differ: not followed.
+        for r in [
+            read_back(&text, &vf2(), &["Contour name"]),
+            read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Control)]),
+        ] {
+            assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        }
+    }
+    // The part edge: the lead-in to the last move before G40 have no X or Y, and one line says so.
+    let mut tp = path("Contour", "em", 5000.0, centre);
+    tp.control_profile = Some(edge);
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let r = read_back_posted(&text, &vf2(), &[("Contour name", Compensation::Control)]);
+    let line = |word: &str| text.lines().position(|l| l.contains(word)).map(|i| i + 1).unwrap_or_default();
+    assert!(
+        matches!(&r.findings[..], [NcFinding::NotFollowed { line: at, what }] if *at == line("G41") && what.starts_with("G41")),
+        "{:?}",
+        r.findings
+    );
+    for m in r.motions.iter().filter(|m| m.section.is_some() && matches!(m.kind, NcMotionKind::Linear)) {
+        let under = (line("G41")..line("G40 X")).contains(&m.line);
+        assert_eq!(m.target.x.is_none() && m.target.y.is_none(), under, "line {}\n{text}", m.line);
+    }
+}
+
+#[test]
 fn control_comp_ties_each_arc_point_to_its_own_radial() {
     use solidcraft_cam_model::CompSide;
     // A 0.1 in profile round on the corner at (0, 0), split in two at 45 degrees; the centre path
@@ -2520,7 +2562,7 @@ fn compensation_markers_are_refused_on_a_computer_operation_and_out_of_place() {
         line(p(1.0, -0.5, -0.1), 10.0),
     ];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, moves)], PostOptions::default(), None);
-    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("is Computer")), "{e:?}");
+    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("is set to Computer")), "{e:?}");
     // A marker out of place is refused for that, before anything is written.
     let lone = vec![rapid(p(0.0, 0.0, 0.1)), mk(None), line(p(1.0, 0.0, 0.1), 10.0)];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, lone)], PostOptions::default(), None);
