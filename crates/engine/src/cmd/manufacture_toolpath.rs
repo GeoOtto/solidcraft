@@ -4060,7 +4060,7 @@ pub(crate) fn asked_chamfer(
         OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return None,
     };
-    let Strategy::Chamfer2d { width, profile, .. } = strategy else { return None };
+    let Strategy::Chamfer2d { width, profile, past_model, tip_offset, cusp, .. } = strategy else { return None };
     Some((|| {
         let frame = Frame::of_operation(&setup.wcs, op)?;
         let (g, _, _) = geometry(st, setup, &frame, strategy, tool)?;
@@ -4071,7 +4071,7 @@ pub(crate) fn asked_chamfer(
         let pointed = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
         let one = |region: &Region2, opening: bool, z: f64, modelled: f64| -> std::result::Result<EdgeChamfer, String> {
             let z = if z.is_finite() { z } else { top };
-            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, if modelled.is_finite() { modelled } else { 0.0 }, *past_model);
             let (regions, openings) = if opening { (&[][..], std::slice::from_ref(region)) } else { (std::slice::from_ref(region), &[][..]) };
             match (profile.is_chamfer(), pointed) {
                 (true, Some(half)) => EdgeChamfer::new(regions, openings, z, whole, whole / half.tan()),
@@ -4094,13 +4094,24 @@ pub(crate) fn asked_chamfer(
         // the loop is still a gouge.
         for (i, oc) in g.open_chains.iter().enumerate() {
             let (z, modelled) = g.chain_levels.get(i).copied().unwrap_or((top, 0.0));
-            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, if modelled.is_finite() { modelled } else { 0.0 }, *past_model);
             let (down, round) = match (profile.is_chamfer(), pointed) {
                 (true, Some(half)) => (whole / half.tan(), false),
                 (true, None) => (whole, false),
                 (false, _) => (whole, true),
             };
-            let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round).map_err(|e| e.to_string())?;
+            // The tool as the strategy runs it, for its round where a run stops part way along a
+            // smooth edge.
+            use solidcraft_cam_toolpath::chamfer;
+            let radius = tool.diameter / 2.0;
+            let half_angle = tool.tip_angle.filter(|_| profile.is_chamfer()).map(|a| a / 2.0);
+            let passes = match half_angle {
+                Some(half) => chamfer::chamfer_geometry(whole, *tip_offset, half, radius).map(|(depth, offset)| vec![(offset, depth)]),
+                None => chamfer::edge_steps(*profile, whole, *cusp, radius, tool.corner_radius)
+                    .map(|(steps, _)| steps.iter().map(|s| (s.offset, s.depth)).collect()),
+            };
+            let run_tool = passes.ok().map(|passes| solidcraft_cam_sim::RunTool { radius, corner: tool.corner_radius.min(radius), half_angle, passes });
+            let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round, run_tool.as_ref()).map_err(|e| e.to_string())?;
             all = Some(match all {
                 Some(a) => a.join(c).map_err(|e| e.to_string())?,
                 None => c,
