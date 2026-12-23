@@ -760,7 +760,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
         }
-        Strategy::Blend3d { faces, passes, extension, cusp, tolerance, surfaces, .. } => {
+        Strategy::Blend3d { faces, passes, extension, curves, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = curves {
+                refs("curves.start", &c.start)?;
+                refs("curves.end", &c.end)?;
+            }
             if let Some(c) = cusp
                 && !(c.is_finite() && *c > 0.0)
             {
@@ -818,7 +822,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
+        Strategy::Bore { holes, passes, pitch, radial_passes, finishing_passes, direction, .. } => {
             refs("holes", holes)?;
             check_passes(passes)?;
             if passes.bottom >= passes.top {
@@ -832,6 +836,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             if !(1..=MAX_BORE_PASSES).contains(finishing_passes) {
                 return Err(format!("`finishing_passes` must be 1 to {MAX_BORE_PASSES}"));
+            }
+            if radial_passes.is_some_and(|n| !(1..=MAX_BORE_PASSES).contains(&n)) {
+                return Err(format!("`radial_passes` must be 1 to {MAX_BORE_PASSES}, or left out to clear the whole hole"));
             }
             if *direction == CutDirection::Both {
                 return Err("`direction` of a bore must be climb or conventional".into());
@@ -2244,6 +2251,7 @@ mod tests {
             internal: true,
             passes: Passes { bottom, ..passes() },
             pitch,
+            radial_passes: None,
             finishing_passes,
             spring_pass: false,
             direction,
@@ -2260,6 +2268,13 @@ mod tests {
             bore(None, 1, CutDirection::Climb, 0.0),
         ] {
             assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        for (count, ok) in [(None, true), (Some(1), true), (Some(MAX_BORE_PASSES), true), (Some(0), false), (Some(MAX_BORE_PASSES + 1), false)] {
+            let mut s = bore(None, 1, CutDirection::Climb, -10.0);
+            if let Strategy::Bore { radial_passes, .. } = &mut s {
+                *radial_passes = count;
+            }
+            assert_eq!(check_strategy(&s).is_ok(), ok, "{count:?}");
         }
         let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
             curves: vec!["sketch1::line2".into()],

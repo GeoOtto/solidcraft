@@ -127,7 +127,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     }
     let Some(size) = row.size.clone() else {
         let why = row.why.clone().unwrap_or_else(|| "the model has no size for it".into());
-        return as_note(s, record, i, None, None, why);
+        return as_note(s, record, i, None, None, why, alone);
     };
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
@@ -148,7 +148,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
             (Some(u), Some(l), Some(from)) => (u, l, from),
             _ => {
                 let why = "the print and its title block give no tolerance for it (type one to make it a dimension)".to_owned();
-                return as_note(s, record, i, Some(&cand), size.nominal, why);
+                return as_note(s, record, i, Some(&cand), size.nominal, why, alone);
             }
         },
         _ => return Err("a typed tolerance needs both plus_mm and minus_mm".into()),
@@ -169,7 +169,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     // Where it goes on the model, from the exact faces it was measured on.
     let placed = match place(s, &size.kind, &cand) {
         Ok(placed) => placed,
-        Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why),
+        Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why, alone),
     };
     // From here the plane and dimension are added: any failure puts the annotations and the
     // record's views back, so a row that is not accepted never leaves a dimension (PMI) behind.
@@ -180,7 +180,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         Err(why) => {
             s.doc_mut().annotations = saved_annotations;
             record.views = saved_views;
-            return as_note(s, record, i, Some(&cand), size.nominal, why);
+            return as_note(s, record, i, Some(&cand), size.nominal, why, alone);
         }
     };
 
@@ -216,7 +216,9 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
 pub(super) const OKD: &str = "(OK'd)";
 
 /// Accepts row `i` as its own note, reworded as OK'd: the way through for a row that can't be a
-/// dimension yet. Refused only when the note itself is gone from the model.
+/// dimension yet. Only a row accepted by itself (Vera): "Accept all" leaves it waiting with its
+/// why, so a person sees each one kept as a note. Refused too when the note is gone from the model.
+#[allow(clippy::too_many_arguments)]
 fn as_note(
     s: &mut Session,
     record: &mut PrintRecord,
@@ -224,7 +226,11 @@ fn as_note(
     cand: Option<&PrintCandidate>,
     print_mm: Option<f64>,
     why: String,
+    alone: bool,
 ) -> std::result::Result<AcceptedRow, String> {
+    if !alone {
+        return Err(format!("{why}: accept it by itself to keep it as an OK'd note"));
+    }
     let row = &record.rows[i];
     let id = row
         .note
@@ -344,10 +350,19 @@ fn mm(v: f64) -> String {
 
 /// Whether a picked size is inside the row's limits.
 fn within(c: &PrintCandidate, size: &solidcraft_doc::manufacture_print::PrintSize) -> bool {
-    match (size.nominal, size.upper, size.lower) {
-        (Some(n), Some(u), Some(l)) => c.size <= n + u + 1e-5 && c.size >= n + l - 1e-5,
-        _ => true,
+    limits_hold(c, size).unwrap_or(true)
+}
+
+/// Whether a size is inside the row's limits; a side the print doesn't give isn't checked, and
+/// `None` when it gives neither (Vera: a lone upper limit still says when a size is over it).
+pub(super) fn limits_hold(c: &PrintCandidate, size: &solidcraft_doc::manufacture_print::PrintSize) -> Option<bool> {
+    let nominal = size.nominal?;
+    if size.upper.is_none() && size.lower.is_none() {
+        return None;
     }
+    let under = size.upper.is_none_or(|u| c.size <= nominal + u + 1e-5);
+    let over = size.lower.is_none_or(|l| c.size >= nominal + l - 1e-5);
+    Some(under && over)
 }
 
 fn dimension_ids(s: &Session, plane: u64) -> Vec<String> {

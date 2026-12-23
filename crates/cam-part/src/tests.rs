@@ -768,11 +768,12 @@ fn an_edge_is_held_to_how_far_it_really_stands_off_its_two_faces() {
         part.member_misses_cylinder(0, &c).is_some()
     };
     // Faces that meet exactly: to the walk alone.
-    assert!(over(0.0, 0.0025) && !over(0.0, 0.0015));
+    let walk = crate::whole::EDGE_CHORD;
+    assert!(over(0.0, 2.5 * walk) && !over(0.0, 1.5 * walk));
     // A real gap of 0.004 is held to 0.004 and the walk, not to 0 and not to more.
-    assert!(!over(0.004, 0.004 + 0.005) && over(0.004, 0.004 + 0.007));
+    assert!(!over(0.004, 0.008 + 1.5 * walk) && over(0.004, 0.008 + 2.5 * walk));
     // Vera's: two planes 0.01 apart at the edge, the tool 0.005 into the gap, or just above it.
-    assert!(!over(0.01, 0.005) && !over(0.01, 0.01 + 0.011) && over(0.01, 0.01 + 0.013));
+    assert!(!over(0.01, 0.005) && !over(0.01, 0.02 + 1.5 * walk) && over(0.01, 0.02 + 2.5 * walk));
 }
 
 #[test]
@@ -1074,7 +1075,7 @@ fn a_cylinder_lying_across_the_tool_is_missed_only_where_no_point_of_it_is_in_th
         let surface = SurfaceBound::Revolved { origin, axis: along, profile: Profile::Line { r0: rho, slope: 0.0 } };
         let big = Vec3::new(1e3, 1e3, 1e3);
         asked += 1;
-        if !matches!(surface.crossing(&c, origin - big, origin + big), Crossing::Misses) {
+        if !matches!(surface.crossing(&c, origin - big, origin + big, None), Crossing::Misses) {
             continue;
         }
         missed += 1;
@@ -1308,7 +1309,7 @@ fn edges_hold_to_their_measure(body: &solidcraft_kernel::Body) -> (usize, usize)
 }
 
 #[test]
-fn every_edge_of_planes_cylinders_and_spheres_is_measured_and_holds_to_it() {
+fn every_edge_of_planes_cylinders_spheres_and_frustums_is_measured_and_holds_to_it() {
     let mut dice = Dice(0x00c0_ffee);
     for round in 0..6 {
         let at = Vec3::new(dice.between(-30.0, 30.0), dice.between(-30.0, 30.0), dice.between(-30.0, 30.0));
@@ -1325,10 +1326,11 @@ fn every_edge_of_planes_cylinders_and_spheres_is_measured_and_holds_to_it() {
         for (k, body) in bodies.iter().enumerate() {
             for b in [body.clone(), through_step(body, "0.01")] {
                 let (measured, all) = edges_hold_to_their_measure(&b);
-                // Every edge of a box, cylinder or sphere (seams and poles too). A cone the
-                // kernel holds on a spline form is bounded by the form's patches, so the edges
-                // on it keep the stated tolerance.
-                let want = if k < 3 { all } else { 0 };
+                // Every edge of a box, cylinder, sphere or frustum (seams and poles too), a
+                // frustum's spline form being proved to lie on its cone. A cone to a point is
+                // not (its form closes up at the apex): it is bounded by the form's patches, so
+                // the edges on it keep the stated tolerance.
+                let want = if k < 4 { all } else { 0 };
                 assert_eq!(measured, want, "round {round} body {k}: {measured} of {all} edges measured");
             }
         }
@@ -1342,7 +1344,8 @@ fn a_seam_is_measured_against_its_one_face() {
     let read = PartSolid::new(vec![through_step(&boss, "0.01")]).unwrap();
     let m = &read.members[0];
     let (_, off) = crate::edges_off(&m.body, &m.bounds, m.tolerance).unwrap();
-    assert!(off.iter().all(|&(o, sure)| sure && o < crate::whole::EDGE_CHORD), "{off:?}");
+    // (A little over the chord: what is measured is a bound on it.)
+    assert!(off.iter().all(|&(o, sure)| sure && o < 1.5 * crate::whole::EDGE_CHORD), "{off:?}");
     // Its seam moved 0.004 out from the axis (the face meeting itself only to within that): held
     // to 0.004 and the walk, not to 0.
     use solidcraft_kernel::api::record::brep::Curve;
@@ -1368,6 +1371,256 @@ fn a_seam_is_measured_against_its_one_face() {
     let (_, off) = crate::edges_off(&m.body, &m.bounds, m.tolerance).unwrap();
     let (o, sure) = off[seam];
     assert!(sure && (0.004 - 1e-9..0.004 + crate::whole::EDGE_CHORD).contains(&o), "{o} {sure}");
+}
+
+/// A helical finishing pass with a 1/4 flat down a half inch hole through a 3/4 plate, touching
+/// the wall and going down to the plate's bottom: turns of 0.05 in, then a full ring.
+fn down_the_bore(into: f64) -> Toolpath {
+    let r = 6.35 - 6.35 / 2.0 + into;
+    let (cx, cy, top) = (38.1, 25.4, 19.05);
+    let at = |quarter: i32, z: f64| {
+        let (c, s) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][(quarter % 4) as usize];
+        [cx + r * c, cy + r * s, z]
+    };
+    let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    let mut moves = vec![m(MoveKind::Rapid, at(0, top + 5.0)), m(MoveKind::Linear, at(0, top))];
+    for k in 1..=64 {
+        let (z0, z) = (top - f64::from(k - 1) * 1.27 / 4.0, top - f64::from(k) * 1.27 / 4.0);
+        moves.push(m(MoveKind::Arc { center: [cx, cy, z0.max(0.0)], normal: [0.0, 0.0, 1.0], ccw: true }, at(k, z.max(0.0))));
+    }
+    Toolpath { moves, ..wall_pass(0.0) }
+}
+
+#[test]
+fn a_bore_finished_to_size_is_cleared_whole_with_a_chamfered_mouth_too() {
+    // Comparison part 10 (2026-12-22): a bore op of 74 moves took 145.7 s and 3 M cells of the
+    // Post's 150 s. The kernel holds the chamfer's cone on a spline, so no pose of a tool standing
+    // in the hole (its flutes reach past the mouth) was cleared whole.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, 19.05)).unwrap();
+    let pin = cylinder(Vec3::new(38.1, 25.4, -1.0), Vec3::Z, 6.35, 21.05).unwrap();
+    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let mouth = Vec3::new(38.1 + 6.35, 25.4, 19.05);
+    let chamfered = solidcraft_kernel::chamfer(&plain, &[mouth], 0.508).unwrap();
+    let tool = flat(6.35);
+    for (name, body, hits) in [("plain", &plain, vec![2, 3]), ("chamfered", &chamfered, vec![3])] {
+        let part = PartSolid::new(vec![through_step(body, "0.01")]).unwrap();
+        let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+        let r = check_part(&down_the_bore(0.0), &tool, Some(&facets), None, &opts).unwrap();
+        assert!(r.events.is_empty(), "{name}: {:?}", r.events);
+        assert!(r.cells_searched < 5_000, "{name}: {} cells", r.cells_searched);
+        // 0.05 into the wall is still found: by the first quarter turn (0.3175 down) in the plain
+        // hole, and in the chamfered one, wider by the chamfer 0.508 down, by the second (0.635).
+        let mut into = down_the_bore(0.05);
+        into.moves.truncate(4);
+        let on = check_part(&into, &tool, Some(&facets), None, &opts).unwrap();
+        let moves: Vec<usize> = on.events.iter().map(|e| e.move_index).collect();
+        assert_eq!(moves, hits, "{name}: {:?}", on.events);
+    }
+}
+
+#[test]
+fn a_tool_in_a_chamfered_hole_too_low_or_too_wide_for_the_chamfer_is_not_cleared() {
+    use solidcraft_cam_sim::Obstacle;
+    let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, 19.05)).unwrap();
+    let pin = cylinder(Vec3::new(38.1, 25.4, -1.0), Vec3::Z, 6.35, 21.05).unwrap();
+    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let body = solidcraft_kernel::chamfer(&plain, &[Vec3::new(38.1 + 6.35, 25.4, 19.05)], 0.508).unwrap();
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![through_step(&body, "0.01")]).unwrap(), 0.00125, 0.01).unwrap();
+    // On the hole's axis: heights from the plate's bottom, a radius, whether the cylinder misses.
+    let says = |h0: f64, h1: f64, r: f64| part.misses_cylinder(Vec3::new(38.1, 25.4, 0.0), Vec3::Z, h0, h1, r).map(|x| x.unwrap());
+    // Standing in the hole through its mouth, 0.009 off the wall.
+    assert_eq!(says(1.0, 30.0, 6.35 - 0.009), Some(true));
+    // In the chamfer alone, off its cone; and a hair into it at its narrow end.
+    assert_eq!(says(18.8, 30.0, 6.35 + 0.258 - 0.05), Some(true));
+    assert_ne!(says(18.8, 30.0, 6.35 + 0.258 + 0.001), Some(true));
+    // Into the wall below the chamfer.
+    assert_ne!(says(1.0, 30.0, 6.35 + 0.001), Some(true));
+    assert_ne!(says(18.0, 30.0, 6.35 + 0.02), Some(true));
+}
+
+#[test]
+fn a_counterbore_cut_a_hair_past_its_floor_or_wall_is_cleared_whole() {
+    // Comparison row 131 (2026-12-22): counterbores took 66.5 s and 3.2 M cells of a Post. Their
+    // depth, typed 0.394 in for a 10 mm floor, goes 0.0076 into the part: inside the tolerance, so
+    // no finding, but no pose on the floor was cleared whole.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let (cx, cy, top, floor) = (38.1, 25.4, 19.05, 9.05);
+    let cut = |b: &solidcraft_kernel::Body, r: f64, z: f64| {
+        solidcraft_kernel::boolean(b, &cylinder(Vec3::new(cx, cy, z), Vec3::Z, r, 40.0).unwrap(), solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+    };
+    let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, top)).unwrap();
+    let body = cut(&cut(&plate, 5.5, floor), 3.3, -5.0);
+    let part = PartSolid::new(vec![through_step(&body, "0.0005")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    // A 1/4 flat round the wall for a quarter turn on the floor, `into` the wall and `down` past it.
+    let run = |into: f64, down: f64| {
+        let r = 5.5 - 3.175 + into;
+        let z = floor - down;
+        let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let moves = vec![
+            m(MoveKind::Rapid, [cx + r, cy, top + 5.0]),
+            m(MoveKind::Linear, [cx + r, cy, z]),
+            m(MoveKind::Arc { center: [cx, cy, z], normal: [0.0, 0.0, 1.0], ccw: true }, [cx, cy + r, z]),
+        ];
+        check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(&facets), None, &opts).unwrap()
+    };
+    for (into, down) in [(0.0, 0.0), (0.008, 0.0), (0.0, 0.004), (0.0, 0.0076)] {
+        let r = run(into, down);
+        assert!(r.events.is_empty(), "{into} {down}: {:?}", r.events);
+        assert!(r.cells_searched < 2_000, "{into} {down}: {} cells", r.cells_searched);
+    }
+    // Past the tolerance is still found.
+    for (into, down) in [(0.02, 0.0), (0.0, 0.02)] {
+        assert!(!run(into, down).events.is_empty(), "{into} {down}");
+    }
+}
+
+/// Parts of every kind of face, each one body.
+fn parts_of_every_face() -> Vec<(&'static str, solidcraft_kernel::Body)> {
+    use solidcraft_kernel::build::{loft, sphere};
+    use solidcraft_math::{Loop2, Plane, PlaneGeom};
+    let block = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 20.0)).unwrap();
+    let square = Loop2::polygon(&[Vec2::new(-20.0, -20.0), Vec2::new(20.0, -20.0), Vec2::new(20.0, 20.0), Vec2::new(-20.0, 20.0)]);
+    vec![
+        ("fillet", solidcraft_kernel::fillet_radii(&block, &[(Vec3::new(40.0, 15.0, 20.0), 5.0)]).unwrap()),
+        ("round", cylinder(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 12.0, 20.0).unwrap()),
+        ("hollow", {
+            let hole = cylinder(Vec3::new(15.0, 15.0, 8.0), Vec3::new(0.0, 0.0, 1.0), 6.0, 20.0).unwrap();
+            solidcraft_kernel::boolean(&block, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+        }),
+        ("cut ball", solidcraft_kernel::boolean(&sphere(Vec3::ZERO, 12.0).unwrap(), &block, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()),
+        ("loft", loft(&[(Plane::XY, square), (Plane::XY.offset(40.0), Loop2::circle(Vec2::ZERO, 10.0))]).unwrap()),
+    ]
+}
+
+#[test]
+fn a_part_with_a_face_left_bare_measures_as_with_all_its_facets() {
+    let (chord, gate) = (0.00125, 0.01);
+    let mut dice = Dice(39);
+    for (name, body) in parts_of_every_face() {
+        let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+        let whole = crate::FacetSolid::from_part(solid(), chord, gate).unwrap();
+        assert_eq!(whole.bare_faces(), 0);
+        let (lo, hi) = whole.bounds();
+        let size = hi - lo;
+        for face in 0..body.face_count() {
+            let part = crate::FacetSolid::with_bare_faces(solid(), chord, gate, &[face]).unwrap_or_else(|e| panic!("{name} face {face}: {e}"));
+            assert_eq!(part.bare_faces(), 1);
+            let (mut asked, mut told) = (0, 0);
+            for k in 0..600 {
+                // Anywhere round the part, and hard against its surface.
+                let at = |d: &mut Dice, a: f64, l: f64| d.between(a - 0.2 * l, a + 1.2 * l);
+                let mut p = Vec3::new(at(&mut dice, lo.x, size.x), at(&mut dice, lo.y, size.y), at(&mut dice, lo.z, size.z));
+                if k % 2 == 0 {
+                    let near = body.closest_to_point(&(0..body.face_count()).collect::<Vec<_>>(), &[], [p.x, p.y, p.z]).unwrap().unwrap().to;
+                    p = Vec3::new(near[0], near[1], near[2]) + dice.unit() * dice.between(0.0, 0.08);
+                }
+                let (truth, slack) = whole.mesh_distance(p);
+                let (low, high) = part.between(p);
+                assert!(
+                    low <= truth + slack / 2.0 + 1e-9 && truth - slack / 2.0 <= high + 1e-9,
+                    "{name} face {face} {p:?}: {truth} not in {low}..{high}"
+                );
+                asked += usize::from(part.asks_the_exact_part(p));
+                told += 1;
+                // A gouge is one on both, and as deep.
+                let (got, want) = (part.signed_distance(p).unwrap(), whole.signed_distance(p).unwrap());
+                assert_eq!(got < -gate, want < -gate, "{name} face {face} {p:?}: {got} not {want}");
+                assert!(got >= -gate || (got - want).abs() <= slack + 1e-4, "{name} face {face} {p:?}: {got} deep, not {want}");
+                // A tool said to be clear of the part is (its facets come nowhere in it).
+                let (axis, r, h) = (dice.unit(), dice.between(0.1, 6.0), dice.between(0.5, 30.0));
+                if let Some(Ok(true)) = part.misses_cylinder(p, axis, 0.0, h, r) {
+                    for _ in 0..20 {
+                        let side = axis.cross(dice.unit());
+                        let q = p + axis * dice.between(0.0, h) + side.normalized().unwrap_or(axis) * (dice.next() * r);
+                        if (q - p).dot(axis) <= h {
+                            assert!(whole.mesh_distance(q).0 > 0.0, "{name} face {face}: {q:?} is in the part");
+                        }
+                    }
+                }
+            }
+            println!("{name} face {face}: the exact part asked at {asked} of {told}");
+        }
+    }
+}
+
+#[test]
+fn a_check_on_a_part_with_a_bare_face_finds_what_it_finds_with_all_its_facets() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    // 0.5 into the plate, so the two join along the boss's round.
+    let boss = cylinder(Vec3::new(57.0, 56.0, 17.5), Vec3::Z, 20.0, 12.5).unwrap();
+    let body = solidcraft_kernel::boolean(&plate, &boss, solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+    let whole = crate::FacetSolid::from_part(solid(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let tool = flat(6.35);
+    let moves = |t: &Toolpath, on: &dyn Obstacle| {
+        let began = std::time::Instant::now();
+        let r = check_part(t, &tool, Some(on), None, &opts).unwrap();
+        (r.events.iter().map(|e| e.move_index).collect::<Vec<_>>(), r.cells_searched, began.elapsed())
+    };
+    for (into, degrees) in [(0.0, 90.0), (0.05, 6.0)] {
+        let t = round_the_boss(18.0, into, degrees);
+        let want = moves(&t, &whole);
+        assert_eq!(want.0.is_empty(), into == 0.0, "{:?}", want.0);
+        println!("{into} into the boss: all facets {} cells {:?}", want.1, want.2);
+        for face in 0..body.face_count() {
+            let part = crate::FacetSolid::with_bare_faces(solid(), opts.tolerance / 8.0, opts.tolerance, &[face]).unwrap();
+            let got = moves(&t, &part);
+            println!("  face {face} bare: {} cells {:?}", got.1, got.2);
+            // Clear of it, each tool position is still cleared whole, not cell by cell.
+            assert!(into > 0.0 || got.1 < 2_000, "face {face} bare: {} cells", got.1);
+            assert_eq!(got.0, want.0, "{into} into the boss, face {face} bare");
+        }
+    }
+}
+
+#[test]
+fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
+    use solidcraft_kernel::build::loft;
+    use solidcraft_math::{Loop2, Plane, PlaneGeom};
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    // Three bosses, square at the foot and round at the top, on a plate: 12 spline sides.
+    let mut body = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(150.0, 60.0, 18.0)).unwrap();
+    for x in [30.0, 75.0, 120.0] {
+        let (a, b) = (Vec2::new(x - 15.0, 15.0), Vec2::new(x + 15.0, 45.0));
+        let square = Loop2::polygon(&[a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)]);
+        let boss = loft(&[(Plane::XY.offset(17.5), square), (Plane::XY.offset(35.0), Loop2::circle(Vec2::new(x, 30.0), 9.0))]).unwrap();
+        body = solidcraft_kernel::boolean(&body, &boss, solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    }
+    let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+    let whole = crate::FacetSolid::from_part(solid(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let sides: Vec<usize> = (0..body.face_count())
+        .filter(|&f| body.face_exact(f).is_some_and(|e| crate::bound::SurfaceBound::of(&e.surface, e.form.as_ref()).is_patches()))
+        .collect();
+    assert!(sides.len() >= 12, "{} spline faces of {}", sides.len(), body.face_count());
+    let few: Vec<usize> = sides.iter().copied().take(body.face_count() / 2).collect();
+    let began = std::time::Instant::now();
+    let part = crate::FacetSolid::with_bare_faces(solid(), opts.tolerance / 8.0, opts.tolerance, &few).unwrap();
+    println!("{} of {} faces bare, {} facets, made in {:?}", part.bare_faces(), body.face_count(), part.triangles(), began.elapsed());
+    let tool = flat(6.35);
+    // Past the bosses' fronts, `off` from their feet at y 15, at `z`; into one of them for 2.
+    for (off, z, xs) in
+        [(0.5, 20.0, [10.0, 75.0, 140.0]), (0.1, 18.0, [10.0, 75.0, 140.0]), (-3.0, 34.0, [10.0, 75.0, 140.0]), (-0.3, 18.0, [74.0, 75.0, 76.0])]
+    {
+        let y = 15.0 - 6.35 / 2.0 - off;
+        let at = |x: f64, y: f64| [x, y, z];
+        let cut = |to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let t = Toolpath { moves: vec![Move { kind: MoveKind::Rapid, ..cut(at(xs[0], y)) }, cut(at(xs[1], y)), cut(at(xs[2], y))], ..wall_pass(0.0) };
+        let run = |on: &dyn Obstacle| {
+            let began = std::time::Instant::now();
+            let r = check_part(&t, &tool, Some(on), None, &opts).unwrap();
+            (r.events.iter().map(|e| e.move_index).collect::<Vec<_>>(), r.cells_searched, began.elapsed())
+        };
+        let (want, got) = (run(&whole), run(&part));
+        println!("{off} off the bosses at {z}: all facets {} cells {:?}, bare {} cells {:?}, hits {:?}", want.1, want.2, got.1, got.2, want.0);
+        assert_eq!(got.0, want.0, "{off} off at {z}");
+    }
 }
 
 /// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
@@ -1533,6 +1786,23 @@ fn an_stl_body_as_stock_is_read_on_its_own_triangles() {
     assert!(crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 1), 0.01).is_err());
 }
 
+/// A body with a face the mesher leaves out is checked as a part with that face bare, but never
+/// read as stock off its facets: a stock does not ask the exact part, and without it the value
+/// beside a bare face stands too low.
+#[test]
+fn a_body_with_a_bare_face_is_never_read_as_stock_off_its_facets() {
+    for (name, body) in parts_of_every_face() {
+        let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+        assert!(crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[]).is_ok(), "{name}");
+        for face in 0..body.face_count() {
+            let part = crate::FacetSolid::with_bare_faces(solid(), 0.01, 0.01, &[face]).unwrap();
+            assert_eq!(part.bare_faces(), 1);
+            let why = crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[face]).map(|s| s.bare_faces());
+            assert!(why.as_ref().is_err_and(|w| w.starts_with("1 face(s)")), "{name} face {face}: {why:?}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "timing, run by hand"]
 fn time_a_body_stock_on_the_exact_part_and_on_facets() {
@@ -1552,4 +1822,26 @@ fn time_a_body_stock_on_the_exact_part_and_on_facets() {
     timed("STL", &stl, None, 60.0);
     timed("exact", &plate_with_a_boss(), Some(4.0), 20.0);
     timed("exact", &plate_with_a_boss(), None, 20.0);
+}
+
+#[test]
+fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_not() {
+    // A 45 degree countersink, 15.875 down to 12.7 across, in the top of a plate at 19.05, and a
+    // 4.7625 ball touching its wall halfway down, its middle over the plate's top.
+    use solidcraft_kernel::{BoolOp, boolean, build::revolve};
+    use solidcraft_math::{Loop2, Plane, Region2};
+    let (top, r) = (19.05, 2.38125);
+    let v = Vec2::new;
+    let outer = Loop2::polygon(&[v(0.0, -1.0), v(6.35, -1.0), v(6.35, 17.4625), v(8.9375, 20.05), v(0.0, 20.05)]);
+    let plane = Plane { origin: Vec3::new(20.0, 20.0, 0.0), x: Vec3::X, y: Vec3::Z };
+    let tool = revolve(&plane, &[Region2 { outer, holes: vec![] }], v(0.0, 0.0), v(0.0, 1.0), std::f64::consts::TAU).unwrap();
+    let plate = box_solid(Vec3::ZERO, Vec3::new(40.0, 40.0, top)).unwrap();
+    let plate = boolean(&plate, &tool[0], BoolOp::Cut).unwrap().unwrap();
+    let facets = crate::FacetSolid::from_part(PartSolid::new(vec![plate]).unwrap(), 0.00125, 1e-4).unwrap();
+    let off = r * std::f64::consts::FRAC_1_SQRT_2;
+    let middle = Vec3::new(20.0 + 6.35 + 0.79375 - off, 20.0, 17.4625 + 0.79375 + off);
+    let d = facets.signed_distance(middle).unwrap();
+    assert!(d <= r + 1e-9 && d >= r - facets.under(), "{d}");
+    // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
+    assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
 }

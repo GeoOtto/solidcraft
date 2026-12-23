@@ -1544,7 +1544,7 @@ fn program_view(
         _ => setups.iter().rev().find_map(last_live),
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
-    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
+    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
     // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
     let selected: Vec<String> = match &w.pick {
         Some(Pick::Setup(id)) => setups
@@ -1619,8 +1619,9 @@ fn program_view(
                         let size = ui_kit::row_height() * 0.8;
                         let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
                         crate::icons::paint_icon(ui.painter(), at, tool_icon(t), 1.0);
-                        ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-                        crate::manufacture_tool_offsets::mark(ui, t);
+                        crate::manufacture_tool_offsets::marked(ui, t, |ui| {
+                            ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                        });
                     })
                     .response;
                 let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
@@ -2225,8 +2226,9 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width()).size().y;
-        (lines + 2.0 * t.space_8).min(full.height() * 0.4)
+        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        // The red box's own margins (`Text::Error`), and the gap over and under it.
+        (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), footer.top() - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));

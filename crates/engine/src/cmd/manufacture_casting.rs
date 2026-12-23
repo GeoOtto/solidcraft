@@ -641,27 +641,41 @@ fn changes(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.stock.changes";
     let r: CastingChangesParams = crate::schema::read(CMD, p)?;
     let mut out = casting_changes(s, &r.bodies);
-    out.short = short_of_part(s, &r.bodies);
+    (out.short, out.unchecked) = short_of_part(s, &r.bodies);
     reply(CMD, out)
 }
 
-/// Where the parts stand out of their `copies`: a casting that measures short leaves nothing to
-/// machine there. Each flat or round face of a copy is held against the part's own face there, at
-/// one point on it. A face that is still where the part has it is passed over first, so only the
-/// faces that were changed cost anything.
-pub fn short_of_part(s: &Session, copies: &[String]) -> Vec<ShortFace> {
+/// Where the parts stand out of their `copies`, and the copies that could not be checked: a casting
+/// that measures short leaves nothing to machine there. Each flat or round face of a copy is held
+/// against the part's own face there, at one point on it and at one for each of the part's faces
+/// it covers (a step lowered to its neighbor's height is one face with it). A face that is still
+/// where the part has it is passed over first, so only the faces that were changed cost anything.
+pub fn short_of_part(s: &Session, copies: &[String]) -> (Vec<ShortFace>, Vec<String>) {
     let st = s.model.state();
-    let mut out = Vec::new();
+    let (mut out, mut unchecked) = (Vec::new(), Vec::new());
     for copy in copies {
         let Some((part, copy)) = copied_from(s, copy).and_then(|p| Some((st.body(&p)?, st.body(copy)?))) else { continue };
-        for found in out_past(part, copy, &round_and_flat(copy)) {
-            out.extend(short_face(part, copy, found));
+        let faces = round_and_flat(part, copy);
+        match faces.as_ref().map_err(ToString::to_string).and_then(|f| out_past(part, f).map_err(|e| e.to_string())) {
+            Ok(found) => {
+                let mut said: Vec<ShortFace> = Vec::new();
+                for short in found.into_iter().filter_map(|f| short_face(part, copy, f)) {
+                    if said.iter().all(|x| x.face != short.face || (x.by - short.by).abs() > NO_MOVE) {
+                        said.push(short);
+                    }
+                }
+                out.extend(said);
+            }
+            Err(e) => {
+                log::warn!("{} is not held against the part: {e}", copy.name);
+                unchecked.push(copy.name.clone());
+            }
         }
     }
-    out
+    (out, unchecked)
 }
 
-/// A flat or round face of a copy: where it is, and the way out of the metal there.
+/// A spot on a flat or round face of a copy, and the way out of the metal there.
 struct CopyFace {
     index: usize,
     point: Vec3,
@@ -669,23 +683,59 @@ struct CopyFace {
     surface: FaceSurface,
 }
 
-/// The copy's flat and round faces, read in one kernel session: a session costs several times
-/// what a question in it does.
-fn round_and_flat(copy: &ModelBody) -> Vec<CopyFace> {
-    let spots: Vec<(usize, Vec3, FaceSurface)> = solidcraft_doc::naming::face_spots(copy)
+/// Each flat or round face of a body, with a spot on it.
+fn spots(b: &ModelBody) -> Vec<(usize, Vec3, FaceSurface)> {
+    solidcraft_doc::naming::face_spots(b)
         .into_iter()
         .enumerate()
         .filter_map(|(i, spot)| spot.and_then(|spot| Some((i, spot.point, spot.surface?))))
         .filter(|(_, _, f)| matches!(f, FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. }))
-        .collect();
-    probe(&copy.body, "casting faces", |k| {
-        let read = |(index, point, surface): (usize, Vec3, FaceSurface)| {
+        .collect()
+}
+
+/// The spots to look at on the copy's flat and round faces: one of its own each, and the part's
+/// spots that lie straight over it. Read in one kernel session: a session costs several times
+/// what a question in it does.
+fn round_and_flat(part: &ModelBody, copy: &ModelBody) -> Result<Vec<CopyFace>> {
+    let (own, theirs) = (spots(copy), spots(part));
+    Ok(probe(&copy.body, "casting faces", |k| {
+        let mut out = Vec::new();
+        let mut read = |index: usize, point: Vec3, surface: FaceSurface| {
             let n = Vec3::from(k.outward_normal(index, point.into())?).normalized()?;
             Some(CopyFace { index, point, n, surface })
         };
-        spots.into_iter().filter_map(read).collect()
-    })
-    .unwrap_or_default()
+        for (i, p, f) in &own {
+            out.extend(read(*i, *p, *f));
+        }
+        for (_, p, over) in &theirs {
+            let there: Vec<(usize, Vec3, FaceSurface)> = own.iter().filter_map(|(i, _, f)| Some((*i, under(f, over, *p)?, *f))).collect();
+            let away = |q: Vec3| (q - *p).length();
+            // The part's face is still on the copy.
+            if there.iter().any(|(i, q, f)| away(*q) <= NO_MOVE && read(*i, *q, *f).is_some()) {
+                continue;
+            }
+            out.extend(there.into_iter().filter(|(_, q, _)| away(*q) > SHORT).filter_map(|(i, q, f)| read(i, q, f)));
+        }
+        out
+    })?)
+}
+
+/// The point of the copy's surface `own` straight under `p`, a point of the part's surface
+/// `theirs`, when the two run side by side.
+fn under(own: &FaceSurface, theirs: &FaceSurface, p: Vec3) -> Option<Vec3> {
+    match (own, theirs) {
+        (FaceSurface::Plane { normal, point }, FaceSurface::Plane { normal: m, .. }) if along(normal.vec(), m.vec()) => {
+            Some(p + normal.vec() * (*point - p).dot(normal.vec()))
+        }
+        (FaceSurface::Cylinder { origin, axis, radius }, FaceSurface::Cylinder { origin: o, axis: a, .. })
+            if along(axis.vec(), a.vec()) && on_axis(*o, *origin, axis.vec()) =>
+        {
+            let d = p - *origin;
+            let foot = *origin + axis.vec() * d.dot(axis.vec());
+            Some(foot + (p - foot).normalized()? * *radius)
+        }
+        _ => None,
+    }
 }
 
 /// One of the copy's faces with the part's faces that lie out past it, looking the same way: how
@@ -696,9 +746,9 @@ struct Past<'a> {
 }
 
 /// The copy's faces that are not where the part has them, with the part's faces past each.
-fn out_past<'a>(part: &ModelBody, copy: &ModelBody, faces: &'a [CopyFace]) -> Vec<Past<'a>> {
+fn out_past<'a>(part: &ModelBody, faces: &'a [CopyFace]) -> Result<Vec<Past<'a>>> {
     let theirs: Vec<(usize, FaceSurface)> = (0..part.body.face_count()).filter_map(|i| face_surface(&part.body, i).map(|f| (i, f))).collect();
-    probe(&part.body, "casting against the part", |k| {
+    Ok(probe(&part.body, "casting against the part", |k| {
         let mut out = Vec::new();
         for face in faces {
             let mut there: Vec<(usize, f64, Option<f64>)> = theirs.iter().filter_map(|(i, f)| past(face, f).map(|(by, d)| (*i, by, d))).collect();
@@ -716,11 +766,7 @@ fn out_past<'a>(part: &ModelBody, copy: &ModelBody, faces: &'a [CopyFace]) -> Ve
             }
         }
         out
-    })
-    .unwrap_or_else(|e| {
-        log::warn!("{} is not held against the part: {e}", copy.name);
-        Vec::new()
-    })
+    })?)
 }
 
 /// How far out of the copy's `face` the part's surface `theirs` is, when it is the same kind of
@@ -780,7 +826,13 @@ pub fn casting_changes(s: &Session, asked: &[String]) -> CastingChanges {
         found.push((at, CastingChange { change: g.id, name: g.name.clone(), error }));
     }
     found.sort_by_key(|(at, _)| *at);
-    CastingChanges { copies, part: part.into_iter().flatten().collect(), changes: found.into_iter().map(|(_, c)| c).collect(), short: Vec::new() }
+    CastingChanges {
+        copies,
+        part: part.into_iter().flatten().collect(),
+        changes: found.into_iter().map(|(_, c)| c).collect(),
+        short: Vec::new(),
+        unchecked: Vec::new(),
+    }
 }
 
 /// The changes that no longer work in the stock of `setup`, or of the earlier setups its stock

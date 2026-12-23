@@ -2,7 +2,6 @@
 //! part's copy, a typed size moves the face, and the setup takes the copy as its stock.
 
 use serde_json::{Value, json};
-use solidcraft_engine::kernel::{FaceSurface, face_surface};
 
 use super::*;
 use crate::manufacture_stock::{STOCK_TYPES, StockType};
@@ -61,7 +60,11 @@ fn copy_part(h: &mut Harness, tool: Tool) {
     assert_eq!(part, ["Part"]);
     let ctx = egui::Context::default();
     start(&mut h.app, &ctx, "cam.stock.copy_part", json!({ "bodies": part }), Doing::Copy);
-    change(h, |f| f.stock.casting.arm(Some(tool)));
+    // The button lets go of the placement's pick as it turns the tool on.
+    change(h, |f| {
+        f.place.pick = None;
+        f.stock.casting.arm(Some(tool));
+    });
     settle(h);
     assert_eq!(form(h).stock.casting.copies, ["Part casting"]);
 }
@@ -93,7 +96,16 @@ fn holes_fill_faces_move_and_the_setup_takes_the_copy() {
     assert!(h.app.session.body_visible("Part casting") && !h.app.session.body_visible("Part"));
     assert_eq!(form(&h).place.pick, None);
     let part = volume(&h, "Part");
-    click(&mut h, "Part casting", round(0.125));
+    // Clicked on its rim, where a click on a small hole mostly lands.
+    let rim = {
+        let st = h.app.session.model.state();
+        let b = &st.body("Part casting").unwrap().body;
+        let wall = (0..b.face_count()).find(|i| face_surface(b, *i).is_some_and(round(0.125))).unwrap();
+        let t = Query::of(b);
+        (0..b.edge_count()).find(|e| !t.edge_is_line(*e) && t.edge_faces(*e).contains(&wall)).unwrap()
+    };
+    h.app.session.selection = vec![Sel::Edge { body: "Part casting".into(), index: rim, point: cad_values::Vec3::ZERO }];
+    settle(&mut h);
     let f = form(&h);
     assert_eq!(f.stock.casting.error, None);
     assert_eq!(f.stock.casting.changes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Filled 0.250 in hole"]);

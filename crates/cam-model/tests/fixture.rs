@@ -232,6 +232,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         internal: true,
         passes: p.clone(),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: Default::default(),

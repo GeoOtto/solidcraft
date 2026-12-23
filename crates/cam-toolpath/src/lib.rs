@@ -27,6 +27,7 @@
 pub mod adaptive;
 mod blend;
 pub mod bore;
+pub mod bore_cone;
 mod build;
 pub mod chamfer;
 mod clip;
@@ -113,6 +114,10 @@ pub struct Geometry {
     /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
     /// them).
     pub bores: Vec<bore::BoreHole>,
+    /// The highest material standing over the round holes to bore, read over each whole hole from
+    /// the stock left before this operation (the engine fills it). `None`: not read, and the
+    /// whole stock's top counts instead.
+    pub bore_material_top: Option<f64>,
     /// Loops of walls to bore round that are not one round hole (a slot, any closed pocket
     /// outline; George 2026-12-16 "ramp around it like Bore's helix"): each the area inside the
     /// walls, metal outside, in the frame's XY plane (the engine fills them from picked walls).
@@ -137,6 +142,9 @@ pub struct Geometry {
     /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
     /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
     pub own_part: Vec<fixtures::OwnSection>,
+    /// For a 2D contour of edges picked at several heights: the lowest, over which `own_part`
+    /// stands. Said where that leaves cutting out.
+    pub lowest_pick: Option<f64>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -477,7 +485,8 @@ fn made<K: Regions>(
     | Strategy::Contour2d { passes, .. }
     | Strategy::Slot { passes, .. }
     | Strategy::Pocket2d { passes, .. }
-    | Strategy::Adaptive2d { passes, .. } = strategy
+    | Strategy::Adaptive2d { passes, .. }
+    | Strategy::Bore { passes, .. } = strategy
     {
         if let Some(h) = passes.feed_height
             && !(h.is_finite() && h >= 0.0)
@@ -486,7 +495,10 @@ fn made<K: Regions>(
         }
         // Carried stock (Vera, #184): the Conservative stock's highest point, which is at or
         // above its top under the tool anywhere; a stock with nothing known feeds from retract.
-        feeds.feed_plane = feed_plane(passes, stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok());
+        // A bore's tool comes down inside its own hole, so only what stands over the holes counts:
+        // one down in a counterbore already cut feeds from just over its own top.
+        let over_holes = geometry.bore_material_top.filter(|_| matches!(strategy, Strategy::Bore { internal: true, .. }));
+        feeds.feed_plane = feed_plane(passes, over_holes.or_else(|| stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok()));
     }
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
@@ -1076,7 +1088,7 @@ fn made<K: Regions>(
                 moves
             }
         }
-        Strategy::Bore { internal, passes, pitch, finishing_passes, spring_pass, direction, .. } => {
+        Strategy::Bore { internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction, .. } => {
             let climb = match direction {
                 CutDirection::Climb => true,
                 CutDirection::Conventional => false,
@@ -1086,6 +1098,7 @@ fn made<K: Regions>(
             let spec = bore::BoreSpec {
                 internal: *internal,
                 pitch: *pitch,
+                radial_passes: *radial_passes,
                 finishing_passes: *finishing_passes,
                 spring_pass: *spring_pass,
                 climb,
@@ -1112,6 +1125,29 @@ fn made<K: Regions>(
                 findings.extend(found);
                 moves
             };
+            // A cone is short lines the control can't offset: cut as Computer, and said.
+            if op.compensation != solidcraft_cam_model::Compensation::Computer
+                && let Some(h) = kept.iter().find(|h| h.cone.is_some())
+            {
+                findings.push(Finding {
+                    at: [h.at.x, h.at.y, passes.top],
+                    kind: FindingKind::note("Cutter compensation at the control can't be used on a cone: it is cut with the computer's", &[]),
+                });
+            }
+            if radial_passes.is_some()
+                && let Some(first) = geometry
+                    .wall_loops
+                    .first()
+                    .and_then(|w| w.outer.segs.first())
+                    .or_else(|| geometry.open_slots.first().and_then(|s| s.walls.first()))
+            {
+                use solidcraft_math::prelude::*;
+                let at = first.start();
+                findings.push(Finding {
+                    at: [at.x, at.y, passes.top],
+                    kind: FindingKind::note("The number of passes is for round holes: the slots and pockets are cleared whole", &[]),
+                });
+            }
             // Loops of walls (a slot, a pocket's outline), and slots open to the stock's edge
             // carried out past it, each kept only clear of the fixtures.
             let r = tool.diameter / 2.0;
@@ -1228,9 +1264,21 @@ fn made<K: Regions>(
         coolant: feeds.coolant,
         work_plane,
         moves,
-        findings: fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, &parts)).collect(),
+        findings: said_over(geometry, strategy, fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, &parts)).collect()),
         control_profile: None,
     })
+}
+
+/// `findings`, with what to do where a contour of edges at several heights is kept out of the
+/// picked part itself.
+fn said_over(geometry: &Geometry, strategy: &Strategy, mut findings: Vec<Finding>) -> Vec<Finding> {
+    let own = |body: &str| geometry.own_part.iter().any(|o| o.name == body);
+    let blocked = |f: &&Finding| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if own(body));
+    if let (Strategy::Contour2d { .. }, Some(z), Some(at)) = (strategy, geometry.lowest_pick, findings.iter().find(blocked).map(|f| f.at)) {
+        let text = "The edges are picked at different heights, so nothing is cut into the part above the lowest one, at Z {}. To cut what is left out, make one Contour for each height";
+        findings.push(Finding { at, kind: FindingKind::note(text, &[z]) });
+    }
+    findings
 }
 
 /// `f` as it is said: cutting left out for one of `parts` (part bodies of the setup, by name)

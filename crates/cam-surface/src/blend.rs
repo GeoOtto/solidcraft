@@ -63,7 +63,11 @@ pub struct Blend {
     pub stepover: f64,
     /// A scallop height to leave instead of the stepover. Used with a round-ended cutter.
     pub cusp: Option<f64>,
+    /// Two curves the passes run between, from the first to the second, each as lines of places
+    /// along edges of the picked faces. `None`: the passes step in from the faces' outline.
+    pub between: Option<[Vec<Vec<P3>>; 2]>,
     /// How far past the outline the passes carry on, in line with the faces (0: not at all).
+    /// Between two curves, how far past the outline each pass's ends run straight on.
     pub extension: f64,
     pub order: BlendOrder,
     pub floor: f64,
@@ -138,14 +142,14 @@ impl Mesh {
                 continue;
             }
             let mut c = [0u32; 3];
-            for k in 0..3 {
+            for (k, corner) in c.iter_mut().enumerate() {
                 // Faces that meet share their edges' points exactly (`+ 0.0`: no minus nought).
                 let place = f.p[k].map(|v| (v + 0.0).to_bits());
                 let g = *places.entry(place).or_insert_with(|| {
                     m.p.push(f.p[k]);
                     m.p.len() as u32 - 1
                 });
-                c[k] = *seen.entry((g, f.face)).or_insert_with(|| {
+                *corner = *seen.entry((g, f.face)).or_insert_with(|| {
                     m.g.push(g);
                     m.n.push(unit(f.n[k]).unwrap_or([0.0, 0.0, 1.0]));
                     m.g.len() as u32 - 1
@@ -425,12 +429,12 @@ fn gap(m: &Mesh, near: f64) -> Option<(P3, f64)> {
     best
 }
 
-/// How far in each corner is from the outline, in passes: marched outward from the outline over
+/// How far in each corner is from the corners `from` (the outline's), in passes: marched outward over
 /// the facets, each `slow` passes to the millimetre.
 ///
 /// `known`: how far in the first corners are from the march before the facets were split again.
 /// Only what is round the new corners is marched then.
-fn march(m: &Mesh, edges: &[((u32, u32), Sides)], slow: &[f64], known: Vec<f64>) -> Vec<f64> {
+fn march(m: &Mesh, edges: &[((u32, u32), Sides)], from: &[u32], slow: &[f64], known: Vec<f64>) -> Vec<f64> {
     #[derive(PartialEq)]
     struct Next(f64, u32);
     impl Eq for Next {}
@@ -480,14 +484,10 @@ fn march(m: &Mesh, edges: &[((u32, u32), Sides)], slow: &[f64], known: Vec<f64>)
             }
         }
     }
-    for (e, s) in edges {
-        if s[1] == NONE {
-            for g in [e.0, e.1] {
-                if d[g as usize] > 0.0 {
-                    d[g as usize] = 0.0;
-                    heap.push(Next(0.0, g));
-                }
-            }
+    for &g in from {
+        if d[g as usize] > 0.0 {
+            d[g as usize] = 0.0;
+            heap.push(Next(0.0, g));
         }
     }
     // The facets round each corner.
@@ -755,8 +755,56 @@ fn ridges(m: &Mesh, d: &[f64], edges: &[((u32, u32), Sides)]) -> Vec<bool> {
     out
 }
 
+/// The corners on the faces' outline.
+fn outline(edges: &[((u32, u32), Sides)]) -> Vec<u32> {
+    edges.iter().filter(|(_, s)| s[1] == NONE).flat_map(|(e, _)| [e.0, e.1]).collect()
+}
+
+/// The corners along `curve`: the ends of the sides that run along it, within `by`.
+fn along(m: &Mesh, edges: &[((u32, u32), Sides)], curve: &[Vec<P3>], by: f64) -> Vec<u32> {
+    let bits: Vec<(P3, P3)> = curve.iter().flat_map(|l| l.windows(2).filter_map(|w| Some((*w.first()?, *w.last()?)))).collect();
+    let on = |p: P3| {
+        bits.iter().any(|(a, b)| {
+            let (e, q) = (sub(*b, *a), sub(p, *a));
+            let t = (dot(q, e) / dot(e, e).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            len(add(q, e, -t)) <= by
+        })
+    };
+    let there: Vec<bool> = m.p.iter().map(|p| on(*p)).collect();
+    let side = |e: &(u32, u32)| {
+        let (a, b) = (e.0 as usize, e.1 as usize);
+        there[a] && there[b] && on(add(m.p[a], sub(m.p[b], m.p[a]), 0.5))
+    };
+    edges.iter().map(|(e, _)| e).filter(|e| side(e)).flat_map(|e| [e.0, e.1]).collect()
+}
+
+/// How far from the first curve to the second each corner is, in passes: as many as the widest
+/// place between them needs, so no two passes are more than one apart there.
+fn between(m: Mesh, slow: &[f64], curves: &[Vec<Vec<P3>>; 2], by: f64) -> Result<Field, SurfaceError> {
+    let edges = m.edges();
+    let far = |k: usize, which| {
+        let from = along(&m, &edges, &curves[k], by);
+        if from.is_empty() { Err(SurfaceError::Curve { which }) } else { Ok(march(&m, &edges, &from, slow, Vec::new())) }
+    };
+    let (a, b) = (far(0, "start")?, far(1, "end")?);
+    let most = a.iter().zip(&b).map(|(a, b)| a + b).filter(|l| l.is_finite()).fold(0.0, f64::max);
+    let d = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| match a + b {
+            // Not joined to both curves.
+            l if !l.is_finite() => f64::INFINITY,
+            l if l > 0.0 => most * (a / l),
+            _ => 0.0,
+        })
+        .collect();
+    let mut f = done(m, d, slow);
+    f.ridge.fill(false);
+    Ok(f)
+}
+
 /// `spacing(face, k)`: the most distance between passes where that face bulges by `k` (1/mm).
-fn field(facets: &[GuideFacet], spacing: &dyn Fn(usize, f64) -> f64, step: f64, stop: Stop) -> Result<Field, SurfaceError> {
+fn field(facets: &[GuideFacet], s: &Blend, spacing: &dyn Fn(usize, f64) -> f64, step: f64, stop: Stop) -> Result<Field, SurfaceError> {
     let mut m = Mesh::new(facets);
     let h = step.max(0.25).max((2.3 * m.area() / EVEN_CORNERS).sqrt());
     m.even(h, stop)?;
@@ -780,7 +828,10 @@ fn field(facets: &[GuideFacet], spacing: &dyn Fn(usize, f64) -> f64, step: f64, 
                     1.0 / spacing(*face as usize, k).max(1e-9)
                 })
                 .collect();
-        d = march(&m, &edges, &slow, d);
+        if let Some(curves) = &s.between {
+            return between(m, &slow, curves, 2.0 * s.tolerance);
+        }
+        d = march(&m, &edges, &outline(&edges), &slow, d);
         rounds += 1;
         if rounds > 8 {
             return Ok(done(m, d, &slow));
@@ -941,7 +992,7 @@ fn extended(outline: &[(Vec<OnFace>, bool)], near: &Near, out: f64, sag: f64) ->
             let ok = near.to(p).is_none_or(|d| d >= 0.999 * out - 1e-9);
             pts.push((OnFace { p, ..at }, ok));
         };
-        for i in 0..n {
+        for (i, at) in l.iter().enumerate() {
             let before = if i > 0 {
                 ways.get(i - 1).copied().flatten()
             } else if *closed {
@@ -957,11 +1008,11 @@ fn extended(outline: &[(Vec<OnFace>, bool)], near: &Near, out: f64, sag: f64) ->
                         let t = k as f64 / steps as f64;
                         // Evenly enough round the corner: halves of a chord, brought out to the arc.
                         if let Some(w) = unit(add([a[0] * (1.0 - t), a[1] * (1.0 - t), a[2] * (1.0 - t)], b, t)) {
-                            put(l[i], w);
+                            put(*at, w);
                         }
                     }
                 }
-                (Some(w), None) | (None, Some(w)) => put(l[i], w),
+                (Some(w), None) | (None, Some(w)) => put(*at, w),
                 (None, None) => {}
             }
         }
@@ -972,6 +1023,19 @@ fn extended(outline: &[(Vec<OnFace>, bool)], near: &Near, out: f64, sag: f64) ->
         }
     }
     made
+}
+
+/// The pass `line` with each end run `out` straight on.
+fn run_on(line: &mut Vec<OnFace>, out: f64) {
+    for _ in 0..2 {
+        // The last bit long enough to tell its way by.
+        if let Some(e) = line.last().copied()
+            && let Some(w) = line.iter().rev().map(|o| sub(e.p, o.p)).find(|w| len(*w) > 1e-3).and_then(unit)
+        {
+            line.push(OnFace { p: add(e.p, w, out), ..e });
+        }
+        line.reverse();
+    }
 }
 
 /// A pass as laid: its places, whether it closes on itself, how far in it is (in passes, less than
@@ -990,6 +1054,8 @@ struct Notes {
     undercut: bool,
     /// Where the passes came out this far apart after the last tightening.
     wide: Option<(P3, f64)>,
+    /// A place on a picked face that the two curves aren't joined by.
+    unjoined: Option<P3>,
     /// Where two picked faces come this near without meeting.
     gap: Option<(P3, f64)>,
 }
@@ -1012,10 +1078,12 @@ fn laid(facets: &[GuideFacet], s: &Blend, cutters: &Cutters, notes: &mut Notes, 
     let spacing = |face: usize, k: f64| spacing_of(s, cutters.of(face), k);
     let step = step_of(s, cutters);
     notes.undercut = facets.iter().any(away);
-    let f = field(facets, &spacing, step, stop)?;
+    let f = field(facets, s, &spacing, step, stop)?;
     notes.coarse = f.m.p.len() >= MAX_CORNERS;
+    notes.unjoined = f.d.iter().zip(&f.m.p).find(|(d, _)| !d.is_finite()).filter(|_| s.between.is_some()).map(|(_, p)| *p);
     notes.gap = gap(&f.m, 2.0 * s.tolerance);
     let widest = f.apart.iter().copied().filter(|a| a.is_finite()).fold(0.0, f64::max);
+    let end = f.d.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::max);
     let mut scale = 1.0;
     let mut out: Vec<Laid> = Vec::new();
     let flag = stop.flag();
@@ -1023,7 +1091,13 @@ fn laid(facets: &[GuideFacet], s: &Blend, cutters: &Cutters, notes: &mut Notes, 
         let made = solidcraft_cam_par::try_map(at.len(), |i| {
             Stop::quiet(flag).check()?;
             let (at, on) = at[i];
-            let level = if at == 0.0 { FIRST } else { at / scale };
+            let level = if at == 0.0 {
+                FIRST
+            } else if s.between.is_some() {
+                (at / scale).min(end - FIRST)
+            } else {
+                at / scale
+            };
             Ok::<_, SurfaceError>(lines(&f.m, &f.d, level, on).into_iter().map(|(line, closed)| Laid { at, line, closed }).collect::<Vec<_>>())
         })?;
         out.extend(made.into_iter().flatten());
@@ -1032,14 +1106,19 @@ fn laid(facets: &[GuideFacet], s: &Blend, cutters: &Cutters, notes: &mut Notes, 
     for round in 0..4 {
         stop.check()?;
         out.clear();
-        let top = f.d.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::max) * scale;
+        if s.between.is_some() && end > 0.0 {
+            // A whole number of passes from one curve to the other, the last one on it.
+            scale = (end * scale - 1e-9).ceil().max(1.0) / end;
+        }
+        let top = end * scale;
         notes.too_many = top >= MAX_PASSES as f64;
-        let count = (top as usize).min(MAX_PASSES) + 1;
+        let count = ((top + 1e-9) as usize).min(MAX_PASSES) + 1;
         let whole = crossed(&f, scale, 0.0, count);
         lay(scale, &whole.iter().enumerate().map(|(k, on)| (k as f64, on.as_slice())).collect::<Vec<_>>(), &mut out)?;
         // Measured on the passes as laid, at every place: the marched distance is not trusted.
         let (share, mut worst, mut at) = left(&f, &out, widest)?;
-        if worst > 1.0 {
+        // Between two curves the passes are kept whole, and all moved closer, unless that ran out.
+        if worst > 1.0 && (s.between.is_none() || round == 3) {
             let short = wanting(&f, &share, scale, &crossed(&f, scale, 0.5, count))?;
             lay(scale, &short.iter().map(|(k, on)| (*k as f64 + 0.5, on.as_slice())).collect::<Vec<_>>(), &mut out)?;
             out.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -1054,7 +1133,11 @@ fn laid(facets: &[GuideFacet], s: &Blend, cutters: &Cutters, notes: &mut Notes, 
         }
         scale *= worst.min(1.2);
     }
-    if s.extension > 0.0 {
+    if s.between.is_some() {
+        for l in out.iter_mut().filter(|l| !l.closed && s.extension > 0.0) {
+            run_on(&mut l.line, s.extension);
+        }
+    } else if s.extension > 0.0 {
         let outline: Vec<(Vec<OnFace>, bool)> = lines(&f.m, &f.d, FIRST, &(0..f.m.t.len() as u32).collect::<Vec<_>>());
         let near = Near::new(outline.iter().map(|l| l.0.as_slice()), 1.01 * s.extension);
         let count = ((s.extension / step - 1e-6).ceil().max(1.0) as usize).min(MAX_PASSES);
@@ -1178,7 +1261,10 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: 
     let mut notes = Notes::default();
     let passes = laid(facets, s, cutters, &mut notes, Stop::quiet(stop.flag()))?;
     let step = step_of(s, cutters);
-    let passes: Vec<Pass> = in_order(passes, s, step).into_iter().map(|l| Pass { line: l.line, guide_only: l.at < 0.0 }).collect();
+    let passes: Vec<Pass> = in_order(passes, s, step)
+        .into_iter()
+        .map(|l| Pass { guide_ends: s.between.is_some() && s.extension > 0.0 && !l.closed, line: l.line, guide_only: l.at < 0.0 })
+        .collect();
     let mut out = cut_passes(part, stack, cutters, &passes, &cut, stop)?;
     let at = out.moves.first().map_or([0.0; 3], |m| m.to);
     if notes.undercut && !out.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == crate::flow::UNDERCUT_NOTE)) {
@@ -1186,6 +1272,9 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: 
     }
     if notes.too_many {
         out.findings.push(Finding { at, kind: left_uncut(TOO_MANY_NOTE) });
+    }
+    if let Some(at) = notes.unjoined {
+        out.findings.push(Finding { at, kind: left_uncut(UNJOINED_NOTE) });
     }
     if notes.coarse {
         out.findings.push(Finding { at, kind: FindingKind::note(COARSE_NOTE, &[]) });
@@ -1202,6 +1291,8 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: 
 /// Said once when there would be more passes than [`MAX_PASSES`].
 pub const TOO_MANY_NOTE: &str =
     "the stepover is too small for the picked faces: the middle of them was left after the most passes one operation may have";
+/// Said once when the passes from one curve to the other can't get to a picked face.
+pub const UNJOINED_NOTE: &str = "a picked face doesn't join the two curves: it was left";
 /// Said once when the faces are too much for one Blend to be measured as finely as it should.
 pub const COARSE_NOTE: &str =
     "Too much area for one Blend at this stepover: the spacing where passes meet was only checked roughly. Split the faces between two operations";

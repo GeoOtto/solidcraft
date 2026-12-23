@@ -379,6 +379,10 @@ pub enum Strategy {
     /// then a flat circle at `passes.bottom`, in radial rings `passes.stepover` apart from the
     /// drilled hole (or from solid) out to the wall less `passes.radial_stock_to_leave`.
     /// `finishing_passes` more turns at the full radius, `spring_pass` one repeat there.
+    /// `radial_passes` cuts only that many rings inside a round hole, counted in from the wall
+    /// `passes.stepover` apart (at least 1; None = as many as clear everything from the hole
+    /// already there); a middle left standing is named (`FindingKind::CoreLeft`). Decided
+    /// 2026-12-23 (integrator, comparison part 7).
     /// `direction` is Climb or Conventional (Both is refused). Plan
     /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
     Bore {
@@ -388,6 +392,8 @@ pub enum Strategy {
         passes: Passes,
         #[serde(default)]
         pitch: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radial_passes: Option<u32>,
         #[serde(default = "one_pass")]
         finishing_passes: u32,
         #[serde(default)]
@@ -500,6 +506,10 @@ pub enum Strategy {
         /// fantastic"). 0 stops at the outline.
         #[serde(default)]
         extension: f64,
+        /// Two curves along the picked faces' edges for the passes to run between, from `start` to
+        /// `end`. `None`: they step in from the faces' outline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curves: Option<BlendCurves>,
         #[serde(default)]
         order: BlendOrder,
         /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
@@ -788,11 +798,19 @@ pub enum FlowLines {
     V,
 }
 
+/// The two curves Blend's passes run between: edges of the picked faces, by name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlendCurves {
+    pub start: Vec<String>,
+    pub end: Vec<String>,
+}
+
 /// Which of Blend's passes are cut first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendOrder {
-    /// From the faces' outline to the middle.
+    /// From the faces' outline to the middle, or from the start curve to the end curve.
     #[default]
     OutsideIn,
     InsideOut,

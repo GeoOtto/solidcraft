@@ -34,7 +34,6 @@ use solidcraft_doc::manufacture::model::{
     BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock,
     Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
-use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_ceiling::setup_ceiling;
@@ -533,17 +532,25 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::Blend3d { extension, order, cusp, direction, .. } => {
+        Strategy::Blend3d { extension, curves, order, cusp, direction, .. } => {
             if follow.is_empty() {
                 return Err("none of the faces picked for Blend could be read".into());
             }
             let cutters = cutters_for(&stack, &follow, &exact)?;
             let frame_in = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
             let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
+            let between = match curves {
+                Some(c) => Some([
+                    guide_curve(st, setup, &c.start, "start", &frame_in, FACET_SHARE * tolerance)?,
+                    guide_curve(st, setup, &c.end, "end", &frame_in, FACET_SHARE * tolerance)?,
+                ]),
+                None => None,
+            };
             let smoothing = 0.5 * tolerance;
             let s = Blend {
                 stepover: passes.stepover,
                 cusp: *cusp,
+                between,
                 extension: *extension,
                 order: match order {
                     BlendOrder::OutsideIn => blend::BlendOrder::OutsideIn,
@@ -757,6 +764,22 @@ fn read_part(
             groups[face] = g + 1;
         }
     }
+    // A round face that came in as several pieces is cut whole: the pieces no group names go with
+    // the one that is named (a cone picked by one half was cut on that half only, 2026-12-22).
+    for (name, groups) in &mut bodies {
+        let Some(b) = st.body(name) else { continue };
+        for g in 1..=surfaces.len() {
+            let named: Vec<usize> = (0..groups.len()).filter(|f| groups[*f] == g).collect();
+            for face in super::manufacture_plane::whole_round_faces(b, &named) {
+                if groups.len() <= face {
+                    groups.resize(face + 1, 0);
+                }
+                if groups[face] == 0 {
+                    groups[face] = g;
+                }
+            }
+        }
+    }
     let records: Vec<(&solidcraft_kernel::Body, Vec<usize>)> = bodies
         .iter()
         .filter_map(|(name, groups)| {
@@ -866,6 +889,29 @@ fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &S
         base += faces;
     }
     Ok(out)
+}
+
+/// The edges `edges` names, as places along each in the toolpath's frame, no further than `sag`
+/// off it: Blend's `which` curve.
+fn guide_curve(st: &ModelState, setup: &Setup, edges: &[String], which: &str, frame: &SurfaceFrame, sag: f64) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    if edges.is_empty() {
+        return Err(format!("pick the {which} curve for Blend: edges of the picked faces"));
+    }
+    edges
+        .iter()
+        .map(|reference| {
+            let (b, i) = locate(st, &setup.part_bodies, reference, RefKind::Edge)?;
+            let points = solidcraft_kernel::query::Query::of(&b.body).edge_points(i, sag).filter(|p| p.len() >= 2);
+            let points = points.ok_or_else(|| format!("an edge of Blend's {which} curve could not be read"))?;
+            Ok(points
+                .iter()
+                .map(|(_, p)| {
+                    let p = frame.map([p.x, p.y, p.z, 1.0]);
+                    [p[0], p[1], p[2]]
+                })
+                .collect())
+        })
+        .collect()
 }
 
 /// Whether `picked` holds any face to outline.

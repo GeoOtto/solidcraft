@@ -206,9 +206,19 @@ impl ManualForm {
         program["tools"].as_array()?.iter().find(|t| t["id"] == id.as_str())?["number"].as_u64()
     }
 
-    /// Why the post leaves out a check of the picked tool, if it does: a probe or a hand-loaded
-    /// tool (cam-post `break_check_tool`).
+    /// What the entry can do: a tool break check only where the setup's machine has a tool setter
+    /// (or nobody has said). One already saved stays listed, with why the post leaves it out.
+    fn choices(&self, program: &Value) -> Vec<ManualChoice> {
+        let no_setter = has_no_tool_setter(program, &self.setup) && self.choice != ManualChoice::BreakCheck;
+        ManualChoice::ALL.into_iter().filter(|c| !(no_setter && *c == ManualChoice::BreakCheck)).collect()
+    }
+
+    /// Why the post leaves out the break check, if it does: a machine with no tool setter, a probe
+    /// or a hand-loaded tool (cam-post `break_check_tool`).
     fn left_out_why(&self, program: &Value) -> Option<&'static str> {
+        if has_no_tool_setter(program, &self.setup) {
+            return Some(tr!("ui.cam.manual.no_tool_setter"));
+        }
         let id = self.tool.as_deref()?;
         if is_probe(program, id) {
             Some(tr!("ui.cam.manual.tool_probe"))
@@ -299,10 +309,11 @@ pub fn show(
     let doc = &app.session.doc;
     let title = if f.editing.is_some() { tr!("ui.cam.manual.edit") } else { tr!("cmd.cam.operation.manual_nc") };
     ui_kit::text(ui, title, ui_kit::Text::Heading("cam_manual_nc"));
-    let labels: Vec<&str> = ManualChoice::ALL.iter().map(|c| c.label()).collect();
-    let mut index = ManualChoice::ALL.iter().position(|c| *c == f.choice).unwrap_or(0);
+    let choices = f.choices(program);
+    let labels: Vec<&str> = choices.iter().map(|c| c.label()).collect();
+    let mut index = choices.iter().position(|c| *c == f.choice).unwrap_or(0);
     tip(ui, f.choice.tip(), |ui| ui_kit::choice_row(ui, tr!("ui.cam.manual.what"), "cam_manual_what", &mut index, &labels));
-    f.choice = ManualChoice::ALL.get(index).copied().unwrap_or(ManualChoice::OptionalStop);
+    f.choice = choices.get(index).copied().unwrap_or(ManualChoice::OptionalStop);
     match f.choice {
         ManualChoice::OptionalStop => {}
         ManualChoice::Stop => {
@@ -366,6 +377,12 @@ pub fn show(
 /// The program's tool `id`, as `cam.program` lists it.
 fn tool_of<'a>(program: &'a Value, id: &str) -> Option<&'a Value> {
     program["tools"].as_array()?.iter().find(|t| t["id"] == id)
+}
+
+/// Whether the machine of `setup` is known to have no tool setter on its table.
+fn has_no_tool_setter(program: &Value, setup: &str) -> bool {
+    let find = |list: &str, id: &Value| program[list].as_array().and_then(|l| l.iter().find(|x| x["id"] == *id));
+    find("setups", &json!(setup)).and_then(|s| find("machines", &s["machine"])).is_some_and(|m| m["tool_setter"] == false)
 }
 
 /// Whether tool `id` is a probe.

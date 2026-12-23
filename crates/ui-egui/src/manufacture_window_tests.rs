@@ -99,7 +99,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
-    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form", "solidcraft.manufacture_tools"] {
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form", "solidcraft.manufacture_tools", "solidcraft.print_callouts"] {
         let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
         assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
@@ -1159,11 +1159,17 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
 #[test]
 fn a_refused_save_says_why_beside_the_buttons() {
     crate::i18n::install();
+    refused_save_says(tr!("ui.cam.machine_pick_first"));
+    // One that wraps to several lines shows its last line whole.
+    refused_save_says(&"Diameter: this is a longer reason. ".repeat(4));
+}
+
+fn refused_save_says(why: &str) {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
     let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-    let why = tr!("ui.cam.machine_pick_first").to_string();
+    let why = why.trim().to_string();
     let mut out = ctx.run_ui(input, |ui| {
         with_pinned_buttons(ui, "test_form", Some(&why), |ui| {
             for _ in 0..80 {
@@ -1180,4 +1186,6 @@ fn a_refused_save_says_why_beside_the_buttons() {
     };
     let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
     assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
+    let strip_bottom = f64::from(400.0 - ui_kit::row_height() * 1.6);
+    assert!(reason.y1 + f64::from(solidcraft_theme::Tokens::get().space_6) <= strip_bottom + 0.5, "cut off: {reason:?} {strip_bottom}");
 }
