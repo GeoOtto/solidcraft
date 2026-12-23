@@ -787,7 +787,14 @@ fn made<K: Regions>(
             // drilled and thread-milled holes are ([`holes_clear_of`]).
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             let passes = lifted.as_ref().unwrap_or(passes);
-            let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, stop);
+            // The wall's ring of each round hole or boss. Control's part edge isn't worked out for
+            // a helix, so it is cut as Computer and named, as slots' and pockets' walls are.
+            let comp = match op.compensation {
+                Compensation::Wear | Compensation::InverseWear => comp::Comp::of(op.compensation, passes, tool.diameter / 2.0),
+                _ => None,
+            };
+            comp_placed = comp.is_some();
+            let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, comp.as_ref(), stop);
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::new(fx, tool, passes);
@@ -854,6 +861,12 @@ fn made<K: Regions>(
             let (closed, open): (Vec<_>, Vec<_>) = walls.into_iter().partition(|(_, out)| out.is_none());
             let closed: Vec<Region2> = closed.into_iter().map(|(w, _)| w).collect();
             let open: Vec<(Region2, cad_values::Vec2)> = open.into_iter().filter_map(|(w, out)| out.map(|o| (w, o))).collect();
+            // Only round holes and bosses are compensated.
+            if comp_placed && let Some(p) = closed.first().or(open.first().map(|(w, _)| w)).and_then(|w| w.outer.segs.first()) {
+                use solidcraft_math::prelude::*;
+                let p = p.start();
+                findings.push(comp::not_built([p.x, p.y, passes.top]));
+            }
             if !closed.is_empty() {
                 let (more, found) = bore::wall_loops(kernel, &closed, &spec, passes, tool, &feeds, stop)?;
                 findings.extend(found);

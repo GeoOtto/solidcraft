@@ -649,3 +649,27 @@ fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
     let face = r.motions.iter().find(|m| m.section.as_deref() == Some("FACE A") && matches!(m.kind, NcMotionKind::Linear)).unwrap();
     assert!(face.unknown.contains(&'X') && face.unknown.contains(&'Y'), "{face:?}");
 }
+
+#[test]
+fn cutter_comp_down_a_helix_reads_back_to_the_moves_and_says_the_offset_is_not_followed() {
+    let tp = path("Contour", "em", 5000.0, super::comped_bore(true, true));
+    let text = super::post_comp(solidcraft_cam_model::Compensation::Wear, tp.clone(), &vf2(), crate::PostOptions::default()).unwrap();
+    let r = read(&vf2(), &text, std::slice::from_ref(&tp));
+    assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+    assert!(matches!(&r.findings[0], NcFinding::NotFollowed { what, .. } if what.contains("G41 D1") && what.contains("until G40")));
+    round_trip(&r, &tp);
+    // The arcs go down as the toolpath's do.
+    let depths: Vec<Option<f64>> = r.motions.iter().filter(|m| matches!(m.kind, NcMotionKind::Arc { .. })).map(|m| m.target.z).collect();
+    assert_eq!(depths.len(), 4);
+    for (z, inch) in depths.into_iter().zip([-0.05, -0.1, -0.1, -0.1]) {
+        assert!((z.unwrap() - inch * IN).abs() < WORD);
+    }
+    // G41 with no D names no offset: unread.
+    let bare = text.replace(" D1", "");
+    assert!(
+        read(&vf2(), &bare, std::slice::from_ref(&tp))
+            .findings
+            .iter()
+            .any(|f| matches!(f, NcFinding::Unread { why, .. } if why.contains("no D word")))
+    );
+}

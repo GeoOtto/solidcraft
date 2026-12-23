@@ -25,9 +25,10 @@
 //! after a check on `#v` (read as no turn until `G69`: the post turns by the angle probed at the
 //! machine, within the check's tolerance; [`read_back_probed`] turns them by a value given for
 //! that angle). Any other `G68` (a typed angle, or a variable with no
-//! check) is unread and X and Y are unknown until `G69`; an `IF` that is not a `#3000` alarm is
-//! unread. A block the reader does not know is a
-//! finding with its line, never skipped silently; the blocks after it are still read.
+//! check) is unread and X and Y are unknown until `G69`. Cutter compensation (`G41 D`, `G42 D`
+//! until `G40`) is read where the program puts the moves, without the offset the control adds, and
+//! said so in a finding. An `IF` that is not a `#3000` alarm is unread. A block the reader does not
+//! know is a finding with its line, never skipped silently; the blocks after it are still read.
 //!
 //! What a typed Manual NC line can hold that this post never writes, and the reader will not guess
 //! at, is a finding too: an incremental (`G91`) move on an axis whose place is not known (that axis
@@ -389,6 +390,15 @@ impl Reader {
                     self.turn = None;
                 }
                 40 | 94 => {}
+                41 | 42 => {
+                    let d = b.get('D').and_then(whole).ok_or_else(|| format!("G{g} has no D word"))?;
+                    self.out.findings.push(NcFinding::NotFollowed {
+                        line: self.line,
+                        what: format!(
+                            "cutter comp G{g} D{d}: the moves until G40 are read where the program puts them, without the offset the control adds"
+                        ),
+                    });
+                }
                 43 => {
                     let h = b.get('H').and_then(whole).ok_or("G43 has no H word")?;
                     self.h = Some(h);

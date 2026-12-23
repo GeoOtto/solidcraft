@@ -119,11 +119,11 @@ impl StrategyChoice {
     }
 
     /// The cutter compensation choices the strategy offers: the ones that place G41/G42 on their
-    /// walls (contour, pocket and chamfer), and Computer alone on every other.
+    /// walls (contour, pocket, chamfer and bore), and Computer alone on every other.
     fn compensations(self) -> &'static [Compensation] {
         let n = match self {
             StrategyChoice::Contour | StrategyChoice::Pocket => 4,
-            StrategyChoice::Chamfer => 3,
+            StrategyChoice::Chamfer | StrategyChoice::Bore => 3,
             _ => 1,
         };
         COMPENSATIONS.get(..n).unwrap_or(&COMPENSATIONS)

@@ -4285,6 +4285,55 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
 }
 
 #[test]
+fn a_bore_takes_wear_comp_on_its_round_holes_and_names_control_and_the_pocket_walls() {
+    use solidcraft_cam_model::{CutDirection, comp_notes};
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let round = |x: f64| BoreHole {
+        at: Vec2::new(x, 20.0),
+        diameter: 40.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: true,
+        full: true,
+    };
+    let s = Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        radial_passes: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let notes = |tp: &solidcraft_cam_model::Toolpath| {
+        tp.findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let geo = Geometry { bores: vec![round(30.0), round(90.0)], ..Default::default() };
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let tp = generate(&K, &setup(), &comp_op(s.clone(), comp), &tool(), &geo).unwrap();
+        assert_eq!(solidcraft_cam_model::compensation_spans(&tp.moves).unwrap().len(), 2, "one ring a hole");
+        assert!(notes(&tp).is_empty() && tp.control_profile.is_none(), "{:?}", tp.findings);
+    }
+    let plain = generate(&K, &setup(), &op(s.clone()), &tool(), &geo).unwrap();
+    let tp = generate(&K, &setup(), &comp_op(s.clone(), Compensation::Control), &tool(), &geo).unwrap();
+    assert_eq!(notes(&tp), [comp_notes::NOT_BUILT]);
+    assert_eq!(tp.moves, plain.moves);
+    // A pocket's walls beside the hole: the hole is compensated, the walls are not, and said so.
+    let geo = Geometry { bores: vec![round(30.0)], wall_loops: vec![region(rect(60.0, 0.0, 100.0, 40.0), vec![])], ..Default::default() };
+    let tp = generate(&K, &setup(), &comp_op(s, Compensation::Wear), &tool(), &geo).unwrap();
+    assert_eq!(solidcraft_cam_model::compensation_spans(&tp.moves).unwrap().len(), 1);
+    assert!(notes(&tp).contains(&comp_notes::NOT_BUILT.to_string()), "{:?}", tp.findings);
+}
+
+#[test]
 fn generate_traces_picked_curves() {
     let geo = Geometry { paths: vec![vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(30.0, 0.0) }]], ..Default::default() };
     let s = Strategy::Trace { curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
