@@ -93,17 +93,20 @@ impl ToolFiles {
             // On Windows the listing holds the date and size: nothing is opened for them.
             let Ok(meta) = entry.metadata() else {
                 changed = true;
-                self.unread.push(name.to_string());
+                self.not_read(name, before.remove(name));
                 continue;
             };
             if !meta.is_file() {
                 continue;
             }
             let at = modified(&meta);
-            if let Some(same) = before.remove(name).filter(|f| at.is_some() && f.modified == at && f.len == meta.len()) {
-                self.files.insert(name.to_string(), same);
-                continue;
-            }
+            let last = match before.remove(name) {
+                Some(same) if at.is_some() && same.modified == at && same.len == meta.len() => {
+                    self.files.insert(name.to_string(), same);
+                    continue;
+                }
+                last => last,
+            };
             changed = true;
             let text = crate::slicer_icon::read_capped(&entry.path(), library::MAX_FILE_BYTES as u64).and_then(|b| String::from_utf8(b).ok());
             match text {
@@ -112,11 +115,20 @@ impl ToolFiles {
                     let modified = at.filter(|_| text.len() as u64 == meta.len());
                     self.files.insert(name.to_string(), KeptFile { modified, len: meta.len(), text });
                 }
-                None => self.unread.push(name.to_string()),
+                None => self.not_read(name, last),
             }
         }
         self.unread.sort();
         Ok(changed || had != self.files.len())
+    }
+
+    /// A file that is there and can't be read now: it is named as not read, and what was last read
+    /// of it still shows.
+    fn not_read(&mut self, name: &str, last: Option<KeptFile>) {
+        self.unread.push(name.to_string());
+        if let Some(last) = last {
+            self.files.insert(name.to_string(), last);
+        }
     }
 
     /// Keep this copy on this PC for the next start. A PC that can't keep it reads the folder again.
