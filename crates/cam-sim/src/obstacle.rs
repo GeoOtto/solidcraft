@@ -117,6 +117,13 @@ pub trait Obstacle {
     fn misses_cylinder(&self, _base: Vec3, _axis: Vec3, _h0: f64, _h1: f64, _radius: f64) -> Option<Result<bool, ObstacleError>> {
         None
     }
+
+    /// The heights, within `h0..h1`, over which this solid surely holds the whole of the round
+    /// cylinder [`Obstacle::misses_cylinder`] names; `None` for none, or when it cannot say. Asked
+    /// of what [`Less`] takes away: there the rest of the part has nothing the tool could meet.
+    fn holds_cylinder(&self, _base: Vec3, _axis: Vec3, _h0: f64, _h1: f64, _radius: f64) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// The range of `|v − c| − h` for `v` in `lo..hi`.
@@ -777,6 +784,144 @@ impl Obstacle for EdgeChamfer {
     }
 }
 
+/// One hole's (or boss's) material in [`HoleCuts`], turned about an upright axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TurnedCut {
+    at: Vec2,
+    bottom: f64,
+    top: f64,
+    shape: TurnedShape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TurnedShape {
+    /// A thread in a hole: everything within `radius` of the axis.
+    Bore { radius: f64 },
+    /// A thread on a boss: from `inner` out to the boss's own `outer`.
+    Ring { inner: f64, outer: f64 },
+    /// A countersink: `radius` at the top, its side at an angle to the axis given by its
+    /// tangent `slope`.
+    Cone { radius: f64, slope: f64 },
+}
+
+impl TurnedCut {
+    /// Exact in sign and 1-Lipschitz: the greatest of the distances to each bounding face.
+    fn signed_distance(&self, p: Vec3) -> f64 {
+        let r = Vec2::new(p.x, p.y).distance(self.at);
+        let side = match self.shape {
+            TurnedShape::Bore { radius } => r - radius,
+            TurnedShape::Ring { inner, outer } => (inner - r).max(r - outer),
+            // The cone's radius falls by `slope` for each mm below the top; square to its side.
+            TurnedShape::Cone { radius, slope } => (r - radius + (self.top - p.z) * slope) / (1.0 + slope * slope).sqrt(),
+        };
+        side.max(p.z - self.top).max(self.bottom - p.z)
+    }
+
+    /// The heights over the plane Z0 at which a disc of `radius` whose centre is `off` from the
+    /// axis lies whole in the cut.
+    fn holds_disc(&self, off: f64, radius: f64) -> Option<(f64, f64)> {
+        let low = match self.shape {
+            TurnedShape::Bore { radius: r } => (off + radius <= r).then_some(self.bottom)?,
+            TurnedShape::Ring { .. } => return None,
+            // Whole from where the cone has opened out to it.
+            TurnedShape::Cone { radius: r, slope } => self.bottom.max(self.top - (r - off - radius) / slope),
+        };
+        (low < self.top).then_some((low, self.top))
+    }
+
+    fn reach(&self) -> f64 {
+        match self.shape {
+            TurnedShape::Bore { radius } | TurnedShape::Cone { radius, .. } => radius,
+            TurnedShape::Ring { outer, .. } => outer,
+        }
+    }
+}
+
+/// The material a tap, a thread mill or a hole chamfer is asked to take off the part at each hole
+/// (or boss) it was given: a thread out to its major diameter (down to its minor on a boss)
+/// between its own top and bottom, a countersink down its own cone. The part is modelled at the
+/// tap drill size, so a tap in its own hole read as a gouge along the whole thread (George's
+/// comparison parts, 2026-12-22). The part check runs those operations against the part [`Less`]
+/// this: past the floor, wider than the thread, or in another hole is still a gouge.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HoleCuts {
+    cuts: Vec<TurnedCut>,
+}
+
+impl HoleCuts {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cuts.is_empty()
+    }
+
+    fn push(&mut self, at: Vec2, (bottom, top): (f64, f64), shape: TurnedShape) -> Result<(), ObstacleError> {
+        let sizes = match shape {
+            TurnedShape::Bore { radius } => radius > 0.0 && radius.is_finite(),
+            TurnedShape::Ring { inner, outer } => inner > 0.0 && inner < outer && outer.is_finite(),
+            TurnedShape::Cone { radius, slope } => radius > 0.0 && radius.is_finite() && slope > 0.0 && slope.is_finite(),
+        };
+        if !(sizes && at.x.is_finite() && at.y.is_finite() && bottom.is_finite() && top.is_finite() && bottom < top) {
+            return Err(ObstacleError::Unsupported(format!("a cut {shape:?} from {top} down to {bottom} cannot be measured")));
+        }
+        self.cuts.push(TurnedCut { at, bottom, top, shape });
+        Ok(())
+    }
+
+    /// A thread in the hole at `at`: out to `major_radius`, from `top` down to `bottom`.
+    ///
+    /// # Errors
+    /// [`ObstacleError::Unsupported`] for a size that is not finite and above 0, or a top not
+    /// above the bottom.
+    pub fn thread(&mut self, at: Vec2, major_radius: f64, bottom: f64, top: f64) -> Result<(), ObstacleError> {
+        self.push(at, (bottom, top), TurnedShape::Bore { radius: major_radius })
+    }
+
+    /// A thread on the boss at `at`, `boss_radius` as modelled, cut in to `minor_radius`.
+    ///
+    /// # Errors
+    /// As [`HoleCuts::thread`], and a minor radius not under the boss's.
+    pub fn boss_thread(&mut self, at: Vec2, minor_radius: f64, boss_radius: f64, bottom: f64, top: f64) -> Result<(), ObstacleError> {
+        self.push(at, (bottom, top), TurnedShape::Ring { inner: minor_radius, outer: boss_radius })
+    }
+
+    /// A countersink at `at`: `top_radius` at `top`, narrowing by `slope` (the tangent of half
+    /// the tool's point angle) for each mm down, to `bottom`.
+    ///
+    /// # Errors
+    /// As [`HoleCuts::thread`].
+    pub fn countersink(&mut self, at: Vec2, top_radius: f64, slope: f64, bottom: f64, top: f64) -> Result<(), ObstacleError> {
+        self.push(at, (bottom, top), TurnedShape::Cone { radius: top_radius, slope })
+    }
+}
+
+impl Obstacle for HoleCuts {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        Ok(self.cuts.iter().map(|c| c.signed_distance(p)).fold(f64::INFINITY, f64::min))
+    }
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        // Only a tool standing up in the hole: a cylinder leaning by any amount is not held.
+        if axis.x != 0.0 || axis.y != 0.0 || axis.z != 1.0 {
+            return None;
+        }
+        let at = Vec2::new(base.x, base.y);
+        self.cuts.iter().find_map(|c| {
+            let (low, high) = c.holds_disc(at.distance(c.at), radius)?;
+            let (low, high) = ((low - base.z).max(h0), (high - base.z).min(h1));
+            (low < high).then_some((low, high))
+        })
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let (mut lo, mut hi) =
+            (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for c in &self.cuts {
+            let r = c.reach();
+            lo = lo.min(Vec3::new(c.at.x - r, c.at.y - r, c.bottom));
+            hi = hi.max(Vec3::new(c.at.x + r, c.at.y + r, c.top));
+        }
+        (lo, hi)
+    }
+}
+
 /// `solid` less `cut`, both borrowed: the part as a chamfer leaves it ([`EdgeChamfer`]). As
 /// [`Difference`], and away from `cut`'s box it answers as `solid` does, so a flat of the tool on
 /// a flat of the part is still measured whole there.
@@ -829,7 +974,22 @@ impl<S: Obstacle + ?Sized, C: Obstacle + ?Sized> Obstacle for Less<'_, S, C> {
             other => {
                 let (a, b) = (base + axis * h0, base + axis * h1);
                 let r = Vec3::new(radius, radius, radius);
-                if self.clear_of_cut(a.min(b) - r, a.max(b) + r) { other } else { None }
+                if self.clear_of_cut(a.min(b) - r, a.max(b) + r) {
+                    return other;
+                }
+                // The heights `cut` holds whole are gone from the part: only the rest of the
+                // cylinder is asked of `solid` (a tap flush in its own thread, which no point or
+                // ball shows clear). An end the held heights reach leaves nothing there to ask.
+                let (low, high) = self.cut.holds_cylinder(base, axis, h0, h1, radius)?;
+                for (from, to) in [(h0, low), (high, h1)] {
+                    if from < to {
+                        match self.solid.misses_cylinder(base, axis, from, to, radius)? {
+                            Ok(true) => {}
+                            other => return Some(other),
+                        }
+                    }
+                }
+                Some(Ok(true))
             }
         }
     }

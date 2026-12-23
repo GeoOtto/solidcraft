@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
     MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
 };
@@ -160,6 +160,10 @@ impl Obstacle for Framed<'_> {
 
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
+    }
+
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        self.inner.holds_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
 }
 
@@ -441,6 +445,7 @@ fn check_inner(
                 setup: bare.clone(),
                 operation: serde_json::to_string(op).ok()?,
                 tool: serde_json::to_string(tool).ok()?,
+                threads: super::manufacture_toolpath::threads_key(&s.doc.manufacture, su, op)?,
                 toolpath: t.clone(),
                 bodies: shapes.clone(),
                 base: base.clone(),
@@ -480,7 +485,8 @@ fn check_inner(
         let chamfer = match super::manufacture_toolpath::asked_chamfer(&st, su, op, tool) {
             Some(Ok(c)) => Some(c),
             Some(Err(why)) => {
-                out.partly.push((
+                // Kept with the operation's answer, so a kept check says it again.
+                mine.partly.push((
                     op_id.clone(),
                     format!("the chamfer asked for could not be read ({why}), so it was checked against the part as modelled"),
                 ));
@@ -489,6 +495,13 @@ fn check_inner(
             None => None,
         };
         let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
+        // Likewise a tap, a thread mill or a hole chamfer in the holes it picked: the part is
+        // modelled at the drilled size, so it is checked against the part less that thread.
+        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, &s.doc.manufacture, su, op, tool).map(|(cuts, whys)| {
+            mine.partly.extend(whys.into_iter().map(|why| (op_id.clone(), why)));
+            cuts
+        });
+        let threaded = holes.as_ref().filter(|c| !c.is_empty());
         let part_now: &(dyn Obstacle + Sync) = match &less {
             Some(l) => l,
             None => &placed,
@@ -513,7 +526,12 @@ fn check_inner(
         };
         let began = web_time::Instant::now();
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        let answer = check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel);
+        let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
+        let answer = match threaded {
+            // Only the flutes may be in the thread: the shank and holder see the part as modelled.
+            Some(cuts) => check_part_with_cuts(t, tool, part_now, cuts, held, &options, cancel),
+            None => check_part_on_cores(t, tool, Some(part_now), held, &options, cancel),
+        };
         solidcraft_cam_surface::stage_times::print(&format!("part check (background check / Simulate): {}", op.name), began.elapsed().as_secs_f64());
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
@@ -629,6 +647,8 @@ struct CheckKey {
     setup: String,
     operation: String,
     tool: String,
+    /// The setup's threading operations, for a drill ([`super::manufacture_toolpath::threads_key`]).
+    threads: String,
     toolpath: Arc<Toolpath>,
     bodies: Vec<(String, solidcraft_kernel::Body)>,
     base: PartCheckOptions,
@@ -638,6 +658,7 @@ impl CheckKey {
     fn same(&self, other: &CheckKey) -> bool {
         self.session == other.session
             && self.library == other.library
+            && self.threads == other.threads
             && self.setup == other.setup
             && self.operation == other.operation
             && self.tool == other.tool
