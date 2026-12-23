@@ -12,11 +12,14 @@
 //!   tolerance;
 //! - any other surface by the box alone.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use solidcraft_kernel::api::record::brep::Surface;
 use solidcraft_math::{Vec3, Vec3Geom};
 
 /// How a face's surface is bounded.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) enum SurfaceBound {
     /// `|n · (p − o)|`.
     Plane { origin: Vec3, normal: Vec3 },
@@ -39,11 +42,119 @@ pub(crate) enum Profile {
 }
 
 /// A rational Bézier patch: `net[i][j]` homogeneous `[wx, wy, wz, w]`, i along u.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Patch {
     net: Vec<Vec<[f64; 4]>>,
     lo: Vec3,
     hi: Vec3,
+    flat: Flat,
+    /// Its four quarters once a search has split it, kept for the next one.
+    quarters: OnceLock<Quarters>,
+}
+
+/// The slab a patch lies in: every point of it is within `thick` of the plane through `at` square
+/// to `normal`. A box about a slanted patch is as thick as the patch is wide; its slab gets four
+/// times thinner with each split, so a bound off it takes a few splits where the boxes' takes a
+/// hundred.
+#[derive(Clone, Copy, Debug)]
+struct Flat {
+    at: Vec3,
+    /// A unit vector, or zero where the patch's corners span no plane: the slab is then all of
+    /// space, and says nothing.
+    normal: Vec3,
+    thick: f64,
+}
+
+impl Flat {
+    /// The slab of a patch with the control points `points`, square to its corners' two diagonals
+    /// (`a` to `b` and `c` to `d`): a patch lies in the hull of its control points.
+    fn of([a, b, c, d]: [Vec3; 4], points: impl Iterator<Item = Vec3>) -> Flat {
+        let normal = (b - a).cross(d - c).normalized().unwrap_or(Vec3::ZERO);
+        let (mut least, mut most, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+        for q in points {
+            let h = normal.dot(q - a);
+            (least, most, size) = (least.min(h), most.max(h), size.max(q.x.abs()).max(q.y.abs()).max(q.z.abs()));
+        }
+        // Wider by more than the rounding of a point's height over the plane.
+        Flat { at: a + normal * ((least + most) / 2.0), normal, thick: (most - least) / 2.0 + 1e-14 * size }
+    }
+
+    /// No more than how far `p` is from the patch.
+    fn gap(&self, p: Vec3) -> f64 {
+        self.normal.dot(p - self.at).abs() - self.thick
+    }
+
+    /// Between which ways along `dir` the ray from `p` is within `by` of the slab: `None` never.
+    fn along(&self, p: Vec3, dir: Vec3, by: f64) -> Option<(f64, f64)> {
+        let (h, rise, wide) = (self.normal.dot(p - self.at), self.normal.dot(dir), self.thick + by);
+        if rise.abs() < 1e-12 {
+            // Beside it: a rise this small says nothing of where, so it is taken as within.
+            return Some((f64::NEG_INFINITY, f64::INFINITY));
+        }
+        let (a, b) = ((-wide - h) / rise, (wide - h) / rise);
+        Some((a.min(b), a.max(b)))
+    }
+}
+
+/// The least a patch measures for its quarters to be kept, mm: the many below it are each needed
+/// by few searches.
+const KEPT_ABOVE: f64 = 0.5;
+
+/// The most quarters kept at once, over every patch of every solid (some 800 bytes each for a
+/// bicubic one). Past it a search splits for itself, as it would with none kept: what is kept
+/// changes how long an answer takes, never the answer.
+const MOST_KEPT: usize = 100_000;
+
+/// How many quarters are kept now.
+static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// A patch's quarters, counted in [`KEPT`] while they are held.
+#[derive(Debug)]
+struct Quarters(Box<[Patch; 4]>);
+
+impl Quarters {
+    fn of(q: &Patch) -> Option<Quarters> {
+        if q.size() < KEPT_ABOVE || KEPT.load(Ordering::Relaxed) >= MOST_KEPT {
+            return None;
+        }
+        let quarters = Box::new(q.split()?);
+        KEPT.fetch_add(4, Ordering::Relaxed);
+        Some(Quarters(quarters))
+    }
+}
+
+impl Drop for Quarters {
+    fn drop(&mut self) {
+        KEPT.fetch_sub(4, Ordering::Relaxed);
+    }
+}
+
+/// A patch as a search holds it.
+enum Held<'a> {
+    /// One of the surface's, or a quarter kept with it.
+    Kept(&'a Patch),
+    /// One the search split off for itself.
+    Own(Patch),
+}
+
+impl<'a> Held<'a> {
+    fn patch(&self) -> &Patch {
+        match self {
+            Held::Kept(q) => q,
+            Held::Own(q) => q,
+        }
+    }
+
+    /// Its four quarters: `None` where it cannot be split.
+    fn split(self) -> Option<[Held<'a>; 4]> {
+        match self {
+            Held::Kept(q) => match q.kept_quarters() {
+                Some(quarters) => Some(quarters.each_ref().map(Held::Kept)),
+                None => Some(q.split()?.map(Held::Own)),
+            },
+            Held::Own(q) => Some(q.split()?.map(Held::Own)),
+        }
+    }
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -60,11 +171,17 @@ pub(crate) fn box_gap(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
 /// How far along the unit `dir` from `p` the ray first reaches the box `lo..hi` (0 inside it,
 /// infinite when it never does).
 pub(crate) fn ray_to_box(p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> f64 {
+    ray_in_box(p, dir, lo, hi).map_or(f64::INFINITY, |(near, _)| near)
+}
+
+/// Between which ways along the unit `dir` from `p` (0 or more) the ray is in the box `lo..hi`:
+/// `None` when it never is.
+fn ray_in_box(p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> Option<(f64, f64)> {
     let (mut t0, mut t1) = (0.0_f64, f64::INFINITY);
     for (o, d, a, b) in [(p.x, dir.x, lo.x, hi.x), (p.y, dir.y, lo.y, hi.y), (p.z, dir.z, lo.z, hi.z)] {
         if d.abs() < 1e-300 {
             if o < a || o > b {
-                return f64::INFINITY;
+                return None;
             }
         } else {
             let (u, w) = ((a - o) / d, (b - o) / d);
@@ -72,7 +189,7 @@ pub(crate) fn ray_to_box(p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> f64 {
             t1 = t1.min(u.max(w));
         }
     }
-    if t0 <= t1 && t0.is_finite() { t0 } else { f64::INFINITY }
+    (t0 <= t1 && t0.is_finite()).then_some((t0, t1))
 }
 
 /// The most control points one surface may expand to (beyond it the face is bounded by its box).
@@ -171,16 +288,21 @@ impl SurfaceBound {
         let grown = Vec3::new(by, by, by);
         let met = |q: &Patch| {
             let (a, b) = (q.lo.max(lo), q.hi.min(hi));
-            a.x <= b.x && a.y <= b.y && a.z <= b.z && ray_to_box(p, dir, a - grown, b + grown).is_finite()
+            // Within `by` of the patch's box and of its slab at one place along the ray.
+            a.x <= b.x
+                && a.y <= b.y
+                && a.z <= b.z
+                && ray_in_box(p, dir, a - grown, b + grown)
+                    .is_some_and(|(near, far)| q.flat.along(p, dir, by).is_some_and(|(into, out)| into.max(near) <= out.min(far)))
         };
-        let mut open: Vec<Patch> = patches.iter().filter(|q| met(q)).cloned().collect();
+        let mut open: Vec<Held> = patches.iter().filter(|q| met(q)).map(Held::Kept).collect();
         for _ in 0..budget {
             let Some(q) = open.pop() else { return Some(true) };
-            if q.size() <= by {
+            if q.patch().size() <= by {
                 return Some(false);
             }
             let Some(children) = q.split() else { return Some(false) };
-            open.extend(children.into_iter().filter(|c| met(c)));
+            open.extend(children.into_iter().filter(|c| met(c.patch())));
         }
         Some(open.is_empty())
     }
@@ -555,7 +677,20 @@ impl Patch {
             lo = lo.min(q);
             hi = hi.max(q);
         }
-        Some(Patch { net, lo, hi })
+        let at = |h: &[f64; 4]| Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+        let (first, last) = (net.first()?, net.last()?);
+        let corners = [at(first.first()?), at(last.last()?), at(first.last()?), at(last.first()?)];
+        let flat = Flat::of(corners, net.iter().flatten().map(at));
+        Some(Patch { net, lo, hi, flat, quarters: OnceLock::new() })
+    }
+
+    /// Its quarters as kept, kept now where there is room for them.
+    fn kept_quarters(&self) -> Option<&[Patch; 4]> {
+        if self.quarters.get().is_none() {
+            // Another search may keep them first: then these are dropped.
+            let _ = self.quarters.set(Quarters::of(self)?);
+        }
+        self.quarters.get().map(|q| &*q.0)
     }
 
     /// The patch split at the middle of both parameters.
@@ -612,41 +747,42 @@ fn halves(points: &[[f64; 4]]) -> Option<(Vec<[f64; 4]>, Vec<[f64; 4]>)> {
 fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize, need: Need) -> f64 {
     use std::cmp::Ordering;
     use std::collections::BinaryHeap;
-    struct Open(f64, Patch);
-    impl PartialEq for Open {
+    struct Open<'a>(f64, Held<'a>);
+    impl PartialEq for Open<'_> {
         fn eq(&self, o: &Self) -> bool {
             self.0 == o.0
         }
     }
-    impl Eq for Open {}
-    impl PartialOrd for Open {
+    impl Eq for Open<'_> {}
+    impl PartialOrd for Open<'_> {
         fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
             Some(self.cmp(o))
         }
     }
-    impl Ord for Open {
+    impl Ord for Open<'_> {
         fn cmp(&self, o: &Self) -> Ordering {
             o.0.total_cmp(&self.0)
         }
     }
     // A patch's bound: its box clipped to the face's box (empty: the patch holds none of the
-    // face, so it is dropped).
+    // face, so it is dropped), or its slab where that is further.
     let bound = |q: &Patch| -> Option<f64> {
         let (a, b) = (q.lo.max(lo), q.hi.min(hi));
-        (a.x <= b.x && a.y <= b.y && a.z <= b.z).then(|| box_gap(p, a, b))
+        (a.x <= b.x && a.y <= b.y && a.z <= b.z).then(|| box_gap(p, a, b).max(q.flat.gap(p)))
     };
-    let mut heap: BinaryHeap<Open> = patches.iter().filter_map(|q| bound(q).map(|d| Open(d, q.clone()))).collect();
+    let mut heap: BinaryHeap<Open> = patches.iter().filter_map(|q| bound(q).map(|d| Open(d, Held::Kept(q)))).collect();
     let mut splits = 0;
     while let Some(Open(d, q)) = heap.pop() {
         // No patch left is nearer than `d`: it stands as a bound wherever the search stops.
-        if q.size() <= tol || splits >= budget || need.met(d, q.size()) {
+        let size = q.patch().size();
+        if size <= tol || splits >= budget || need.met(d, size) {
             return d;
         }
         splits += 1;
         match q.split() {
             Some(children) => {
                 for c in children {
-                    if let Some(dc) = bound(&c) {
+                    if let Some(dc) = bound(c.patch()) {
                         // A child lies inside its parent, so its distance is at least the
                         // parent's proved bound: keep the larger of the two (the child's own box,
                         // rounded, can come out a hair below it).
@@ -859,5 +995,60 @@ mod tests {
             off = off.max(whole.lower(Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]), lo, hi, 0.01, 10));
         }
         assert!(off > 1e-6 && proved >= off, "{proved} proved, {off} off");
+    }
+
+    /// What a search keeps of its splits changes no answer: the same with nothing kept, on the
+    /// first search and on one that finds its quarters kept.
+    #[test]
+    fn kept_quarters_change_no_answer() {
+        let (lo, hi) = everywhere();
+        let points: Vec<Vec3> =
+            (0..60_i32).map(|k| Vec3::new(f64::from(k % 10) * 0.5 - 2.2, f64::from(k % 7) - 1.5, f64::from(k % 6) * 2.0 - 0.5)).collect();
+        let dir = Vec3::new(0.6, 0.0, 0.8);
+        let ask = |s: &SurfaceBound| -> Vec<(f64, f64, Option<bool>)> {
+            let one = |p: &Vec3| {
+                (s.lower(*p, lo, hi, 0.005, 300), s.lower_to(*p, lo, hi, 0.005, 150, Need::Rough(0.5)), s.ray_passes(*p, dir, lo, hi, 0.01, 400))
+            };
+            points.iter().map(one).collect()
+        };
+        let kept = |s: &SurfaceBound| matches!(s, SurfaceBound::Patches(q) if q.iter().any(|q| q.quarters.get().is_some()));
+        let fresh = || spline_bound(&w_surface()).unwrap();
+        // No room for any (other tests only run slower meanwhile).
+        KEPT.fetch_add(MOST_KEPT, Ordering::Relaxed);
+        let without = fresh();
+        let want = ask(&without);
+        assert!(!kept(&without));
+        KEPT.fetch_sub(MOST_KEPT, Ordering::Relaxed);
+        let with = fresh();
+        assert_eq!(ask(&with), want, "keeping");
+        assert!(kept(&with));
+        assert_eq!(ask(&with), want, "kept");
+    }
+
+    /// A patch lies in its slab: its quarters' quarters' corners are points of the surface, and
+    /// four splits on the slab is a small share of the patch's size.
+    #[test]
+    fn a_patch_lies_in_its_slab_and_the_slab_thins_with_every_split() {
+        let Some(SurfaceBound::Patches(patches)) = spline_bound(&w_surface()) else { panic!("patches") };
+        let corners = |q: &Patch| -> Vec<Vec3> {
+            let of = |h: &[f64; 4]| Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+            [q.net.first(), q.net.last()].into_iter().flatten().flat_map(|r| [r.first(), r.last()]).flatten().map(of).collect()
+        };
+        let quarters = |of: Vec<Patch>| -> Vec<Patch> { of.iter().flat_map(|q| q.split().unwrap()).collect() };
+        let mut level: Vec<Patch> = patches;
+        for depth in 0..5 {
+            for q in &level {
+                let inner = quarters(quarters(vec![Patch::new(q.net.clone()).unwrap()]));
+                for c in inner.iter().flat_map(&corners) {
+                    assert!(q.flat.gap(c) <= 0.0, "depth {depth}: {c:?} is {} out of the slab", q.flat.gap(c));
+                    // A ray through a point of the patch is in its slab there.
+                    let dir = Vec3::new(0.48, 0.6, 0.64);
+                    let (into, out) = q.flat.along(c - dir * 3.0, dir, 1e-9).unwrap();
+                    assert!(into <= 3.0 && out >= 3.0, "{into}..{out}");
+                }
+                assert!(depth < 4 || q.flat.thick < 0.1 * q.size(), "{} thick of {}", q.flat.thick, q.size());
+            }
+            level = quarters(level);
+        }
     }
 }

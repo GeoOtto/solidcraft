@@ -397,7 +397,14 @@ impl FacetSolid {
     /// face has to answer for itself: a spline face says [`Crossing::Unknown`], and must go on
     /// doing so.
     fn off_the_bare(&self, i: usize, b: &Facets, p: Vec3) -> bool {
-        b.nearest(p).least > b.slack && self.exact.member_distance(i, &b.bare, p).is_some_and(|d| d > b.slack)
+        if !(b.nearest(p).least > b.slack) {
+            return false;
+        }
+        // Only the few faces whose surface may come that near are solved for: a die block with 108
+        // bare faces (SurfCAM row 39) had all of them solved for at every point.
+        let Some(m) = self.exact.members.get(i) else { return false };
+        let near: Vec<usize> = b.bare.iter().copied().filter(|&f| !(bare_gap(m, &[f], p, 2.0 * b.slack) > b.slack)).collect();
+        near.is_empty() || self.exact.member_distance(i, &near, p).is_some_and(|d| d > b.slack)
     }
 
     /// [`FacetSolid::settled`] at `p` once each body `p` is surely inside, but whose bare faces
