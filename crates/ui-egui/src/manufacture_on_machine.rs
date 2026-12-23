@@ -91,7 +91,8 @@ pub(crate) fn param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Valu
     if rows.opened.as_ref().is_some_and(|(was, _)| *was == id) && rows.was.as_ref().is_some_and(|(was, on)| *was == now && *on == rows.machine) {
         return Ok(None);
     }
-    let read = |t: &str| if t.is_empty() { Ok(0.0) } else { length_input::eval(doc, t, Kind::Length).map_err(|_| tr!("ui.cam.on_machine_bad").to_string()) };
+    let read =
+        |t: &str| if t.is_empty() { Ok(0.0) } else { length_input::eval(doc, t, Kind::Length).map_err(|_| tr!("ui.cam.on_machine_bad").to_string()) };
     let (x, y, z) = (read(&now[0])?, read(&now[1])?, read(&now[2])?);
     let mount = match &rows.table {
         // It stands on the table's top; a saved height off it stays.
@@ -114,7 +115,8 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFi
     let tip = if known { tr!("ui.cam.on_machine_middle", name = name.as_str()) } else { tr!("ui.cam.on_machine_typed", name = name.as_str()) };
     ui_kit::text(ui, &tip, ui_kit::Text::Note("cam_on_machine_tip"));
     let hint = tr!("ui.cam.on_machine_hint");
-    let (x, y) = if known { (tr!("ui.cam.on_machine_x"), tr!("ui.cam.on_machine_y")) } else { (tr!("ui.cam.on_machine_mx"), tr!("ui.cam.on_machine_my")) };
+    let (x, y) =
+        if known { (tr!("ui.cam.on_machine_x"), tr!("ui.cam.on_machine_y")) } else { (tr!("ui.cam.on_machine_mx"), tr!("ui.cam.on_machine_my")) };
     ui_kit::hint_row(ui, x, &mut rows.x, hint);
     ui_kit::hint_row(ui, y, &mut rows.y, hint);
     if !known {
@@ -134,7 +136,7 @@ pub(crate) fn show(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         engine::table_edge(&made.0, table)
     };
     let Some(edge) = edge() else { return };
-    let ink = Stroke::new(1.5, Tokens::get().text_muted);
+    let ink = Stroke::new(1.5, Tokens::get().dimension);
     for pair in edge.windows(2) {
         if let [a, b] = pair
             && let (Some(a), Some(b)) = (proj.to_screen((*a).into()), proj.to_screen((*b).into()))

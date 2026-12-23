@@ -64,7 +64,10 @@ pub fn table_edge(setup: &model::Setup, table: &model::TableTop) -> Option<Vec<[
     let half = [table.size[0] / 2.0, table.size[1] / 2.0];
     let corners: Vec<[f64; 2]> = if table.round {
         use solidcraft_math::prelude::*;
-        (0..TABLE_SIDES).map(|k| std::f64::consts::TAU * f64::from(k) / f64::from(TABLE_SIDES)).map(|a| [half[0] * a.det_cos(), half[1] * a.det_sin()]).collect()
+        (0..TABLE_SIDES)
+            .map(|k| std::f64::consts::TAU * f64::from(k) / f64::from(TABLE_SIDES))
+            .map(|a| [half[0] * a.det_cos(), half[1] * a.det_sin()])
+            .collect()
     } else {
         vec![[-half[0], -half[1]], [half[0], -half[1]], half, [-half[0], half[1]]]
     };
