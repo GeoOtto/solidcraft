@@ -1633,6 +1633,19 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     assert_eq!(waves(mfg, &backwards), [vec![0, 3, 4], vec![2], vec![1]]);
     assert_eq!(waves(mfg, std::slice::from_ref(&later)), [vec![0]]);
     assert!(waves(mfg, &[]).is_empty());
+    // One asked for first is made before the others, after what it reads; every one is still made
+    // once, and one that isn't asked for changes nothing.
+    let first = waves_first(mfg, &ops, Some(&ops[4]));
+    assert_eq!(first[0], [4]);
+    let last = waves_first(mfg, &ops, Some(&ops[3]));
+    let place = |w: &[Vec<usize>], i: usize| w.iter().position(|v| v.contains(&i)).unwrap();
+    assert!(place(&last, 2) < place(&last, 3), "after what it reads: {last:?}");
+    for w in [&first, &last] {
+        let mut all: Vec<usize> = w.iter().flatten().copied().collect();
+        all.sort_unstable();
+        assert_eq!(all, [0, 1, 2, 3, 4], "{w:?}");
+    }
+    assert_eq!(waves_first(mfg, &ops, Some("gone")), waves(mfg, &ops));
     // A bore waits for the operations before it in its setup, inside or round a boss: it comes down
     // from the stock they leave over it.
     let (mut s, setup) = plate();

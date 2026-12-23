@@ -890,9 +890,15 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     match draft {
         Some(draft) => {
             let now = ctx.input(|i| i.time);
-            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
+            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.as_ref());
         }
-        None => w.live.clear(),
+        None => {
+            // The form stopped a Generate's work on its operation and is closed: looked at again.
+            if w.live.took_over {
+                w.live_saved = crate::manufacture_live::Saved::default();
+            }
+            w.live.clear();
+        }
     }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over.
@@ -913,7 +919,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             .filter(|o| open.as_deref() != Some(o.as_str()))
             .collect();
         if !ops.is_empty()
-            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops)
+            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops, picked_id(&w).as_deref())
         {
             w.generating = Some(job);
             w.live_generating = true;
@@ -1027,7 +1033,12 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                         // How far the form's toolpath has got, or why it could not be made. Its line is
                         // kept while there is nothing to say, so the form does not jump under the
                         // pointer each time a typed value starts the toolpath again.
-                        let status = w.live.status();
+                        let status = w.live.status(ui.ctx()).or_else(|| {
+                            // Opened and unchanged while a Generate makes it: that one's progress.
+                            let (job, op) = (w.generating.as_ref()?, f.editing.as_deref()?);
+                            let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.row(op)??)).to_string();
+                            Some((crate::manufacture_generate::with_seconds(ui.ctx(), &line, job.seconds(op)), false))
+                        });
                         if w.live_on || status.is_some() {
                             ui.horizontal(|ui| {
                                 ui.set_min_height(ui_kit::row_height());
@@ -1120,6 +1131,14 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The picked operation: a Generate makes it before the others.
+fn picked_id(w: &ManufactureWindow) -> Option<String> {
+    match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        _ => None,
+    }
+}
+
 /// Run a form's or the tree's command; on success the form closes and what it made is picked.
 fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
     let Some((id, params)) = run else { return };
@@ -1131,7 +1150,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
             return;
         }
         w.stopped = 0;
-        match crate::manufacture_generate::start(app, ctx, params.clone()) {
+        match crate::manufacture_generate::start(app, ctx, params.clone(), picked_id(w).as_deref()) {
             crate::manufacture_generate::Started::Working(job) => {
                 w.generating = Some(job);
                 w.error = None;
@@ -1650,6 +1669,7 @@ fn program_view(
                     Some(done) => tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string(),
                     None => tr!("ui.cam.generate_waiting").to_string(),
                 };
+                let line = crate::manufacture_generate::with_seconds(ui.ctx(), &line, w.generating.as_ref().and_then(|job| job.seconds(&oid)));
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 2.0);
                     ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_generating_{oid}")));

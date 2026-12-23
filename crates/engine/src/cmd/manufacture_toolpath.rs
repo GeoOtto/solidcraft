@@ -5076,17 +5076,7 @@ struct Made {
 /// of `ops` it reads, so it finds them made. Indexes into `ops`, in `ops` order within a wave.
 fn waves(mfg: &solidcraft_doc::manufacture::Manufacture, ops: &[String]) -> Vec<Vec<usize>> {
     let place: Vec<Option<(usize, usize)>> = ops.iter().map(|o| mfg.find_operation(o)).collect();
-    // What operation `(si, oi)` reads: the operations before it in the setups of its rest chain,
-    // or, for an inside bore, the operations before it in its own setup.
-    let reads = |si: usize, oi: usize, sj: usize, oj: usize| -> bool {
-        if let Some(chain) = rest_chain(mfg, si, oi)
-            && chain.contains(&sj)
-            && (sj != si || oj < oi)
-        {
-            return true;
-        }
-        sj == si && oj < oi && mfg.setups.get(si).is_some_and(|su| reads_earlier(su, oi))
-    };
+    let reads = |si: usize, oi: usize, sj: usize, oj: usize| reads_toolpath(mfg, (si, oi), (sj, oj));
     let mut wave: Vec<usize> = vec![0; ops.len()];
     // Program order: everything an operation reads runs before it, so its sources' waves are known.
     let mut order: Vec<usize> = (0..ops.len()).collect();
@@ -5097,6 +5087,40 @@ fn waves(mfg: &solidcraft_doc::manufacture::Manufacture, ops: &[String]) -> Vec<
     }
     let count = wave.iter().copied().max().map_or(0, |w| w + 1);
     (0..count).map(|w| (0..ops.len()).filter(|&i| wave[i] == w).collect()).filter(|v: &Vec<usize>| !v.is_empty()).collect()
+}
+
+/// Whether operation `(si, oi)` reads the toolpath of `(sj, oj)`: the operations before it in the
+/// setups of its rest chain, or, for an inside bore, the operations before it in its own setup.
+fn reads_toolpath(mfg: &solidcraft_doc::manufacture::Manufacture, (si, oi): (usize, usize), (sj, oj): (usize, usize)) -> bool {
+    if let Some(chain) = rest_chain(mfg, si, oi)
+        && chain.contains(&sj)
+        && (sj != si || oj < oi)
+    {
+        return true;
+    }
+    sj == si && oj < oi && mfg.setups.get(si).is_some_and(|su| reads_earlier(su, oi))
+}
+
+/// [`waves`] with operation `first` made before the others, on every core: what it reads comes
+/// before it, and the rest follow in their own waves (George, 2026-12-23: the toolpath he wanted
+/// waited with nothing to put it in front). The plain waves when `first` is none of `ops`.
+fn waves_first(mfg: &solidcraft_doc::manufacture::Manufacture, ops: &[String], first: Option<&str>) -> Vec<Vec<usize>> {
+    let Some(f) = first.and_then(|f| ops.iter().position(|o| o == f)) else { return waves(mfg, ops) };
+    let place: Vec<Option<(usize, usize)>> = ops.iter().map(|o| mfg.find_operation(o)).collect();
+    // `f` and everything it reads, through others.
+    let mut ahead = vec![false; ops.len()];
+    let mut look = vec![f];
+    while let Some(i) = look.pop() {
+        if std::mem::replace(&mut ahead[i], true) {
+            continue;
+        }
+        let Some(at) = place[i] else { continue };
+        look.extend((0..ops.len()).filter(|&j| !ahead[j] && place[j].is_some_and(|p| reads_toolpath(mfg, at, p))));
+    }
+    let all = waves(mfg, ops);
+    let of = |wave: &[usize], wanted: bool| -> Vec<usize> { wave.iter().copied().filter(|&i| ahead[i] == wanted).collect() };
+    let before = all.iter().map(|w| of(w, true));
+    before.chain(all.iter().map(|w| of(w, false))).filter(|w| !w.is_empty()).collect()
 }
 
 /// How one operation of a generate came out.
@@ -5129,7 +5153,7 @@ impl<'a> Flags<'a> {
     }
 }
 
-fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
+fn make_all(s: &Session, st: &ModelState, ops: &[String], first: Option<&str>, flags: Flags<'_>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
     let one = |i: usize| -> Outcome {
         let Some(op) = ops.get(i) else { return Outcome::Stopped };
         let report = |f: f64| progress(i, f);
@@ -5137,6 +5161,9 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, prog
         if stopped(stop) {
             return Outcome::Stopped;
         }
+        // Started, before the strategy has anything to report: a long first step (or another thread
+        // already making this one) must not read as still waiting its turn (George, 2026-12-23).
+        progress(i, 0.0);
         let out = match toolpath_with(s, st, op, stop) {
             Ok((t, stats, reused)) => Outcome::Made(Generated { operation: op.clone(), edits: edits_on(s, op), reused, stats, findings: t.findings.clone() }),
             Err(_) if stopped(stop) => return Outcome::Stopped,
@@ -5146,7 +5173,7 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, prog
         out
     };
     let mut outcomes: Vec<Option<Outcome>> = std::iter::repeat_with(|| None).take(ops.len()).collect();
-    for wave in waves(&s.doc.manufacture, ops) {
+    for wave in waves_first(&s.doc.manufacture, ops, first) {
         // The wave's operations side by side, sharing the cores CAM work may take (one is the
         // window's): each operation's own searches get its share, never every core again, which
         // ran cores times as many threads as cores and starved the view (George, 2026-12-09).
@@ -5242,7 +5269,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     // generate could not be stopped).
     let watch = solidcraft_doc::progress::current();
     let flags = watch.as_deref().map_or(Flags::None, |p| Flags::All(p.cancelled_flag()));
-    let made = make_all(s, &st, &ops, flags, &|_, _| {});
+    let made = make_all(s, &st, &ops, None, flags, &|_, _| {});
     // Stopped, it says so and names what it did not make: never a plain answer with some left out
     // (Verify Vera on the P-4142 fix). What it made is kept all the same.
     if !made.stopped.is_empty() {
@@ -5272,6 +5299,10 @@ pub struct GenerateJob {
     state: Arc<ModelState>,
     params: GenerateParams,
     operations: Vec<String>,
+    /// The operation made before the others ([`GenerateJob::first`]).
+    first: Option<String>,
+    /// Whether another generate is running at the same time ([`GenerateJob::beside`]).
+    beside: bool,
 }
 
 /// What a [`GenerateJob`] made.
@@ -5289,11 +5320,28 @@ pub fn begin_generate(s: &Session, params: &Value) -> Result<GenerateJob> {
     let r: GenerateParams = crate::schema::read(CMD, params)?;
     let operations = operations_asked(s, &r)?;
     let state = s.world_state()?;
-    Ok(GenerateJob { session: s.scratch(), state, params: r, operations })
+    Ok(GenerateJob { session: s.scratch(), state, params: r, operations, first: None, beside: false })
 }
 
 impl GenerateJob {
-    /// The operations it makes, in the order it makes them.
+    /// Makes `operation` before the others, if it is one of them (after what it reads).
+    pub fn first(mut self, operation: Option<&str>) -> Self {
+        self.first = operation.map(str::to_string);
+        self
+    }
+
+    /// Made while another generate runs: takes half the cores CAM work may take, so the two
+    /// together don't starve the window.
+    pub fn beside(mut self, another: bool) -> Self {
+        self.beside = another;
+        self
+    }
+
+    fn cores<R>(&self, make: impl FnOnce() -> R) -> R {
+        if self.beside { solidcraft_cam_par::with_threads((solidcraft_cam_par::threads() / 2).max(1), make) } else { make() }
+    }
+
+    /// The operations it makes, in program order.
     pub fn operations(&self) -> &[String] {
         &self.operations
     }
@@ -5303,7 +5351,7 @@ impl GenerateJob {
     /// (its index in [`Self::operations`], 0 to 1, 1 once it is done). `progress` is called from
     /// several threads at once.
     pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
-        let made = make_all(&self.session, &self.state, &self.operations, Flags::All(stop), progress);
+        let made = self.cores(|| make_all(&self.session, &self.state, &self.operations, self.first.as_deref(), Flags::All(stop), progress));
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
@@ -5312,7 +5360,7 @@ impl GenerateJob {
     /// deleted or changed while it is being made is stopped alone, the others go on. An index
     /// past `stops` is never stopped.
     pub fn run_each(self, stops: &[AtomicBool], progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
-        let made = make_all(&self.session, &self.state, &self.operations, Flags::Each(stops), progress);
+        let made = self.cores(|| make_all(&self.session, &self.state, &self.operations, self.first.as_deref(), Flags::Each(stops), progress));
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
@@ -5411,7 +5459,7 @@ pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<Generate
     }
     let state = s.world_state()?;
     let params = GenerateParams { operation: None, setup: None, dependents: false, also: Vec::new() };
-    Ok(GenerateJob { session: s.scratch(), state, params, operations })
+    Ok(GenerateJob { session: s.scratch(), state, params, operations, first: None, beside: false })
 }
 
 /// The program with an open form's unsaved operation in it: in place of the saved operation of
@@ -5446,7 +5494,7 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     // Counted down from the top: [`is_draft`] tells a draft's session by it.
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
     let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, dependents: false, also: Vec::new() };
-    Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })
+    Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()], first: None, beside: false })
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
