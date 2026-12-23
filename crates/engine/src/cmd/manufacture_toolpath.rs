@@ -1292,9 +1292,6 @@ const OPEN_STEP: f64 = 0.25;
 const OPEN_STEPS: u32 = 100;
 const OPEN_RADIUS: f64 = 0.95;
 
-/// How far apart the levels past [`OPEN_STEPS`] are that [`open_to_the_bottom`] reads.
-const OPEN_FAR_STEP: f64 = 0.5;
-
 /// How deep the part's air runs on under the floor of the hole on axis `at` (frame XY) whose
 /// wall ends at `floor`: a countersink or counterbore from below, a bigger bore. Four points
 /// round the axis at 0.95 of the radius, every 0.25 mm down from the floor (at most 25 mm), each read exactly against the body; the depth is the last level where all
@@ -1341,35 +1338,22 @@ fn air_round(frame: &Frame, b: &ModelBody, at: [f64; 2], z: f64, radius: f64) ->
 /// [`open_below`] carried on under `h` for a drill that goes on to the stock's bottom, past every
 /// body of the part and not only the hole's own: [`solidcraft_cam_toolpath::drill::OPEN_ALL`] when
 /// nothing of the part is under the hole, else the depth of the air over what is (the lower flange
-/// under a hole in the upper one). A hole blind at its floor stays blind; a body whose lowest point
-/// can't be read counts as the part being there.
+/// under a hole in the upper one). Lines straight down from the floor, at the axis and at the four
+/// points of [`air_round`], find the first face each meets, however thin the part is there. A hole
+/// blind at its floor stays blind, and so does one under which a body can't be read.
 fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hole) -> f64 {
     let Some(radius) = h.diameter.map(|d| d / 2.0).filter(|_| h.open_depth > 0.0) else { return h.open_depth };
+    let r = OPEN_RADIUS * radius;
     let floor = h.top - h.depth;
-    let mut under = Vec::new();
+    let down = [-frame.z[0], -frame.z[1], -frame.z[2]];
+    let mut open = f64::INFINITY;
     for b in bodies.iter().filter_map(|n| st.body(n)) {
-        let Ok(bx) = b.body.exact_bounds() else { return h.open_depth };
-        let low = (0..8)
-            .map(|corner| {
-                let pick = |bit: usize, lo: f64, hi: f64| if corner & bit == 0 { lo } else { hi };
-                frame.point_in([pick(1, bx.min.x, bx.max.x), pick(2, bx.min.y, bx.max.y), pick(4, bx.min.z, bx.max.z)])[2]
-            })
-            .fold(f64::INFINITY, f64::min);
-        if low < floor - 1e-6 {
-            under.push((b, floor - low));
+        for [dx, dy] in [[0.0, 0.0], [r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]] {
+            let Ok(hits) = b.body.face_hits_by_ray(frame.point_out([h.at.x + dx, h.at.y + dy, floor]), down) else { return h.open_depth };
+            open = hits.iter().map(|hit| hit.distance).filter(|d| *d > 1e-6).fold(open, f64::min);
         }
     }
-    let deepest = under.iter().fold(0.0_f64, |d, (_, to)| d.max(*to));
-    let mut open = 0.0;
-    let mut d = OPEN_STEP;
-    while d < deepest {
-        if under.iter().any(|(b, to)| d < *to && !air_round(frame, b, [h.at.x, h.at.y], floor - d, radius)) {
-            return open;
-        }
-        open = d;
-        d += if d < f64::from(OPEN_STEPS) * OPEN_STEP { OPEN_STEP } else { OPEN_FAR_STEP };
-    }
-    solidcraft_cam_toolpath::drill::OPEN_ALL
+    if open.is_finite() { open } else { solidcraft_cam_toolpath::drill::OPEN_ALL }
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
