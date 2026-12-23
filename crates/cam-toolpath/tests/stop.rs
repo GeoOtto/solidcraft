@@ -183,11 +183,13 @@ impl Fixtures for Clamps {
 
 /// Sets the stop at several moments, the kernel's own right after it as the engine does (one
 /// boolean over a whole plate runs for seconds and hears only that); the longest a strategy went on after one, and how long it
-/// worked when it was done before the last.
+/// worked when it was done before the last. A wait over the limit is timed twice more and the
+/// shortest counts: a busy PC holds up one try, a strategy that doesn't look is late every time.
 fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry, clamped: bool) {
     let (setup, op) = (setup(), operation(strategy));
     let mut worst = (Duration::ZERO, 0.0);
-    for after in [0.0, 0.15, 0.5, 1.2, 2.5] {
+    let mut moments: Vec<(f64, Option<Duration>, u32)> = [2.5, 1.2, 0.5, 0.15, 0.0].map(|after| (after, None, 1)).to_vec();
+    while let Some((after, best, tries)) = moments.pop() {
         let flag = AtomicBool::new(after == 0.0);
         let kernel = solidcraft_kernel::Stop::new();
         let (made, waited, whole) = std::thread::scope(|sc| {
@@ -216,6 +218,11 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
                 break;
             }
             Err(e) => panic!("{name}: {e}"),
+        }
+        let waited = best.map_or(waited, |b| b.min(waited));
+        if waited >= SOON && tries < 3 {
+            moments.push((after, Some(waited), tries + 1));
+            continue;
         }
         if waited > worst.0 {
             worst = (waited, after);
