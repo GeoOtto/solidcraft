@@ -81,16 +81,27 @@ const NUDGES: [f64; 5] = [0.0, 2.5e-5, -2.5e-5, 2e-4, -2e-4];
 /// [`grow_any`] for regions whose corners are noisy: a round that should run smoothly into a
 /// line leaves it at a millionth of a radian, and the grown curves then make slivers too short to
 /// be told from a joint. The slivers are left out and the loops closed over them
-/// ([`crate::weld`]), so the boundary given lies within .00004 in of the exact one. The booleans
-/// refuse most of these.
-pub(crate) fn grow_loosely(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
-    // The same again a millionth of an inch nearer and further: another distance cuts the slivers
-    // elsewhere.
-    let tries = NUDGES.into_iter().flat_map(|nudge| LOOSE.into_iter().map(move |near| (nudge, near)));
-    tries.into_iter().find_map(|(nudge, near)| {
-        let grown = grow_within(regions, d + nudge, near, stop)?;
-        Some(crate::weld::without(&grown, near.joint.max(4e-5)).unwrap_or(grown))
-    })
+/// ([`crate::weld`]) until `clear` takes the answer: sides up to .004 mm go, so with the nudge and
+/// the closing the boundary given lies within .0003 in of the exact one. The booleans refuse most
+/// of these.
+pub(crate) fn grow_loosely(regions: &[Region2], d: f64, clear: impl Fn(&[Region2]) -> bool, stop: Stop) -> Option<Vec<Region2>> {
+    // The same again a few millionths of an inch nearer and further: another distance cuts the
+    // slivers elsewhere.
+    for nudge in NUDGES {
+        for near in LOOSE {
+            if stop.check().is_err() {
+                return None;
+            }
+            let Some(grown) = grow_within(regions, d + nudge, near, stop) else { continue };
+            // A sliver left in a corner stops it closing, or reads as a pinch: longer ones go too.
+            let sliver = near.joint.max(4e-5);
+            let shut = [sliver, 10.0 * sliver].into_iter().find_map(|side| crate::weld::without(&grown, side).filter(|g| clear(g)));
+            if let Some(shut) = shut.or_else(|| Some(grown).filter(|g| clear(g))) {
+                return Some(shut);
+            }
+        }
+    }
+    None
 }
 
 fn grow_within(regions: &[Region2], d: f64, near_by: Near, stop: Stop) -> Option<Vec<Region2>> {
