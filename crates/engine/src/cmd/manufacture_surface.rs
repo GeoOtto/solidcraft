@@ -423,9 +423,11 @@ fn make_3d(
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
             // setup's stock as a prism (its extent seen from above, up to its top).
+            // A region the person drew holds the tool's center: no coming in past it.
+            let past_boundary = !matches!(boundary, Boundary3d::Region { .. });
             let outside = match (stock, prism.as_ref()) {
-                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures }),
-                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures }),
+                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures, past_boundary }),
+                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures, past_boundary }),
                 (None, None) => None,
             };
             let got = rough3d::rough_outside(

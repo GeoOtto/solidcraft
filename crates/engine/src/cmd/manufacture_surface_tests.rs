@@ -4,6 +4,7 @@
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FindingKind, MoveKind};
+use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::FaceSurface;
 
 use super::*;
