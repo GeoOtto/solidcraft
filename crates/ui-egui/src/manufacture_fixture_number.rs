@@ -11,15 +11,25 @@ use solidcraft_engine::cmd::manufacture_built_fixtures::{PROSHOP_READS_BUILT, nu
 
 use crate::ui_kit;
 
-/// Seconds between two looks for an answer while a saved fixture waits for one.
-const LOOK_EVERY: f64 = 30.0;
+/// Seconds between the first two looks for an answer while a saved fixture waits for one. Each
+/// wait after that is twice as long, up to [`LOOK_SLOWEST`].
+const LOOK_FIRST: f64 = 30.0;
+const LOOK_SLOWEST: f64 = 960.0;
 
 /// A saved fixture that asked for a number.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Asked {
     id: String,
     number: Option<String>,
+    waits: bool,
     problem: Option<String>,
+}
+
+impl Asked {
+    /// An answer can still come by itself. After a problem, a person asks again.
+    fn waiting(&self) -> bool {
+        self.waits && self.problem.is_none()
+    }
 }
 
 /// The number rows.
@@ -32,6 +42,8 @@ pub struct Number {
     asked: Vec<Asked>,
     /// The library folder last looked in, and when; `None` looks at once.
     looked: Option<(String, f64)>,
+    /// How many looks this wait has had.
+    looks: i32,
 }
 
 impl Number {
@@ -49,6 +61,19 @@ impl Number {
         self.ask = false;
         self.typed.clear();
         self.looked = None;
+        self.looks = 0;
+    }
+
+    /// Seconds from the last look to the next.
+    fn every(&self) -> f64 {
+        (1..self.looks).fold(LOOK_FIRST, |s, _| (s * 2.0).min(LOOK_SLOWEST))
+    }
+
+    /// A look at `folder` begins at `now`.
+    fn look_begins(&mut self, folder: &str, now: f64) {
+        let same = self.looked.as_ref().is_some_and(|(f, _)| f == folder);
+        self.looks = if same { self.looks.saturating_add(1).min(100) } else { 1 };
+        self.looked = Some((folder.to_string(), now));
     }
 
     /// Takes the engine's answer about `folder`.
@@ -58,14 +83,19 @@ impl Number {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|v| Asked { id: text(v, "id").unwrap_or_default(), number: text(v, "number"), problem: text(v, "problem") })
+            .map(|v| Asked {
+                id: text(v, "id").unwrap_or_default(),
+                number: text(v, "number"),
+                waits: v["waits"] == true,
+                problem: text(v, "problem"),
+            })
             .collect();
     }
 
     /// Whether to look again at `now` seconds: a new folder, just after a save, or while one waits.
     fn due(&self, folder: &str, now: f64) -> bool {
         match &self.looked {
-            Some((f, at)) if f == folder => now - at >= LOOK_EVERY && self.asked.iter().any(|a| a.number.is_none()),
+            Some((f, at)) if f == folder => now - at >= self.every() && self.asked.iter().any(Asked::waiting),
             _ => true,
         }
     }
@@ -100,10 +130,10 @@ fn look(ctx: &egui::Context, n: &mut Number, folder: &str) {
         if let Ok(worker) = crate::starting::Worker::spawn("fixture numbers", ctx.clone(), move || numbers_in(&of).ok()) {
             LOOK.with(|l| *l.borrow_mut() = Some((folder.to_string(), worker)));
         }
-        n.looked = Some((folder.to_string(), now));
+        n.look_begins(folder, now);
     }
-    if n.asked.iter().any(|a| a.number.is_none()) {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(LOOK_EVERY));
+    if n.asked.iter().any(Asked::waiting) {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(n.every()));
     }
 }
 
@@ -120,18 +150,16 @@ pub(crate) fn show(ui: &mut egui::Ui, n: &mut Number, folder: &str, id: Option<&
 fn rows(ui: &mut egui::Ui, n: &mut Number, id: Option<&str>) {
     let asked = id.and_then(|id| n.asked.iter().find(|a| a.id == id));
     if let Some(a) = asked {
-        match (&a.number, &a.problem) {
-            (Some(number), _) => {
-                ui_kit::text(ui, &tr!("ui.cam.fix_number_is", number = number.as_str()), ui_kit::Text::Note("cam_fix_number"));
-                return;
-            }
-            (None, Some(why)) => {
-                ui_kit::text(ui, &tr!("ui.cam.fix_number_problem", why = why.as_str()), ui_kit::Text::Error("cam_fix_number"));
-            }
-            (None, None) => {
-                ui_kit::text(ui, tr!("ui.cam.fix_number_waits"), ui_kit::Text::Note("cam_fix_number"));
-                return;
-            }
+        if let Some(number) = &a.number {
+            ui_kit::text(ui, &tr!("ui.cam.fix_number_is", number = number.as_str()), ui_kit::Text::Note("cam_fix_number"));
+        }
+        if a.waiting() {
+            ui_kit::text(ui, tr!("ui.cam.fix_number_waits"), ui_kit::Text::Note("cam_fix_number_waits"));
+            return;
+        }
+        match &a.problem {
+            Some(why) => ui_kit::text(ui, &tr!("ui.cam.fix_number_problem", why = why.as_str()), ui_kit::Text::Error("cam_fix_number_problem")),
+            None => return,
         }
     }
     ui_kit::checkbox(ui, tr!("ui.cam.fix_number_ask"), &mut n.ask).on_hover_text(tr!("ui.cam.fix_number_ask_tip"));
@@ -148,13 +176,25 @@ mod tests {
     fn a_waiting_fixture_is_looked_for_again_and_an_answered_one_is_not() {
         let mut n = Number::default();
         assert!(n.due("K", 0.0));
-        n.looked = Some(("K".into(), 0.0));
-        n.take(&json!({"fixtures": [{"id": "two", "name": "Two"}], "problems": []}));
+        n.look_begins("K", 0.0);
+        n.take(&json!({"fixtures": [{"id": "two", "name": "Two", "waits": true}], "problems": []}));
         assert!(!n.due("K", 10.0) && n.due("K", 30.0) && n.due("L", 10.0));
-        n.take(&json!({"fixtures": [{"id": "two", "name": "Two", "number": "0123"}], "problems": []}));
-        assert!(!n.due("K", 90.0));
+        // Each wait is longer than the last, and never more than sixteen minutes.
+        n.look_begins("K", 30.0);
+        assert!(!n.due("K", 60.0) && n.due("K", 90.0));
+        for _ in 0..200 {
+            n.look_begins("K", 1000.0);
+        }
+        assert!(!n.due("K", 1900.0) && n.due("K", 1960.0));
+        // One with a number can wait for another. After a problem nobody looks again by itself.
+        n.take(&json!({"fixtures": [{"id": "two", "name": "Two", "number": "0123", "waits": true}], "problems": []}));
+        assert!(n.due("K", 1960.0));
+        n.take(&json!({"fixtures": [{"id": "two", "name": "Two", "waits": true, "problem": "no such fixture"}], "problems": []}));
+        assert!(!n.due("K", 9000.0));
+        n.take(&json!({"fixtures": [{"id": "two", "name": "Two", "number": "0123", "waits": false}], "problems": []}));
+        assert!(!n.due("K", 9000.0));
         n.saved();
-        assert!(n.due("K", 90.0));
+        assert!(n.due("K", 9000.0) && n.every() == 30.0);
     }
 
     #[test]

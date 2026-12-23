@@ -237,7 +237,7 @@ fn a_saved_stack_asks_for_its_fixture_number_and_keeps_the_answer() {
     assert_eq!((&record["built"], &record["sha256"], &record["model"]), (&json!(true), &saved["sha256"], &json!("built/two-vises.json")));
     assert_eq!(
         run(&mut s, "cam.fixtures.built.numbers", json!({"folder": path(&dir)}))["fixtures"],
-        json!([{"id": "two-vises", "name": "Two vises"}])
+        json!([{"id": "two-vises", "name": "Two vises", "waits": true}])
     );
 
     // ProShop answers: the number goes in the file, and a later save keeps it and asks nothing.
@@ -249,7 +249,10 @@ fn a_saved_stack_asks_for_its_fixture_number_and_keeps_the_answer() {
     std::fs::create_dir_all(dir.path().join("proshop-answers")).unwrap();
     std::fs::write(dir.path().join("proshop-answers").join(&records()[0]), answer.to_string()).unwrap();
     let said = run(&mut s, "cam.fixtures.built.numbers", json!({"folder": path(&dir)}));
-    assert_eq!(said, json!({"fixtures": [{"id": "two-vises", "name": "Two vises", "number": "FX77", "proshop": link}], "problems": []}));
+    assert_eq!(
+        said,
+        json!({"fixtures": [{"id": "two-vises", "name": "Two vises", "number": "FX77", "proshop": link, "waits": false}], "problems": []})
+    );
     let listed = run(&mut s, "cam.fixtures.built", json!({"folder": path(&dir)}));
     assert_eq!(listed["fixtures"][0]["number"], "FX77");
     let again = params(json!({"id": "two-vises", "was": listed["hashes"][0]}));

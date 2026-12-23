@@ -58,6 +58,20 @@ pub struct Piece {
     pub joint: Option<Frame>,
 }
 
+/// A number asked of ProShop and not answered yet. Its times are written as
+/// [`crate::saved::is_time`] says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    /// The number of a record ProShop has already; `None` asks for a new record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<String>,
+    /// When it first asked for anything: a new record is marked with it, so asking for one again,
+    /// even after asking for another number, never makes a second.
+    pub first: String,
+    /// When this was asked: only the saves from then on ask it, so only their answers are its own.
+    pub since: String,
+}
+
 /// A fixture built from fixtures, as its file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BuiltFixture {
@@ -71,10 +85,10 @@ pub struct BuiltFixture {
     /// Its fixture number in ProShop, as ProShop answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<String>,
-    /// When a save of it first asked ProShop for a number ([`crate::saved::is_time`]): its own
-    /// saves are the ones from then on, and asking again with the same time makes no second record.
+    /// What it asked ProShop for and has no answer to yet. Every save repeats it, since the file
+    /// the earlier record names has changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked: Option<String>,
+    pub asked: Option<Asked>,
     /// The bottom one first.
     pub pieces: Vec<Piece>,
 }
@@ -118,8 +132,13 @@ pub fn check(b: &BuiltFixture) -> Result<(), String> {
     if let Some(n) = &b.number {
         named("its fixture number", n)?;
     }
-    if b.asked.as_deref().is_some_and(|t| !crate::saved::is_time(t)) {
-        return Err("the time it asked for a number is not written as 2026-12-22T14:05:09Z".into());
+    if let Some(a) = &b.asked {
+        if [&a.first, &a.since].into_iter().any(|t| !crate::saved::is_time(t)) {
+            return Err("the time it asked for a number is not written as 2026-12-22T14:05:09Z".into());
+        }
+        if let Some(n) = &a.existing {
+            named("the fixture number it asked for", n)?;
+        }
     }
     if b.pieces.is_empty() || b.pieces.len() > MAX_PIECES {
         return Err(format!("it must have 1 to {MAX_PIECES} pieces"));
