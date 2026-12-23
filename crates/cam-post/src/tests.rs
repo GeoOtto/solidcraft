@@ -1867,6 +1867,22 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
             "{warnings:?}"
         );
     }
+    // One loop with comp and one without: G41 is posted where it was placed, and the split is
+    // said in red. With every loop placed there is nothing to say.
+    for left_off in [true, false] {
+        let mut some = tp(square(0.25));
+        if left_off {
+            some.moves.extend(square(0.25).into_iter().filter(|m| !m.kind.is_marker()));
+            let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+            some.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+        }
+        s.operations = vec![operation("Contour", Compensation::Wear)];
+        let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[some], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((text.matches("G41").count(), text.matches("G40 X").count()), (1, 1), "{text}");
+        let said =
+            warnings.iter().filter(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains("some loops got G41/G42")).count();
+        assert_eq!(said, usize::from(left_off), "{warnings:?}");
+    }
     // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
     let mut short = square(0.25);
     short[1] = rapid(p(0.5, -0.3, -0.1));

@@ -1063,6 +1063,12 @@ impl<'a> Haas<'a> {
             let text = "cut without G41: changing the wear offset won't change its size".to_string();
             self.warnings.push(crate::PostWarning::about(&tp.operation, text));
         }
+        // Compensation on some loops and not on others (Vera, 2026-12-23): the program is right as
+        // it stands, but a wear change would move only part of the operation.
+        if comp != Compensation::Computer && placed > 0 && solidcraft_cam_model::comp_left_off(&tp.findings) {
+            let text = "some loops got G41/G42 and some didn't (its own notes say which): a wear change moves only the ones that did";
+            self.warnings.push(crate::PostWarning::about(&tp.operation, text.to_string()));
+        }
         self.rpm = rpm;
         self.clamp_noted = false;
 
