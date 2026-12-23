@@ -1461,3 +1461,29 @@ fn a_post_that_leaves_the_checks_out_writes_at_once_and_carries_what_was_found()
     assert!(!r["alerts"].as_array().unwrap().iter().any(|a| a.as_str() == Some(super::NOT_CHECKED_AT_POST)), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Integrator Iggy, 2026-12-23: a job saved with T5 renumbered to T9 and still on H5 and D5 posts as
+/// it stands, in red in the answer, on the setup sheet and at the top of the program.
+#[test]
+fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_program() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let dir = scratch("offsets");
+    let path = dir.join("a.nc");
+    let mut post = |h: u32| {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+        (t.number, t.length_offset, t.diameter_offset) = (9, h, h);
+        let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let red = |lines: Vec<String>| lines.iter().filter(|a| a.contains("H5 and D5 are not T9's own offsets")).count();
+        let alerts = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect();
+        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+        (red(alerts), red(sheet.warnings), std::fs::read_to_string(&path).unwrap())
+    };
+    let (alerts, sheet, text) = post(5);
+    assert_eq!((alerts, sheet), (1, 1));
+    assert!(text.contains("T9 M06") && text.contains("G43 H5 ") && text.contains("(WARNING: T9 "), "{text}");
+    let (alerts, sheet, text) = post(9);
+    assert_eq!((alerts, sheet), (0, 0));
+    assert!(text.contains("G43 H9 ") && !text.contains("OWN OFFSET"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

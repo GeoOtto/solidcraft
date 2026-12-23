@@ -3063,3 +3063,49 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         assert!(!text.split_whitespace().any(|w| w == other), "{other} in:\n{text}");
     }
 }
+
+/// The number after `letter` on every line of `text` with the word `on`, comments left out.
+fn words_of(text: &str, letter: char, on: &str) -> Vec<f64> {
+    text.lines()
+        .filter(|l| !l.starts_with('(') && l.split(' ').any(|w| w == on))
+        .filter_map(|l| l.split(' ').find_map(|w| w.strip_prefix(letter)?.parse().ok()))
+        .collect()
+}
+
+/// Integrator Iggy, 2026-12-23: a library T5 that became another number kept H5 and D5, so the
+/// machine would cut it with T5's length. The program is written as it stands, and says so in its
+/// header and in a warning; a tool on its own offsets says nothing.
+#[test]
+fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
+    use solidcraft_cam_model::{ProbeCycle, ProbeUpdate};
+    let mut t = probe_tools();
+    t[0].number = 9;
+    t[0].length_offset = 5;
+    t[0].diameter_offset = 5;
+    let cut = |tool: &str| path("Contour", tool, 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(0.0, 0.0, -0.1), 20.0), line(p(1.0, 0.0, -0.1), 20.0), rapid(p(1.0, 0.0, 1.0))]);
+    let check = probe_path(
+        "Check bore",
+        vec![
+            rapid(p(2.0, 1.0, 1.0)),
+            guarded(p(2.0, 1.0, -0.25)),
+            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+            guarded(p(2.0, 1.0, 1.0)),
+        ],
+    );
+    let run = |t: &[Tool], paths: &[Toolpath]| run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let (text, warnings) = run(&t, &[cut("em"), check.clone(), cut("drill")]);
+    assert_eq!(words_of(&text, 'H', "G43"), [5.0, 24.0, 2.0], "{text}");
+    assert_eq!(words_of(&text, 'T', "P9814"), [5.0], "{text}");
+    let line = "T9 (1/2 FLAT EM) runs with H5 and D5: H5 and D5 are not T9's own offsets";
+    assert_eq!(warnings, [crate::PostWarning { operation: None, text: line.into(), left_out: false }]);
+    // In the header, before any motion, whole.
+    let head: String = text.lines().take_while(|l| !l.starts_with("G20")).map(|l| l.trim_matches(['(', ')'])).collect::<Vec<_>>().join(" ");
+    assert!(head.contains("WARNING: T9 [1/2 FLAT EM] RUNS WITH H5 AND D5: H5 AND D5 ARE NOT T9'S OWN OFFSETS"), "{head}");
+    // Only the diameter offset the probe corrects is another tool's, and that tool cuts nothing here.
+    t[0].length_offset = 9;
+    let (_, warnings) = run(&t, &[check.clone()]);
+    assert_eq!(warnings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["T9 (1/2 FLAT EM) runs with H9 and D5: D5 is not T9's own offset"]);
+    // Every tool on its own numbers: nothing is said.
+    let (text, warnings) = run(&probe_tools(), &[cut("em"), check, cut("drill")]);
+    assert!(warnings.is_empty() && !text.contains("OWN OFFSET"), "{warnings:?}");
+}
