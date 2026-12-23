@@ -4622,6 +4622,7 @@ fn a_reduced_neck_is_checked_as_narrow_as_it_is_and_the_shank_above_it_in_full()
         let r = check_part(&down(20.0 - 7.27), &t, Some(&part), None, &opts).unwrap();
         assert!(shank(&r), "{:?}", r.events);
     }
+}
 
 #[test]
 fn a_hit_beside_a_dovetail_tenon_is_not_sure_and_one_in_the_block_above_it_is() {
