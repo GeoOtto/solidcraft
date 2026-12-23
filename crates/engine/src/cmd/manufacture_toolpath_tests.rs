@@ -3070,3 +3070,33 @@ fn a_drill_starts_over_a_post_an_earlier_operation_left() {
     assert!((1.0..1.13).contains(&over_post), "R {over_post}: the post stands to 1.0");
     assert!(in_pocket < 0.8, "R {in_pocket}: open to the floor at 0.646");
 }
+
+/// One offset over a whole plate can run for many seconds and looks only at the kernel's own
+/// stop: Generate's Stop reaches that, on the threads the kernel spreads work over too, and work
+/// with no stop has none.
+#[test]
+fn a_stop_reaches_kernel_work_already_running() {
+    use std::time::{Duration, Instant};
+    let kernel_stopped = || solidcraft_kernel::stop_token().is_some_and(|t| t.is_cancelled());
+    let flag = AtomicBool::new(false);
+    let waited = std::thread::scope(|scope| {
+        let set = scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+            Instant::now()
+        });
+        let ended = kernel_hears(Stop::on(&flag), || {
+            let begun = Instant::now();
+            let each = solidcraft_kernel::map_on_threads(&[0, 1, 2], 3, |_| {
+                while !kernel_stopped() && begun.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Instant::now()
+            });
+            each.into_iter().flatten().max().unwrap()
+        });
+        ended.saturating_duration_since(set.join().unwrap())
+    });
+    assert!(waited < Duration::from_secs(1), "went on {waited:?} after the stop");
+    assert!(!kernel_hears(Stop::NEVER, kernel_stopped));
+}
