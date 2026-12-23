@@ -2875,8 +2875,8 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
 /// The faces among `items` as the round faces they stand for, in the order picked. A hole, cone
 /// or boss often comes in as two half faces, and one click means the whole of it: a list of faces
 /// to cut gets every piece; a list of holes, or of what a probe measures, gets one piece for the
-/// whole wall, the one `listed` holds already when it holds one, so a click on either half takes
-/// the hole out again.
+/// whole wall. Where `listed` holds some of its pieces already (an older job may name one half,
+/// or both), it is those, so a click anywhere on it takes it out whole.
 fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, items: &[Sel], listed: &[String]) -> Vec<Sel> {
     use solidcraft_engine::doc::naming;
     let into_geometry = form.pick_into == PickInto::Geometry;
@@ -2899,11 +2899,14 @@ fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, it
         let pieces = whole_of(st, body, *index);
         covered.extend(pieces.iter().map(|p| (body.as_str(), *p)));
         let face = |index: usize| Sel::Face { body: body.clone(), index, point: *point };
-        if one {
-            let in_list = |p: &usize| {
-                st.body(body).and_then(|b| naming::face_names(b).get(*p).map(|n| listed.contains(&format_geometry_ref(body, n)))).unwrap_or(false)
-            };
-            out.push(face(pieces.iter().copied().find(in_list).unwrap_or(*index)));
+        let in_list: Vec<usize> = st.body(body).map_or_else(Vec::new, |b| {
+            let names = naming::face_names(b);
+            pieces.iter().copied().filter(|p| names.get(*p).is_some_and(|n| listed.contains(&format_geometry_ref(body, n)))).collect()
+        });
+        if !in_list.is_empty() {
+            out.extend(in_list.into_iter().map(face));
+        } else if one {
+            out.push(face(*index));
         } else {
             out.extend(pieces.into_iter().map(face));
         }

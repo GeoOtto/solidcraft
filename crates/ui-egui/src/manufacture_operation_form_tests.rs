@@ -2331,6 +2331,20 @@ fn one_click_takes_a_round_face_that_came_in_as_two_halves() {
         click(&mut app, &mut form, &pieces[1]);
         assert!(form.geometry.is_empty(), "{strategy:?}: the other half takes it out: {:?}", form.geometry);
     }
+    // An older job may name one half of a face to cut, or both halves of a hole: it is one row,
+    // and one click on any piece takes all of it out.
+    let st = app.session.world_state().unwrap();
+    for (strategy, cone, named) in [(StrategyChoice::SteepShallow, true, 1), (StrategyChoice::Drill, false, 2), (StrategyChoice::Bore, false, 2)] {
+        let pieces = split_pieces(&app, cone);
+        for clicked in &pieces[..2] {
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+            form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &pieces[..named], Geometry::Surfaces).refs;
+            refresh_shown(&app, &mut form);
+            assert_eq!((form.geometry.len(), form.shown.rows.len()), (named, 1), "{strategy:?}");
+            click(&mut app, &mut form, clicked);
+            assert!(form.geometry.is_empty(), "{strategy:?}, {clicked:?}: {:?}", form.geometry);
+        }
+    }
     // Holes found by size: the hole once, not once a half.
     let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     assert_eq!(all_holes(&mut app, &form).len(), 1);
