@@ -72,6 +72,11 @@ pub enum StrategyChoice {
 }
 
 impl StrategyChoice {
+    /// Whether the type only roughs (George's RGH): another operation finishes after it.
+    fn roughs(self) -> bool {
+        matches!(self, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d)
+    }
+
     pub(crate) const ALL: &[StrategyChoice] = &[
         StrategyChoice::Probe,
         StrategyChoice::Face,
@@ -715,6 +720,9 @@ pub struct Filled {
     pub bore_pitch: Option<String>,
     pub hole_from: Option<String>,
     pub hole_to: Option<String>,
+    /// Wall and floor stock, of a new operation only.
+    pub radial_stock: Option<String>,
+    pub axial_stock: Option<String>,
 }
 
 /// Put `value` in `field` when the person has not typed over what the form put there last.
@@ -733,6 +741,28 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: b
         field.clone_from(&value);
         *last = Some(value);
     }
+}
+
+/// The stock a new roughing operation leaves on walls and floors, as a share of its tool's
+/// diameter: what the shop's Fusion jobs leave (.020 in with a .500 cutter, .010 with a .250,
+/// .008 with a .200).
+pub(crate) const ROUGH_LEAVES_OF_DIAMETER: f64 = 0.04;
+/// The most a new roughing operation leaves by itself (mm, .020 in), however big its tool.
+pub(crate) const ROUGH_LEAVES_MOST: f64 = 0.508;
+/// The least (mm, .005 in): more than roughing's tolerance, .004 in.
+pub(crate) const ROUGH_LEAVES_LEAST: f64 = 0.127;
+
+/// What a new roughing operation leaves on walls and floors for the finishing one, for a tool of
+/// this diameter, in mm (George, 2026-12-23: "rgh stratigies should already have stock to leave").
+/// The nearest half thousandth of an inch, between [`ROUGH_LEAVES_LEAST`] and
+/// [`ROUGH_LEAVES_MOST`]. A diameter that isn't finite or above 0 gives the most.
+#[must_use]
+pub(crate) fn rough_leaves(diameter: f64) -> f64 {
+    const STEP: f64 = 0.0127;
+    if !(diameter.is_finite() && diameter > 0.0) {
+        return ROUGH_LEAVES_MOST;
+    }
+    ((ROUGH_LEAVES_OF_DIAMETER * diameter / STEP).round() * STEP).clamp(ROUGH_LEAVES_LEAST, ROUGH_LEAVES_MOST)
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -1018,6 +1048,9 @@ impl OperationForm {
             clearance: Some(form.clearance.clone()),
             retract: Some(form.retract.clone()),
             engrave_top: Some(form.engrave_top.clone()),
+            // The form's own zeros, so a roughing type's amount takes their place.
+            radial_stock: Some(form.radial_stock.clone()),
+            axial_stock: Some(form.axial_stock.clone()),
             ..Filled::default()
         };
         let (suited, others) = tools_for(&p, strategy);
@@ -1677,6 +1710,13 @@ impl OperationForm {
     fn follow_values(&mut self, doc: &Document, typing: bool) {
         let diameter = doc.manufacture.tool(&self.tool).map(|t| t.diameter).filter(|d| *d > 0.0);
         let shown = |mm: f64| length_input::shown(doc, mm);
+        // A new roughing operation leaves stock for the one that finishes; changed to another
+        // type, its own amount goes with it. A typed amount stays, 0 too.
+        if self.editing.is_none() {
+            let leaves = if self.strategy.roughs() { diameter.map_or(0.0, rough_leaves) } else { 0.0 };
+            drive(&mut self.radial_stock, &mut self.filled.radial_stock, shown(leaves), typing);
+            drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
+        }
         if self.strategy == StrategyChoice::Contour {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
@@ -2861,7 +2901,7 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
 /// (`SF`) while it leaves stock. Facing, holes, tracing, chamfers, engraving and probing take none.
 fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str> {
     match choice {
-        StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => Some("RGH"),
+        _ if choice.roughs() => Some("RGH"),
         StrategyChoice::Contour
         | StrategyChoice::Pocket
         | StrategyChoice::Slot
