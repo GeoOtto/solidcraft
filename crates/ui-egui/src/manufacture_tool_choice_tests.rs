@@ -107,7 +107,7 @@ fn an_open_tool_list_grows_when_the_shops_tools_come_in() {
     h.call("ui.resize", json!({"width": 1366, "height": 768}));
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     h.app.run("cam.setup.create", json!({})).unwrap();
-    h.app.start("cam.operation.create");
+    h.app.start("cam.operation.contour");
     h.frames(20);
     let at = solidcraft_ui_registry::rect_of("cam:op-tool").unwrap().center();
     h.step(&json!({"click": [at.x, at.y]})).unwrap();
