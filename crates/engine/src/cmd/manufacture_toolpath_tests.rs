@@ -1738,22 +1738,41 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         assert!(g.opening_chamfers.len() == 1 && (g.opening_chamfers[0] - 0.5).abs() < 1e-9, "{:?}", g.opening_chamfers);
     }
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    // Exactly the note that Width is cut past the model, once a height: 1 mm past the plate's
+    // 1 mm chamfer is 2 mm from the sharp edge, and past the hole's 0.5 mm one 1.5 mm (Verify Vera
+    // on #661). Nothing asks for Width to be confirmed: a command that leaves `past_model` out
+    // means past the model.
+    let past = |made: &Value| {
+        let found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
+        let mut whole: Vec<f64> = found
+            .iter()
+            .map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == solidcraft_cam_toolpath::PAST_MODELLED_NOTE && lengths.len() == 2 => {
+                    assert!((lengths[0] - 1.0).abs() < 1e-9, "{made}");
+                    lengths[1]
+                }
+                _ => panic!("another finding: {made}"),
+            })
+            .collect();
+        whole.sort_by(f64::total_cmp);
+        whole
+    };
+    assert!(matches!(past(&made)[..], [a, b] if (a - 1.5).abs() < 1e-9 && (b - 2.0).abs() < 1e-9), "{made}");
     // A 60° mill on a 45° chamfer is said, not refused.
     let other = chamfer(&mut s, "T3", json!([front]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
     let said = made["generated"][0]["findings"].to_string();
     assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°") && said.contains("Simulate"), "{said}");
     // The same on the hole's countersink (a cone round the tool axis), whose half angle the engine
-    // reads from the cone itself (Verify Vera on #654): no note with the 90° mill (above, picked
-    // with the plate), a note with the 60°.
+    // reads from the cone itself (Verify Vera on #654): no angle note with the 90° mill (above,
+    // picked with the plate), one with the 60°.
     let sink = chamfer(&mut s, "T3", json!([rim]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": sink}));
     let said = made["generated"][0]["findings"].to_string();
     assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°"), "{said}");
     let alone = chamfer(&mut s, "T2", json!([rim]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": alone}));
-    assert!(made["generated"][0]["findings"].as_array().unwrap().is_empty(), "{made}");
+    assert!(matches!(past(&made)[..], [a] if (a - 1.5).abs() < 1e-9), "{made}");
 }
 
 /// Each hole a drill operation on `holes` reads: (top, depth).
