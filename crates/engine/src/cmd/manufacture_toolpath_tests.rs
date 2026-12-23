@@ -839,7 +839,11 @@ fn an_edge_name_reads_the_same_either_way_round() {
 #[test]
 fn one_edge_picked_at_each_end_of_a_block_cuts_only_the_two_ends() {
     let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 3.0 * INCH, "width": 1.5 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 3.0 * INCH, "width": 1.5 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
     let setup = inch_setup(&mut s);
     let ends = [0.0, 3.0 * INCH].map(|x| edge_where(&s, |p| p.z.abs() < 1e-9 && (p.x - x).abs() < 1e-9));
     let op = open_contour(&mut s, &setup, &ends, 0.5, 0.0);
@@ -854,7 +858,11 @@ fn one_edge_picked_at_each_end_of_a_block_cuts_only_the_two_ends() {
 #[test]
 fn one_bottom_edge_of_a_plate_cuts_only_that_side() {
     let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 6.0 * INCH, "width": 4.0 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 6.0 * INCH, "width": 4.0 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
     let setup = inch_setup(&mut s);
     let front = edge_where(&s, |p| p.z.abs() < 1e-9 && p.y.abs() < 1e-9);
     let op = open_contour(&mut s, &setup, &[front], 0.5, 0.0);
@@ -873,7 +881,11 @@ fn one_bottom_edge_of_a_plate_cuts_only_that_side() {
 #[test]
 fn one_edge_of_a_bevel_cuts_only_along_the_bevel() {
     let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 6.0 * INCH, "width": 4.0 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 6.0 * INCH, "width": 4.0 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
     run(&mut s, "solid.chamfer", json!({"edges": [[3.0 * INCH, 0, 0.5 * INCH]], "distance": 0.1 * INCH, "body": "Part"}));
     let setup = inch_setup(&mut s);
     for (y, z) in [(0.0, 0.4), (0.1, 0.5)] {
@@ -927,7 +939,11 @@ fn an_edge_where_a_floor_runs_up_into_a_radius_is_cut_from_the_floor_side() {
     let (l, w, h) = (3.0 * INCH, 2.0 * INCH, 1.0 * INCH);
     run(&mut s, "solid.box", json!({"length": l, "width": w, "height": h, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     // A step .5 deep across the whole length of the front, 1 in wide.
-    run(&mut s, "solid.box", json!({"length": l, "width": 1.0 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0.5 * INCH], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": l, "width": 1.0 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0.5 * INCH], "operation": "cut", "targets": ["Part"]}),
+    );
     run(&mut s, "solid.fillet", json!({"edges": [[l / 2.0, 1.0 * INCH, 0.5 * INCH]], "radius": 0.0625 * INCH, "body": "Part"}));
     let setup = inch_setup(&mut s);
     let y = 0.9375 * INCH;
@@ -2307,6 +2323,57 @@ fn edge_where(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
     format_geometry_ref("Part", &names[i])
 }
 
+/// "Drill to the bottom of the stock" on a C shape (Verify Vera on #700): the hole in the upper
+/// flange, 40 over the lower one, keeps its own depth, and the lower flange isn't drilled. Beside
+/// it a hole with nothing of the part under it goes to the bottom of the stock, and a second part
+/// body under a hole counts as the lower flange does.
+#[test]
+fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 60, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    // A slot 40 high open to +X leaves flanges 10 thick at the bottom and the top; past X 40 the
+    // lower one is cut away.
+    run(&mut s, "solid.box", json!({"length": 50, "width": 40, "height": 40, "corner": [10, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 10, "corner": [40, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 5, "corner": [40, 20, 0], "operation": "new", "body_name": "Foot"}));
+    for (x, y) in [(20, 10), (50, 10), (50, 30)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 3, "height": 10, "base": [x, y, 60], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part", "Foot"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    );
+    let st = s.world_state().unwrap();
+    let wall_at = |x: f64, y: f64| {
+        face_named(&s, move |f| matches!(f, FaceSurface::Cylinder { origin, .. } if (origin.x - x).abs() < 1e-6 && (origin.y - y).abs() < 1e-6))
+    };
+    let holes = vec![wall_at(20.0, 10.0), wall_at(50.0, 10.0), wall_at(50.0, 30.0)];
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let strategy = Strategy::Drill {
+        holes,
+        cycle: solidcraft_doc::manufacture::model::DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: false,
+        break_through: 0.0,
+        to_stock_bottom: true,
+        feed_height: None,
+    };
+    let (g, used, left) = geometry(&st, su, &frame, &strategy, &serde_json::from_value::<Tool>(end_mill("T1")).unwrap()).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(used.iter().any(|b| b == "Foot"), "a change of the other body makes the toolpath again: {used:?}");
+    let floor = g.holes[0].top - g.holes[0].depth;
+    let depths: Vec<f64> =
+        g.holes.iter().map(|h| (solidcraft_cam_toolpath::drill::to_stock_bottom(h, floor - 50.0).depth * 1e6).round() / 1e6).collect();
+    assert_eq!(depths, [10.0, 60.0, 10.0], "{:?}", g.holes);
+}
+
 /// Each hole a drill operation on `holes` reads: (top, depth).
 fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<Vec<(f64, f64)>, String> {
     use solidcraft_doc::manufacture::model::{DrillCycle, HoleChamfer};
@@ -3388,7 +3455,8 @@ fn an_open_chain_chamfer_takes_a_hole_rim_and_one_side_of_a_modelled_chamfer() {
     let front = edge_where(&s, |p| p.y.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9);
     let wall = edge_where(&s, |p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9);
     let (width, tip) = (0.03 * INCH, 0.02 * INCH);
-    let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim, front, wall], "width": width, "tip_offset": tip, "open_chain": true});
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim, front, wall], "width": width, "tip_offset": tip, "open_chain": true});
     let op = add_op_with(&mut s, &setup, "CM1", kind);
     // The upright corner can't be chamfered: left out alone, by name.
     let notes = findings_of(&mut s, &op);

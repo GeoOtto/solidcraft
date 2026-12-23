@@ -2840,7 +2840,7 @@ fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) ->
         let size = ui.text_style_height(&egui::TextStyle::Body);
         let (icon, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
-        ui.selectable_label(selected, label)
+        ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), &label, selected)
     })
     .inner
 }

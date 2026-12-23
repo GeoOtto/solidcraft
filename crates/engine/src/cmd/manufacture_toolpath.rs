@@ -1262,6 +1262,9 @@ const OPEN_STEP: f64 = 0.25;
 const OPEN_STEPS: u32 = 100;
 const OPEN_RADIUS: f64 = 0.95;
 
+/// How far apart the levels past [`OPEN_STEPS`] are that [`open_to_the_bottom`] reads.
+const OPEN_FAR_STEP: f64 = 0.5;
+
 /// How deep the part's air runs on under the floor of the hole on axis `at` (frame XY) whose
 /// wall ends at `floor`: a countersink or counterbore from below, a bigger bore. Four points
 /// round the axis at 0.95 of the radius, every 0.25 mm down from the floor (at most 25 mm), each read exactly against the body; the depth is the last level where all
@@ -1271,22 +1274,58 @@ const OPEN_RADIUS: f64 = 0.95;
 /// lies on the part's boundary, counts as the part (the safe side: the note stays). Verify Vera,
 /// 2026-12-21, after Paul's 2-10865 check.
 fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f64) -> f64 {
-    let r = OPEN_RADIUS * radius;
-    let air_at = |d: f64| {
-        [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().all(|[dx, dy]| {
-            let p = frame.point_out([at[0] + dx, at[1] + dy, floor - d]);
-            matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
-        })
-    };
     let mut open = 0.0;
     for k in 1..=OPEN_STEPS {
         let d = f64::from(k) * OPEN_STEP;
-        if !air_at(d) {
+        if !air_round(frame, b, at, floor - d, radius) {
             break;
         }
         open = d;
     }
     open
+}
+
+/// Whether the four points round the axis at 0.95 of the radius are all outside `b` at height `z`.
+fn air_round(frame: &Frame, b: &ModelBody, at: [f64; 2], z: f64, radius: f64) -> bool {
+    let r = OPEN_RADIUS * radius;
+    [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().all(|[dx, dy]| {
+        let p = frame.point_out([at[0] + dx, at[1] + dy, z]);
+        matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
+    })
+}
+
+/// [`open_below`] carried on under `h` for a drill that goes on to the stock's bottom, past every
+/// body of the part and not only the hole's own: [`solidcraft_cam_toolpath::drill::OPEN_ALL`] when
+/// nothing of the part is under the hole, else the depth of the air over what is (the lower flange
+/// under a hole in the upper one). A hole blind at its floor stays blind; a body whose lowest point
+/// can't be read counts as the part being there.
+fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hole) -> f64 {
+    let Some(radius) = h.diameter.map(|d| d / 2.0).filter(|_| h.open_depth > 0.0) else { return h.open_depth };
+    let floor = h.top - h.depth;
+    let mut under = Vec::new();
+    for b in bodies.iter().filter_map(|n| st.body(n)) {
+        let Ok(bx) = b.body.exact_bounds() else { return h.open_depth };
+        let low = (0..8)
+            .map(|corner| {
+                let pick = |bit: usize, lo: f64, hi: f64| if corner & bit == 0 { lo } else { hi };
+                frame.point_in([pick(1, bx.min.x, bx.max.x), pick(2, bx.min.y, bx.max.y), pick(4, bx.min.z, bx.max.z)])[2]
+            })
+            .fold(f64::INFINITY, f64::min);
+        if low < floor - 1e-6 {
+            under.push((b, floor - low));
+        }
+    }
+    let deepest = under.iter().fold(0.0_f64, |d, (_, to)| d.max(*to));
+    let mut open = 0.0;
+    let mut d = OPEN_STEP;
+    while d < deepest {
+        if under.iter().any(|(b, to)| d < *to && !air_round(frame, b, [h.at.x, h.at.y], floor - d, radius)) {
+            return open;
+        }
+        open = d;
+        d += if d < f64::from(OPEN_STEPS) * OPEN_STEP { OPEN_STEP } else { OPEN_FAR_STEP };
+    }
+    solidcraft_cam_toolpath::drill::OPEN_ALL
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
@@ -2076,12 +2115,16 @@ fn geometry(
                 }
             }
         }
-        Strategy::Drill { holes, chamfer, .. } => {
+        Strategy::Drill { holes, chamfer, to_stock_bottom, .. } => {
             for reference in holes {
                 match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
-                    Ok((h, _, body)) => {
-                        g.holes.push(h);
+                    Ok((mut h, _, body)) => {
                         used.push(body);
+                        if *to_stock_bottom {
+                            h.open_depth = open_to_the_bottom(st, bodies, frame, &h);
+                            used.extend(bodies.iter().cloned());
+                        }
+                        g.holes.push(h);
                     }
                     Err(why) => leave_out(reference, why),
                 }
