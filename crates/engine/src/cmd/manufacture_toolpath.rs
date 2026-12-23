@@ -2304,7 +2304,18 @@ fn geometry(
                         }
                         seen.push(name);
                         if let Some(b) = st.body(name) {
-                            g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                            match prisms(frame, b, ObstacleKind::Part) {
+                                Ok(p) => g.obstacles.extend(p),
+                                Err(e) => findings.push(Finding {
+                                    at: [0.0; 3],
+                                    kind: FindingKind::PartNotKept {
+                                        body: name.to_string(),
+                                        why: format!(
+                                            "{name}'s shape could not be read ({e}), so the contour's open ends were not checked against it"
+                                        ),
+                                    },
+                                }),
+                            }
                         }
                     }
                 }
