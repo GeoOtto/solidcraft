@@ -504,6 +504,11 @@ pub struct ToolsWindow {
     pub form: Option<Box<ToolForm>>,
     /// "Add from library", open over the list.
     pub picker: Option<Box<crate::manufacture_tool_picker::LibraryPicker>>,
+    /// The picker as it was left, with what it had read and ticked: it shows at once when it comes
+    /// back, and the libraries are read again behind it.
+    pub(crate) parked: Option<Box<crate::manufacture_tool_picker::LibraryPicker>>,
+    /// The Tools button was pressed: show the library picker (George, 2026-12-23).
+    pub(crate) to_library: bool,
     pub error: Option<String>,
     /// How each linked tool stands against its library (`cam.tools.drift`, by tool id), and what
     /// it was read for (the folder and the job's tools), so it is read again only when they change,
@@ -523,9 +528,28 @@ impl ToolsWindow {
             find: String::new(),
             form: None,
             picker: None,
+            parked: None,
+            to_library: false,
             error: None,
             drift: None,
             libraries: Vec::new(),
+        }
+    }
+
+    /// Show the library picker, as it was left or on the library picked last time. It reads the
+    /// libraries again either way.
+    fn show_picker(&mut self, ctx: &egui::Context) {
+        if self.picker.is_none() {
+            let mut p = self.parked.take().unwrap_or_else(|| Box::new(crate::manufacture_tool_picker::LibraryPicker::open(ctx)));
+            p.reload = true;
+            self.picker = Some(p);
+        }
+    }
+
+    /// Back to the job's tools; the picker keeps what it has read and ticked.
+    fn park_picker(&mut self) {
+        if let Some(p) = self.picker.take() {
+            self.parked = Some(p);
         }
     }
 }
@@ -541,6 +565,23 @@ pub fn open(app: &mut crate::SolveApp) {
         return;
     }
     app.manufacture_tools = Some(ToolsWindow::new(app));
+}
+
+/// The Tools button: the panel straight on the library picker, with the job's own tools above it
+/// (George, 2026-12-23). A tool form with typed but unsaved changes stays, and says why.
+pub fn open_library(app: &mut crate::SolveApp) {
+    open(app);
+    let form = app.manufacture_tools.as_ref().and_then(|w| w.form.clone());
+    let typed = form.is_some_and(|f| !untouched(app, &f));
+    if let Some(w) = app.manufacture_tools.as_mut() {
+        if typed {
+            w.error = Some(tr!("ui.cam_tool_edit_unsaved").to_string());
+            return;
+        }
+        w.form = None;
+        w.error = None;
+        w.to_library = true;
+    }
 }
 
 /// Open the Tools panel on `tool`'s form, as its Edit button does, with the tool picked (a
@@ -565,7 +606,8 @@ pub fn edit(app: &mut crate::SolveApp, tool: &Value) {
             return;
         }
         w.pick = tool["id"].as_str().map(str::to_string);
-        w.picker = None;
+        w.park_picker();
+        w.to_library = false;
         w.error = None;
         w.form = Some(Box::new(form));
     }
@@ -582,7 +624,13 @@ fn untouched(app: &mut crate::SolveApp, f: &ToolForm) -> bool {
         },
         None => ToolForm::new(&app.session.doc, &program),
     };
-    format!("{fresh:?}") == format!("{f:?}")
+    // The shop's speeds and feeds are looked up, not typed.
+    let typed = |f: &ToolForm| {
+        let mut f = f.clone();
+        f.shop_feeds = Default::default();
+        format!("{f:?}")
+    };
+    typed(&fresh) == typed(f)
 }
 
 /// The icon for a tool type in the list: the tool-type drawings (a side view of each shape).
@@ -839,8 +887,17 @@ fn body_rows(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, 
         ui_kit::text(ui, crate::manufacture_window::shop_error(e), ui_kit::Text::Error("cam_tools_error"));
     }
     if let Some(mut p) = w.picker.take() {
+        let job = list::strip(app, ui, w, pass);
         if crate::manufacture_tool_picker::show(app, ui, &pass.tools, &mut p, &mut pass.run) {
             w.picker = Some(p);
+        } else {
+            // Cancel: nothing ticked is kept, only what was read.
+            p.untick();
+            w.parked = Some(p);
+        }
+        if let Some(pick) = job {
+            w.pick = pick.or(w.pick.take());
+            w.park_picker();
         }
         return;
     }
@@ -851,10 +908,10 @@ fn body_rows(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, 
 /// for. Returns whether the import was asked for (started once the state is put back).
 fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, pass: Pass) -> bool {
     if pass.open_picker {
-        w.picker = Some(Box::new(crate::manufacture_tool_picker::LibraryPicker::open(ctx)));
+        w.show_picker(ctx);
     }
     if let Some(p) = w.picker.as_mut() {
-        p.refresh(app);
+        p.refresh(app, ctx);
     }
     if pass.order != pass.order_before {
         let order = pass.order;
@@ -867,15 +924,19 @@ fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, p
                 w.error = None;
                 w.drift = None;
                 if let Some(p) = w.picker.as_mut() {
-                    p.ticked.clear();
-                    p.pockets.clear();
+                    p.untick();
                     p.reload = true;
                 }
             }
             Ok(_) => {
                 w.error = None;
                 w.form = None;
-                w.picker = None;
+                if id == "cam.tools.add"
+                    && let Some(p) = w.picker.as_mut()
+                {
+                    p.untick();
+                }
+                w.park_picker();
                 // A library file may have changed with the job (a send): read them again.
                 w.drift = None;
                 if id == "cam.tools.add" {
@@ -913,6 +974,9 @@ fn panel_content_in_unit(app: &mut crate::SolveApp, ui: &mut egui::Ui) {
         return;
     }
     let ctx = ui.ctx().clone();
+    if std::mem::take(&mut w.to_library) {
+        w.show_picker(&ctx);
+    }
     let mut pass = prepare(app, &ctx, &mut w);
     body(app, ui, &mut w, &mut pass);
     let import = finish(app, &ctx, &mut w, pass);

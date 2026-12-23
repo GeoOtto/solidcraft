@@ -223,7 +223,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             }
         }
         "cam.tools.import" => import_tools(app),
-        "cam.tools.library" => crate::manufacture_tools::open(app),
+        "cam.tools.library" => crate::manufacture_tools::open_library(app),
         "cam.fixtures.library" => {
             if let Some(w) = &mut app.manufacture {
                 w.form = Some(Form::Fixtures(Box::default()));
@@ -1635,7 +1635,7 @@ fn program_view(
         });
         ui.horizontal_wrapped(|ui| {
             if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_open"), "list", true, false).clicked() {
-                crate::manufacture_tools::open(app);
+                crate::manufacture_tools::open_library(app);
             }
             if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
                 *import = true;

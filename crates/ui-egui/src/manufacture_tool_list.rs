@@ -283,12 +283,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 let open = pick.as_deref() == Some(*id);
                 let doc = &app.session.doc;
                 let apart = crate::manufacture_tool_offsets::apart(t);
-                // A wrong offset is said before a difference from the library.
-                let short = match (&apart, mark) {
-                    (Some(words), _) => Some((words.as_str(), Tokens::get().form_error)),
-                    (None, Some(_)) => Some((tr!("ui.cam_tools_mark_differs"), Tokens::get().warning)),
-                    (None, None) => None,
-                };
+                let short = short_mark(apart.as_deref(), mark.is_some());
                 let line = table.row(ui, id, open, |cells| {
                     for column in &shown_columns {
                         cells.cell(|ui| cell(ui, doc, t, *kind, *used, open, short, *column));
@@ -332,6 +327,66 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
         Some((t, Press::Edit)) => w.form = Some(Box::new(ToolForm::edit(doc, &t))),
         Some((t, Press::Copy)) => w.form = Some(Box::new(ToolForm::copy_of(doc, &pass.program, &t))),
         None => {}
+    }
+}
+
+/// The job's own tools above the library picker: how many, a few lines of them where the panel is
+/// tall enough, and the way back to the whole list. Pressed, it is that way back: `Some` with the
+/// tool whose line was pressed.
+pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, pass: &Pass) -> Option<Option<String>> {
+    let t = Tokens::get();
+    let mut pressed = None;
+    let side = ui_kit::row_height();
+    let tall = ui.available_height() >= side * 24.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), t.control_height.max(side)),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let show = ui_kit::icon_label_button(ui, tr!("ui.cam_tools_strip_open"), "list", true, false);
+            if tip(show, tr!("ui.cam_tools_strip_open_help")).clicked() {
+                pressed = Some(None);
+            }
+            let words = tr!("ui.cam_tools_strip_heading", count = &pass.tools.len().to_string());
+            let room = ui.available_rect_before_wrap();
+            ui_kit::paint_text(ui, room, &words, egui::FontId::proportional(t.font_label), t.form_ink, false);
+        },
+    );
+    if !tall || pass.tools.is_empty() {
+        return pressed;
+    }
+    let columns = [
+        ui_kit::Column::new(column_label(ToolColumn::Number), 0.1).min_content_width(side * 1.2),
+        ui_kit::Column::new(column_label(ToolColumn::Description), 1.0).flex().min_content_width(side * 3.0),
+        ui_kit::Column::new(column_label(ToolColumn::Diameter), 0.1).min_content_width(side * 1.8),
+    ];
+    let doc = &app.session.doc;
+    egui::ScrollArea::vertical().id_salt("cam_tools_strip").max_height(side * 5.5).auto_shrink([false, true]).show(ui, |ui| {
+        ui_kit::table_fitted(ui, "cam_tools_strip", &columns, "", |ui, table| {
+            for tool in &pass.tools {
+                let id = tool["id"].as_str().unwrap_or_default();
+                let kind = kind_of(tool);
+                let apart = crate::manufacture_tool_offsets::apart(tool);
+                let differs = w.drift.as_ref().and_then(|(_, d)| d.get(id)).and_then(drift_mark);
+                let short = short_mark(apart.as_deref(), differs.is_some());
+                let line = table.row(ui, id, false, |cells| {
+                    for column in [ToolColumn::Number, ToolColumn::Description, ToolColumn::Diameter] {
+                        cells.cell(|ui| cell(ui, doc, tool, kind, 1, false, short, column));
+                    }
+                });
+                if tip(line, &format!("{} ({})", name_of(tool), kind_label(kind))).clicked() {
+                    pressed = Some(Some(id.to_string()));
+                }
+            }
+        });
+    });
+    pressed
+}
+
+/// The mark on a tool's line: a wrong offset is said before a difference from the library.
+fn short_mark(apart: Option<&str>, differs: bool) -> Option<(&str, egui::Color32)> {
+    match apart {
+        Some(words) => Some((words, Tokens::get().form_error)),
+        None => differs.then(|| (tr!("ui.cam_tools_mark_differs"), Tokens::get().warning)),
     }
 }
 

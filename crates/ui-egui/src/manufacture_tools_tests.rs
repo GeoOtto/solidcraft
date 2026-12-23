@@ -442,6 +442,85 @@ fn the_tools_dock_in_a_panel_that_resizes() {
     assert_eq!(h.app.manufacture_tools.as_ref().map(|w| w.filter), Some(list::Filter::Holes));
 }
 
+/// The ribbon's Tools button lands on the library, with the job's own tools above it, and doesn't
+/// take away a tool being typed or the ticks already made.
+#[test]
+fn the_tools_button_opens_on_the_library_with_the_jobs_tools_above() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-tools-button-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tool = |id: &str, n: u32| {
+        json!({
+            "id": id, "number": n, "length_offset": n, "diameter_offset": n, "kind": "flat_end_mill", "description": id,
+            "diameter": 12.7, "corner_radius": 0.0, "flute_length": 25.4, "shoulder_length": 25.4, "body_length": 38.1,
+            "overall_length": 0.0, "shaft_diameter": 12.7, "flutes": 3, "coolant": "flood"
+        })
+    };
+    let file =
+        json!({"format": "solidcraft-tool-library/1", "name": "500", "source": null, "tools": [tool("five", 5), tool("other", 5), tool("zero", 0)]});
+    std::fs::write(dir.join("500.json"), file.to_string()).unwrap();
+    std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+    std::fs::write(dir.join("shop-feeds.json"), "{}").unwrap();
+
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_tool_library = dir.to_string_lossy().to_string();
+    h.app.run("cam.tools.add", json!({"tools": [tool("job", 3)]})).unwrap();
+    let picker =
+        |h: &crate::scenario::Harness| h.app.manufacture_tools.as_ref().and_then(|w| w.picker.as_ref()).map(|p| (p.tools.len(), p.ticked.len()));
+    let settle = |h: &mut crate::scenario::Harness| {
+        for _ in 0..500 {
+            h.frames(1);
+            if h.app.manufacture_tools.as_ref().and_then(|w| w.picker.as_ref()).is_none_or(|p| !p.reading()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.frames(20);
+    };
+    h.app.start("cam.tools.library");
+    settle(&mut h);
+    assert_eq!(picker(&h), Some((3, 0)), "the library's tools, with no other button pressed");
+    // Tools that share a T number, or have T0, are read: nothing says they are missing, and the
+    // shop's other files in the folder are not named as unreadable.
+    let p = h.app.manufacture_tools.as_ref().and_then(|w| w.picker.as_ref()).unwrap();
+    assert_eq!((p.problems, p.error.clone(), p.libraries.clone()), (0, None, vec!["500".to_string()]));
+
+    // A press on the job's own tool goes to it in the full list; the ticks wait for the way back.
+    if let Some(p) = h.app.manufacture_tools.as_mut().and_then(|w| w.picker.as_mut()) {
+        p.tick(&[], 0, true);
+    }
+    h.frames(3);
+    let at = solidcraft_ui_registry::rect_of("dialog:table:cam_tools_strip:job").expect("the job's tool is above the library");
+    h.step(&json!({"click": [at.center().x, at.center().y]})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.manufacture_tools.as_ref().and_then(|w| w.pick.clone()).as_deref(), Some("job"));
+    assert_eq!(picker(&h), None);
+    h.app.start("cam.tools.library");
+    h.frames(1);
+    assert_eq!(picker(&h), Some((3, 1)), "what was read and ticked shows at once");
+    settle(&mut h);
+    assert_eq!(picker(&h), Some((3, 1)), "and stays when the libraries are read again");
+
+    // A tool form with nothing typed gives way; one being typed stays and says why.
+    let form = ToolForm::new(&h.app.session.doc, &h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone());
+    let put = |h: &mut crate::scenario::Harness, f: ToolForm| {
+        if let Some(w) = h.app.manufacture_tools.as_mut() {
+            (w.picker, w.form) = (None, Some(Box::new(f)));
+        }
+    };
+    put(&mut h, form.clone());
+    open_library(&mut h.app);
+    assert!(h.app.manufacture_tools.as_ref().is_some_and(|w| w.form.is_none() && w.error.is_none()));
+    settle(&mut h);
+    let mut typed = form;
+    typed.diameter = "0.4".into();
+    put(&mut h, typed);
+    open_library(&mut h.app);
+    h.frames(3);
+    assert!(h.app.manufacture_tools.as_ref().is_some_and(|w| w.form.is_some() && w.picker.is_none() && w.error.is_some()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The list, an open line, the form and the picker all draw at every width without a panic, and a
 /// line opens on a click.
 #[test]

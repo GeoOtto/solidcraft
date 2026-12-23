@@ -54,6 +54,7 @@
     "ui.cam_tools_pick_in_job_as": "in job T{number}",
     "ui.cam_tools_pick_more": "Library folder, job files and refresh",
     "ui.cam_tools_pick_pocket_help": "The T number this tool takes in this job.",
+    "ui.cam_tools_pick_reading": "Reading the tool libraries…",
     "ui.cam_tools_pick_replaces": "This job has this tool with other settings ({fields}). Add replaces them with the library's.",
     "ui.cam_tools_pick_shown": "{count} of {total} tools shown",
     "ui.cam_tools_pick_to": "to",
@@ -74,6 +75,9 @@
     "ui.cam_tools_show_not_used": "Not used {count}",
     "ui.cam_tools_show_not_used_help": "Show only tools no operation uses.",
     "ui.cam_tools_speed": "Speed",
+    "ui.cam_tools_strip_heading": "In this job: {count}",
+    "ui.cam_tools_strip_open": "Job tools",
+    "ui.cam_tools_strip_open_help": "Show this job's tools in full, to change or remove one or type in a new one.",
     "ui.cam_tools_tip_diameter": "Tip diameter"
   }
 }
