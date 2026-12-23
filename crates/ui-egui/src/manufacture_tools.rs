@@ -823,6 +823,8 @@ struct DriftRead {
 pub(crate) struct DriftWait {
     /// What it reads for, as [`ToolsWindow::drift`] keeps it.
     key: u64,
+    /// The folder it reads. One stuck on a drive that doesn't answer never holds up another folder's.
+    folder: String,
     slot: std::sync::Arc<std::sync::OnceLock<DriftRead>>,
     /// Asked again since it started (a library file was written): its answer may be old.
     again: bool,
@@ -868,14 +870,15 @@ fn read_drift(app: &crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) {
         serde_json::to_string(t).unwrap_or_default().hash(&mut h);
     }
     let key = h.finish();
-    if let Some(wait) = &w.drift_wait {
+    if let Some(wait) = w.drift_wait.as_ref().filter(|wait| wait.folder == folder) {
         let Some(read) = wait.slot.get().cloned() else { return };
         if !wait.again && wait.key == key {
             w.libraries = read.libraries;
             w.drift = Some((key, read.by_tool));
         }
-        w.drift_wait = None;
     }
+    // Read, or for a folder no longer picked: let go of it.
+    w.drift_wait = None;
     if w.drift.as_ref().is_some_and(|(k, _)| *k == key) {
         return;
     }
@@ -893,7 +896,7 @@ fn read_drift(app: &crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) {
         let _ = slot.set(compare(&folder, app.session.path.clone(), linked));
         ctx.request_repaint();
     }
-    w.drift_wait = Some(DriftWait { key, slot, again: false });
+    w.drift_wait = Some(DriftWait { key, folder, slot, again: false });
 }
 
 /// What one frame of the list works from, and what its clicks asked for.

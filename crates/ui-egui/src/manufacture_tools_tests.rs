@@ -459,7 +459,8 @@ fn the_panel_never_waits_for_the_library_check() {
     let mut w = ToolsWindow::new(&h.app);
     // A drive that doesn't answer: the check started and nothing came back.
     let stuck = std::sync::Arc::new(std::sync::OnceLock::new());
-    w.drift_wait = Some(DriftWait { key: 1, slot: std::sync::Arc::clone(&stuck), again: false });
+    let folder = h.app.preferences.cam_tool_library.trim().to_string();
+    w.drift_wait = Some(DriftWait { key: 1, folder: folder.clone(), slot: std::sync::Arc::clone(&stuck), again: false });
     for _ in 0..5 {
         read_drift(&h.app, &ctx, &mut w);
     }
@@ -482,10 +483,14 @@ fn the_panel_never_waits_for_the_library_check() {
     // The right tools, but a library was written meanwhile: read again.
     let slot = std::sync::Arc::new(std::sync::OnceLock::new());
     slot.set(DriftRead { libraries: vec!["old".into()], ..Default::default() }).unwrap();
-    w.drift_wait = Some(DriftWait { key, slot, again: false });
+    w.drift_wait = Some(DriftWait { key, folder: folder.clone(), slot, again: false });
     w.check_libraries();
     assert_eq!(settle(&h.app, &mut w), Some(key));
     assert!(w.libraries.is_empty(), "not the answer from before the write");
+    // Another folder is picked while a check is stuck on the first one's drive: its own check runs.
+    w.drift = None;
+    w.drift_wait = Some(DriftWait { key, folder: folder + "-gone", slot: std::sync::Arc::default(), again: false });
+    assert_eq!(settle(&h.app, &mut w), Some(key));
 }
 
 /// The ribbon's Tools button lands on the library, with the job's own tools above it, and doesn't

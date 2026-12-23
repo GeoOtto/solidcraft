@@ -138,6 +138,11 @@ fn column_label(column: ToolColumn) -> &'static str {
     }
 }
 
+/// The diameter column's heading with the unit every size in the list is in: "Dia. (in)".
+pub(crate) fn diameter_heading(doc: &Document) -> String {
+    format!("{} ({})", column_label(ToolColumn::Diameter), length_input::unit(doc))
+}
+
 /// A length for a list, without its unit (the panel is in the shop's one unit); blank when not
 /// known (0).
 pub(crate) fn size_text(doc: &Document, v: &Value) -> String {
@@ -249,6 +254,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
     let shown: Vec<_> =
         all.iter().filter(|(t, _, kind, used, mark)| w.filter.has(*kind, *used, mark.is_some()) && finds(&app.session.doc, t, &w.find)).collect();
     let side = ui_kit::row_height();
+    let diameter = diameter_heading(&app.session.doc);
     let columns: Vec<ui_kit::Column<'_>> = shown_columns
         .iter()
         .map(|c| match c {
@@ -256,7 +262,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
             ToolColumn::Holder => ui_kit::Column::new(column_label(*c), 0.5).flex().min_content_width(side * 3.0),
             // Room for the heading and its sort arrow.
             ToolColumn::Number => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.2),
-            ToolColumn::Diameter => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.8),
+            ToolColumn::Diameter => ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 2.5),
             ToolColumn::FluteLength => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 3.1),
             _ => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 2.5),
         })
@@ -272,7 +278,8 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 let Some(column) = shown_columns.get(index).copied() else { return false };
                 let mut sort = if order.column == column { order.sort } else { ui_kit::Sort::Listed };
                 let before = sort;
-                let response = ui_kit::sort_header(ui, column_label(column), &mut sort);
+                let heading = if column == ToolColumn::Diameter { diameter.as_str() } else { column_label(column) };
+                let response = ui_kit::sort_header(ui, heading, &mut sort);
                 solidcraft_ui_registry::publish_handle(&format!("cam:tools:sort:{column:?}"), response.rect.center());
                 if sort != before {
                     order = ToolOrder { column, sort };
@@ -355,12 +362,13 @@ pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, p
     if room_for < side * 2.0 || pass.tools.is_empty() {
         return pressed;
     }
+    let doc = &app.session.doc;
+    let diameter = diameter_heading(doc);
     let columns = [
         ui_kit::Column::new(column_label(ToolColumn::Number), 0.1).min_content_width(side * 1.2),
         ui_kit::Column::new(column_label(ToolColumn::Description), 1.0).flex().min_content_width(side * 3.0),
-        ui_kit::Column::new(column_label(ToolColumn::Diameter), 0.1).min_content_width(side * 1.8),
+        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 2.2),
     ];
-    let doc = &app.session.doc;
     egui::ScrollArea::vertical().id_salt("cam_tools_strip").max_height(room_for).auto_shrink([false, true]).show(ui, |ui| {
         ui_kit::table_fitted(ui, "cam_tools_strip", &columns, "", |ui, table| {
             for tool in &pass.tools {
