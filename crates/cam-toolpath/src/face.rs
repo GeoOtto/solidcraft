@@ -12,8 +12,9 @@ use solidcraft_math::prelude::*;
 use crate::build::Path;
 use crate::{Cutter, Feeds, MAX_LEVELS, ToolpathError, check_passes, depth_levels};
 
-/// How far past the tool's edge each row runs beyond the area (mm), when nobody chose.
-pub const RUN_OUT: f64 = solidcraft_cam_model::FACE_RUN_OUT;
+/// How far past the stock the tool's edge goes where a pass only has to be clear of it (mm). A
+/// facing pass's own ends are [`FaceEnds::for_tool`].
+pub const RUN_OUT: f64 = 2.0;
 
 /// An axis-aligned rectangle in the frame's XY plane: `(min, max)`.
 pub type Rect = ([f64; 2], [f64; 2]);

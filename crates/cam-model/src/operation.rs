@@ -1102,20 +1102,25 @@ pub struct FaceEnds {
     pub arc_radius: f64,
 }
 
-/// How far past the stock a facing cutter's edge runs when nobody chose (mm).
+/// How far past the stock the shop defaults' `face_run_out` starts at (mm); [`FaceEnds::for_tool`]
+/// goes by the tool instead.
 pub const FACE_RUN_OUT: f64 = 2.0;
+
+/// How far past the stock a facing cutter's edge runs, as a share of the tool's diameter.
+pub const FACE_RUN_OUT_OF_DIAMETER: f64 = 0.1;
 
 /// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
 pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
 
 impl FaceEnds {
-    /// What a facing operation starts with for a tool of this diameter: the cutter runs clear of
-    /// the stock by [`FACE_RUN_OUT`], on arcs [`FACE_ARC_OF_DIAMETER`] of it. The form and the
-    /// strategy both read this, so they never disagree. A diameter that isn't finite or above 0
-    /// counts as 0.
+    /// A facing pass's ends for a tool of this diameter, all of them set by it (George
+    /// 2026-12-23: "that should be set by the diameter of the cutter", "Not manually"): the
+    /// cutter runs clear of the stock by [`FACE_RUN_OUT_OF_DIAMETER`] of it, on arcs
+    /// [`FACE_ARC_OF_DIAMETER`] of it. A diameter that isn't finite or above 0 counts as 0.
     #[must_use]
     pub fn for_tool(diameter: f64) -> Self {
-        Self::of(diameter, FACE_RUN_OUT, FACE_ARC_OF_DIAMETER)
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { extension: (0.5 + FACE_RUN_OUT_OF_DIAMETER) * d, arc_radius: FACE_ARC_OF_DIAMETER * d }
     }
 
     /// [`Self::for_tool`] with the shop's own run-out (mm) and arc share.
@@ -1125,16 +1130,16 @@ impl FaceEnds {
         Self { extension: 0.5 * d + run_out, arc_radius: arc_of_diameter * d }
     }
 
-    /// The same run past the stock and the same share of an arc with a tool of diameter `new`
-    /// in place of `old`: kept as lengths, a bigger cutter would come down with its edge over
-    /// the stock. Unchanged unless both diameters are finite and above 0.
+    /// The same shares of the diameter with a tool of diameter `new` in place of `old`: kept as
+    /// lengths, a bigger cutter would come down with its edge over the stock. Unchanged unless
+    /// both diameters are finite and above 0.
     #[must_use]
     pub fn for_another_tool(self, old: f64, new: f64) -> Self {
         let sized = |d: f64| d.is_finite() && d > 0.0;
         if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
             return self;
         }
-        Self { extension: (self.extension + 0.5 * (new - old)).max(0.0), arc_radius: self.arc_radius / old * new }
+        Self { extension: self.extension / old * new, arc_radius: self.arc_radius / old * new }
     }
 }
 

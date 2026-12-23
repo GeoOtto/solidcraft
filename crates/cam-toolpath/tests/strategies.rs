@@ -1787,7 +1787,7 @@ fn a_face_comes_down_and_goes_up_on_arcs_clear_of_the_stock() {
     for (width, rows) in [(1.25, 1), (3.0, 3)] {
         let tp = inch_face(width, None, None);
         let (mut arcs, mut at) = (0, tp.moves[0].to);
-        let (r, run) = (0.2 * IN, IN + face::RUN_OUT);
+        let (r, run) = (0.2 * IN, 1.2 * IN);
         for (i, m) in tp.moves.iter().enumerate() {
             let past = (-m.to[0]).max(m.to[0] - 6.0 * IN);
             if let MoveKind::Arc { center, normal, .. } = m.kind
@@ -1945,18 +1945,18 @@ fn facing_rows_cover_the_area_and_run_past_it() {
     // Rows at y = 5 and y = 35 (the first takes 30 of the edge, the second reaches 60 >= 50).
     let ys: Vec<f64> = moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] == 0.0).map(|m| m.to[1]).collect();
     assert!(ys.contains(&5.0) && ys.contains(&35.0) && ys.iter().all(|y| *y == 5.0 || *y == 35.0));
-    let row = 100.0 + 2.0 * (25.0 + face::RUN_OUT);
+    let row = 100.0 + 2.0 * (25.0 + 5.0);
     // The rows joined by a half circle past the end (George 2026-12-22: no square corners), not a
     // straight 30 step.
     assert!((cut_length_at(&moves, 0.0) - (2.0 * row + PI * 15.0)).abs() < 1e-9);
     let turn: Vec<&Move> = moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).collect();
     assert_eq!(turn.len(), 1);
     assert!(
-        matches!(turn[0].kind, MoveKind::Arc { center, ccw: true, .. } if (center[0] - (100.0 + 25.0 + face::RUN_OUT)).abs() < 1e-9 && (center[1] - 20.0).abs() < 1e-9)
+        matches!(turn[0].kind, MoveKind::Arc { center, ccw: true, .. } if (center[0] - (100.0 + 25.0 + 5.0)).abs() < 1e-9 && (center[1] - 20.0).abs() < 1e-9)
     );
     // The fixture check's rectangle reaches the turn's far side.
     let (lo, hi) = face::swept(([0.0, 0.0], [100.0, 50.0]), Cutter { radius: 25.0, centre_cutting: None }, 30.0, straight()).unwrap();
-    assert!((hi[0] - (100.0 + 25.0 + face::RUN_OUT + 15.0)).abs() < 1e-9 && (lo[0] + 25.0 + face::RUN_OUT + 15.0).abs() < 1e-9);
+    assert!((hi[0] - (100.0 + 25.0 + 5.0 + 15.0)).abs() < 1e-9 && (lo[0] + 25.0 + 5.0 + 15.0).abs() < 1e-9);
 }
 
 #[test]
@@ -1977,7 +1977,7 @@ fn facing_steps_down_where_each_level_ends_and_runs_back() {
         .collect();
     assert!(ends.windows(2).all(|w| (w[0] - w[1]).abs() > 100.0), "{ends:?}");
     // Every level is cut the whole row, past both ends.
-    let row = 100.0 + 2.0 * (25.0 + face::RUN_OUT);
+    let row = 100.0 + 2.0 * (25.0 + 5.0);
     for k in 1..=10 {
         assert!((cut_length_at(&moves, -0.25 * f64::from(k)) - row).abs() < 1e-9, "level {k}");
     }
@@ -2604,7 +2604,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     assert!(!rows.is_empty());
     // Rows run along X past 0..50 and lie between Y 0 and 40 (a WCS outline would give 0..50 by 0..100).
     assert!(rows.iter().all(|m| (0.0..=40.0 + 5.0).contains(&m.to[1])), "{rows:?}");
-    assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + face::RUN_OUT + 1e-9));
+    assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + 1.0 + 1e-9));
     let geo = Geometry {
         holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None }],
         ..Default::default()
@@ -4490,8 +4490,17 @@ fn pocket_rings_with_radial_stock_never_close_over_a_thin_finger() {
 fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
     let geo = Geometry::default();
     let fx = Boxes(vec![("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0])], vec![]);
-    let tp =
-        generate_with(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let tp = generate_with(
+        &K,
+        &setup(),
+        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }),
+        &tool(),
+        &geo,
+        None,
+        Some(&fx),
+        Stop::NEVER,
+    )
+    .unwrap();
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("face mill can't"))), "{:?}", tp.findings);
 }
 
@@ -6148,7 +6157,16 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
+    let bore = |x: f64| BoreHole {
+        at: v(x, 25.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        cone: None,
+    };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
