@@ -5430,6 +5430,8 @@ M30
         let mut whole = solidcraft_engine_app::session();
         // Not keeping the model it evaluates (`reuse_import`), so the staged open below evaluates too.
         whole.execute("doc.open", &serde_json::json!({"path": path, "reuse_import": false})).unwrap();
+        // The window shows an opened design in this build's units (inches in the shop build).
+        crate::fork_options::opened(&mut whole);
         let names = |s: &Session| s.world_state().unwrap().bodies.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
 
         let ctx = crate::fonts::test_context();
