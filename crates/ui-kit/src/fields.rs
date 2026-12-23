@@ -1822,6 +1822,9 @@ fn dropdown_menu_width(
         .selected_text(selected_text)
         .icon(dropdown_arrow)
         .close_behavior(close_behavior);
+    // A long value ends in "…" at the control's edge; left to itself the box grows with it, off
+    // the form's right edge, and takes the rows after it along.
+    let combo = if compact { combo } else { combo.truncate() };
     let popup = super::container::show_combo(ui, widget, combo, add);
     let response = popup.response;
     // The native popup closes on Escape; keep the same key from reaching the enclosing window.

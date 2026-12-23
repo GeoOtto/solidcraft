@@ -935,7 +935,10 @@ fn show_axes(ui: &mut egui::Ui, f: &mut Placement, read: Option<&solidcraft_engi
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut at = choices.iter().position(|c| c == row).unwrap_or(0);
         let id = format!("cam_setup_axis_{}", AXIS_NAMES[i]);
-        if ui_kit::choice_row(ui, solidcraft_ui_text::tr_by_id(labels[i]), &id, &mut at, &names).changed()
+        // A clicked spot's words can be longer than the box, which cuts them short.
+        let row_choice = ui_kit::choice_row(ui, solidcraft_ui_text::tr_by_id(labels[i]), &id, &mut at, &names)
+            .on_hover_text(names.get(at).copied().unwrap_or_default());
+        if row_choice.changed()
             && let Some(c) = choices.get(at)
         {
             *row = c.clone();
@@ -1417,6 +1420,29 @@ mod tests {
         let ticks: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::CheckBox).map(|(_, n)| n.bounds().unwrap()).collect();
         assert_eq!(ticks.len(), 3);
         assert!(ticks.iter().all(|b| b.x0 >= 0.0 && b.x1 <= 300.0), "{ticks:?}");
+    }
+
+    /// The three rows stay inside the form once a spot is clicked, however long its words are (a
+    /// hands-on try, 2026-12-23: the boxes grew off the right edge).
+    #[test]
+    fn the_axis_rows_stay_inside_the_form_with_a_long_spot_clicked() {
+        crate::i18n::install();
+        let spot = AxisFrom::Spot(Some(json!({"on": "part", "body": "Mounting plate for the left bracket", "geometry": {"kind": "point"}})));
+        let mut f = Placement { origin: Origin::Axes([spot.clone(), spot.clone(), spot]), ..Placement::new(vec!["Part".into()], |_| true) };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| show_axes(ui, &mut f, None));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let boxes: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| matches!(n.role(), egui::accesskit::Role::ComboBox | egui::accesskit::Role::CheckBox))
+            .map(|(_, n)| n.bounds().unwrap())
+            .collect();
+        assert_eq!(boxes.len(), 6);
+        assert!(boxes.iter().all(|b| b.x0 >= 0.0 && b.x1 <= 300.0), "{boxes:?}");
     }
 
     /// Axis by axis starts on the sides zero was on, and on the part's when the stock is carried
