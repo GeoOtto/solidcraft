@@ -2698,8 +2698,12 @@ fn measure_rows(
             measurements.push(crate::tool_form::Report::line(&format!("measure_item_{i}_{k}"), text));
         }
     }
-    render(host, [Field::content("measured_items", crate::tool_form::Content::Report(&measurements))]);
     let distance = shown_distance(r, *show);
+    // In a setup turned from the design, the offsets below are not along the view's own axes.
+    if let Some(setup) = r["setup"]["name"].as_str().filter(|_| distance.is_some() && r["setup"]["turned"] == true) {
+        measurements.push(crate::tool_form::Report::line("measure_setup_axes", tr!("ui.cam.pick.along_setup", setup = setup).to_string()));
+    }
+    render(host, [Field::content("measured_items", crate::tool_form::Content::Report(&measurements))]);
     let current = distance.as_ref().map(|(now, ..)| *now);
     if let Some((_, distance, a, b)) = distance {
         if r.get("center_distance").is_some() {
@@ -2725,7 +2729,7 @@ fn measure_rows(
                 true,
             ));
         }
-        for (label, value) in AXIS_OFFSETS.into_iter().zip(axis_offsets(a, b)) {
+        for (label, value) in AXIS_OFFSETS.into_iter().zip(axis_offsets(r, a, b)) {
             rows.push((
                 label.to_owned(),
                 label.to_owned(),
@@ -2783,11 +2787,12 @@ fn measure_rows(
 /// The rows of a pair's X, Y and Z offsets, in the Measure tool and in quick measurement.
 pub(crate) const AXIS_OFFSETS: [&str; 3] = ["ΔX", "ΔY", "ΔZ"];
 
-/// How far apart a measured distance's two ends `a` and `b` are along X, Y and Z, each without
-/// its sign: the Measure tool's ΔX, ΔY and ΔZ (quick measurement lists the same).
-pub(crate) fn axis_offsets(a: Vec3, b: Vec3) -> [f64; 3] {
-    let delta = b - a;
-    [delta.x.abs(), delta.y.abs(), delta.z.abs()]
+/// How far apart the two ends `a` and `b` of a distance in measurement `r` are along X, Y and Z,
+/// each without its sign: the Measure tool's ΔX, ΔY and ΔZ (quick measurement lists the same).
+/// With a toolpath picked they go along its setup's axes, else along the design's.
+pub(crate) fn axis_offsets(r: &Value, a: Vec3, b: Vec3) -> [f64; 3] {
+    let [a, x, y, b] = solidcraft_engine::cmd::measure_axis_path(r, a, b);
+    [a.dist(x), x.dist(y), y.dist(b)]
 }
 
 /// The axis (0, 1, 2) whose offset a Measure row with this key shows.

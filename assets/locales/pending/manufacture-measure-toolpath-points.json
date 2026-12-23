@@ -1,34 +1,42 @@
 {
   "en": {
-    "ui.cam.pick.from_setup_zero": "From setup zero",
+    "ui.cam.pick.along_setup": "ΔX, ΔY and ΔZ are along the axes of {setup}",
+    "ui.cam.pick.from_setup_zero": "From {setup} zero",
     "ui.cam.pick.measure_hint": "Pick one or two: points or moves on a toolpath, vertices, edges or faces"
   },
   "ar": {
-    "ui.cam.pick.from_setup_zero": "من صفر الإعداد",
+    "ui.cam.pick.along_setup": "ΔX وΔY وΔZ على امتداد محاور {setup}",
+    "ui.cam.pick.from_setup_zero": "من صفر {setup}",
     "ui.cam.pick.measure_hint": "اختر واحدًا أو اثنين: نقاط أو حركات على مسار الأداة، أو رؤوس أو حواف أو أوجه"
   },
   "de": {
-    "ui.cam.pick.from_setup_zero": "Ab Aufspannungsnullpunkt",
+    "ui.cam.pick.along_setup": "ΔX, ΔY und ΔZ entlang der Achsen von {setup}",
+    "ui.cam.pick.from_setup_zero": "Ab Nullpunkt von {setup}",
     "ui.cam.pick.measure_hint": "Wählen Sie eines oder zwei: Punkte oder Bewegungen einer Werkzeugbahn, Eckpunkte, Kanten oder Flächen"
   },
   "he": {
-    "ui.cam.pick.from_setup_zero": "מאפס ההצמדה",
+    "ui.cam.pick.along_setup": "ΔX, ΔY ו-ΔZ לאורך הצירים של {setup}",
+    "ui.cam.pick.from_setup_zero": "מהאפס של {setup}",
     "ui.cam.pick.measure_hint": "בחרו אחד או שניים: נקודות או תנועות על מסלול כלי, קודקודים, קצוות או פאות"
   },
   "ja": {
-    "ui.cam.pick.from_setup_zero": "段取り原点から",
+    "ui.cam.pick.along_setup": "ΔX、ΔY、ΔZ は {setup} の軸に沿った値です",
+    "ui.cam.pick.from_setup_zero": "{setup} の原点から",
     "ui.cam.pick.measure_hint": "1つまたは2つ選択: ツールパス上の点や移動、頂点、エッジ、面"
   },
   "ko": {
-    "ui.cam.pick.from_setup_zero": "셋업 원점 기준",
+    "ui.cam.pick.along_setup": "ΔX, ΔY, ΔZ는 {setup}의 축 방향 값입니다",
+    "ui.cam.pick.from_setup_zero": "{setup} 원점 기준",
     "ui.cam.pick.measure_hint": "하나 또는 둘을 선택: 공구 경로의 점이나 이동, 꼭짓점, 모서리, 면"
   },
   "vi": {
-    "ui.cam.pick.from_setup_zero": "Từ gốc 0 của gá đặt",
+    "ui.cam.pick.along_setup": "ΔX, ΔY và ΔZ theo các trục của {setup}",
+    "ui.cam.pick.from_setup_zero": "Từ gốc 0 của {setup}",
     "ui.cam.pick.measure_hint": "Chọn một hoặc hai: điểm hoặc chuyển động trên đường chạy dao, đỉnh, cạnh hoặc mặt"
   },
   "zh": {
-    "ui.cam.pick.from_setup_zero": "相对于装夹零点",
+    "ui.cam.pick.along_setup": "ΔX、ΔY、ΔZ 沿 {setup} 的坐标轴",
+    "ui.cam.pick.from_setup_zero": "相对于 {setup} 的零点",
     "ui.cam.pick.measure_hint": "选择一个或两个：刀具路径上的点或移动、顶点、边或面"
   }
 }

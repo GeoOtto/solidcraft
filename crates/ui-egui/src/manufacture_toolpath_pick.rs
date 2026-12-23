@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::SolveApp;
 use crate::viewport::Proj;
-use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownToolpath, shown_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownToolpath, design_to_operation_setup, shown_toolpaths};
 use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
 
@@ -306,10 +306,16 @@ pub(crate) fn paint_measure(app: &SolveApp, painter: &egui::Painter, proj: &Proj
     mark(&over, t.text);
     if let Sel::ToolpathPoint { operation, point, .. } = &over
         && let Some(at) = proj.to_screen(*point)
-        && let Some(zero) = solidcraft_engine::cmd::manufacture_toolpath::design_to_operation_setup(&app.session, operation, *point)
+        && let Some((setup, zero)) = design_to_operation_setup(&app.session, operation, *point)
     {
         let [x, y, z] = zero.map(|v| crate::prefs::show_mm(app, v, 1));
-        note(painter, at, &[item_label(&app.session, &over), format!("X {x}   Y {y}   Z {z}")], &t);
+        let mut lines = vec![item_label(&app.session, &over)];
+        // The panel may read in another pick's setup, so with several this says whose zero it is.
+        if app.session.doc.manufacture.setups.len() > 1 {
+            lines.push(tr!("ui.cam.pick.from_setup_zero", setup = &setup).to_string());
+        }
+        lines.push(format!("X {x}   Y {y}   Z {z}"));
+        note(painter, at, &lines, &t);
     }
 }
 
