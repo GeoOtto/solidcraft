@@ -1,0 +1,10 @@
+{
+  "en": {
+    "ui.cam_op_fit_in_pockets": "{line} (In {count} of {all} pockets.)",
+    "ui.cam_op_fit_neck": "The tool can't get everywhere: it needs {needs}, and the narrowest place is {width}.",
+    "ui.cam_op_fit_sharp": "Sharp corners: {count}. A round tool always leaves stock there.",
+    "ui.cam_op_fit_shut": "The tool doesn't fit: it needs {needs}, and the widest place is {width}.",
+    "ui.cam_op_fit_tight": "Leaves stock in corners tighter than the tool: {count}, the tightest {radius} R.",
+    "ui.cam_op_fit_tight_and_sharp": "Leaves stock in corners tighter than the tool: {count}, the tightest {radius} R. It also does in the sharp ones: {sharp}."
+  }
+}

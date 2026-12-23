@@ -575,6 +575,40 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here
+/// round the inside of an 8 mm hole with a 10 mm end mill, off the same picks Generate reads.
+#[test]
+fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let rims = level_edges(&app, &setup);
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    refresh_tool_fit(&app, &mut form);
+    assert_eq!(form.tool_fit.read, None, "nothing picked");
+    let said = |form: &OperationForm| tool_fit_lines(&app.session.doc, form).into_iter().map(|(line, _)| line).collect::<Vec<_>>();
+    let shut: Vec<Vec<String>> = rims
+        .iter()
+        .filter_map(|e| {
+            form.geometry = refs(e);
+            refresh_tool_fit(&app, &mut form);
+            form.tool_fit.read.is_some_and(|f| f.shut.is_some()).then(|| said(&form))
+        })
+        .collect();
+    let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
+    assert!(!shut.is_empty() && shut.iter().all(|l| *l == [line.clone()]), "{shut:?}");
+    // Round the block from outside its corners stand out: nothing to say.
+    form.side = 0;
+    refresh_tool_fit(&app, &mut form);
+    assert!(said(&form).is_empty(), "{:?}", form.tool_fit.read);
+    form.geometry.clear();
+    refresh_tool_fit(&app, &mut form);
+    assert_eq!(form.tool_fit.read, None, "no answer of the picks before");
+}
+
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
 /// follows the heights, a bore's pitch shows 10% of the tool and is saved as the tool's own, the
 /// hole size range shows the tool's diameter. A typed value stays.

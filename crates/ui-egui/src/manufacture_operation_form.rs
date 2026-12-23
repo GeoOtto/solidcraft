@@ -37,7 +37,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, flute_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, bore_passes, flute_passes, picks_fit, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -547,6 +547,8 @@ pub struct OperationForm {
     /// What clearing the picked holes takes, read again when the model or the form's values
     /// change ([`refresh_bore_count`]).
     pub(crate) bore_count: BoreCount,
+    /// How the tool goes with the picked walls ([`refresh_tool_fit`]).
+    pub(crate) tool_fit: PicksFit,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
@@ -925,6 +927,7 @@ impl OperationForm {
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
             bore_count: BoreCount::default(),
+            tool_fit: PicksFit::default(),
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
@@ -3242,6 +3245,7 @@ pub(crate) fn show(
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
+    refresh_tool_fit(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_)) {
@@ -3917,6 +3921,70 @@ fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
         let count = if few == many { few.to_string() } else { format!("{few}-{many}") };
         ui_kit::status_line(ui, &tr!("ui.cam_op_bore_passes_count", count = &count), ui_kit::StatusTone::Dim);
     }
+}
+
+/// How the tool goes with the picked walls, and what that was read from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PicksFit {
+    pub(crate) read: Option<ToolFit>,
+    /// The session, its revision, the tool, and what of the operation the read goes by.
+    built_from: Option<(u64, u64, String, Value)>,
+}
+
+/// Read again how the tool goes with the picks when either changed. No answer while they can't be
+/// read, never one of other picks or another tool (Verify Vera, 2026-12-23).
+pub(crate) fn refresh_tool_fit(app: &SolveApp, form: &mut OperationForm) {
+    let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
+    let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
+    let Some(kind) = kind else {
+        form.tool_fit = PicksFit::default();
+        return;
+    };
+    // Not the values the fit doesn't go by, so typing a feed or a height never reads the part again.
+    let mut by = kind.clone();
+    let strategy = if by.get("strategy").is_some_and(Value::is_object) { by.get_mut("strategy") } else { Some(&mut by) };
+    if let Some(at) = strategy.and_then(Value::as_object_mut) {
+        at.retain(|k, _| ["strategy", "faces", "edges", "side", "from_outside", "open_chain", "passes"].contains(&k.as_str()));
+        if let Some(p) = at.get_mut("passes").and_then(Value::as_object_mut) {
+            p.retain(|k, _| ["bottom", "axial_stock_to_leave", "radial_stock_to_leave"].contains(&k.as_str()));
+        }
+    }
+    let key = (app.session.uid, app.session.revision, form.tool.clone(), by);
+    if form.tool_fit.built_from.as_ref() == Some(&key) {
+        return;
+    }
+    form.tool_fit.read = serde_json::from_value::<OperationKind>(kind)
+        .ok()
+        .and_then(|k| picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
+    form.tool_fit.built_from = Some(key);
+}
+
+/// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,
+/// then the stock it leaves in corners, which is everyday roughing.
+pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(String, ui_kit::StatusTone)> {
+    let (Some(fit), Some(tool)) = (form.tool_fit.read, doc.manufacture.tool(&form.tool)) else { return Vec::new() };
+    let len = |mm: f64| length_input::shown(doc, mm);
+    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0).max(0.0);
+    let needs = len(tool.diameter + 2.0 * stock);
+    let mut out = Vec::new();
+    // Which pockets it is about, when there are several.
+    let of = |line: String, count: usize| {
+        if fit.pockets < 2 { line } else { tr!("ui.cam_op_fit_in_pockets", line = &line, count = count, all = fit.pockets).to_string() }
+    };
+    if let Some((count, width)) = fit.shut {
+        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &len(width)).to_string(), count), ui_kit::StatusTone::Warning));
+    }
+    if let Some((count, width)) = fit.necked {
+        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &len(width)).to_string(), count), ui_kit::StatusTone::Warning));
+    }
+    let corners = match (fit.tight, fit.sharp) {
+        (None, 0) => return out,
+        (None, sharp) => tr!("ui.cam_op_fit_sharp", count = sharp),
+        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = tight, radius = &len(radius)),
+        (Some((tight, radius)), sharp) => tr!("ui.cam_op_fit_tight_and_sharp", count = tight, radius = &len(radius), sharp = sharp),
+    };
+    out.push((of(corners.to_string(), fit.cornered), ui_kit::StatusTone::Dim));
+    out
 }
 
 /// How many passes clear a bore's picked holes, and what it was read from.
@@ -4685,6 +4753,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 })
             })
         });
+        for (line, tone) in tool_fit_lines(doc, form) {
+            ui_kit::status_line(ui, line, tone);
+        }
         let first = suited.first().or(others.first());
         if let Some(t) = from_library {
             press = Press::LibraryTool(t);
