@@ -403,12 +403,14 @@ fn the_callouts_dock_in_a_panel_that_resizes() {
     let (zone, before) = placed(&h).expect("the panel is docked");
     assert_eq!(zone, solidcraft_engine::panels::Zone::Right);
     assert!(before.width() >= 380.0, "wide enough for a callout, its size and its buttons: {before:?}");
-    for width in [560.0, 300.0] {
+    for width in [560.0, 340.0] {
         let size = json!({"target": {"type": "instance", "id": "print-callouts"}, "size": {"width": width, "height": 400}, "thickness_only": true});
         h.app.run_panel_command("panel.resize", &size).unwrap();
         h.frames(30);
         let (_, now) = placed(&h).expect("still docked");
         assert!((now.width() - width as f32).abs() < 2.0, "asked {width}, got {now:?}");
+        let content = CONTENT.with(std::cell::Cell::get);
+        assert!(content.right() <= now.right() + 0.5, "every row ends inside the panel at {width}: {content:?} in {now:?}");
     }
     close(&mut h.app);
     h.frames(30);

@@ -428,8 +428,16 @@ pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
                 }
             });
         });
+        #[cfg(test)]
+        CONTENT.with(|c| c.set(ui.min_rect()));
     }
     CARD.with(|c| *c.borrow_mut() = Some(card));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the panel's content took, for the tests.
+    pub(super) static CONTENT: std::cell::Cell<egui::Rect> = const { std::cell::Cell::new(egui::Rect::NOTHING) };
 }
 
 /// The rest of the open panel's work, once a frame after the panels: a print being read, "Point at
