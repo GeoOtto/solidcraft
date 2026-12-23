@@ -4125,7 +4125,7 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
     out.into_iter().map(|(_, t)| t).collect()
 }
 
-fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, ToolpathStats)> {
+pub(super) fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, ToolpathStats)> {
     let mut kept = store();
     kept.iter_mut()
         .filter(|e| e.session == s.uid && e.operation == op_id)
@@ -4212,7 +4212,8 @@ fn kernel_hears<R>(_: Stop<'_>, f: impl FnOnce() -> R) -> R {
 /// has got.
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
-    Ok((with_findings_now(s, op_id, toolpath), stats, reused))
+    let toolpath = with_findings_now(s, op_id, toolpath);
+    Ok((super::manufacture_import_compare::with_stock_check(s, st, op_id, toolpath), stats, reused))
 }
 
 /// `toolpath` with the findings asked afresh every time one is handed out, which are never kept
@@ -5969,7 +5970,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let (t, stats) =
         cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
-    let t = with_findings_now(s, &r.operation, t);
+    let t = super::manufacture_import_compare::with_stock_check_as_kept(s, &st, &r.operation, with_findings_now(s, &r.operation, t));
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")
