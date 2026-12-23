@@ -60,9 +60,11 @@ const ROUND: f64 = 0.02;
 /// enough to be holes, where `filled` says stock still stands above the height given at the
 /// hole's middle. That height is half the hole's width under its rim (less in a shallow hole), so
 /// a spot drill's mark still counts as filled and a drilled hole doesn't. Only openings wider than `wider` (mm; 0 for all). A hole
-/// with any of `named`'s faces in it was picked to be cut, and is never covered. With how many.
-pub fn undrilled(tris: &[[P3; 3]], named: &[[P3; 3]], weld: f64, wider: f64, filled: &dyn Fn([f64; 2], f64) -> bool) -> (Vec<[P3; 3]>, usize) {
-    openings_where(tris, WIDEST_HOLE, weld, &|m| {
+/// with any of `named`'s faces in it was picked to be cut, and is never covered. With how many, and
+/// the widest one's width (0 for none).
+pub fn undrilled(tris: &[[P3; 3]], named: &[[P3; 3]], weld: f64, wider: f64, filled: &dyn Fn([f64; 2], f64) -> bool) -> (Vec<[P3; 3]>, usize, f64) {
+    let widest = std::cell::Cell::new(0.0f64);
+    let (over, n) = openings_where(tris, WIDEST_HOLE, weld, &|m| {
         if !m.round || m.width <= wider {
             return false;
         }
@@ -75,8 +77,13 @@ pub fn undrilled(tris: &[[P3; 3]], named: &[[P3; 3]], weld: f64, wider: f64, fil
         // The hole's floor at its middle; none, and it goes through.
         let floor = tris.iter().filter_map(|t| height_at(t, m.center)).filter(|z| *z < m.low - weld).fold(f64::NEG_INFINITY, f64::max);
         let depth = m.low - floor;
-        depth >= HOLE_DEPTH * m.width && filled(m.center, m.low - 0.5 * depth.min(m.width))
-    })
+        let hole = depth >= HOLE_DEPTH * m.width && filled(m.center, m.low - 0.5 * depth.min(m.width));
+        if hole {
+            widest.set(widest.get().max(m.width));
+        }
+        hole
+    });
+    (over, n, widest.get())
 }
 
 /// The height of `t` at `at`, seen from above; `None` beside it, or where it stands upright.
@@ -364,6 +371,8 @@ mod tests {
         let t = drilled(24, None);
         let wall = [[[6.0, 5.0, 3.0], [6.0, 5.0, 0.0], [5.0, 6.0, 0.0]]];
         assert_eq!(undrilled(&t, &wall, 1e-6, 0.0, &|_, _| true).1, 0, "picked");
-        assert_eq!(undrilled(&t, &t, 1e-6, 0.0, &|_, _| true).1, 1, "the top picked");
+        let (_, n, widest) = undrilled(&t, &t, 1e-6, 0.0, &|_, _| true);
+        assert_eq!(n, 1, "the top picked");
+        assert!((widest - 2.0).abs() < 1e-9, "{widest}");
     }
 }
