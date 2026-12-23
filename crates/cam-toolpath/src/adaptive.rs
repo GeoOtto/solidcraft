@@ -81,6 +81,17 @@ pub struct Front {
     /// radius, so no link runs along the band with stock beside it (a routed link's first and last
     /// legs may cross `region`). `None`: all of `region`.
     pub links: Option<Vec<Region2>>,
+    /// A post of stock this front leaves standing between it and the one before, however narrow it
+    /// was made ([`leaves_post`]); named by [`findings`].
+    pub post: Option<Post>,
+}
+
+/// Where a front leaves a post of stock, by a point near it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Post {
+    Standing(Vec2),
+    /// The kernel could not measure what is left there.
+    Unmeasured(Vec2),
 }
 
 impl Front {
@@ -572,7 +583,7 @@ fn banded<K: Regions>(
                 continue;
             }
             let chains = order(chains, &mut pos);
-            fronts.push(Front { region, chains, width: ae, rounding: 0.0, links: None });
+            fronts.push(Front { region, chains, width: ae, rounding: 0.0, links: None, post: None });
         }
     }
     let whole = |lp: &Loop2| Chain { segs: lp.segs.clone(), closed: true };
@@ -1060,7 +1071,7 @@ fn with_channels<K: Regions>(
             };
             let Some(end) = circle.segs.last().map(|s| s.end()) else { continue };
             pos = end;
-            fronts.push(Front { region: next.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None });
+            fronts.push(Front { region: next.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None, post: None });
             prev = next;
         }
     }
@@ -1071,7 +1082,7 @@ fn with_channels<K: Regions>(
         for sg in ch.outer.segs.iter() {
             for i in 0..=8 {
                 let q = sg.point_at(i as f64 / 8.0);
-                if wall_distance(q) <= 1e-6 && !circles.iter().any(|(c, rho)| q.dist(*c) <= rho + ae) {
+                if wall_distance(q) <= 1e-6 && !circles.iter().any(|(c, rho)| q.dist(*c) <= rho + ae.min(r)) {
                     uncovered = true;
                 }
             }
@@ -1277,7 +1288,7 @@ fn piece_plan_rounding<K: Regions>(
     };
     let push = |fronts: &mut Vec<Front>, pos: &mut Vec2, region: Vec<Region2>, chains: Vec<Chain>, width: f64, rounding: f64| {
         let chains = order(chains, pos);
-        fronts.push(Front { region, chains, width, rounding, links: None });
+        fronts.push(Front { region, chains, width, rounding, links: None, post: None });
     };
 
     // Blended (George 2026-12-16: "the blended passes should be the only way it cuts"): whole
@@ -1594,18 +1605,20 @@ fn piece_plan_rounding<K: Regions>(
         // Reaching farther than the tool's radius (its load, the thin walls it took, or a gap its
         // round closed), a front can leave a post between it and the last: again, narrower where
         // its width did it, else less round.
+        let mut post = None;
         if let Some(((next, chains), w, plain)) = &built
             && !chains.is_empty()
             && (*w > r + TOL || plain.is_some() && *w + rounder.max(air_round) > r + TOL)
-            && leaves_post(kernel, &piece, &prev, next, chains, (*w <= r + TOL).then_some(plain.as_ref()).flatten().map(|p| p.1.as_slice()), r, stop)?
         {
-            if *w <= r + TOL && rounder > air_round {
+            let plain = if *w <= r + TOL { plain.as_ref().map(|p| p.1.as_slice()) } else { None };
+            post = leaves_post(kernel, &piece, &prev, next, chains, plain, r, stop)?;
+            if post.is_some() && *w <= r + TOL && rounder > air_round {
                 rounder = stalled_round(rounder, air_round, ae);
                 met = true;
                 base = None;
                 continue;
             }
-            if w0 > r / 2.0 {
+            if post.is_some() && w0 > r / 2.0 {
                 widest = w0 * POST_NARROWER;
                 (rounder, met) = (was_rounder, was_met);
                 continue;
@@ -1628,7 +1641,7 @@ fn piece_plan_rounding<K: Regions>(
             Some((at, region, chains, width)) => {
                 fronts.truncate(at);
                 let mut from = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map(|s| s.end()).unwrap_or(centre);
-                fronts.push(Front { region: region.clone(), chains: order(chains, &mut from), width, rounding: 0.0, links: None });
+                fronts.push(Front { region: region.clone(), chains: order(chains, &mut from), width, rounding: 0.0, links: None, post: None });
                 pos = from;
                 *prev = region;
                 *settling = false;
@@ -1665,12 +1678,17 @@ fn piece_plan_rounding<K: Regions>(
             return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false, not_blended });
         }
         base = plain.as_ref().map(|p| p.0.clone());
+        // (Going back must not leave a post either: such a front is no place to go back to.)
         if undo.is_none()
             && let Some((region, chains, width)) = plain
+            && (width <= r + TOL || leaves_post(kernel, &piece, &prev, &region, &chains, None, r, stop)?.is_none())
         {
             undo = Some((fronts.len(), region, chains, width));
         }
         push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
+        if let Some(front) = fronts.last_mut() {
+            front.post = post;
+        }
         prev = next;
         reached(prev.iter().map(area_of).sum());
         // Stock left only round one island, and not far from it: whole rings round the island
@@ -1709,11 +1727,15 @@ pub const MOST_LOAD: f64 = 1.6;
 /// How much narrower a front is tried again when it would leave a post standing.
 const POST_NARROWER: f64 = 0.9;
 
+/// Said where what a pass leaves could not be measured ([`Post::Unmeasured`]).
+pub const POST_UNMEASURED_NOTE: &str =
+    "Stock may be left standing here: what this pass leaves could not be checked. A smaller optimal load may cut it all";
+
 /// The least area (mm²) of stock standing between two passes that counts as a post, not rounding.
 const POST_LEAST: f64 = 0.01;
 
-/// Whether cutting `chains`, from the front `prev` to the front `next`, leaves stock standing
-/// between them that no pass reaches: possible once a front reaches farther than the tool's radius
+/// The first post of stock found that cutting `chains`, from the front `prev` to the front `next`,
+/// leaves standing between them, that no pass reaches: possible once a front reaches farther than the tool's radius
 /// `r` (two passes meeting at a corner cover less of it than a straight pair). A post lies in
 /// `next`, farther than `r` from `prev` and from every chain: past a chain the tool's own radius
 /// covers it, and by the piece's edge the finish ring does. Exact ([`uncut_area_near`]), looked for
@@ -1729,7 +1751,7 @@ fn leaves_post<K: Regions>(
     plain: Option<&[Chain]>,
     r: f64,
     stop: Stop,
-) -> Result<bool, ToolpathError> {
+) -> Result<Option<Post>, ToolpathError> {
     let walls: Vec<Seg2> = piece.loops().flat_map(|l| l.segs.iter().copied()).collect();
     let mut swept = boundary_segs(prev);
     swept.extend(chains.iter().flat_map(|c| c.segs.iter().copied()));
@@ -1757,12 +1779,13 @@ fn leaves_post<K: Regions>(
         stop.check()?;
         match uncut_area_near(kernel, next, prev, &swept, at, r, 2.0 * r) {
             Ok(area) if area <= POST_LEAST => {}
+            Ok(_) => return Ok(Some(Post::Standing(at))),
             // What the kernel can't measure is taken as a post: a narrower front, never a refusal.
-            Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(true),
+            Err(ToolpathError::Kernel(_)) => return Ok(Some(Post::Unmeasured(at))),
             Err(e) => return Err(e),
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// [`island_rings`] no wider apart than leaves no post between them.
@@ -1781,7 +1804,7 @@ fn rings_whole<K: Regions>(
         let mut last = prev;
         let mut post = false;
         for (region, chains) in made {
-            if leaves_post(kernel, piece, last, region, chains, None, r, stop)? {
+            if leaves_post(kernel, piece, last, region, chains, None, r, stop)?.is_some() {
                 post = true;
                 break;
             }
@@ -3898,6 +3921,12 @@ fn findings_of<K: Regions>(
     for (piece, samples) in plan.pieces.iter().zip(measured) {
         if let Some(p) = piece.unreached {
             out.push(Finding { at: at3(p), kind: FindingKind::Unreached });
+        }
+        for post in piece.fronts.iter().filter_map(|f| f.post) {
+            out.push(match post {
+                Post::Standing(p) => Finding { at: at3(p), kind: FindingKind::Unreached },
+                Post::Unmeasured(p) => Finding { at: at3(p), kind: FindingKind::note(POST_UNMEASURED_NOTE, &[]) },
+            });
         }
         if let Some(why) = piece.not_blended {
             out.push(Finding {
