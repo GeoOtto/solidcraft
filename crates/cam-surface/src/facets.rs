@@ -263,6 +263,38 @@ const PEAK_LOOKS: usize = 96;
 /// [`peak_on_edge`] stops.
 const PEAK_SPAN: f64 = 1e-9;
 
+/// Under the move's tip by this much (mm) is surely clear, whatever the rounding.
+const SURE: f64 = 1e-6;
+
+/// The steepest touch [`climb`] trusts: nearer upright, the touched point (found to a nanometre)
+/// no longer fixes the slope there well.
+const STEEPEST: f64 = 10.0;
+
+/// How fast the height a triangle holds `pc` at rises along the move `m` (over the whole of it,
+/// less the move's own rise), where the tool at `c` touches it at `at`.
+///
+/// The placements in which a convex tool open upward meets a convex triangle make a convex solid,
+/// so along a straight move that height is a concave curve: it lies under its tangent at any point
+/// of it, and one tangent, or two, often shows a whole move clear with no swept shape to try. The
+/// curve is no lower than the touched point alone would hold the tool, and meets it here, so where
+/// that has a slope it is the tangent. `None` where the profile has a corner of its own.
+fn climb(pc: &Piece, at: P3, c: [f64; 2], m: P3) -> Option<f64> {
+    if !(pc.slope >= 0.0 && pc.corner >= 0.0) {
+        return None;
+    }
+    let (dx, dy) = (at[0] - c[0], at[1] - c[1]);
+    let d = (dx * dx + dy * dy).sqrt();
+    if d > pc.radius - SURE || (pc.corner <= 0.0 && pc.slope > 0.0 && (d - pc.flat).abs() <= SURE) {
+        return None;
+    }
+    let s = pc.rate(d);
+    if s > STEEPEST {
+        return None;
+    }
+    let along = if d > 0.0 { s * (dx * m[0] + dy * m[1]) / d } else { 0.0 };
+    along.is_finite().then_some(along - m[2])
+}
+
 /// Whether no placement of `pc` with its tip on the segment from `a` to `b` (XY) can stand on
 /// triangle `t` higher than `z`: the triangle is out of the piece's reach, or its highest point
 /// less the profile's height at the nearest it comes is no higher. Never true when a
@@ -576,7 +608,12 @@ impl Facets {
             return None;
         }
         let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
-        Some((ix(lo[0], self.origin[0], self.nx), ix(hi[0], self.origin[0], self.nx), ix(lo[1], self.origin[1], self.ny), ix(hi[1], self.origin[1], self.ny)))
+        Some((
+            ix(lo[0], self.origin[0], self.nx),
+            ix(hi[0], self.origin[0], self.nx),
+            ix(lo[1], self.origin[1], self.ny),
+            ix(hi[1], self.origin[1], self.ny),
+        ))
     }
 
     /// Every triangle whose box meets `lo..hi`, each once, in the index's order; `f` answers
@@ -665,32 +702,42 @@ impl Facets {
     /// The highest tip height any facet asks for at `(x, y)`; with a `ceiling`, the first found
     /// above it. Each group's pieces in turn, the flutes first, each grown by the bound and
     /// looking only where the facets are high enough to reach it.
-    fn search(&self, stack: &Stack, x: f64, y: f64, ceiling: Option<f64>) -> Option<Found> {
+    ///
+    /// With `from`, facets that can only ask for less than it are passed over: an answer above
+    /// `from` is the same one the whole search gives; one at or below it says nothing.
+    fn search(&self, stack: &Stack, x: f64, y: f64, ceiling: Option<f64>, from: Option<f64>) -> Option<Found> {
         let mut best: Option<Found> = None;
         // A first look where the tool most likely touches gives a height to beat, so the scan
         // passes over all that can't: a hair under it, so the scan still finds the same facet.
-        let floor = std::cell::Cell::new(ceiling.unwrap_or_else(|| self.first_look(stack, x, y)));
+        let floor = std::cell::Cell::new(ceiling.or(from).unwrap_or_else(|| self.first_look(stack, x, y)));
         let groups = stack.groups.len() + 1;
         for group in 0..groups {
             for raw in stack.group(group) {
                 let pc = raw.grown(self.bound, self.bound);
                 let r = pc.radius;
-                let go_on = self.scan([x - r, y - r], [x + r, y + r], |e| {
-                    e.wide_top - pc.lift <= floor.get() && misses(&pc, e.lo, e.hi, e.top, [x, y], [x, y], floor.get())
-                }, |t| {
-                    // A triangle of a group the stack does not name meets the tool as group 0.
-                    let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
-                    if its != group || misses(&pc, t.lo, t.hi, t.zmax, [x, y], [x, y], floor.get()) || under_the_tool(&pc, t, [x, y, floor.get()], [x, y, floor.get()]) || out_of_reach(&pc, t, [x, y], [x, y], floor.get()) {
-                        return true;
-                    }
-                    if let Some((z, at)) = tri_drop(&pc, &t.p, t.n, x, y)
-                        && best.as_ref().is_none_or(|b| z > b.z)
-                    {
-                        floor.set(floor.get().max(z));
-                        best = Some(Found { z, at, n: t.n, group, by: pc.part });
-                    }
-                    !matches!((&best, ceiling), (Some(b), Some(c)) if b.z > c + TOUCH)
-                });
+                let go_on = self.scan(
+                    [x - r, y - r],
+                    [x + r, y + r],
+                    |e| e.wide_top - pc.lift <= floor.get() && misses(&pc, e.lo, e.hi, e.top, [x, y], [x, y], floor.get()),
+                    |t| {
+                        // A triangle of a group the stack does not name meets the tool as group 0.
+                        let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
+                        if its != group
+                            || misses(&pc, t.lo, t.hi, t.zmax, [x, y], [x, y], floor.get())
+                            || under_the_tool(&pc, t, [x, y, floor.get()], [x, y, floor.get()])
+                            || out_of_reach(&pc, t, [x, y], [x, y], floor.get())
+                        {
+                            return true;
+                        }
+                        if let Some((z, at)) = tri_drop(&pc, &t.p, t.n, x, y)
+                            && best.as_ref().is_none_or(|b| z > b.z)
+                        {
+                            floor.set(floor.get().max(z));
+                            best = Some(Found { z, at, n: t.n, group, by: pc.part });
+                        }
+                        !matches!((&best, ceiling), (Some(b), Some(c)) if b.z > c + TOUCH)
+                    },
+                );
                 if !go_on {
                     return best;
                 }
@@ -705,8 +752,27 @@ impl Facets {
         if !(x.is_finite() && y.is_finite()) {
             return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
         }
-        let f = self.search(stack, x, y, None);
+        let f = self.search(stack, x, y, None, None);
         Ok(Drop { z: f.as_ref().map(|f| f.z), settled: true, by: f.map_or(Part::Flutes, |f| f.by) })
+    }
+
+    /// [`Facets::drop_at`], the same answer, found sooner when the height is about `near`: only
+    /// what reaches a little under it is looked at first, then further down until something holds
+    /// the tool.
+    pub fn drop_near_at(&self, stack: &Stack, x: f64, y: f64, near: f64, step: f64) -> Result<Drop, SurfaceError> {
+        if x.is_finite() && y.is_finite() && near.is_finite() && step.is_finite() && step > 0.0 {
+            let mut down = step;
+            for _ in 0..4 {
+                let from = near - down;
+                if let Some(f) = self.search(stack, x, y, None, Some(from))
+                    && f.z > from
+                {
+                    return Ok(Drop { z: Some(f.z), settled: true, by: f.by });
+                }
+                down *= 8.0;
+            }
+        }
+        self.drop_at(stack, x, y)
     }
 
     /// [`Facets::drop_at`] with where the tool touches and the touched facet's normal (a facet
@@ -716,7 +782,7 @@ impl Facets {
         if !(x.is_finite() && y.is_finite()) {
             return Err(SurfaceError::Parameter { name: "point", value: if x.is_finite() { y } else { x } });
         }
-        let f = self.search(stack, x, y, None);
+        let f = self.search(stack, x, y, None, None);
         let drop = Drop { z: f.as_ref().map(|f| f.z), settled: true, by: f.as_ref().map_or(Part::Flutes, |f| f.by) };
         Ok(crate::search::Touching { drop, at: f.as_ref().map(|f| f.at), normal: f.map(|f| f.n) })
     }
@@ -729,7 +795,7 @@ impl Facets {
         if !z.is_finite() {
             return Err(SurfaceError::Parameter { name: "height", value: z });
         }
-        Ok(match self.search(stack, x, y, Some(z)) {
+        Ok(match self.search(stack, x, y, Some(z), None) {
             Some(f) if f.z > z + TOUCH => Fit::Above { at: f.at, group: f.group },
             _ => Fit::Proved,
         })
@@ -755,35 +821,58 @@ impl Facets {
             for raw in stack.group(group) {
                 let pc = raw.grown(self.bound, self.bound);
                 let r = pc.radius;
-                let clear = self.scan([min[0] - r, min[1] - r], [max[0] + r, max[1] + r], |e| {
-                    e.wide_top - pc.lift <= low + TOUCH && misses_move(&pc, e.lo, e.hi, e.top, a, b, halvings)
-                }, |t| {
-                    let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
-                    if its != group || misses(&pc, t.lo, t.hi, t.zmax, [a[0], a[1]], [b[0], b[1]], low + TOUCH) || under_the_tool(&pc, t, a, b) || out_of_reach(&pc, t, [a[0], a[1]], [b[0], b[1]], low + TOUCH) {
-                        return true;
-                    }
-                    if over(tri_drop(&pc, &t.p, t.n, a[0], a[1])) {
-                        return false;
-                    }
-                    if still {
-                        return true;
-                    }
-                    let moved = [back(t.p[0]), back(t.p[1]), back(t.p[2])];
-                    if over(tri_drop(&pc, &moved, t.n, a[0], a[1])) {
-                        return false;
-                    }
-                    for k in 0..3 {
-                        let (i, j) = (k, (k + 1) % 3);
-                        for band in [[t.p[i], t.p[j], moved[j]], [t.p[i], moved[j], moved[i]]] {
-                            if let Some(n) = normal(&band)
-                                && over(tri_drop(&pc, &band, n, a[0], a[1]))
-                            {
-                                return false;
+                let clear = self.scan(
+                    [min[0] - r, min[1] - r],
+                    [max[0] + r, max[1] + r],
+                    |e| e.wide_top - pc.lift <= low + TOUCH && misses_move(&pc, e.lo, e.hi, e.top, a, b, halvings),
+                    |t| {
+                        let its = if (t.group as usize) < groups { t.group as usize } else { 0 };
+                        if its != group
+                            || misses(&pc, t.lo, t.hi, t.zmax, [a[0], a[1]], [b[0], b[1]], low + TOUCH)
+                            || under_the_tool(&pc, t, a, b)
+                            || out_of_reach(&pc, t, [a[0], a[1]], [b[0], b[1]], low + TOUCH)
+                        {
+                            return true;
+                        }
+                        let first = tri_drop(&pc, &t.p, t.n, a[0], a[1]);
+                        if over(first) {
+                            return false;
+                        }
+                        if still {
+                            return true;
+                        }
+                        let rise = first.and_then(|f| climb(&pc, f.1, [a[0], a[1]], m));
+                        if first.zip(rise).is_some_and(|(f, r)| f.0 - a[2] + r.max(0.0) < -SURE) {
+                            return true;
+                        }
+                        let moved = [back(t.p[0]), back(t.p[1]), back(t.p[2])];
+                        let last = tri_drop(&pc, &moved, t.n, a[0], a[1]);
+                        if over(last) {
+                            return false;
+                        }
+                        if let (Some(f), Some(r), Some(l)) = (first, rise, last)
+                            && let Some(fall) = climb(&pc, l.1, [a[0], a[1]], m)
+                        {
+                            // Under both ends' lines: highest where they cross, when they do between.
+                            let (g0, g1) = (f.0 - a[2], l.0 - a[2]);
+                            let top = if r <= 0.0 || fall >= 0.0 { g0.max(g1) } else { g0 + r * ((g1 - g0 - fall) / (r - fall)).clamp(0.0, 1.0) };
+                            if top < -SURE {
+                                return true;
                             }
                         }
-                    }
-                    true
-                });
+                        for k in 0..3 {
+                            let (i, j) = (k, (k + 1) % 3);
+                            for band in [[t.p[i], t.p[j], moved[j]], [t.p[i], moved[j], moved[i]]] {
+                                if let Some(n) = normal(&band)
+                                    && over(tri_drop(&pc, &band, n, a[0], a[1]))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                        true
+                    },
+                );
                 if !clear {
                     hit = true;
                     break 'all;
@@ -804,16 +893,29 @@ pub struct Mixed {
     pub rest: crate::Part3d,
 }
 
+/// How far under the expected height [`Facets::drop_near_at`] looks first, in tolerances.
+pub(crate) const NEAR: f64 = 4.0;
+
+/// The higher of a drop on the facets and one on the exact faces beside them.
+fn higher(a: Drop, b: impl FnOnce() -> Result<Drop, SurfaceError>) -> Result<Drop, SurfaceError> {
+    let b = b()?;
+    Ok(match (a.z, b.z) {
+        (Some(za), Some(zb)) if zb > za => b,
+        (None, Some(_)) => b,
+        _ => Drop { settled: a.settled && b.settled, ..a },
+    })
+}
+
 impl crate::search::Surface for Mixed {
     fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: crate::Stop) -> Result<Drop, SurfaceError> {
         stop.check()?;
         let a = self.facets.drop_at(stack, x, y)?;
-        let b = crate::search::drop(&self.rest, stack, x, y, tolerance, stop)?;
-        Ok(match (a.z, b.z) {
-            (Some(za), Some(zb)) if zb > za => b,
-            (None, Some(_)) => b,
-            _ => Drop { settled: a.settled && b.settled, ..a },
-        })
+        higher(a, || crate::search::drop(&self.rest, stack, x, y, tolerance, stop))
+    }
+    fn drop_near(&self, stack: &Stack, x: f64, y: f64, near: f64, tolerance: f64, stop: crate::Stop) -> Result<Drop, SurfaceError> {
+        stop.check()?;
+        let a = self.facets.drop_near_at(stack, x, y, near, NEAR * tolerance)?;
+        higher(a, || crate::search::drop(&self.rest, stack, x, y, tolerance, stop))
     }
     fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: crate::Stop) -> Result<Fit, SurfaceError> {
         stop.check()?;
@@ -1002,6 +1104,45 @@ mod tests {
             }
         }
         assert!(clear > 10 && hit > 10, "{clear} clear, {hit} hits");
+    }
+
+    /// The height a triangle holds the tool at is never over its tangent ([`climb`]) anywhere along
+    /// the move: random triangles, pieces and moves.
+    #[test]
+    fn a_triangle_never_holds_the_tool_over_its_tangent() {
+        let mut seed = 0xc11b_2026_1222_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let (mut tried, mut looked) = (0, 0);
+        for case in 0..20_000 {
+            let pc = match case % 4 {
+                0 => Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                1 => Piece { lift: 0.0, flat: 2.0, corner: 1.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                2 => Piece { lift: 0.5, flat: 3.0, corner: 0.0, slope: 0.0, radius: 3.0, part: Part::Flutes },
+                _ => Piece { lift: 0.0, flat: 0.2, corner: 0.0, slope: 1.0, radius: 3.0, part: Part::Flutes },
+            };
+            let mut v = |w: f64| [w * (next() - 0.5), w * (next() - 0.5), 0.5 * w * (next() - 0.5)];
+            let wide = if case % 3 == 0 { 12.0 } else { 1.0 };
+            let (o, a) = (v(5.0), v(5.0));
+            let m = if case % 5 == 0 { [0.0; 3] } else { v(6.0) };
+            let p = [v(wide), v(wide), v(wide)].map(|q| [q[0] + o[0], q[1] + o[1], q[2] + o[2]]);
+            let Some(n) = normal(&p) else { continue };
+            // The tangent at the move's start, by the place touched there.
+            let line = tri_drop(&pc, &p, n, a[0], a[1]).and_then(|(z, at)| Some((z, climb(&pc, at, [a[0], a[1]], m)?)));
+            let Some((z, up)) = line else { continue };
+            tried += 1;
+            for k in 0..=32 {
+                let s = k as f64 / 32.0;
+                if let Some((h, _)) = tri_drop(&pc, &p, n, a[0] + s * m[0], a[1] + s * m[1]) {
+                    looked += 1;
+                    let past = h - s * m[2] - (z + s * up);
+                    assert!(past <= SURE, "case {case}: {past} over the tangent at {s}");
+                }
+            }
+        }
+        assert!(tried > 5_000 && looked > 50_000, "{tried} tried, {looked} looked at");
     }
 
     /// [`peak_on_edge`] finds the same height as the plain 48-step halving it replaced, within a
