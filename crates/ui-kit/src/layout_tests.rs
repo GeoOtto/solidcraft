@@ -549,6 +549,80 @@ fn row_label_tooltips_override_full_label_text_only_inside_their_scope() {
     }
 }
 
+/// 2026-12-23: a label that drags its value covers the words under it, so no hover explanation
+/// showed on any number box's row, and boxes and check boxes had none at all.
+#[test]
+fn a_row_tooltip_shows_over_its_label_picture_box_and_check_box() {
+    let tip = "What this value controls";
+    let own = "Put the shop's value back";
+    let ctx = crate::test_support::context();
+    ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+    let (mut value, mut marked, mut on) = ("20 mm".to_owned(), "5 mm".to_owned(), false);
+    let mut paint = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0))),
+            time: Some(ctx.cumulative_frame_nr() as f64 / 15.0),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        raw_frame(&ctx, input, |ui| {
+            ui.set_width(280.0);
+            scope(ui, |ui| {
+                with_label_icons(
+                    ui,
+                    |_| Some("delete"),
+                    |ui| {
+                        with_row_label_tooltip(ui, tip, |ui| expr_row(ui, "Radius", &mut value));
+                        with_row_label_tooltip(ui, tip, |ui| checkbox(ui, "Ramp", &mut on));
+                        let mark = RowMark { icon: "delete", tip: own, button: true };
+                        with_row_label_tooltip(ui, tip, |ui| marked_expr_row(ui, "Depth", &mut marked, "", Some(mark)));
+                    },
+                );
+            });
+        })
+    };
+    for _ in 0..3 {
+        paint(vec![]);
+    }
+    let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
+    let label = rect("dialog:label:Radius");
+    let field = rect("dialog:control:Radius").center();
+    let check = registry::rects("dialog:widget:").into_iter().map(|(_, r)| r).find(|r| r.top() > label.bottom()).expect("check box");
+    let places = [
+        ("label", label.center(), tip),
+        ("picture", label.left_center() + egui::vec2(4.0, 0.0), tip),
+        ("box", field, tip),
+        ("check box", check.center(), tip),
+        ("a scrubbed label beside a mark", rect("dialog:label:Depth").center(), tip),
+        ("the mark's own", rect("dialog:mark:Depth").center(), own),
+    ];
+    let mut shown = |at: egui::Pos2| {
+        paint(vec![egui::Event::PointerGone]);
+        paint(vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..4 {
+            paint(vec![]);
+        }
+        let output = paint(vec![]);
+        text_shapes(&output).map(|text| text.galley.text().to_owned()).filter(|text| text == tip || text == own).collect::<Vec<_>>()
+    };
+    for (name, at, expected) in places {
+        assert_eq!(shown(at), [expected], "over the {name}");
+    }
+    // Typing in the box: nothing over what is typed.
+    let button = |pressed| egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    paint(vec![egui::Event::PointerMoved(field), button(true)]);
+    paint(vec![button(false)]);
+    for step in 0..6 {
+        let output = paint(vec![egui::Event::PointerMoved(field + egui::vec2((step % 2) as f32, 0.0))]);
+        assert!(!text_shapes(&output).any(|text| text.galley.text() == tip), "over the box being typed in");
+    }
+    for _ in 0..4 {
+        paint(vec![]);
+    }
+    assert!(!text_shapes(&paint(vec![])).any(|text| text.galley.text() == tip), "over the box being typed in, the pointer still");
+}
+
 #[test]
 fn row_height_and_label_column_are_fixed_for_long_labels_and_expressions() {
     let ctx = crate::test_support::context();
