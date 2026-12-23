@@ -117,6 +117,13 @@ pub trait Obstacle {
     fn misses_cylinder(&self, _base: Vec3, _axis: Vec3, _h0: f64, _h1: f64, _radius: f64) -> Option<Result<bool, ObstacleError>> {
         None
     }
+
+    /// The heights, within `h0..h1`, over which this solid surely holds the whole of the round
+    /// cylinder [`Obstacle::misses_cylinder`] names; `None` for none, or when it cannot say. Asked
+    /// of what [`Less`] takes away: there the rest of the part has nothing the tool could meet.
+    fn holds_cylinder(&self, _base: Vec3, _axis: Vec3, _h0: f64, _h1: f64, _radius: f64) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// The range of `|v − c| − h` for `v` in `lo..hi`.
@@ -580,6 +587,55 @@ struct ChamferedLoops {
     down: f64,
     /// A round of radius `across` (= `down`) tangent to both faces instead of a straight chamfer.
     round: bool,
+    /// Only along these pieces of the loop ([`EdgeChamfer::along`]); empty: all of it.
+    run: Vec<RunPiece>,
+    /// The tool's own round past each end of the run where the edge goes on smoothly.
+    rounds: Vec<EndRound>,
+}
+
+/// The tool where it stops at the end of a run, a point and the way out past it: what its round
+/// cuts beyond the end can't be left standing.
+#[derive(Clone, Debug, PartialEq)]
+struct EndRound {
+    end: Vec2,
+    out: Vec2,
+    tool: RunTool,
+    /// Each stop's tool axis, and its tip's depth below the top.
+    stops: Vec<(Vec2, f64)>,
+}
+
+/// The tool of an edge chamfered on its own ([`EdgeChamfer::along`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunTool {
+    pub radius: f64,
+    /// Its corner radius (a ball: `radius`; a flat end mill: 0). A pointed tool has none.
+    pub corner: f64,
+    /// Half a pointed tool's included angle.
+    pub half_angle: Option<f64>,
+    /// Each pass's distance from the edge to the tool's axis (away from the part) and its tip's
+    /// depth below the top.
+    pub passes: Vec<(f64, f64)>,
+}
+
+impl RunTool {
+    /// The signed distance to the tool, `off` its axis and `up` from its tip.
+    fn signed_distance(&self, off: f64, up: f64) -> f64 {
+        if let Some(half) = self.half_angle {
+            let (sin, cos) = (half.sin(), half.cos());
+            return (off * cos - up * sin).max(off - self.radius);
+        }
+        let (x, y) = (off - (self.radius - self.corner), self.corner - up);
+        x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - self.corner
+    }
+}
+
+/// A line, or an arc of no more than a quarter turn, of an edge chamfered on its own.
+#[derive(Clone, Debug, PartialEq)]
+struct RunPiece {
+    seg: Seg2,
+    /// Where the run stops at this piece: a point and the way out past it. Nothing beyond the line
+    /// square to the run there is asked for.
+    ends: Vec<(Vec2, Vec2)>,
 }
 
 impl ChamferedLoops {
@@ -589,9 +645,33 @@ impl ChamferedLoops {
     /// 1-Lipschitz (the depth below the top and the distance into the material change at right
     /// angles to each other, each by at most the distance moved).
     fn signed_distance(&self, p: Vec3) -> f64 {
-        let section = self.outline.distance_2d(Vec2::new(p.x, p.y));
+        let at = Vec2::new(p.x, p.y);
+        let section = self.outline.distance_2d(at);
         let into = if self.material_inside { -section } else { section };
         let below = self.top - p.z;
+        if self.run.is_empty() {
+            return self.corner(into, below);
+        }
+        // Along a run: the same corner measured from each of its pieces, on the material's side
+        // of the loop and short of the run's ends, and the tool's round past them. Every term is
+        // 1-Lipschitz, so the union is.
+        let rounds = self.rounds.iter().map(|r| {
+            let tool = r.stops.iter().map(|(axis, depth)| r.tool.signed_distance(axis.dist(at), depth - below)).fold(f64::INFINITY, f64::min);
+            tool.max(-into).max(-below).max((r.end - at).dot(r.out))
+        });
+        self.run
+            .iter()
+            .map(|r| {
+                let past = r.ends.iter().map(|(e, out)| (at - *e).dot(*out)).fold(-into, f64::max);
+                self.corner(r.seg.distance_to(at), below).max(past)
+            })
+            .chain(rounds)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The signed distance in the edge's cross-section, `into` the material from the edge and
+    /// `below` the top.
+    fn corner(&self, into: f64, below: f64) -> f64 {
         let (w, v) = (self.across, self.down);
         if self.round {
             // The square of the two legs less the round's disc about its far corner: each term
@@ -645,9 +725,87 @@ impl EdgeChamfer {
         let mut levels = Vec::new();
         for (r, material_inside) in regions.iter().map(|r| (r, true)).chain(openings.iter().map(|r| (r, false))) {
             let outline = Prism::new(r, top - down, top)?;
-            levels.push(ChamferedLoops { outline, material_inside, top, across, down, round });
+            levels.push(ChamferedLoops { outline, material_inside, top, across, down, round, run: Vec::new(), rounds: Vec::new() });
         }
         EdgeChamfer::of(levels)
+    }
+
+    /// The chamfer (or, with `round`, the round of radius `across`) along `run` alone: edges of
+    /// `area`'s outline, end to end in its direction. Where the outline turns away from the
+    /// material at an end of the run, the chamfer's face runs straight on until it leaves the
+    /// part, as a chamfer modelled on that edge does. Where the outline goes on smoothly, `tool`'s
+    /// own round past the end is part of it (Verify Vera, 2026-12-23: the tool can't stop there
+    /// without it). Everywhere else it stops square at the end.
+    ///
+    /// # Errors
+    /// As [`EdgeChamfer::new`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn along(
+        area: &Region2,
+        run: &[Seg2],
+        material_inside: bool,
+        top: f64,
+        across: f64,
+        down: f64,
+        round: bool,
+        tool: Option<&RunTool>,
+    ) -> Result<EdgeChamfer, ObstacleError> {
+        let one = std::slice::from_ref(area);
+        let (regions, openings) = if material_inside { (one, &[][..]) } else { (&[][..], one) };
+        let mut made = EdgeChamfer::made(regions, openings, top, across, down, round)?;
+        let (Some(first), Some(last)) = (run.first(), run.last()) else {
+            return Err(ObstacleError::Unsupported("a chamfer with no edges".into()));
+        };
+        let mut pieces: Vec<RunPiece> = Vec::new();
+        for s in run {
+            let n = match *s {
+                Seg2::Arc { sweep, .. } => (sweep.abs() / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().clamp(1.0, 4.0) as usize,
+                _ => 1,
+            };
+            for k in 0..n {
+                pieces.push(RunPiece { seg: s.part(k as f64 / n as f64, (k + 1) as f64 / n as f64), ends: Vec::new() });
+            }
+        }
+        // How far the chamfer's face runs on past an end whose run goes `along` it, where the
+        // outline goes on `next`: the turn's `across / tan`, 0 with no turn or one the other way.
+        let on = |along: Vec2, next: Option<Vec2>, left: bool| {
+            let Some(next) = next else { return 0.0 };
+            let turn = if left { along.cross(next) } else { -along.cross(next) };
+            if turn < 1e-3 { 0.0 } else { (across * along.dot(next) / turn).max(0.0) }
+        };
+        let meets = |a: Vec2, b: Vec2| a.dist(b) < 1e-6;
+        let (Some(t0), Some(t1)) = (first.start_tangent().normalized(), last.end_tangent().normalized()) else {
+            return Err(ObstacleError::Unsupported("an edge with no direction".into()));
+        };
+        let (s, e) = (first.start(), last.end());
+        let after = area.loops().flat_map(|l| l.segs.iter()).find(|g| meets(g.start(), e)).and_then(|g| g.start_tangent().normalized());
+        let before = area.loops().flat_map(|l| l.segs.iter()).find(|g| meets(g.end(), s)).and_then(|g| g.end_tangent().normalized());
+        // Walked backward the area is on the other hand.
+        let mut rounds = Vec::new();
+        let end_piece = pieces.len().saturating_sub(1);
+        for (at, from, out, next, left) in [(0, s, -t0, before.map(|t| -t), !material_inside), (end_piece, e, t1, after, material_inside)] {
+            let far = on(out, next, left);
+            let end = from + out * far;
+            if far > 1e-9 {
+                pieces.push(RunPiece { seg: Seg2::Line { a: from, b: end }, ends: vec![(end, out), (from, -out)] });
+            }
+            if let Some(p) = pieces.get_mut(at) {
+                p.ends.push((from, out));
+            }
+            // An end inside one of the outline's segments, or where the next goes the same way.
+            let smooth = next.is_none_or(|n| out.dot(n) > 0.0 && out.cross(n).abs() < 1e-3);
+            if let Some(tool) = tool.filter(|_| smooth) {
+                // Away from the part, square to the edge.
+                let air = if left { Vec2::new(out.y, -out.x) } else { Vec2::new(-out.y, out.x) };
+                let stops = tool.passes.iter().map(|(off, depth)| (from + air * *off, *depth)).collect();
+                rounds.push(EndRound { end: from, out, tool: tool.clone(), stops });
+            }
+        }
+        for l in &mut made.levels {
+            l.run.clone_from(&pieces);
+            l.rounds.clone_from(&rounds);
+        }
+        EdgeChamfer::of(made.levels)
     }
 
     /// Both chamfers as one: each takes off its own material.
@@ -665,6 +823,21 @@ impl EdgeChamfer {
         let (mut lo, mut hi) =
             (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
         for l in &levels {
+            // A run's material is within `across` of its pieces.
+            for b in l.run.iter().map(|p| p.seg.bounds()) {
+                lo = lo.min(Vec3::new(b.min.x - l.across, b.min.y - l.across, l.top - l.down));
+                hi = hi.max(Vec3::new(b.max.x + l.across, b.max.y + l.across, l.top));
+            }
+            for r in &l.rounds {
+                for (axis, depth) in &r.stops {
+                    let t = r.tool.radius;
+                    lo = lo.min(Vec3::new(axis.x - t, axis.y - t, l.top - depth.max(l.down)));
+                    hi = hi.max(Vec3::new(axis.x + t, axis.y + t, l.top));
+                }
+            }
+            if !l.run.is_empty() {
+                continue;
+            }
             // A hole's material reaches `across` past its loops; a profile's stays inside them.
             let (a, b) = l.outline.bounds();
             let grow = if l.material_inside { 0.0 } else { l.across };
@@ -681,6 +854,144 @@ impl Obstacle for EdgeChamfer {
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         (self.lo, self.hi)
+    }
+}
+
+/// One hole's (or boss's) material in [`HoleCuts`], turned about an upright axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TurnedCut {
+    at: Vec2,
+    bottom: f64,
+    top: f64,
+    shape: TurnedShape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TurnedShape {
+    /// A thread in a hole: everything within `radius` of the axis.
+    Bore { radius: f64 },
+    /// A thread on a boss: from `inner` out to the boss's own `outer`.
+    Ring { inner: f64, outer: f64 },
+    /// A countersink: `radius` at the top, its side at an angle to the axis given by its
+    /// tangent `slope`.
+    Cone { radius: f64, slope: f64 },
+}
+
+impl TurnedCut {
+    /// Exact in sign and 1-Lipschitz: the greatest of the distances to each bounding face.
+    fn signed_distance(&self, p: Vec3) -> f64 {
+        let r = Vec2::new(p.x, p.y).distance(self.at);
+        let side = match self.shape {
+            TurnedShape::Bore { radius } => r - radius,
+            TurnedShape::Ring { inner, outer } => (inner - r).max(r - outer),
+            // The cone's radius falls by `slope` for each mm below the top; square to its side.
+            TurnedShape::Cone { radius, slope } => (r - radius + (self.top - p.z) * slope) / (1.0 + slope * slope).sqrt(),
+        };
+        side.max(p.z - self.top).max(self.bottom - p.z)
+    }
+
+    /// The heights over the plane Z0 at which a disc of `radius` whose centre is `off` from the
+    /// axis lies whole in the cut.
+    fn holds_disc(&self, off: f64, radius: f64) -> Option<(f64, f64)> {
+        let low = match self.shape {
+            TurnedShape::Bore { radius: r } => (off + radius <= r).then_some(self.bottom)?,
+            TurnedShape::Ring { .. } => return None,
+            // Whole from where the cone has opened out to it.
+            TurnedShape::Cone { radius: r, slope } => self.bottom.max(self.top - (r - off - radius) / slope),
+        };
+        (low < self.top).then_some((low, self.top))
+    }
+
+    fn reach(&self) -> f64 {
+        match self.shape {
+            TurnedShape::Bore { radius } | TurnedShape::Cone { radius, .. } => radius,
+            TurnedShape::Ring { outer, .. } => outer,
+        }
+    }
+}
+
+/// The material a tap, a thread mill or a hole chamfer is asked to take off the part at each hole
+/// (or boss) it was given: a thread out to its major diameter (down to its minor on a boss)
+/// between its own top and bottom, a countersink down its own cone. The part is modelled at the
+/// tap drill size, so a tap in its own hole read as a gouge along the whole thread (George's
+/// comparison parts, 2026-12-22). The part check runs those operations against the part [`Less`]
+/// this: past the floor, wider than the thread, or in another hole is still a gouge.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HoleCuts {
+    cuts: Vec<TurnedCut>,
+}
+
+impl HoleCuts {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cuts.is_empty()
+    }
+
+    fn push(&mut self, at: Vec2, (bottom, top): (f64, f64), shape: TurnedShape) -> Result<(), ObstacleError> {
+        let sizes = match shape {
+            TurnedShape::Bore { radius } => radius > 0.0 && radius.is_finite(),
+            TurnedShape::Ring { inner, outer } => inner > 0.0 && inner < outer && outer.is_finite(),
+            TurnedShape::Cone { radius, slope } => radius > 0.0 && radius.is_finite() && slope > 0.0 && slope.is_finite(),
+        };
+        if !(sizes && at.x.is_finite() && at.y.is_finite() && bottom.is_finite() && top.is_finite() && bottom < top) {
+            return Err(ObstacleError::Unsupported(format!("a cut {shape:?} from {top} down to {bottom} cannot be measured")));
+        }
+        self.cuts.push(TurnedCut { at, bottom, top, shape });
+        Ok(())
+    }
+
+    /// A thread in the hole at `at`: out to `major_radius`, from `top` down to `bottom`.
+    ///
+    /// # Errors
+    /// [`ObstacleError::Unsupported`] for a size that is not finite and above 0, or a top not
+    /// above the bottom.
+    pub fn thread(&mut self, at: Vec2, major_radius: f64, bottom: f64, top: f64) -> Result<(), ObstacleError> {
+        self.push(at, (bottom, top), TurnedShape::Bore { radius: major_radius })
+    }
+
+    /// A thread on the boss at `at`, `boss_radius` as modelled, cut in to `minor_radius`.
+    ///
+    /// # Errors
+    /// As [`HoleCuts::thread`], and a minor radius not under the boss's.
+    pub fn boss_thread(&mut self, at: Vec2, minor_radius: f64, boss_radius: f64, bottom: f64, top: f64) -> Result<(), ObstacleError> {
+        self.push(at, (bottom, top), TurnedShape::Ring { inner: minor_radius, outer: boss_radius })
+    }
+
+    /// A countersink at `at`: `top_radius` at `top`, narrowing by `slope` (the tangent of half
+    /// the tool's point angle) for each mm down, to `bottom`.
+    ///
+    /// # Errors
+    /// As [`HoleCuts::thread`].
+    pub fn countersink(&mut self, at: Vec2, top_radius: f64, slope: f64, bottom: f64, top: f64) -> Result<(), ObstacleError> {
+        self.push(at, (bottom, top), TurnedShape::Cone { radius: top_radius, slope })
+    }
+}
+
+impl Obstacle for HoleCuts {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        Ok(self.cuts.iter().map(|c| c.signed_distance(p)).fold(f64::INFINITY, f64::min))
+    }
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        // Only a tool standing up in the hole: a cylinder leaning by any amount is not held.
+        if axis.x != 0.0 || axis.y != 0.0 || axis.z != 1.0 {
+            return None;
+        }
+        let at = Vec2::new(base.x, base.y);
+        self.cuts.iter().find_map(|c| {
+            let (low, high) = c.holds_disc(at.distance(c.at), radius)?;
+            let (low, high) = ((low - base.z).max(h0), (high - base.z).min(h1));
+            (low < high).then_some((low, high))
+        })
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let (mut lo, mut hi) =
+            (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for c in &self.cuts {
+            let r = c.reach();
+            lo = lo.min(Vec3::new(c.at.x - r, c.at.y - r, c.bottom));
+            hi = hi.max(Vec3::new(c.at.x + r, c.at.y + r, c.top));
+        }
+        (lo, hi)
     }
 }
 
@@ -736,7 +1047,22 @@ impl<S: Obstacle + ?Sized, C: Obstacle + ?Sized> Obstacle for Less<'_, S, C> {
             other => {
                 let (a, b) = (base + axis * h0, base + axis * h1);
                 let r = Vec3::new(radius, radius, radius);
-                if self.clear_of_cut(a.min(b) - r, a.max(b) + r) { other } else { None }
+                if self.clear_of_cut(a.min(b) - r, a.max(b) + r) {
+                    return other;
+                }
+                // The heights `cut` holds whole are gone from the part: only the rest of the
+                // cylinder is asked of `solid` (a tap flush in its own thread, which no point or
+                // ball shows clear). An end the held heights reach leaves nothing there to ask.
+                let (low, high) = self.cut.holds_cylinder(base, axis, h0, h1, radius)?;
+                for (from, to) in [(h0, low), (high, h1)] {
+                    if from < to {
+                        match self.solid.misses_cylinder(base, axis, from, to, radius)? {
+                            Ok(true) => {}
+                            other => return Some(other),
+                        }
+                    }
+                }
+                Some(Ok(true))
             }
         }
     }

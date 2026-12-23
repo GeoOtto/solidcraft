@@ -99,7 +99,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
-    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form", "solidcraft.manufacture_tools"] {
         let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
         assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
@@ -370,6 +370,8 @@ fn each_operation_type_button_opens_its_own_form() {
         ("cam.operation.drill", StrategyChoice::Drill),
         ("cam.operation.adaptive3d", StrategyChoice::Adaptive3d),
         ("cam.operation.steep_shallow", StrategyChoice::SteepShallow),
+        ("cam.operation.flow", StrategyChoice::Flow),
+        ("cam.operation.blend", StrategyChoice::Blend),
     ] {
         assert_eq!(operation_type(id), Some(strategy));
         h.app.start(id);
@@ -855,6 +857,8 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
         "trace",
         "adaptive3d",
         "parallel3d",
+        "flow3d",
+        "blend3d",
         "scallop3d",
         "pencil3d",
         "contour3d",
@@ -971,6 +975,32 @@ fn every_tool_type_has_its_own_shape_icon() {
     assert_eq!(tool_icon(&json!({"kind": "ball_end_mill"})), "cam_tool_ball_end_mill");
     assert_eq!(tool_icon(&json!({"kind": "garbled"})), "cam_tool");
     assert_eq!(tool_icon(&json!({})), "cam_tool");
+}
+
+#[test]
+fn a_long_forms_scroll_bar_runs_in_the_side_room_not_over_its_fields() {
+    // A form taller than the panel, drawn with its side room as the docked panel draws it.
+    let ctx = egui::Context::default();
+    let (mut field_right, mut room_right, mut panel_right) = (0.0, 0.0, 0.0);
+    let mut out = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), ..Default::default() },
+        |ui| {
+            panel_right = ui.max_rect().right();
+            side_room(ui, |ui| {
+                room_right = ui.max_rect().right();
+                with_pinned_buttons(ui, "cam_test_form", None, |ui| {
+                    for k in 0..40 {
+                        let r = ui.add(egui::TextEdit::singleline(&mut format!("field {k}")).desired_width(f32::INFINITY));
+                        field_right = f32::max(field_right, r.rect.right());
+                    }
+                });
+            });
+        },
+    );
+    out.textures_delta.clear();
+    // The fields end where the side room starts, as before; the scroll bar has the side room.
+    assert!((field_right - room_right).abs() < 0.5, "fields end at {field_right}, room at {room_right}");
+    assert!(panel_right - field_right >= side_space() - 0.5, "panel {panel_right}, fields {field_right}");
 }
 
 /// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size

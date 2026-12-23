@@ -25,9 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, HeavyBite, HoleChamfer,
-    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
-    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    AngleSettings, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
+    Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side,
+    Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -61,6 +61,8 @@ pub enum StrategyChoice {
     Trace,
     Adaptive3d,
     Parallel,
+    Flow,
+    Blend,
     SteepShallow,
     Contour3d,
 }
@@ -81,6 +83,8 @@ impl StrategyChoice {
         StrategyChoice::Engrave,
         StrategyChoice::Adaptive3d,
         StrategyChoice::Parallel,
+        StrategyChoice::Flow,
+        StrategyChoice::Blend,
         StrategyChoice::SteepShallow,
         StrategyChoice::Contour3d,
     ];
@@ -101,6 +105,8 @@ impl StrategyChoice {
             StrategyChoice::Probe => tr!("ui.cam_op_strategy_probe"),
             StrategyChoice::Adaptive3d => tr!("ui.cam_op_strategy_adaptive3d"),
             StrategyChoice::Parallel => tr!("ui.cam_op_strategy_parallel"),
+            StrategyChoice::Flow => tr!("ui.cam_op_strategy_flow"),
+            StrategyChoice::Blend => tr!("ui.cam_op_strategy_blend"),
             StrategyChoice::SteepShallow => tr!("ui.cam_op_strategy_steep_shallow"),
             StrategyChoice::Contour3d => tr!("ui.cam_op_strategy_contour3d"),
         }
@@ -117,6 +123,8 @@ impl StrategyChoice {
             StrategyChoice::Drill | StrategyChoice::ThreadMill | StrategyChoice::Bore => Geometry::Holes,
             StrategyChoice::Adaptive3d
             | StrategyChoice::Parallel
+            | StrategyChoice::Flow
+            | StrategyChoice::Blend
             | StrategyChoice::SteepShallow
             | StrategyChoice::Contour3d
             | StrategyChoice::Probe => Geometry::Surfaces,
@@ -154,14 +162,17 @@ impl StrategyChoice {
             StrategyChoice::Bore => &[K::FlatEndMill, K::BullNoseEndMill],
             StrategyChoice::Trace => &[K::FlatEndMill, K::BallEndMill, K::BullNoseEndMill, K::ChamferMill, K::SpotDrill],
             StrategyChoice::Engrave => &[K::SpotDrill, K::ChamferMill, K::BallEndMill],
-            StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Contour3d => &[K::BallEndMill, K::BullNoseEndMill],
+            StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow | StrategyChoice::Contour3d => &[K::BallEndMill, K::BullNoseEndMill],
         };
         kinds.contains(&tool.kind)
     }
 
     /// Whether the strategy follows the part's 3D faces (tolerance, boundary, surface groups).
     pub(crate) fn is_3d(self) -> bool {
-        matches!(self, StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Contour3d)
+        matches!(
+            self,
+            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow | StrategyChoice::Contour3d
+        )
     }
 
     /// The tolerance a new operation starts at (mm): George's roughing or finishing one.
@@ -185,6 +196,8 @@ impl StrategyChoice {
             Strategy::Probe(_) => StrategyChoice::Probe,
             Strategy::Adaptive3d { .. } => StrategyChoice::Adaptive3d,
             Strategy::Parallel3d { .. } => StrategyChoice::Parallel,
+            Strategy::Flow3d { .. } => StrategyChoice::Flow,
+            Strategy::Blend3d { .. } => StrategyChoice::Blend,
             Strategy::SteepShallow3d { .. } => StrategyChoice::SteepShallow,
             Strategy::Contour3d { .. } => StrategyChoice::Contour3d,
             _ => return None,
@@ -245,6 +258,11 @@ const ROLES: [&str; 3] = ["avoid", "cut", "ride"];
 const STEEP_SLOPE: &str = "30 deg";
 /// A 3D finishing pass's directions, in the list's order.
 const CUT_DIRECTIONS: [CutDirection; 3] = [CutDirection::Climb, CutDirection::Conventional, CutDirection::Both];
+
+/// Which of a face's own lines Flow follows, in the order the form lists them.
+const FLOW_LINES: [FlowLines; 3] = [FlowLines::Longer, FlowLines::U, FlowLines::V];
+/// Which of Blend's passes come first, in the order the form lists them.
+const BLEND_ORDERS: [BlendOrder; 2] = [BlendOrder::OutsideIn, BlendOrder::InsideOut];
 /// A bore's directions, in the list's order: it cuts one way round (Both is refused).
 const BORE_DIRECTIONS: [CutDirection; 2] = [CutDirection::Climb, CutDirection::Conventional];
 
@@ -446,6 +464,15 @@ pub struct OperationForm {
     pub hole_chamfer: bool,
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
+    /// Drilling: the R plane above each hole's top; `None` in the saved operation shows the
+    /// built-in one and is saved as it was while the box still says so.
+    pub drill_feed_height: String,
+    pub(crate) drill_feed_height_unset: bool,
+    /// Drilling: how deep a through hole goes (0 the hole's own depth, 1 the stock's bottom),
+    /// then the point and this much past it.
+    pub drill_depth: usize,
+    pub tip_through: bool,
+    pub break_through: String,
     /// A contour's holding tabs, carried as the operation has them until the form shows them.
     pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
     /// A contour's picked start (design coordinates, mm), carried until the form has its pick button.
@@ -469,6 +496,16 @@ pub struct OperationForm {
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
     pub axial_offset: String,
     pub trace_chamfer: bool,
+    /// Contour and chamfer: cut only the picked edges as open chains (Theo's `open_chain`, Verify Vera's
+    /// ruling 2026-12-20): ticked by itself while the picks don't close into loops, until it is
+    /// ticked or unticked by hand or read from a saved operation ([`OperationForm::open_chain_set`]).
+    pub contour_open_chain: bool,
+    /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
+    /// longer tick it.
+    pub open_chain_set: bool,
+    /// The closed-chain side (outside, inside, on) the person had before the box was ticked, put
+    /// back when it is unticked (Verify Vera on #586).
+    pub closed_side: Option<usize>,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
@@ -509,11 +546,19 @@ pub struct OperationForm {
     pub radial_passes: String,
     pub spring_pass: bool,
     pub direction: usize,
+    /// Where a thread mill's cutting feed is measured, kept as it was read until it has a row.
+    pub thread_feed_at: ThreadFeed,
     /// 3D: how far the path may stand from the exact one, the finishing direction (index into
     /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (George's 30° from
     /// flat for a new operation).
     pub tolerance: String,
     pub cut_direction: usize,
+    /// Flow: which of the picked faces' own lines the passes follow (index into [`FLOW_LINES`]).
+    pub flow_along: usize,
+    /// Blend: how far the passes carry on past the faces' outline, in line with them.
+    pub blend_extension: String,
+    /// Blend: which passes come first (index into [`BLEND_ORDERS`]).
+    pub blend_order: usize,
     /// 3D finishing: ride over openings in the part's top no wider than `cap_width`.
     pub cap_holes: bool,
     pub cap_width: String,
@@ -788,8 +833,16 @@ impl OperationForm {
             hole_chamfer: false,
             hole_chamfer_by: 0,
             hole_chamfer_size: len(0.5),
+            drill_feed_height: len(ShopDefaults::default().drill_feed_above),
+            drill_feed_height_unset: false,
+            drill_depth: 0,
+            tip_through: false,
+            break_through: len(0.0),
             contour_tabs: None,
             contour_entry: None,
+            contour_open_chain: false,
+            open_chain_set: false,
+            closed_side: None,
             chamfer_width: len(0.5),
             chamfer_width_saved_old: None,
             tip_offset: len(0.5),
@@ -824,10 +877,14 @@ impl OperationForm {
             radial_passes: "1".into(),
             spring_pass: false,
             direction: 0,
+            thread_feed_at: ThreadFeed::default(),
             tolerance: len(strategy.tolerance()),
             // 3D finishing cuts both ways on a new operation (George, 2026-12-09: "when we do
             // 3d stuff we use both ways"); one way stays a choice.
             cut_direction: 2,
+            flow_along: 0,
+            blend_extension: len(0.0),
+            blend_order: 0,
             cap_holes: false,
             cap_width: len(25.4),
             // A new 3D Adaptive steps up and finds flats (George, 2026-12-10: "Our 3d adaptive
@@ -903,6 +960,7 @@ impl OperationForm {
         self.finish_stepover = len(d.finish_stepover);
         self.tip_offset = len(d.chamfer_tip_offset);
         self.chamfer_cusp = d.chamfer_cusp;
+        self.drill_feed_height = len(d.drill_feed_above);
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
@@ -990,8 +1048,10 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
+                self.contour_open_chain = *open_chain;
+                self.open_chain_set = true;
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
@@ -1051,7 +1111,9 @@ impl OperationForm {
                 radial_passes,
                 spring_pass,
                 direction,
+                feed_at,
             } => {
+                self.thread_feed_at = *feed_at;
                 let some = |v: &Option<f64>| v.map(len).unwrap_or_default();
                 self.geometry = holes.clone();
                 self.internal = *internal;
@@ -1075,16 +1137,23 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, open_chain, .. } => {
                 self.geometry = edges.clone();
+                self.contour_open_chain = *open_chain;
+                self.open_chain_set = true;
                 self.chamfer_width = len(*width);
                 self.chamfer_width_saved_old = (!*past_model).then_some(*width);
                 self.tip_offset = len(*tip_offset);
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
             }
-            Strategy::Drill { holes, cycle, chamfer, .. } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height } => {
                 self.geometry = holes.clone();
+                self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
+                self.drill_feed_height_unset = feed_height.is_none();
+                self.drill_depth = usize::from(*to_stock_bottom);
+                self.tip_through = *tip_through;
+                self.break_through = len(*break_through);
                 self.hole_chamfer = chamfer.is_some();
                 match *chamfer {
                     Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
@@ -1122,6 +1191,23 @@ impl OperationForm {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_cap(doc, *cap_openings);
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
+            }
+            Strategy::Flow3d { faces, passes, along, cusp, tolerance, surfaces, direction } => {
+                self.flow_along = FLOW_LINES.iter().position(|l| l == along).unwrap_or(0);
+                self.cusp_typed = cusp.is_some();
+                if let Some(h) = cusp {
+                    self.cusp = len(*h);
+                }
+                self.read_3d(doc, faces, passes, *tolerance, &Boundary3d::Part, surfaces, Some(*direction));
+            }
+            Strategy::Blend3d { faces, passes, extension, order, cusp, tolerance, surfaces, direction } => {
+                self.blend_extension = len(*extension);
+                self.blend_order = BLEND_ORDERS.iter().position(|o| o == order).unwrap_or(0);
+                self.cusp_typed = cusp.is_some();
+                if let Some(h) = cusp {
+                    self.cusp = len(*h);
+                }
+                self.read_3d(doc, faces, passes, *tolerance, &Boundary3d::Part, surfaces, Some(*direction));
             }
             Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cap_openings, spiral, edge_band, .. } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
@@ -1428,7 +1514,8 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        if self.strategy == StrategyChoice::Probe && !self.from_stock && self.geometry.is_empty() {
+        let alone = self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
+        if self.strategy == StrategyChoice::Probe && !alone && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
@@ -1494,6 +1581,7 @@ impl OperationForm {
                     finish_stepover,
                     tabs: self.contour_tabs.clone(),
                     entry: self.contour_entry,
+                    open_chain: self.contour_open_chain,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
@@ -1574,6 +1662,29 @@ impl OperationForm {
                 let cap_openings = self.cap(doc)?;
                 Strategy::Parallel3d { faces: geometry, passes: passes()?, angle, tolerance, boundary, surfaces, direction, cap_openings }
             }
+            StrategyChoice::Flow => {
+                if geometry.is_empty() {
+                    return Err(tr!("ui.cam_op_need_flow_faces").to_string());
+                }
+                let (tolerance, _, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                let along = FLOW_LINES.get(self.flow_along).copied().unwrap_or_default();
+                // A scallop height that was typed is kept: on a curved face it spaces the passes
+                // closer (or wider) than the same height on a flat.
+                let cusp = if self.cusp_typed && !self.cusp.trim().is_empty() { Some(len(&self.cusp, tr!("ui.cam_op_cusp").to_string())?) } else { None };
+                Strategy::Flow3d { faces: geometry, passes: passes()?, along, cusp, tolerance, surfaces, direction }
+            }
+            StrategyChoice::Blend => {
+                if geometry.is_empty() {
+                    return Err(tr!("ui.cam_op_need_blend_faces").to_string());
+                }
+                let (tolerance, _, surfaces) = self.surfaces(doc)?;
+                let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
+                let order = BLEND_ORDERS.get(self.blend_order).copied().unwrap_or_default();
+                let extension = len(&self.blend_extension, tr!("ui.cam_op_blend_extension").to_string())?;
+                let cusp = if self.cusp_typed && !self.cusp.trim().is_empty() { Some(len(&self.cusp, tr!("ui.cam_op_cusp").to_string())?) } else { None };
+                Strategy::Blend3d { faces: geometry, passes: passes()?, extension, order, cusp, tolerance, surfaces, direction }
+            }
             StrategyChoice::SteepShallow => {
                 if self.slope.trim().is_empty() {
                     return Err(tr!("ui.cam_op_need_slope").to_string());
@@ -1634,6 +1745,7 @@ impl OperationForm {
                     leads: None,
                     profile: self.chamfer_profile,
                     cusp: self.chamfer_cusp,
+                    open_chain: self.contour_open_chain,
                 }
             }
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
@@ -1664,7 +1776,21 @@ impl OperationForm {
                 } else {
                     None
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer, tip_through: false, break_through: 0.0 }
+                let above = len(&self.drill_feed_height, tr!("ui.cam_op_drill_feed_height").to_string())?;
+                if above <= 0.0 {
+                    let label = tr!("ui.cam_op_drill_feed_height");
+                    return Err(tr!("ui.cam_op_bad_value", field = label, reason = self.drill_feed_height.trim()).to_string());
+                }
+                let as_saved = self.drill_feed_height_unset && (above - DEFAULT_DRILL_FEED_HEIGHT).abs() < 1e-3;
+                Strategy::Drill {
+                    holes: geometry,
+                    cycle,
+                    chamfer,
+                    tip_through: self.tip_through,
+                    break_through: len(&self.break_through, tr!("ui.cam_op_break_through").to_string())?,
+                    to_stock_bottom: self.drill_depth == 1,
+                    feed_height: (!as_saved).then_some(above),
+                }
             }
         };
         let kind = match (self.orientation, self.work_plane) {
@@ -1694,7 +1820,7 @@ impl OperationForm {
         };
         Ok(Probe {
             probe,
-            target: if self.from_stock { Vec::new() } else { target },
+            target,
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
             feed: eval_feed(doc, &self.probe_feed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
@@ -1814,6 +1940,7 @@ impl OperationForm {
             radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
             spring_pass: self.spring_pass,
             direction: DIRECTIONS.get(self.direction).copied().unwrap_or_default(),
+            feed_at: self.thread_feed_at,
         })
     }
 
@@ -2275,6 +2402,8 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
         StrategyChoice::Engrave => tr!("ui.cam_op_name_engrave"),
         StrategyChoice::Adaptive3d => tr!("ui.cam_op_name_adaptive3d"),
         StrategyChoice::Parallel => tr!("ui.cam_op_name_parallel"),
+        StrategyChoice::Flow => tr!("ui.cam_op_name_flow"),
+        StrategyChoice::Blend => tr!("ui.cam_op_name_blend"),
         StrategyChoice::SteepShallow => tr!("ui.cam_op_name_steep_shallow"),
         StrategyChoice::Contour3d => tr!("ui.cam_op_name_contour3d"),
         StrategyChoice::Probe => tr!("ui.cam_op_name_probe"),
@@ -2291,6 +2420,8 @@ fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str
         | StrategyChoice::Pocket
         | StrategyChoice::Slot
         | StrategyChoice::Parallel
+        | StrategyChoice::Flow
+        | StrategyChoice::Blend
         | StrategyChoice::SteepShallow
         | StrategyChoice::Bore => Some(if leaves_stock { "SF" } else { "FN" }),
         _ => None,
@@ -3150,6 +3281,44 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     if !fresh {
         form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
         form.hover_row = None;
+        if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer) && edges && !form.open_chain_set {
+            let open = open_picks(&form.shown.rows);
+            set_open_chain(form, open);
+        }
+    }
+}
+
+/// Whether a contour's picks leave open ends: a chain of edges that doesn't close, or an edge
+/// picked alone. One click takes a whole loop or chain, so a lone edge was picked as one on
+/// purpose and only it is cut (Fusion comparison part 7, 2026-12-22: one edge at each end of a
+/// block; it used to mean its whole loop).
+pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
+    rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))
+}
+
+/// Ticks or unticks Open chain, keeping the closed-chain side the person had and putting it back
+/// when the box is unticked.
+pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
+    if open == form.contour_open_chain {
+        return;
+    }
+    if open {
+        form.closed_side = Some(form.side);
+        // An open chain is cut on its air side or on the edge, never the metal side.
+        form.side = if form.side == 2 { 2 } else { 0 };
+    } else if let Some(side) = form.closed_side.take() {
+        form.side = side;
+    }
+    form.contour_open_chain = open;
+}
+
+/// The Open chain box of a contour or a chamfer; a tick by hand stays.
+fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let mut open = form.contour_open_chain;
+    tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
+    if open != form.contour_open_chain {
+        set_open_chain(form, open);
+        form.open_chain_set = true;
     }
 }
 
@@ -3774,6 +3943,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         // A strategy also known by other names says so (George, 2026-12-06: Raster or Planar).
         let strategy_tip = match form.strategy {
             StrategyChoice::Parallel => tr!("ui.cam_op_tip_strategy_parallel"),
+            StrategyChoice::Flow => tr!("ui.cam_op_tip_strategy_flow"),
+            StrategyChoice::Blend => tr!("ui.cam_op_tip_strategy_blend"),
             _ => tr!("ui.cam_op_tip_strategy"),
         };
         tip(ui, strategy_tip, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_strategy"), "cam_op_strategy", &mut index, &labels));
@@ -3875,6 +4046,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => {
                 tr!("ui.cam_op_probe_none_picked").to_string()
             }
+            Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Flow => tr!("ui.cam_op_need_flow_faces").to_string(),
+            Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Blend => tr!("ui.cam_op_need_blend_faces").to_string(),
             Geometry::Surfaces if form.geometry.is_empty() => tr!("ui.cam_op_all_faces").to_string(),
             Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
@@ -3951,8 +4124,18 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     match form.strategy {
         StrategyChoice::Contour => {
-            let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
-            tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            open_chain_row(ui, form);
+            if form.contour_open_chain {
+                // An open chain is cut on its air side or on the edge; the metal side would put the
+                // tool in the part (Verify Vera on #577), so it isn't offered.
+                let sides = [tr!("ui.cam_op_side_air"), tr!("ui.cam_op_side_on_edge")];
+                let mut at = usize::from(form.side == 2);
+                tip(ui, tr!("ui.cam_op_tip_side_open"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side_open", &mut at, &sides));
+                form.side = if at == 1 { 2 } else { 0 };
+            } else {
+                let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
+                tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            }
             // Roughing and finishing passes (the shop's own habits survey, MD995101S match).
             tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
             tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
@@ -3963,6 +4146,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
         }
         StrategyChoice::Chamfer => {
+            open_chain_row(ui, form);
             tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
             if let Some(off) = chamfer_angle_off(&app.session.doc, form) {
                 ui_kit::status_line(ui, &off, ui_kit::StatusTone::Warning);
@@ -3998,6 +4182,20 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             if matches!(CYCLES.get(form.cycle).copied(), Some("peck" | "chip_break")) {
                 tip(ui, tr!("ui.cam_op_tip_peck"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck));
             }
+            tip(ui, tr!("ui.cam_op_tip_drill_feed_height"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_drill_feed_height"), &mut form.drill_feed_height)
+            });
+            // A hole chamfer's depth is the chamfer's own.
+            if !form.hole_chamfer {
+                let to = [tr!("ui.cam_op_drill_to_hole"), tr!("ui.cam_op_drill_to_stock")];
+                tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| {
+                    ui_kit::choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut form.drill_depth, &to)
+                });
+                if CYCLES.get(form.cycle) != Some(&"tap") {
+                    tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through));
+                }
+                tip(ui, tr!("ui.cam_op_tip_break_through"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_break_through"), &mut form.break_through));
+            }
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
         StrategyChoice::ThreadMill => draw_thread(app, ui, form),
@@ -4024,6 +4222,22 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         StrategyChoice::Parallel => {
             tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
         }
+        StrategyChoice::Flow => {
+            let along = [tr!("ui.cam_op_flow_longer"), tr!("ui.cam_op_flow_u"), tr!("ui.cam_op_flow_v")];
+            tip(ui, tr!("ui.cam_op_tip_flow_along"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_flow_along"), "cam_op_flow_along", &mut form.flow_along, &along)
+            });
+        }
+        // George, 2026-12-22: the extension stays in sight, not in the fold.
+        StrategyChoice::Blend => {
+            tip(ui, tr!("ui.cam_op_tip_blend_extension"), |ui| {
+                ui_kit::expr_row(ui, tr!("ui.cam_op_blend_extension"), &mut form.blend_extension)
+            });
+            let orders = [tr!("ui.cam_op_blend_outside_in"), tr!("ui.cam_op_blend_inside_out")];
+            tip(ui, tr!("ui.cam_op_tip_blend_order"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_blend_order"), "cam_op_blend_order", &mut form.blend_order, &orders)
+            });
+        }
         StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
             tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
             if form.strategy == StrategyChoice::SteepShallow {
@@ -4045,7 +4259,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = p;
         }
         match form.strategy {
-            StrategyChoice::Parallel | StrategyChoice::Bore => {}
+            StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::Bore => {}
             // Blank or 0 cuts the contour in one pass at full depth (George, 2026-12-07).
             StrategyChoice::Contour => {
                 let one_pass = one_pass_hint(doc, form);
@@ -4081,8 +4295,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     tip(ui, tr!("ui.cam_op_tip_flats"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_flats"), &mut form.flats));
                 }
             }
-            StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
-                if tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
+            StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow => {
+                let help = if matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend) { tr!("ui.cam_op_tip_flow_stepover") } else { tr!("ui.cam_op_tip_stepover") };
+                if tip(ui, help, |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
                     form.cusp_typed = false;
                 }
                 let rho = round_end(doc, &p, form);
@@ -4566,8 +4781,9 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, Strin
         tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {
             ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
         });
-        // Contours never cross an opening's mouth: nothing to ride over.
-        if form.strategy != StrategyChoice::Contour3d {
+        // Contours never cross an opening's mouth, and Flow's passes stop at the faces' edges:
+        // nothing to ride over.
+        if !matches!(form.strategy, StrategyChoice::Contour3d | StrategyChoice::Flow | StrategyChoice::Blend) {
             tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_cap_holes"), &mut form.cap_holes));
             if form.cap_holes {
                 tip(ui, tr!("ui.cam_op_tip_cap_holes"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_cap_width"), &mut form.cap_width));
@@ -4577,28 +4793,31 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, Strin
             tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral));
         }
     }
-    let mut boundaries =
-        vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_around")];
-    if form.boundary_region.is_some() {
-        boundaries.push(tr!("ui.cam_op_boundary_region"));
-    }
-    let before = form.boundary;
-    tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| {
-        ui_kit::choice_row(ui, tr!("ui.cam_op_boundary"), "cam_op_boundary", &mut form.boundary, &boundaries)
-    });
-    if form.boundary != before && form.pick_into == PickInto::Boundary {
-        press = Press::PickInto(PickInto::Geometry);
-    }
-    if form.boundary == 2 {
-        let count = form.boundary_faces.len().to_string();
-        ui_kit::value_row(ui, "", &tr!("ui.cam_op_faces_picked", count = &count));
-        if form.pick_into == PickInto::Boundary {
-            ui_kit::status_line(ui, tr!("ui.cam_op_picking_boundary"), ui_kit::StatusTone::Dim);
-            if ui_kit::action_row(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done")) {
-                press = Press::PickInto(PickInto::Geometry);
+    // Flow and Blend run on the picked faces and nowhere else: they are the boundary.
+    if !matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend) {
+        let mut boundaries =
+            vec![tr!("ui.cam_op_boundary_part"), tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_around")];
+        if form.boundary_region.is_some() {
+            boundaries.push(tr!("ui.cam_op_boundary_region"));
+        }
+        let before = form.boundary;
+        tip(ui, tr!("ui.cam_op_tip_boundary"), |ui| {
+            ui_kit::choice_row(ui, tr!("ui.cam_op_boundary"), "cam_op_boundary", &mut form.boundary, &boundaries)
+        });
+        if form.boundary != before && form.pick_into == PickInto::Boundary {
+            press = Press::PickInto(PickInto::Geometry);
+        }
+        if form.boundary == 2 {
+            let count = form.boundary_faces.len().to_string();
+            ui_kit::value_row(ui, "", &tr!("ui.cam_op_faces_picked", count = &count));
+            if form.pick_into == PickInto::Boundary {
+                ui_kit::status_line(ui, tr!("ui.cam_op_picking_boundary"), ui_kit::StatusTone::Dim);
+                if ui_kit::action_row(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done")) {
+                    press = Press::PickInto(PickInto::Geometry);
+                }
+            } else if ui_kit::action_row(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces")) {
+                press = Press::PickInto(PickInto::Boundary);
             }
-        } else if ui_kit::action_row(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces")) {
-            press = Press::PickInto(PickInto::Boundary);
         }
     }
 

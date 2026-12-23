@@ -238,6 +238,8 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
             Geometry::Edges => edges.clone(),
+            // Flow and Blend follow picked faces: they need some.
+            Geometry::Surfaces if matches!(choice, StrategyChoice::Flow | StrategyChoice::Blend) => floors.clone(),
             Geometry::Surface | Geometry::Surfaces => Vec::new(),
             Geometry::Floors => floors.clone(),
             Geometry::Holes => holes.clone(),
@@ -273,12 +275,77 @@ fn every_strategy_makes_an_operation_the_program_takes() {
             "engrave",
             "adaptive3d",
             "parallel3d",
+            "flow3d",
+            "blend3d",
             "steep_shallow3d",
             "contour3d"
         ]
     );
     let cycles: Vec<&str> = p["setups"][0]["operations"].as_array().unwrap().iter().filter_map(|o| o["kind"]["cycle"]["cycle"].as_str()).collect();
     assert_eq!(cycles, ["drill", "peck", "chip_break", "tap", "bore"]);
+}
+
+/// Flow (George, 2026-12-22: "We just need a flow toolpath"): the picked faces, which way the
+/// passes run and a typed scallop height save and read back; with no face it says what to pick.
+#[test]
+fn a_flow_saves_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Flow);
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_flow_faces"));
+    let floors = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs
+    };
+    form.geometry = floors.clone();
+    form.bottom = "15 mm".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!((kind["strategy"].as_str(), kind["along"].as_str(), kind["direction"].as_str()), (Some("flow3d"), Some("longer"), Some("both")));
+    assert!(kind["cusp"].is_null(), "spaced by the stepover until a height is typed");
+    assert!(kind["passes"]["ramp_angle"].is_null(), "no ramp by default");
+    form.flow_along = 2;
+    form.cusp = "0.005 mm".into();
+    form.cusp_typed = true;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["cusp"], 0.005);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.strategy, back.flow_along, back.cusp.as_str(), back.cusp_typed), (StrategyChoice::Flow, 2, "0.005 mm", true));
+    assert_eq!(back.geometry, floors);
+}
+
+/// Blend (George, 2026-12-22: "I like to use the surface offset settings" and the tangent
+/// extension): the picked faces, the extension and the order save and read back; a new one stops
+/// at the faces' outline and has no ramp.
+#[test]
+fn a_blend_saves_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Blend);
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_blend_faces"));
+    let floors = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs
+    };
+    form.geometry = floors.clone();
+    form.bottom = "15 mm".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!((kind["strategy"].as_str(), kind["order"].as_str(), kind["extension"].as_f64()), (Some("blend3d"), Some("outside_in"), Some(0.0)));
+    assert!(kind["passes"]["ramp_angle"].is_null(), "no ramp by default");
+    form.blend_extension = "0.25 in".into();
+    form.blend_order = 1;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["extension"], 6.35);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.strategy, back.blend_order), (StrategyChoice::Blend, 1));
+    assert_eq!(back.geometry, floors);
+    let (_, again) = back.command(&app.session.doc).unwrap();
+    assert_eq!(again["kind"]["extension"], 6.35);
 }
 
 /// Bore (holes or bosses, one way round) and Trace (edges, an optional chamfer with no tip offset)
@@ -537,6 +604,8 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     let mut drill = end_mill();
     drill["id"] = json!("lib-dr8");
     drill["number"] = json!(3);
+    drill["length_offset"] = json!(3);
+    drill["diameter_offset"] = json!(3);
     drill["kind"] = json!("drill");
     drill["diameter"] = json!(8.0);
     drill["tip_angle"] = json!(118f64.to_radians());
@@ -555,6 +624,7 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     let p2 = program(&mut app);
     let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "lib-dr8").cloned().expect("in the job");
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
+    assert_eq!((&added["length_offset"], &added["diameter_offset"]), (&json!(4), &json!(4)), "H and D go with the T number");
     assert_eq!(form.tool, "lib-dr8");
     assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
 }
@@ -1212,6 +1282,12 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
     form.from_stock = true;
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
+    let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
+    form.probe_kind = kind(ProbeKind::WebX);
+    assert!(form.command(&app.session.doc).is_ok(), "nor does its width");
+    form.probe_kind = kind(ProbeKind::SurfaceX);
+    assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
+    form.probe_kind = kind(ProbeKind::SurfaceZ);
     form.from_stock = false;
     let st = app.session.world_state().unwrap();
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs;
@@ -2106,6 +2182,9 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     run(&mut app, "solid.chamfer", json!({"edges": tops, "distance": 1, "body": "Part"}));
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    // The person had Inside: an open chain cuts on its air side, and Inside comes back when the
+    // box goes off (Verify Vera on #586).
+    form.side = 1;
     let slot_side = |q: &Vec3| (q.y - 22.0).abs() < 1e-6 && (q.z - 19.0).abs() < 1e-6 && q.x > 31.0;
     click_edge(&mut app, slot_side);
     live_pick(&mut app, &mut form, false);
@@ -2115,9 +2194,40 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     let labels: Vec<&str> = form.shown.rows.iter().map(|r| r.label.as_str()).collect();
     let z = crate::length_input::shown(&app.session.doc, 19.0);
     assert_eq!(labels, [tr!("ui.cam_op_row_chain_z", n = "1", count = &n.to_string(), z = &z).to_string()]);
+    // An open chain ticks Open chain by itself (Theo's open_chain, Verify Vera 2026-12-20).
+    assert!(form.contour_open_chain, "an open chain's picks tick it");
+    form.spindle_rpm = "5000".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["open_chain"], true);
+    assert_eq!(form.side, 0, "the air side");
     click_edge(&mut app, slot_side);
     live_pick(&mut app, &mut form, false);
     assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+    refresh_shown(&app, &mut form);
+    assert!(!form.contour_open_chain, "no picks, no open chain");
+    assert_eq!(form.side, 1, "the closed-chain side comes back");
+    // A loop (the block's bottom outline) leaves it unticked: the whole-loop meaning.
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-6 && q.z.abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Loop), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
+    assert!(!form.contour_open_chain, "a loop leaves it off");
+    form.geometry.clear();
+    // One edge picked alone is cut alone (Fusion comparison part 7, 2026-12-22).
+    click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-6 && q.z.abs() < 1e-6);
+    live_pick(&mut app, &mut form, true);
+    refresh_shown(&app, &mut form);
+    assert_eq!(form.geometry.len(), 1, "{:?}", form.geometry);
+    assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Edge), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
+    assert!(form.contour_open_chain, "one edge alone ticks it");
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["open_chain"], true, "{params}");
+    // Set by hand, the picks no longer move it.
+    form.open_chain_set = true;
+    form.contour_open_chain = true;
+    form.geometry.clear();
+    refresh_shown(&app, &mut form);
+    assert!(form.contour_open_chain, "a hand tick stays");
 }
 
 /// A colour picks on a contour what clicks on its faces would (selection plan, step 2): the red
@@ -2218,9 +2328,19 @@ fn a_library_tool_put_at_another_t_number_posts_its_own_h() {
     // Add from library: T3 typed as T9.
     let p = program(&mut app);
     let tools = [library("listed", 3, 3), library("own-h", 33, 3)];
-    let ticked = tools.iter().map(|t| t["id"].as_str().unwrap().to_string()).collect();
-    let pockets = [("listed".to_string(), "9".to_string()), ("own-h".to_string(), "10".to_string())].into();
-    let added = crate::manufacture_tool_picker::additions(p["tools"].as_array().unwrap(), &tools, &ticked, &pockets).unwrap();
+    let mut picker = crate::manufacture_tool_picker::LibraryPicker {
+        libraries: vec!["VF-2SS".into()],
+        tools: tools.to_vec(),
+        tool_library: vec![0, 0],
+        ..Default::default()
+    };
+    let job_tools = p["tools"].as_array().unwrap();
+    for (i, t) in ["9", "10"].into_iter().enumerate() {
+        picker.tick(job_tools, i, true);
+        let key = picker.key(i);
+        picker.pockets.insert(key, t.into());
+    }
+    let added = picker.additions(job_tools).unwrap();
     run(&mut app, "cam.tools.add", json!({"tools": added}));
     // Picked in an operation: T3 is taken, so the next free number, T4.
     let p = program(&mut app);
@@ -2348,4 +2468,63 @@ fn one_click_takes_a_round_face_that_came_in_as_two_halves() {
     // Holes found by size: the hole once, not once a half.
     let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     assert_eq!(all_holes(&mut app, &form).len(), 1);
+}
+
+/// A new drilling starts feeding .3 in above each hole (the shop's file may say otherwise), and
+/// the program's R word is that height; an older one keeps the R it had until it is changed, and
+/// no drilling loses its tip through or break through by being opened and saved.
+#[test]
+fn a_drills_feed_height_is_its_r_plane_in_the_program() {
+    let (mut app, _) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Stock flush with the part's top, so nothing stands over the hole.
+    let stock = json!({"side": 2.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss", "stock_around": stock}))["setup"].as_str().unwrap().to_string();
+    let mut drill = end_mill();
+    drill["id"] = json!("dr8");
+    drill["number"] = json!(5);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(8.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+    assert_eq!(form.drill_feed_height, "0.3 in");
+    form.drill_feed_height = ".25".into();
+    form.drill_depth = 1;
+    form.tip_through = true;
+    form.break_through = ".05".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let dir = std::env::temp_dir().join(format!("solidcraft-drill-r-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("r.nc");
+    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    // R is .25 in over the hole's top.
+    let word = |line: &str, w: char| line.split_whitespace().find_map(|t| t.strip_prefix(w)).and_then(|n| n.parse::<f64>().ok());
+    let block = text.lines().find(|l| l.contains("G81")).unwrap_or_else(|| panic!("{text}"));
+    let saved = app.session.doc.manufacture.setup(&setup).unwrap().clone();
+    let top = 20.0 - saved.wcs.origin[2];
+    assert!((word(block, 'R').unwrap() - (top / 25.4 + 0.25)).abs() < 2e-4, "{block}");
+
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((again.drill_feed_height.as_str(), again.drill_depth, again.tip_through), ("0.25 in", 1, true));
+    let (_, same) = again.command(&app.session.doc).unwrap();
+    assert!((same["kind"]["break_through"].as_f64().unwrap() - 1.27).abs() < 1e-6, "{same}");
+
+    // An older drilling has no feed height: shown as what it does, saved as it was.
+    let mut kind = same["kind"].clone();
+    kind.as_object_mut().unwrap().remove("feed_height");
+    run(&mut app, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let p = program(&mut app);
+    let mut old = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(old.command(&app.session.doc).unwrap().1["kind"].get("feed_height").is_none());
+    old.drill_feed_height = ".1".into();
+    assert_eq!(old.command(&app.session.doc).unwrap().1["kind"]["feed_height"], 2.54);
 }

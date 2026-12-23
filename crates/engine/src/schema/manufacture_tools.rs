@@ -23,8 +23,8 @@ pub struct ToolLibraryParams {
 pub struct ToolLibraryListing {
     /// Every library in the folder by name, in name order.
     pub libraries: Vec<String>,
-    /// The library asked for: `{name, source, tools, problems, newer, age_seconds}`; `None`
-    /// when no name was given.
+    /// The library asked for: `{name, source, tools, problems, left_out, newer, age_seconds}`,
+    /// `left_out` saying why for each tool not listed; `None` when no name was given.
     #[schemars(with = "Option<Value>")]
     pub library: Option<Value>,
 }
