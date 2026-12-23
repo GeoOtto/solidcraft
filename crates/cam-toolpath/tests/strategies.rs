@@ -1938,6 +1938,34 @@ fn a_face_pass_stops_short_of_a_clamp_past_the_stock_before_it_goes_to_rings() {
     assert!((farthest(&tp) - run).abs() < 1e-9, "{}", farthest(&tp));
 }
 
+/// Beside a jaw the short ends of a small cutter are its own run-out, never longer (Verify Vera):
+/// a .500 tool leaves the stock by .05 in, which clears a jaw .06 in and the avoid distance past
+/// the whole cutter there, and its arc is left off. One row wide: a turn between rows would
+/// reach further.
+#[test]
+fn a_small_cutters_face_pass_ends_short_of_a_jaw_just_past_the_stock() {
+    const IN: f64 = 25.4;
+    let mut su = setup();
+    su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [6.0 * IN, 0.3 * IN, 0.0], tenon: None };
+    let mut mill = tool();
+    (mill.diameter, mill.shaft_diameter) = (0.5 * IN, 0.5 * IN);
+    let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.05 * IN, 0.35 * IN) };
+    let jaw = |past: f64| {
+        let x = (6.5 + past) * IN + solidcraft_cam_model::FixtureAvoid::DEFAULT.radial;
+        Boxes(vec![("jaw", [x, -IN, -IN], [x + IN, 2.0 * IN, IN])], vec![])
+    };
+    let made = |fx: &Boxes| {
+        generate_with(&K, &su, &op(Strategy::Face { passes: passes.clone(), ends: None }), &mill, &Geometry::default(), None, Some(fx), Stop::NEVER).unwrap()
+    };
+    let says = |tp: &Toolpath, start: &str| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with(start)));
+    let tp = made(&jaw(0.06));
+    assert!(says(&tp, "Passes end") && !says(&tp, "Faced in rings"), "{:?}", tp.findings);
+    let far = tp.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| m.to[0]).fold(0.0, f64::max);
+    assert!((far - 6.3 * IN).abs() < 1e-9, "{far}");
+    // Nearer than the cutter's own run-out: rings.
+    assert!(says(&made(&jaw(0.04)), "Faced in rings"));
+}
+
 #[test]
 fn facing_rows_cover_the_area_and_run_past_it() {
     let p = passes(1.0, 0.0, 2.0, 30.0);
@@ -2604,7 +2632,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     assert!(!rows.is_empty());
     // Rows run along X past 0..50 and lie between Y 0 and 40 (a WCS outline would give 0..50 by 0..100).
     assert!(rows.iter().all(|m| (0.0..=40.0 + 5.0).contains(&m.to[1])), "{rows:?}");
-    assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + 1.0 + 1e-9));
+    assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + 1.016 + 1e-9));
     let geo = Geometry {
         holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None }],
         ..Default::default()
@@ -4490,17 +4518,8 @@ fn pocket_rings_with_radial_stock_never_close_over_a_thin_finger() {
 fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
     let geo = Geometry::default();
     let fx = Boxes(vec![("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0])], vec![]);
-    let tp = generate_with(
-        &K,
-        &setup(),
-        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }),
-        &tool(),
-        &geo,
-        None,
-        Some(&fx),
-        Stop::NEVER,
-    )
-    .unwrap();
+    let tp =
+        generate_with(&K, &setup(), &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None }), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("face mill can't"))), "{:?}", tp.findings);
 }
 
@@ -6157,16 +6176,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole {
-        at: v(x, 25.0),
-        diameter: 20.0,
-        start_diameter: None,
-        start_bottom: None,
-        start_top: None,
-        floor: false,
-        full: true,
-        cone: None,
-    };
+    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [

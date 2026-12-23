@@ -543,17 +543,17 @@ fn a_contour_saves_open_chain_only_when_set() {
 }
 
 /// The cutter's diameter sets both ends of a facing pass (George, 2026-12-23): a 2 in face mill's
-/// edge runs .2 in past the stock on a .2 in arc.
+/// edge runs .2 in past the stock on a .2 in arc, a small end mill's no less than .040 in past.
 #[test]
 fn a_faces_ends_are_shares_of_the_cutter() {
     use solidcraft_cam_model::FaceEnds;
     const IN: f64 = 25.4;
-    for (d, extension, arc) in [(2.0, 1.2, 0.2), (0.75, 0.45, 0.075)] {
+    for (d, extension, arc) in [(2.0, 1.2, 0.2), (0.75, 0.45, 0.075), (0.4, 0.24, 0.04), (0.25, 0.165, 0.025)] {
         let ends = FaceEnds::for_tool(d * IN);
         assert!((ends.extension - extension * IN).abs() < 1e-9 && (ends.arc_radius - arc * IN).abs() < 1e-9, "{ends:?}");
     }
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(FaceEnds::for_tool(bad), FaceEnds { extension: 0.0, arc_radius: 0.0 });
+        assert_eq!(FaceEnds::for_tool(bad), FaceEnds { extension: solidcraft_cam_model::FACE_LEAST_RUN_OUT, arc_radius: 0.0 });
     }
 }
 
@@ -567,8 +567,10 @@ fn a_faces_own_ends_follow_the_diameter_when_the_tool_changes() {
     assert!((bigger.extension - 2.8 * IN).abs() < 1e-9 && (bigger.arc_radius - 0.8 * IN).abs() < 1e-9, "{bigger:?}");
     let back = bigger.for_another_tool(4.0 * IN, 3.0 * IN);
     assert!((back.extension - saved.extension).abs() < 1e-9 && (back.arc_radius - saved.arc_radius).abs() < 1e-9, "{back:?}");
-    let (three, four) = (FaceEnds::for_tool(3.0 * IN).for_another_tool(3.0 * IN, 4.0 * IN), FaceEnds::for_tool(4.0 * IN));
-    assert!((three.extension - four.extension).abs() < 1e-9 && (three.arc_radius - four.arc_radius).abs() < 1e-9);
+    // Ends that are the old tool's own become the new tool's own, least run-out and all.
+    let (small, big) = (FaceEnds::for_tool(0.25 * IN), FaceEnds::for_tool(IN));
+    assert_eq!(small.for_another_tool(0.25 * IN, IN), big);
+    assert_eq!(big.for_another_tool(IN, 0.25 * IN), small);
     for (old, new) in [(0.0, 10.0), (10.0, f64::NAN), (f64::INFINITY, 10.0), (10.0, 10.0)] {
         assert_eq!(saved.for_another_tool(old, new), saved, "{old} {new}");
     }
