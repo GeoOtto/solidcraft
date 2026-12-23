@@ -36,9 +36,9 @@ pub struct FeedsSuggested {
     pub tool_kind: String,
     pub cut: String,
     /// Each `{field, value, from}`; `from.kind` is shop_row, nearest_diameter, tool_preset,
-    /// materials_file or built_in, with its words in `row`, `name`, `material` or `why`. From a row, `why` beside it is the
-    /// row's `{tool_kind, diameter, material, parts}`: its tool, size in mm, material and how many
-    /// of the shop's parts it was read from.
+    /// materials_file or built_in, with its words in `row`, `name`, `material` or `why`. From a
+    /// row, `why` beside it is the row's `{tool_kind, diameter, material, parts}`: its tool, size
+    /// in mm, material and how many of the shop's parts it was read from.
     #[schemars(with = "Vec<Value>")]
     pub values: Vec<Value>,
     /// m/min.
