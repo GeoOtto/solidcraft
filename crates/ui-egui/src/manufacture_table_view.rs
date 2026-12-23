@@ -12,7 +12,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::manufacture_window::Form;
-use crate::manufacture_workholding::{WorkholdingFields, seated};
+use crate::manufacture_workholding::WorkholdingFields;
 use crate::viewport::Proj;
 
 /// How near the handle (screen points) a press grabs it.
@@ -49,7 +49,7 @@ pub(crate) fn standing(app: &SolveApp, f: &WorkholdingFields) -> Vec<Standing> {
     f.uses
         .iter()
         .enumerate()
-        .filter(|(_, u)| u.table && seated(&u.def) && u.place_beside.is_none())
+        .filter(|(_, u)| u.table && u.place_beside.is_none())
         .filter_map(|(index, u)| {
             let at = [mm(&u.table_x)?, mm(&u.table_y)?, mm(&u.table_z)?];
             Some(Standing { index, name: u.use_id().to_string(), at })

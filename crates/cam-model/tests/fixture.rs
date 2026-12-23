@@ -98,7 +98,7 @@ fn workholding_and_a_tenon_round_trip() {
         datums: vec![],
     };
     let mut config = vise().configs[0].clone();
-    config.on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R270 });
+    config.on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R270, at: None });
     let s = setup(
         Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(tenon) },
         vec![
@@ -117,8 +117,10 @@ fn workholding_and_a_tenon_round_trip() {
                 },
                 at: Some(Frame::IDENTITY),
                 offset: None,
+                idle: false,
+                group: None,
             },
-            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None },
+            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None },
         ],
     );
     let json = serde_json::to_string(&s).unwrap();
@@ -177,7 +179,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
     let def = vise();
     let config = def.configs[0].clone();
-    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }];
+    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
@@ -215,6 +217,8 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [10.0, 0.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
         offset: None,
+        idle: false,
+        group: None,
     };
     // Zero on top of 1 in stock, then moved down to the stock bottom (25.4 mm).
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
@@ -228,6 +232,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         internal: true,
         passes: p.clone(),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: Default::default(),
@@ -327,6 +332,8 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
         config: vise().configs[0].clone(),
         at: Some(Frame { origin: [20.0, 15.0, -25.4], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }),
         offset: None,
+        idle: false,
+        group: None,
     };
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
     s.operations = vec![pocket, engrave];
@@ -380,7 +387,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
 
 #[test]
 fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions() {
-    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None };
+    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None, idle: false, group: None };
     let text = serde_json::to_string(&old).unwrap();
     assert!(text.starts_with("{\"def\":"), "a use with no id of its own writes none: {text}");
     let read: FixtureUse = serde_json::from_str(&text).unwrap();
@@ -395,7 +402,7 @@ fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_
     let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
     let def = vise();
     let config = def.configs[0].clone();
-    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None };
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None, idle: false, group: None };
     let mut s = setup(stock, vec![one.clone()]);
     let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
     s.findings = vec![twice.clone()];
@@ -438,6 +445,8 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
         config: vise().configs[0].clone(),
         at: None,
         offset: None,
+        idle: false,
+        group: None,
     }]);
     let text = serde_json::to_string(&old).unwrap();
     for key in ["centering", "gripper", "grips"] {
@@ -462,7 +471,7 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
     def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![], grip_inset: None });
     let mut config = def.configs[0].clone();
     config.gripper = true;
-    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }]);
+    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None }]);
     let text = serde_json::to_string(&new).unwrap();
     assert!(text.contains(r#""centering":true"#) && text.contains(r#""gripper":true"#), "{text}");
     assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");
@@ -678,7 +687,7 @@ fn the_setup_runs_in_the_offset_of_the_vise_holding_its_stock() {
     use solidcraft_cam_model::holding_use;
     let g = |number| WorkOffset::Standard { number };
     let plain: FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap();
-    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)) };
+    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)), idle: false, group: None };
     let mut s = setup(box_stock(), vec![]);
     s.workholding = vec![
         one("kurt", 54, Some(Frame { origin: [-200.0, 0.0, 0.0], ..Frame::IDENTITY })),

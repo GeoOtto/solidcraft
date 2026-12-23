@@ -220,6 +220,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             }
         }
         "cam.tools.import" => import_tools(app),
+        "cam.tools.library" => crate::manufacture_tools::open(app),
         "cam.fixtures.library" => {
             if let Some(w) = &mut app.manufacture {
                 w.form = Some(Form::Fixtures(Box::default()));
@@ -248,6 +249,8 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
         "cam.operation.probe" => S::Probe,
         "cam.operation.adaptive3d" => S::Adaptive3d,
         "cam.operation.parallel" => S::Parallel,
+        "cam.operation.flow" => S::Flow,
+        "cam.operation.blend" => S::Blend,
         "cam.operation.steep_shallow" => S::SteepShallow,
         _ => return None,
     })
@@ -516,6 +519,8 @@ pub(crate) fn strategy_icon(tag: &str) -> &'static str {
         "trace" => "cam_trace",
         "adaptive3d" => "cam_adaptive_3d",
         "parallel3d" => "cam_parallel",
+        "flow3d" => "cam_flow",
+        "blend3d" => "cam_blend",
         "scallop3d" => "cam_scallop",
         "pencil3d" => "cam_pencil",
         "contour3d" => "cam_contour_3d",
@@ -680,7 +685,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
             earlier: earlier_setups(program, Some(text(&s["id"]))),
             ..crate::manufacture_setup::Placement::edit(bodies.clone(), s)
         },
-        stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
+        stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups).with_casting(app),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
         machine: Some(s["machine"].as_str().unwrap_or_default().to_string()),
@@ -798,6 +803,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             open(app);
         }
     }
+    crate::manufacture_casting_form::tick(app);
     // A design opened (or switched to) while the MANUFACTURE tab is up gets the workspace at once,
     // so its toolpaths are generated on open as when the tab is entered (Bill 2026-12-19: a job
     // opened with none drawn until Generate was pressed).
@@ -948,9 +954,14 @@ pub(crate) fn shop_error(error: &str) -> &str {
 
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
-fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let side = solidcraft_theme::Tokens::get().space_8 as i8;
+pub(crate) fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let side = side_space() as i8;
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
+}
+
+/// The room [`side_room`] leaves on each side of a Manufacture panel's content.
+fn side_space() -> f32 {
+    solidcraft_theme::Tokens::get().space_8
 }
 
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1078,7 +1089,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     };
     match result {
         Ok(v) => {
-            w.error = None;
+            w.error = kept_feeds(&app.session.doc, &v);
             w.form = None;
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
@@ -1088,6 +1099,16 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         }
         Err(e) => w.error = Some(e),
     }
+}
+
+/// What to say when a setup's new material left operations at their old speeds and feeds, because
+/// the new ones did not fit them (`cam.setup.update`'s `feeds_kept`): their names.
+pub(crate) fn kept_feeds(doc: &solidcraft_engine::doc::Document, answer: &Value) -> Option<String> {
+    let kept = answer["feeds_kept"].as_array().filter(|k| !k.is_empty())?;
+    let setups = &doc.manufacture.setups;
+    let name = |id: &str| setups.iter().flat_map(|s| &s.operations).find(|o| o.id == id).map(|o| o.name.clone());
+    let names: Vec<String> = kept.iter().filter_map(Value::as_str).map(|id| name(id).unwrap_or_else(|| id.to_string())).collect();
+    Some(tr!("ui.cam.setup_feeds_kept", names = &names.join(", ")).to_string())
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
@@ -1581,15 +1602,16 @@ fn program_view(
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
-                // A double-click opens the tool's form, as Edit does in the Tools window (George,
+                // A double-click opens the tool's form, as Edit does in the Tools panel (George,
                 // 2026-12-17: "you should be able to edit the tools from here").
                 let row = ui
                     .horizontal(|ui| {
                         let size = ui_kit::row_height() * 0.8;
                         let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
                         crate::icons::paint_icon(ui.painter(), at, tool_icon(t), 1.0);
-                        ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-                        crate::manufacture_tool_offsets::mark(ui, t);
+                        crate::manufacture_tool_offsets::marked(ui, t, |ui| {
+                            ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                        });
                     })
                     .response;
                 let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
@@ -1935,6 +1957,10 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
         probe.place = place;
     }
     (probe.preview, probe.zero_read) = (None, None);
+    // Until the casting has its first change, the setup is drawn round the part.
+    if probe.stock.is_casting() && probe.stock.casting.copies.is_empty() {
+        probe.stock.casting.copies.clone_from(&probe.place.part);
+    }
     // Save waits for a machine to be picked; the drawing doesn't.
     if probe.machine.is_none() {
         probe.machine = probe.machines.first().map(|(id, _)| id.clone());
@@ -1993,7 +2019,7 @@ pub(crate) fn stock_summary(s: &crate::manufacture_stock::StockFields) -> String
         StockType::FixedBox | StockType::FixedDovetail => typed(&[&s.size[0], &s.size[1], &s.size[2]]).join(" x "),
         StockType::FixedCylinder => typed(&[&s.diameter, &s.length]).join(" x "),
         StockType::FixedTube => typed(&[&s.diameter, &s.inner_diameter, &s.length]).join(" x "),
-        StockType::Body => s.picked.join(", "),
+        StockType::Body | StockType::Casting => s.stock_bodies().join(", "),
         StockType::FromSetup => s.setups.get(s.from_setup).map(|(_, n)| n.clone()).unwrap_or_default(),
         _ => typed(&[&s.side, &s.top, &s.bottom]).join(" / "),
     };
@@ -2050,6 +2076,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     setup_part(ui, "cam_setup_part", tr!("ui.cam.section_part"), &summary, |ui| crate::manufacture_setup::show_model(ui, &mut f.place));
     let stock_was = f.stock.stock_bodies().to_vec();
     let kind_was = f.stock.kind;
+    // The casting stock is a copy of the part as ticked now.
+    f.stock.casting.part.clone_from(&f.place.part);
+    let casting_tool = f.stock.casting.tool;
+    let changes_were = f.stock.casting.changes.clone();
     let summary = stock_summary(&f.stock);
     setup_part(ui, "cam_setup_stock", tr!("ui.cam.section_stock"), &summary, |ui| {
         crate::manufacture_stock::show(app, ui, &mut f.stock);
@@ -2066,6 +2096,28 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     }
     if !selection && f.place.pick == Some(PickFor::Stock) {
         f.place.pick = None;
+    }
+    // One thing at a time takes the clicks in the view: the casting's tools or the placement.
+    if !f.stock.is_casting() {
+        f.stock.casting.tool = None;
+    } else if f.stock.casting.tool.is_some() && casting_tool.is_none() {
+        f.place.pick = None;
+    } else if f.place.pick.is_some() {
+        f.stock.casting.tool = None;
+    }
+    // The copies are the stock, never offered as the part.
+    if f.stock.is_casting() {
+        let copies = &f.stock.casting.copies;
+        f.place.bodies.retain(|b| !copies.contains(b));
+        for copy in copies {
+            if !f.stock.bodies.contains(copy) {
+                f.stock.bodies.push(copy.clone());
+            }
+        }
+    }
+    // The copy changed under the same name: the setup is drawn round it as it is now.
+    if f.stock.casting.changes != changes_were {
+        (f.preview, f.zero_read) = (None, None);
     }
     let summary = material_summary(&f.material);
     setup_part(ui, "cam_setup_material", tr!("ui.cam.material"), &summary, |ui| crate::manufacture_material::show(app, ui, &mut f.material));
@@ -2108,6 +2160,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     });
     refresh_preview(app, f, shown);
+    // Saved as one fixture from the setup as it now stands.
+    let made = f.preview.as_ref().filter(|(_, p)| p.is_some()).map(|(params, _)| params.clone());
+    crate::manufacture_fixture_build::settle_save(app, &mut f.workholding, made.as_ref());
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
         ui,
@@ -2128,7 +2183,15 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         ui,
         || {
             let id = if f.editing.is_some() { "cam.setup.update" } else { "cam.setup.create" };
-            setup_params(&app.session.doc, f).map(|p| (id, p))
+            setup_params(&app.session.doc, f).map(|mut p| {
+                // A changed material fills the shop's speeds and feeds afresh in the operations
+                // that took them.
+                let folder = app.preferences.cam_tool_library.trim();
+                if let (true, false, Some(p)) = (f.editing.is_some(), folder.is_empty(), p.as_object_mut()) {
+                    p.insert("feeds_folder".into(), json!(folder));
+                }
+                (id, p)
+            })
         },
         run,
         error,
@@ -2153,12 +2216,23 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width()).size().y;
-        (lines + 2.0 * t.space_8).min(full.height() * 0.4)
+        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        // The red box's own margins (`Text::Error`), and the gap over and under it.
+        (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), footer.top() - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
-    egui::ScrollArea::vertical().id_salt(salt).max_height((strip.top() - full.top()).max(0.0)).auto_shrink([false, false]).show(ui, add);
+    // The scroll bar runs down the panel's own edge, in the side room right of the fields, so it
+    // never lies over a box (George, 2026-12-10: "just move the scroll bar"). The fields stay
+    // where they were: the area reaches into the side room and its content stops short of it.
+    let side = side_space();
+    let fields = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), strip.top().max(full.top())));
+    let area = fields.with_max_x(fields.right() + side);
+    let mut scroll = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(*ui.layout()));
+    egui::ScrollArea::vertical().id_salt(salt).max_height(area.height()).auto_shrink([false, false]).show(&mut scroll, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin { right: side as i8, ..egui::Margin::ZERO }).show(ui, add);
+    });
+    ui.allocate_rect(fields, egui::Sense::hover());
     ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
     ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
     if let Some(e) = error {
@@ -2193,7 +2267,7 @@ pub(crate) fn form_buttons(
         None => ui,
     };
     ui.horizontal(|ui| {
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "check", true, false).clicked() {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "save", true, false).clicked() {
             match params() {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),

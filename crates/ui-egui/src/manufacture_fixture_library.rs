@@ -546,7 +546,7 @@ fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, e: &mut Edit, 
         arm(ui, e, tr!("ui.cam.fixlib_top_face"), "select", Target::TopFace, e.top.is_some());
         let holes = format!("{} ({})", tr!("ui.cam.fixlib_holes"), e.holes.len());
         arm(ui, e, &holes, "select", Target::Holes, false);
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_station_add"), "add", e.top.is_some() && !e.holes.is_empty(), false).clicked() {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_station_add"), "plus", e.top.is_some() && !e.holes.is_empty(), false).clicked() {
             add_station(app, folder, e);
         }
         if !e.def.stations.is_empty() && ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_station_remove"), "delete", true, true).clicked() {
@@ -573,7 +573,7 @@ fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, e: &mut Edit, 
         None => {}
     }
     let mut open = true;
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_save"), "check", true, false).clicked() {
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_save"), "save", true, false).clicked() {
         let result = e.fixture(app).and_then(|def| {
             let name = def.name.clone();
             let p =

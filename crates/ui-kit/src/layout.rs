@@ -386,6 +386,44 @@ pub fn hint_row_positive(ui: &mut Ui, label: &str, value: &mut String, hint: &st
     })
 }
 
+/// What sits at the right end of a [`marked_expr_row`]: an icon saying where the value came from
+/// (`button` false), or a button that puts a value back (`button` true). `tip` is its hover text.
+#[derive(Clone, Copy, Debug)]
+pub struct RowMark<'a> {
+    pub icon: &'a str,
+    pub tip: &'a str,
+    pub button: bool,
+}
+
+/// [`hint_row_positive`] with a [`RowMark`] in a square at the right end of its control column.
+/// Returns whether Enter was accepted in the field, and whether the mark's button was pressed.
+/// Tokens: `row, hint_field, icon button, form_icon_inset, form_dim, space_4`.
+pub fn marked_expr_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    scrub_row(ui, label, |ui, scrub| {
+        if let Some(scrub) = scrub {
+            super::fields::scrub(ui, scrub, value, true);
+        }
+        let Some(mark) = mark else { return (super::hint_field(ui, value, hint), false) };
+        let t = Tokens::get();
+        let all = ui.max_rect();
+        let side = all.height().min(all.width());
+        let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
+        let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
+        let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::hint_field(ui, value, hint)).inner;
+        let row = handle_tag(ui).unwrap_or(label).to_owned();
+        solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
+        if mark.button {
+            let pressed = ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner;
+            return (accepted, pressed);
+        }
+        let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());
+        crate::icons::paint_ink(ui.painter(), end.shrink(t.form_icon_inset), mark.icon, t.form_dim);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), mark.tip));
+        response.backing_on_hover_text(mark.tip);
+        (accepted, false)
+    })
+}
+
 /// Expression row with an empty-value hint and step arrows; `next` steps the text as
 /// [`super::stepped_field`] describes, and `step` names the amount the arrows add. Its label
 /// scrubs a literal value as `expr_row`'s does. Tokens: `row, stepped_field`.

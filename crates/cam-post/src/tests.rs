@@ -46,6 +46,7 @@ fn vf2() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        tool_setter: Some(true),
     }
 }
 
@@ -1649,6 +1650,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
         speed_up_light_cuts: true,
     }
@@ -2798,6 +2800,42 @@ fn a_tool_break_check_with_no_tool_is_left_out_and_the_rest_posts() {
     }
 }
 
+/// George, 2026-12-22: only some machines have a tool setter on the table. On one without, the
+/// break check is left out by name and the rest posts; where nobody has said, it posts with a
+/// warning; on one with a setter nothing is said.
+#[test]
+fn a_tool_break_check_needs_a_tool_setter_on_the_machine() {
+    use solidcraft_cam_model::ManualAction;
+    let paths =
+        [cut("Spot", "drill"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 }), cut("Spot 2", "drill")];
+    for (setter, posted, says) in [(Some(true), true, None), (None, true, Some("has a tool setter")), (Some(false), false, Some("has none"))] {
+        let mut m = vf2();
+        m.tool_setter = setter;
+        let (nc, warnings) = run_warned(&m, &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap();
+        assert_eq!(nc.contains("P9853"), posted, "{setter:?}\n{nc}");
+        assert!(nc.contains("(SPOT 2)"), "{nc}");
+        let said: Vec<_> = warnings.iter().filter(|w| w.operation.as_deref() == Some("Check") && w.text.contains("tool setter")).collect();
+        assert_eq!(said.len(), usize::from(says.is_some()), "{warnings:?}");
+        if let (Some(w), Some(says)) = (said.first(), says) {
+            assert!(w.text.contains(says) && w.left_out != posted, "{w:?}");
+        }
+    }
+}
+
+/// A job saved before machines said so carries a copy of the VF-9 with nothing in the field: the
+/// shop's own VF-9 answers for it (Verify Vera on #693).
+#[test]
+fn an_older_copy_of_a_shop_machine_with_no_tool_setter_leaves_the_break_check_out() {
+    use solidcraft_cam_model::ManualAction;
+    let paths = [cut("Spot", "drill"), manual_nc("Check", ManualAction::BreakCheck { tool: Some("drill".into()), tolerance: 0.254 })];
+    for (mut m, posted) in [(solidcraft_cam_kinematics::vf_9(), false), (solidcraft_cam_kinematics::vm_6(), true)] {
+        m.tool_setter = None;
+        let (nc, warnings) = run_warned(&m, &setup(54), &tools(), &paths, PostOptions::default(), None).unwrap();
+        assert_eq!(nc.contains("P9853"), posted, "{}\n{nc}", m.id);
+        assert_eq!(warnings.iter().any(|w| w.text.contains("tool setter")), !posted, "{warnings:?}");
+    }
+}
+
 /// Vera on #604: a probe is never sent to the tool setter, and a hand-loaded tool can't be checked
 /// (the cycle's O9850 takes the tool from the changer): each is left out with why; the rest posts.
 #[test]
@@ -3048,6 +3086,8 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         config: config.clone(),
         at: x.map(|x| Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: UP }),
         offset: Some(WorkOffset::Standard { number }),
+        idle: false,
+        group: None,
     };
     let mut s = setup(54);
     s.workholding = vec![vise("kurt", 54, Some(-250.0)), vise("kurt-2", 55, None), vise("kurt-3", 56, Some(250.0))];
