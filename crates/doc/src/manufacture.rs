@@ -1750,6 +1750,7 @@ mod tests {
             finish_stepover: 0.0,
             tabs: None,
             entry,
+            open_chain: false,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
