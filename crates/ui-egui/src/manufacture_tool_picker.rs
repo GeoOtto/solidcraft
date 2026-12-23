@@ -14,7 +14,7 @@ use solidcraft_theme::Tokens;
 
 use crate::length_input;
 use crate::manufacture_tools::list::{self, tip};
-use crate::manufacture_tools::{kind_icon, kind_label, settings};
+use crate::manufacture_tools::{kind_icon, kind_label};
 use crate::ui_kit;
 
 /// The tool types the picker's picture chips narrow the list to.
@@ -691,7 +691,7 @@ fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &m
             // Adding it again would take the library's settings over the job's: say so first.
             let replaced = if was { replaced_settings(job, tool) } else { Vec::new() };
             if !replaced.is_empty() {
-                let words = tr!("ui.cam_tools_pick_replaces", fields = &settings(&json!(replaced)));
+                let words = tr!("ui.cam_tools_pick_replaces", fields = &crate::manufacture_tools::settings(&json!(replaced)));
                 let under = egui::Margin { left: 14, right: 12, top: 2, bottom: 8 };
                 egui::Frame::NONE.inner_margin(under).show(ui, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(words).size(t.font_small).color(t.warning)).wrap());
