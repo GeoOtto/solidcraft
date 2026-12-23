@@ -81,7 +81,9 @@ const NUDGES: [f64; 5] = [0.0, 2.5e-5, -2.5e-5, 2e-4, -2e-4];
 /// [`grow_any`] for regions whose corners are noisy: a round that should run smoothly into a
 /// line leaves it at a millionth of a radian, and the grown curves then make slivers too short to
 /// be told from a joint. The slivers are left out and the loops closed over them
-/// ([`crate::weld`]) until `clear` takes the answer. The booleans refuse most of these.
+/// ([`crate::weld`]) until `clear` takes the answer: sides up to .004 mm go, so with the nudge and
+/// the closing the boundary given lies within .0003 in of the exact one. The booleans refuse most
+/// of these.
 pub(crate) fn grow_loosely(regions: &[Region2], d: f64, clear: impl Fn(&[Region2]) -> bool, stop: Stop) -> Option<Vec<Region2>> {
     // The same again a few millionths of an inch nearer and further: another distance cuts the
     // slivers elsewhere.

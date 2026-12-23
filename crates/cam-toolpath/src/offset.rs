@@ -54,19 +54,32 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
     {
         return Ok(q);
     }
-    let loosely = |regions: &[Region2]| {
-        if distance > 0.0 { grown_loosely(regions, distance, stop) } else { shrunk_quickly(regions, -distance, grown_loosely, stop) }
+    stop.check()?;
+    // Grown once more with looser joints, then without the sides no longer than a loose corner is
+    // wide, which may be that corner's noise.
+    let outline = closed.as_deref().unwrap_or(regions);
+    let loosely = |regions: &[Region2]| match distance > 0.0 {
+        true => grown_loosely(regions, distance, stop),
+        false => shrunk_quickly(regions, -distance, grown_loosely, stop),
     };
-    if let Some(q) = loosely(closed.as_deref().unwrap_or(regions)) {
+    let loosened =
+        || loosely(outline).or_else(|| crate::weld::without(regions, 0.9 * crate::weld::WIDEST_GAP).and_then(|r| quick(&r).or_else(|| loosely(&r))));
+    // One whose corners all met is the booleans' as ever (a pinch is theirs to split), and is
+    // loosened only when they refuse it. One that had to be closed they mostly refuse, slowly.
+    let noisy = closed.is_some();
+    if noisy && let Some(q) = loosened() {
         return Ok(q);
     }
     stop.check()?;
-    // A side no longer than a loose corner is wide may be that corner's noise too: without them.
-    if let Some(q) = crate::weld::without(regions, 0.9 * crate::weld::WIDEST_GAP).and_then(|r| quick(&r).or_else(|| loosely(&r))) {
-        return Ok(q);
+    match offset_by_booleans(kernel, outline, distance, stop) {
+        Err(refused @ ToolpathError::Kernel(_)) if !noisy => {
+            stop.check()?;
+            let found = loosened();
+            stop.check()?;
+            found.ok_or(refused)
+        }
+        answered => answered,
     }
-    stop.check()?;
-    offset_by_booleans(kernel, closed.as_deref().unwrap_or(regions), distance, stop)
 }
 
 /// [`offset_regions_until`] by the bands and the kernel's booleans alone: the reference the
