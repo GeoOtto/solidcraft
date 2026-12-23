@@ -11,9 +11,9 @@ use std::cell::RefCell;
 
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
-use solidcraft_engine::cmd::manufacture_casting::casting_changes;
+use solidcraft_engine::cmd::manufacture_casting::{casting_changes, short_of_part};
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::schema::manufacture_casting::CastingChange;
+use solidcraft_engine::schema::manufacture_casting::{CastingChange, ShortFace};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -60,6 +60,8 @@ pub struct CastingFields {
     /// The face being moved, kept selected so it stays lit in the view.
     lit: Option<Sel>,
     pub changes: Vec<CastingChange>,
+    /// Where the part stands out of the casting.
+    pub short: Vec<ShortFace>,
     /// The design revision `changes` was read at.
     read_at: Option<u64>,
     pub notes: Vec<String>,
@@ -381,7 +383,31 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
     for (i, note) in f.notes.iter().enumerate() {
         ui_kit::text(ui, note, ui_kit::Text::Note(&format!("cam_casting_after_{i}")));
     }
+    short_rows(app, ui, f);
     change_rows(app, ui, &ctx, f);
+}
+
+/// Where the casting measures short of the finished part, in orange: nothing to machine there.
+fn short_rows(app: &SolveApp, ui: &mut egui::Ui, f: &CastingFields) {
+    let doc = &app.session.doc;
+    let mut said: Vec<String> = Vec::new();
+    for s in &f.short {
+        let by = length_input::shown(doc, s.by);
+        let size = s.diameter.map(|d| length_input::shown(doc, d)).unwrap_or_default();
+        let line = match (s.kind.as_str(), &s.side) {
+            ("hole", _) => tr!("ui.cam.casting_short_hole", by = &by, size = &size),
+            ("boss", _) => tr!("ui.cam.casting_short_boss", by = &by, size = &size),
+            (_, Some(side)) => tr!("ui.cam.casting_short_flat", by = &by, side = side),
+            _ => tr!("ui.cam.casting_short_slanted", by = &by),
+        }
+        .to_string();
+        // A bore's two halves are one hole.
+        if !said.contains(&line) {
+            let t = solidcraft_theme::Tokens::get();
+            ui.add(egui::Label::new(egui::RichText::new(&line).size(t.font_small).color(t.warning)).wrap());
+            said.push(line);
+        }
+    }
 }
 
 /// Reads the list again when the design changed (a change made, or undone with Ctrl+Z).
@@ -395,6 +421,7 @@ fn refresh(app: &SolveApp, f: &mut CastingFields) {
     f.copies.retain(|c| st.body(c).is_some());
     drop(st);
     f.changes = casting_changes(&app.session, &f.copies).changes;
+    f.short = short_of_part(&app.session, &f.copies);
     // A face picked before the change may be gone or somewhere else.
     if f.copies.is_empty() {
         f.arm(None);

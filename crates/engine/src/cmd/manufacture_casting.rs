@@ -16,6 +16,7 @@
 use cad_geom::vec_geom::Vec3Geom;
 use solidcraft_doc::display_units::{length_number, unit_scale};
 use solidcraft_doc::ids::ObjectId;
+use solidcraft_doc::manufacture::model::{Setup, Stock};
 use solidcraft_doc::{FeatureKind, ModelBody, ModelState};
 use solidcraft_kernel::{FaceSurface, axes, face_surface};
 use solidcraft_kernel_api::Vec3;
@@ -46,6 +47,8 @@ const SAME_DIRECTION: f64 = 1e-9;
 const SAME_SIZE: f64 = 1e-3;
 /// A move smaller than this is no move, mm.
 const NO_MOVE: f64 = 1e-6;
+/// The least the part stands out of the casting that is said, mm (half a thousandth of an inch).
+const SHORT: f64 = 0.0127;
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.stock.copy_part", "Copy Part for Casting Stock", crate::checked!("cam.stock.copy_part", copy_part))
@@ -364,9 +367,11 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
         // One that cannot close does not keep the others from going.
         Err(first) => {
             for (points, diameter) in &sets {
-                let done = sets.len() > 1 && scratch.execute("face.delete", &json!({"faces": points, "body": body})).is_ok();
-                if done || scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok() {
+                if sets.len() > 1 && scratch.execute("face.delete", &json!({"faces": points, "body": body})).is_ok() {
                     filled.push(*diameter);
+                } else if scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok() {
+                    filled.push(*diameter);
+                    push_once(&mut left, "faces beside the one you clicked had to go too, to close the gap: look it over");
                 } else {
                     left.push(match diameter {
                         Some(d) => format!("a {} hole could not be filled: the faces round it do not close over it", words(&units, *d)),
@@ -458,6 +463,16 @@ fn move_face(s: &mut Session, p: &Value) -> Result<Value> {
     let body = first.body.clone();
     check_copy(s, &body, CMD)?;
     let b = st.body(&body).ok_or_else(|| bad(CMD, format!("{body} is no longer in the design")))?;
+    // One size is one face's: another face beside it is somewhere else. A bore's two halves are one.
+    if r.size.is_some() && picked.len() > 1 {
+        let one = match first.surface {
+            Some(FaceSurface::Cylinder { origin, axis, radius }) => round_wall(b, first.index, origin, axis.vec(), radius),
+            _ => vec![first.index],
+        };
+        if picked.iter().any(|p| !one.contains(&p.index)) {
+            return Err(bad(CMD, "a measured size is for one face at a time: move them one by one, or type the extra material they all have"));
+        }
+    }
     let from = r.from.as_deref().map(|f| pick(&st, f, CMD)).transpose()?;
     let extra = match (r.extra, r.size) {
         (Some(e), None) if e.is_finite() => e,
@@ -621,7 +636,76 @@ fn changed(kind: &FeatureKind) -> Option<Vec<String>> {
 fn changes(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.stock.changes";
     let r: CastingChangesParams = crate::schema::read(CMD, p)?;
-    reply(CMD, casting_changes(s, &r.bodies))
+    let mut out = casting_changes(s, &r.bodies);
+    out.short = short_of_part(s, &r.bodies);
+    reply(CMD, out)
+}
+
+/// Where the parts stand out of their `copies`: a casting that measures short leaves nothing to
+/// machine there. Each flat or round face of a copy is held against the part's own face there, at
+/// a point on it.
+pub fn short_of_part(s: &Session, copies: &[String]) -> Vec<ShortFace> {
+    let st = s.model.state();
+    let mut out = Vec::new();
+    for copy in copies {
+        let Some((part, copy)) = copied_from(s, copy).and_then(|p| Some((st.body(&p)?, st.body(copy)?))) else { continue };
+        let theirs: Vec<(FaceSurface, usize)> =
+            (0..part.body.face_count()).filter_map(|i| face_surface(&part.body, i).map(|f| (f, i))).collect();
+        for face in (0..copy.body.face_count()).filter_map(|i| face_of(&st, copy, i)) {
+            out.extend(short_face(part, copy, &theirs, &face));
+        }
+    }
+    out
+}
+
+fn short_face(part: &ModelBody, copy: &ModelBody, theirs: &[(FaceSurface, usize)], face: &Picked) -> Option<ShortFace> {
+    // Out of the casting's metal at the face, to where the part has the same face.
+    let n = copy.body.face_normal_at(face.index, face.point).ok().flatten()?;
+    let stands_out = |by: f64| {
+        let halfway = face.point + n * (by / 2.0);
+        by > SHORT && part.body.contains(halfway) && !copy.body.contains(halfway)
+    };
+    // The nearest of the part's faces that lies that far out and looks the same way.
+    let faces_there = |i: usize, by: f64| {
+        let at = face.point + n * by;
+        part.body.face_normal_at(i, at).ok().flatten().is_some_and(|m| m.dot(n) > 1.0 - SAME_SIZE)
+            && !part.body.contains(at + n * (SHORT / 2.0))
+    };
+    let nearest = |found: Vec<(f64, f64)>| found.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+    let named = |kind: &str, side: Option<String>, diameter: Option<f64>, by: f64| ShortFace {
+        face: format_geometry_ref(&face.body, &face.name),
+        kind: kind.to_string(),
+        side,
+        diameter,
+        by,
+    };
+    match face.surface? {
+        FaceSurface::Plane { .. } => {
+            let there = theirs.iter().filter_map(|(f, i)| match f {
+                FaceSurface::Plane { normal, point } if along(normal.vec(), n) => {
+                    let by = (*point - face.point).dot(n);
+                    (stands_out(by) && faces_there(*i, by)).then_some((by, 0.0))
+                }
+                _ => None,
+            });
+            let (by, _) = nearest(there.collect())?;
+            let side = [(n.x, "X"), (n.y, "Y"), (n.z, "Z")].into_iter().find(|(c, _)| c.abs() > 1.0 - SAME_SIZE);
+            Some(named("flat", side.map(|(c, a)| format!("{}{a}", if c > 0.0 { "+" } else { "-" })), None, by))
+        }
+        FaceSurface::Cylinder { origin, axis, radius } => {
+            let hole = is_hole(copy, face.index, face.point, origin, axis.vec())?;
+            let there = theirs.iter().filter_map(|(f, i)| match f {
+                FaceSurface::Cylinder { origin: o, axis: a, radius: r } if along(a.vec(), axis.vec()) && on_axis(*o, origin, axis.vec()) => {
+                    let by = if hole { radius - r } else { r - radius };
+                    (stands_out(by) && faces_there(*i, by)).then_some((by, 2.0 * r))
+                }
+                _ => None,
+            });
+            let (by, diameter) = nearest(there.collect())?;
+            Some(named(if hole { "hole" } else { "boss" }, None, Some(diameter), by))
+        }
+        _ => None,
+    }
 }
 
 /// The changes made to `copies`, as the setup form lists them.
@@ -642,7 +726,30 @@ pub fn casting_changes(s: &Session, asked: &[String]) -> CastingChanges {
         found.push((at, CastingChange { change: g.id, name: g.name.clone(), error }));
     }
     found.sort_by_key(|(at, _)| *at);
-    CastingChanges { copies, part: part.into_iter().flatten().collect(), changes: found.into_iter().map(|(_, c)| c).collect() }
+    CastingChanges { copies, part: part.into_iter().flatten().collect(), changes: found.into_iter().map(|(_, c)| c).collect(), short: Vec::new() }
+}
+
+/// The changes that no longer work in the stock of `setup`, or of the earlier setups its stock
+/// comes from: `(setup name, change name)`, earliest setup last.
+pub(crate) fn broken_changes(s: &Session, setup: &Setup) -> Vec<(String, String)> {
+    let mfg = &s.doc.manufacture;
+    let mut out = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut now = Some(setup);
+    while let Some(setup) = now.filter(|x| !seen.contains(&x.id.as_str())) {
+        seen.push(&setup.id);
+        now = match &setup.stock {
+            Stock::FromSetup { setup: earlier, .. } => mfg.setup(earlier),
+            Stock::Body { body, also } => {
+                let bodies: Vec<String> = std::iter::once(body).chain(also).cloned().collect();
+                let broken = casting_changes(s, &bodies).changes.into_iter().filter(|c| c.error.is_some());
+                out.extend(broken.map(|c| (setup.name.clone(), c.name)));
+                None
+            }
+            _ => None,
+        };
+    }
+    out
 }
 
 fn undo_change(s: &mut Session, p: &Value) -> Result<Value> {

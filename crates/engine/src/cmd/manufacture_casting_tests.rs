@@ -143,6 +143,32 @@ fn faces_and_bores_go_to_the_size_measured() {
 }
 
 #[test]
+fn a_casting_short_of_the_part_is_said_with_how_much_and_where() {
+    let (mut s, copy) = casting();
+    let short = |s: &mut Session| run(s, "cam.stock.changes", json!({"bodies": [copy]})).get("short").cloned();
+    assert_eq!(short(&mut s), None, "the copy is the part");
+    // Material on the top, a bore cast small and a filled hole leave nothing short.
+    let top = face(&s, &copy, flat(2, 0.75));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [top], "extra": 0.14 * IN}));
+    let small = face(&s, &copy, round(0.25));
+    run(&mut s, "cam.stock.fill_holes", json!({"faces": [small]}));
+    assert_eq!(short(&mut s), None);
+    // The end 0.050 short, and the bore cast 0.100 over.
+    let end = face(&s, &copy, flat(0, 6.0));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [end], "extra": -0.05 * IN}));
+    let bore = face(&s, &copy, round(0.75));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [bore], "size": 1.6 * IN}));
+    let said = short(&mut s).expect("short on the end and in the bore");
+    let end = said.as_array().unwrap().iter().find(|f| f["kind"] == json!("flat")).unwrap();
+    assert_eq!(end["side"], json!("+X"), "{said}");
+    close(end["by"].as_f64().unwrap() / IN, 0.05);
+    let bore = said.as_array().unwrap().iter().find(|f| f["kind"] == json!("hole")).unwrap();
+    close(bore["by"].as_f64().unwrap() / IN, 0.05);
+    close(bore["diameter"].as_f64().unwrap() / IN, 1.5);
+    assert!(said.as_array().unwrap().iter().all(|f| f["kind"] != json!("flat") || f["side"] == json!("+X")), "{said}");
+}
+
+#[test]
 fn walls_that_lean_carry_on_leaning() {
     let mut s = Session::default();
     run(&mut s, "document.units", json!({"units": "in"}));
@@ -198,7 +224,9 @@ fn the_part_itself_is_never_changed() {
     let bore = face(&s, &copy, round(0.75));
     let e = s.execute("cam.stock.move_face", &json!({"faces": [bore], "extra": 0.8 * IN})).unwrap_err().to_string();
     assert!(e.contains("close it up"), "{e}");
-    let top = face(&s, &copy, flat(2, 0.75));
+    let (top, end) = (face(&s, &copy, flat(2, 0.75)), face(&s, &copy, flat(0, 6.0)));
+    let e = s.execute("cam.stock.move_face", &json!({"faces": [top, end], "size": 0.9 * IN})).unwrap_err().to_string();
+    assert!(e.contains("one face at a time"), "{e}");
     for params in [json!({"faces": [top], "extra": 0.0}), json!({"faces": [top]}), json!({"faces": [top], "size": 2.0}), json!({"faces": []})] {
         assert!(s.execute("cam.stock.move_face", &params).is_err(), "{params}");
     }
