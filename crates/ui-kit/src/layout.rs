@@ -260,10 +260,30 @@ pub fn row<R>(ui: &mut Ui, text: &str, control: impl FnOnce(&mut Ui) -> R) -> R 
     sized_row(ui, text, row_height(), control)
 }
 
-/// Override row labels' hover text within `add` when a description is available.
-/// Controls retain their own tooltips. Tokens: the enclosed rows' tokens.
+/// Explain everything drawn within `add` on hover: a row's label and picture, and its control. A
+/// control with a tooltip of its own keeps it, and a box being typed in is not covered by one.
+/// Tokens: the enclosed rows' tokens.
 pub fn with_row_label_tooltip<R>(ui: &mut Ui, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_TOOLTIP, tip.to_owned())), add).inner
+    let tagged = egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_TOOLTIP, tip.to_owned()));
+    let drawn = ui.scope_builder(tagged, add);
+    let rect = drawn.response.rect;
+    if !tip.is_empty() && rect.is_positive() {
+        // Over what was drawn, not under it: a label that drags its value, a box and a check box
+        // each stop the pointer before anything below them. It senses hovering only, so clicks and
+        // drags still reach them, and their own tooltips, asked for first, win.
+        let over = ui.interact(rect, drawn.response.id.with("sc_row_tip"), egui::Sense::hover());
+        let pointer = ui.ctx().pointer_hover_pos();
+        let typing = ui
+            .ctx()
+            .memory(|memory| memory.focused())
+            .filter(|id| egui::TextEdit::load_state(ui.ctx(), *id).is_some())
+            .and_then(|id| ui.ctx().read_response(id))
+            .is_some_and(|field| pointer.is_some_and(|at| field.rect.contains(at)));
+        if !typing {
+            over.backing_on_hover_text(tip);
+        }
+    }
+    drawn.inner
 }
 
 /// Aligned label/value row for read-only text (what a sketch is on now): the value wraps in the
