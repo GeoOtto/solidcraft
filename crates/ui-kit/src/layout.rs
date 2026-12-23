@@ -334,7 +334,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
 }
 
 /// Semantic ink for a form's explanatory message.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusTone {
     Dim,
     Warning,
@@ -344,13 +344,23 @@ pub enum StatusTone {
 /// Full-width, wrapping status or refusal text. Place directly in the form, outside a `row`:
 /// rows clip their controls to one line. Tokens: `font_label, text_dim, warning, error`.
 pub fn status_line(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Wrap)
+}
+
+/// [`status_line`] on one line, for a strip of a fixed height: cut short where it does not fit,
+/// with the whole of it on hover. Tokens: `font_label, text_dim, warning, error`.
+pub fn status_line_short(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Truncate)
+}
+
+fn status(ui: &mut Ui, text: &str, tone: StatusTone, wrap: egui::TextWrapMode) -> Response {
     let t = Tokens::get();
     let ink = match tone {
         StatusTone::Dim => t.text_dim,
         StatusTone::Warning => t.warning,
         StatusTone::Error => t.error,
     };
-    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap());
+    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap_mode(wrap));
     solidcraft_ui_registry::publish_rect(&format!("dialog:status:{text}"), response.rect);
     response
 }

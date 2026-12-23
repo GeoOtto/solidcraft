@@ -15,8 +15,6 @@ const TILE: f32 = 70.0;
 /// What a picture button shows: an icon by name, or a small drawing of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Art<'a> {
-    /// For the operation forms' page, which joins later.
-    #[allow(dead_code)]
     Icon(&'a str),
     Drawn(fn(&egui::Painter, Rect)),
 }
@@ -92,16 +90,18 @@ fn tile(ui: &mut egui::Ui, tile: &Tile<'_>) -> bool {
 }
 
 /// A form's head: its picture, then what `add` draws beside it (the name to type over, and a line
-/// under it).
+/// under it). What `add` draws has its own fixed id, so a line that comes and goes above the form
+/// leaves the cursor in the name.
 pub(crate) fn head<R>(ui: &mut egui::Ui, icon: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let t = Tokens::get();
     let side = ui_kit::row_height() * 2.0;
+    let known_by = ui.scope_id().with("cam_form_head");
     let out = ui
         .horizontal_top(|ui| {
             let (at, _) = ui.allocate_exact_size(vec2(side * 0.8, side), egui::Sense::hover());
             let shown = Rect::from_center_size(at.center(), vec2(side * 0.75, side * 0.75));
             solidcraft_ui_kit::tint::icon(ui.painter(), shown, icon, 1.0);
-            ui.vertical(add).inner
+            ui.vertical(|ui| ui.scope_builder(egui::UiBuilder::new().scope_id(known_by), add).inner).inner
         })
         .inner;
     ui.add_space(t.space_2);
@@ -112,21 +112,38 @@ pub(crate) fn head<R>(ui: &mut egui::Ui, icon: &str, add: impl FnOnce(&mut egui:
 /// that was pressed.
 pub(crate) fn head_line(ui: &mut egui::Ui, subtitle: &str, button: &str, icon: &str, help: &str, target: &str) -> bool {
     let mut pressed = false;
-    ui.horizontal(|ui| {
-        ui_kit::text(ui, subtitle, ui_kit::Text::Inline);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let drawn = ui_kit::icon_label_button(ui, button, icon, true, false);
-            crate::scenario::publish_target(target, drawn.rect);
-            pressed = drawn.backing_on_hover_text(help).clicked();
+    let mut press = |ui: &mut egui::Ui| {
+        let drawn = ui_kit::icon_label_button(ui, button, icon, true, false);
+        crate::scenario::publish_target(target, drawn.rect);
+        pressed = drawn.backing_on_hover_text(help).clicked();
+    };
+    // Side by side where both fit; in a narrow panel the button goes under the words.
+    let need = ui_kit::icon_label_width(ui, subtitle, None, false) + ui_kit::icon_label_width(ui, button, Some(icon), false);
+    if need + Tokens::get().space_8 <= ui.available_width() {
+        ui.horizontal(|ui| {
+            ui_kit::text(ui, subtitle, ui_kit::Text::Inline);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), press);
         });
-    });
+    } else {
+        ui_kit::text(ui, subtitle, ui_kit::Text::Inline);
+        press(ui);
+    }
     pressed
 }
 
 /// A section's heading, set off from the rows above it.
 pub(crate) fn section(ui: &mut egui::Ui, words: &str) {
+    section_with_tip(ui, words, "");
+}
+
+/// [`section`] with what the pointer over the heading says: a panel holds values and warnings, and
+/// what explains them is in the hover (George, 2026-12-23: "we dont need the extra text").
+pub(crate) fn section_with_tip(ui: &mut egui::Ui, words: &str, tip: &str) {
     ui.add_space(Tokens::get().space_8);
     let at = ui.scope(|ui| ui_kit::section_heading(ui, words)).response.rect;
+    if !tip.is_empty() {
+        ui.interact(at, ui.scope_id().with(("cam_section_tip", words)), egui::Sense::hover()).on_hover_text(tip);
+    }
     crate::scenario::publish_target(&format!("cam:op-section:{words}"), at);
 }
 
@@ -178,11 +195,22 @@ pub(crate) fn pair<T>(ui: &mut egui::Ui, ctx: &mut T, left: impl FnOnce(&mut egu
     });
 }
 
+/// Whether the box with the keyboard is in `rect`.
+fn has_keyboard(ui: &egui::Ui, rect: Rect) -> bool {
+    ui.ctx().memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|r| rect.contains(r.rect.center()))
+}
+
+/// Draw `row`; true while its box has the keyboard.
+pub(crate) fn typed_in<R>(ui: &mut egui::Ui, row: impl FnOnce(&mut egui::Ui) -> R) -> bool {
+    let drawn = ui.scope(row);
+    has_keyboard(ui, drawn.response.rect)
+}
+
 /// Draw `row` and note `dim` as the lit one while the pointer is on it or its box has the keyboard.
 pub(crate) fn watch<D: Copy, R>(ui: &mut egui::Ui, hot: &mut Option<D>, dim: D, row: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let drawn = ui.scope(row);
     let rect = drawn.response.rect;
-    let typing = ui.ctx().memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|r| rect.contains(r.rect.center()));
+    let typing = has_keyboard(ui, rect);
     // The box being typed in stays lit while the pointer rests on another.
     if typing || (hot.is_none() && ui.rect_contains_pointer(rect)) {
         *hot = Some(dim);
@@ -224,8 +252,6 @@ pub(crate) fn beside_picture<C, D, R>(
 }
 
 /// A row of picture buttons for a short choice, a dropdown where they don't fit.
-/// For the operation forms' page, which joins later.
-#[allow(dead_code)]
 pub(crate) fn picture_choice(ui: &mut egui::Ui, label: &str, options: &[&str], icons: &[&str], at: &mut usize) {
     // The label over the pictures, so three fit in a narrow panel.
     ui_kit::with_labels_above(ui, |ui| {
