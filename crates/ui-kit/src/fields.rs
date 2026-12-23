@@ -750,6 +750,22 @@ pub fn searchable_dropdown_highlight(ui: &Ui, id: &str) -> Option<String> {
     ui.data(|data| data.get_temp(widget.with("search_keyboard").with("cursor")))
 }
 
+/// Give the open dropdown `id` of this row the size its contents now need. The native combo's outer
+/// scroll area otherwise keeps the last frame's height, so a short list never grows when its filter
+/// changes or its contents come in. The list is measured in a pass that takes the keyboard from a
+/// field in it: ask for the focus again.
+pub fn measure_dropdown_again(ui: &Ui, id: impl egui::AsIdSalt) {
+    let widget = ui.make_persistent_id(egui::IdSalt::new(id));
+    let popup = widget.with("popup");
+    if egui::ComboBox::is_open(ui.ctx(), widget)
+        && let Some(mut area) = egui::containers::AreaState::load(ui.ctx(), popup)
+    {
+        area.size = None;
+        ui.memory_mut(|memory| memory.areas_mut().set_state(egui::LayerId::new(egui::Order::Foreground, popup), area));
+        ui.ctx().request_discard("dropdown contents changed");
+    }
+}
+
 struct SearchMenu<'a> {
     custom: Option<&'a str>,
     pending: Option<&'a str>,
@@ -795,17 +811,8 @@ fn searchable_dropdown_with(
             }
             changed
         });
-        let widget = ui.make_persistent_id(egui::IdSalt::new(id));
-        let popup = widget.with("popup");
-        // The native combo's outer scroll area otherwise keeps the last frame's height,
-        // preventing a short list from growing when the filter or loading state changes.
-        if changed
-            && egui::ComboBox::is_open(ui.ctx(), widget)
-            && let Some(mut area) = egui::containers::AreaState::load(ui.ctx(), popup)
-        {
-            area.size = None;
-            ui.memory_mut(|memory| memory.areas_mut().set_state(egui::LayerId::new(egui::Order::Foreground, popup), area));
-            ui.ctx().request_discard("searchable dropdown contents changed");
+        if changed {
+            measure_dropdown_again(ui, id);
         }
     }
     let popup = super::container::show_combo(ui, ui.make_persistent_id(egui::IdSalt::new(id)), combo, |ui| {
