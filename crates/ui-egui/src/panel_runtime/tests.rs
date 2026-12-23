@@ -820,6 +820,30 @@ fn the_manufacture_panels_share_the_side_of_a_small_window() {
     assert_eq!(shown(&h), ["manufacture-tools"], "the tab the form was opened over");
     assert!(crate::manufacture_print_rows::open(&h.app), "nothing was closed");
 
+    // The app was closed with a form open behind the Tools: the first form after the next start
+    // still opens in front of them.
+    h.app.start("cam.setup.create");
+    h.frames(20);
+    h.app.start("cam.tools.library");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-tools"]);
+    let saved = h.app.prefs();
+    *h.app = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+    h.app.load_prefs(&saved);
+    h.app.home.open = false;
+    h.app.run("solid.box", serde_json::json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.start("cam.tools.library");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-tools"]);
+    let open = |h: &crate::scenario::Harness| {
+        let instances = &h.app.panel_runtime().unwrap().layout().layout().instances;
+        instances.iter().any(|panel| panel.id.0 == "manufacture-form" && panel.requested_open)
+    };
+    assert!(open(&h), "the layout was saved with the form open");
+    h.app.start("cam.setup.create");
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-form"], "in front, not behind the Tools");
+
     let mut h = start(1920, 1080);
     h.app.start("print.rows");
     h.frames(20);

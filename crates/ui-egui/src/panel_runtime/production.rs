@@ -1398,8 +1398,13 @@ fn sync_shared_side(app: &mut crate::SolveApp) -> PanelResult<()> {
         return Ok(());
     }
     if let Err(reason) = app.dispatch_panel_layout(LayoutAction::Apply { expected_revision: Some(revision), mutations }) {
-        log::warn!("the Manufacture panels could not share the side ({:?}: {})", reason.rule, reason.detail);
-        if let Ok(mut snapshot) = state.0.try_borrow_mut() {
+        let Ok(mut snapshot) = state.0.try_borrow_mut() else { return Ok(()) };
+        if reason.rule == Rule::Revision {
+            // A panel that just became available (a form the layout was saved with open) moved the
+            // layout on in between: the next sync, on the layout as it now is, does it.
+            snapshot.shared_side.bring = true;
+        } else {
+            log::warn!("the Manufacture panels could not share the side ({:?}: {})", reason.rule, reason.detail);
             snapshot.shared_side.settle = false;
         }
     }
