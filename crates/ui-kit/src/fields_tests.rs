@@ -2451,3 +2451,50 @@ fn a_focused_value_field_is_known_and_a_text_cell_is_not() {
     assert_eq!(focused(value_id), Some(value_id));
     assert_eq!(focused(text_id), None);
 }
+
+/// A value too long for its box ends in "…" inside the box, and the box's hover says all of it: a
+/// long tool name's end is where its corner radius is (Verify Vera, 2026-12-23).
+#[test]
+fn a_dropdown_cuts_a_long_value_short_and_its_hover_says_all_of_it() {
+    let name = "T12 end mill 1/2 in, 1 1/4 in flute, 3 in long, .030 corner radius";
+    let ctx = context();
+    ctx.enable_accesskit();
+    // Whether the text was cut, and what the hover says, in a box this wide.
+    let shown = |width: f32, icon: Option<&str>| {
+        let mut rect = egui::Rect::NOTHING;
+        let mut id = egui::Id::NULL;
+        let output = raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(width);
+                let response = match icon {
+                    Some(icon) => dropdown_icons(ui, "tool", &mut 0, &[(name, icon)]),
+                    None => dropdown_menu(ui, "tool", name, |_| {}),
+                };
+                (rect, id) = (response.rect, response.id);
+            })
+        });
+        assert!(rect.width() <= width + 0.5, "{rect:?} is wider than {width}");
+        let mut cut = None;
+        for clipped in &output.shapes {
+            each_shape(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape
+                    && t.galley.text().starts_with("T12")
+                {
+                    cut = Some(t.galley.elided);
+                }
+            });
+        }
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let hover = nodes.iter().find(|(n, _)| *n == id.accesskit_id()).unwrap().1.description().map(str::to_owned);
+        (cut.unwrap(), hover)
+    };
+    for icon in [None, Some("zoom")] {
+        assert_eq!(shown(200.0, icon), (true, Some(name.to_owned())));
+        assert_eq!(shown(900.0, icon), (false, None));
+        // At no width is the end lost with nothing to show it.
+        for width in 120..700 {
+            let (cut, hover) = shown(width as f32, icon);
+            assert!(!cut || hover.is_some(), "cut short at {width} with no hover");
+        }
+    }
+}
