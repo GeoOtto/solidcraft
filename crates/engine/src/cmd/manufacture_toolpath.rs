@@ -4835,9 +4835,10 @@ struct Closed {
     stands: f64,
     /// The hole's middle at its own top and as low as the tool goes in it.
     ends: [[f64; 3]; 2],
-    /// Whether the stock shows room beside the tool when the hole is open: where the room is less
-    /// than the stock's own skin the hole reads as closed either way ([`opened_before`] tells
-    /// them apart).
+    /// Whether metal stands further in under the tool than the stock's reading can be out. Else it
+    /// may only be an open hole's own wall, close beside the tool, or the ring a pilot leaves
+    /// ([`opened_before`] tells them apart). Not told from the hole's modelled size: a tapped hole
+    /// may be modelled at the thread's outside and drilled at its inside.
     sure: bool,
 }
 
@@ -4857,14 +4858,18 @@ fn holes_not_open(
     };
     let mut out: Vec<Option<Closed>> = threads.iter().map(|_| None).collect();
     let radius = 0.5 * tool.diameter.max(0.0);
+    // `near` reads this much inside the tool's edge; a tool no wider than that is read at a point,
+    // which a wall may cover.
+    let inside = radius > left.wall_skin() + super::manufacture_surface::WALL_LEFT;
     for (at, stands) in super::manufacture_surface::comes_down_through(moves, tops, radius) {
         let off = |t: &ThreadHole| (t.at.x - at[0]).hypot(t.at.y - at[1]);
         let Some((k, t)) = threads.iter().enumerate().min_by(|a, b| off(a.1).total_cmp(&off(b.1))) else { continue };
         if stands <= left.floor_skin() || out[k].as_ref().is_some_and(|c| c.stands >= stands) {
             continue;
         }
-        let sure = 0.5 * t.diameter - radius > 2.0 * left.wall_skin();
-        out[k] = Some(Closed { at, stands, ends: [[t.at.x, t.at.y, t.top], [t.at.x, t.at.y, at[2] - stands]], sure });
+        let low = at[2] - stands;
+        let sure = inside && tops.near(at[0], at[1], radius).flatten().is_some_and(|top| top - low > left.floor_skin());
+        out[k] = Some(Closed { at, stands, ends: [[t.at.x, t.at.y, t.top], [t.at.x, t.at.y, low]], sure });
     }
     out.into_iter().flatten().collect()
 }
