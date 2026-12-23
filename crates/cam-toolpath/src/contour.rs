@@ -287,7 +287,16 @@ pub fn contour_passes_around<K: Regions>(
                 let wall = finish.is_empty() && k + 1 == rough.len();
                 let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
                 let stock = reach.as_deref().filter(|_| !wall).map(|r| (r, short));
-                let round = Round { lead_radius: passes.lead_radius, z_above, z, lead_first: false, fence: fence.as_deref(), stock, only: *lap };
+                let round = Round {
+                    lead_radius: passes.lead_radius,
+                    z_above,
+                    z,
+                    lead_first: false,
+                    fence: fence.as_deref(),
+                    stock,
+                    only: *lap,
+                    steps_in: !(wall && entry.is_some()),
+                };
                 (log.air, log.cut) = (false, false);
                 pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
                 met[k] = (met[k].0 | log.air, met[k].1 | log.cut);
@@ -323,7 +332,16 @@ pub fn contour_passes_around<K: Regions>(
             let Some(paths) = paths else { continue };
             let lead = finish_lead(*left);
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-            let round = Round { lead_radius: lead, z_above: passes.top, z, lead_first: true, fence: fence.as_deref(), stock: None, only: None };
+            let round = Round {
+                lead_radius: lead,
+                z_above: passes.top,
+                z,
+                lead_first: true,
+                fence: fence.as_deref(),
+                stock: None,
+                only: None,
+                steps_in: false,
+            };
             let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
             if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
                 plunged = plunged.or(entered);
@@ -560,6 +578,8 @@ struct Round<'a> {
     /// The one loop to go round, stepping in from the pass before it ([`step_in`]) where that
     /// fits. `None` goes round every loop, each entered from above.
     only: Option<usize>,
+    /// Whether it may be stepped into: not a wall whose start is picked, which starts there.
+    steps_in: bool,
 }
 
 /// Most times a lead is slid along a pass to come back in clear of a fixture.
@@ -580,7 +600,7 @@ fn pass_round<K: Regions>(
     log: &mut FenceLog,
     stop: Stop,
 ) -> Result<Option<Vec2>, ToolpathError> {
-    let Round { lead_radius, z_above, z, lead_first, fence, stock, only } = round;
+    let Round { lead_radius, z_above, z, lead_first, fence, stock, only, steps_in } = round;
     let mut first = None;
     for (k, lp) in paths.loops.iter().enumerate() {
         if only.is_some_and(|o| o != k) {
@@ -615,9 +635,11 @@ fn pass_round<K: Regions>(
         }
         log.cut = true;
         // On from the pass before, staying down.
-        if only.is_some()
+        if steps_in
+            && only.is_some()
             && let Some((mark, dir)) = ended
-            && let Some((over, segs)) = step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, fence.unwrap_or(&[]))?
+            && let Some((over, segs)) =
+                step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, STEP_IN_MOST * passes.stepover, fence.unwrap_or(&[]))?
         {
             path.back_to(mark);
             path.segs_at(&over, z);
@@ -698,12 +720,17 @@ fn pass_round<K: Regions>(
 /// longer turns wider and bites in more slowly.
 const STEP_IN_ALONG: [f64; 3] = [3.0, 2.0, 1.5];
 
+/// The widest step across fed at full depth, in stepovers: a square corner makes one of 1.41. A
+/// wider one is to another loop, or over a pass that was left out, through stock nothing cut
+/// (Verify Vera, 2026-12-23).
+const STEP_IN_MOST: f64 = 1.5;
+
 /// The way from the end of the pass before (after `mark` moves of `path`, running along `dir`) into
 /// the loop `lp` at the same depth `z`, and that loop from where it is met: two arcs that ease
 /// across the step, so the bite grows from nothing to the stepover and the tool neither lifts nor
 /// comes straight down (SurfCAM row 18, 2026-12-23: six lifts a depth). `None` where they would
-/// touch the finished side, `fence`, or stock past the pass before, or turn tighter than half the
-/// tool's radius.
+/// touch the finished side, `fence`, or stock past the pass before, turn tighter than half the
+/// tool's radius, or step across more than `most`.
 #[allow(clippy::too_many_arguments)]
 fn step_in<K: Regions>(
     kernel: &K,
@@ -714,6 +741,7 @@ fn step_in<K: Regions>(
     paths: &CentreLoops,
     z: f64,
     tool_radius: f64,
+    most: f64,
     fence: &Fence,
 ) -> Result<Option<(Vec<Seg2>, Vec<Seg2>)>, ToolpathError> {
     let (Some((keep, place)), Some(at)) = (&paths.keep, mark.checked_sub(1).and_then(|i| path.moves.get(i)).map(|m| m.to)) else {
@@ -727,7 +755,7 @@ fn step_in<K: Regions>(
     let round = split_full_circles(restart_loop(lp, i, t));
     let across = |q: Vec2| lp.segs.iter().map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
     let step = across(from);
-    if step <= TOL {
+    if step <= TOL || step > most {
         return Ok(None);
     }
     for along in STEP_IN_ALONG {
@@ -1155,4 +1183,33 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         rho /= 2.0;
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_cam_model::Coolant;
+    use solidcraft_kernel::backend::Solidcore;
+
+    #[test]
+    fn a_pass_is_stepped_into_only_from_the_one_beside_it() {
+        // Two islands 40 apart, whose loops two passes may list in another order, and a pass
+        // left out between two others: the tool would feed at full depth across what is between.
+        let ring = |x: f64, left: f64| {
+            let island = Region2 { outer: Loop2::circle(Vec2::new(x, 0.0), 10.0), holes: Vec::new() };
+            centre_loops(&Solidcore, &[island], Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, left, Stop::NEVER).unwrap()
+        };
+        let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Off, feed_plane: None };
+        let mut path = Path::new(feeds);
+        let out = split_full_circles(ring(0.0, 8.0).loops[0].segs.clone());
+        path.retract_and_enter(out[0].start(), -3.0, 5.0, 15.0);
+        path.segs_at(&out, -3.0);
+        let (mark, dir) = (path.moves.len(), out.last().unwrap().end_tangent().normalized().unwrap());
+        let into = |paths: &CentreLoops| {
+            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[]).unwrap().is_some()
+        };
+        assert!(into(&ring(0.0, 4.0)), "the pass beside it");
+        assert!(!into(&ring(0.0, 0.0)), "over a pass left out");
+        assert!(!into(&ring(40.0, 4.0)), "the other island");
+    }
 }
