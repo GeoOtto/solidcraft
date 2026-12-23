@@ -4691,6 +4691,69 @@ fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_tha
     }
 }
 
+/// The moves after the first one 5 mm down to the first one 10 mm down, of a contour round a 60 x
+/// 40 block in two depths on 2 mm leads.
+fn between_two_depths(ramp: Option<f64>, chain: bool, fixtures: Option<&Boxes>) -> Vec<Move> {
+    let block = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+    let p = Passes { lead_radius: 2.0, ramp_angle: ramp, ..passes(0.0, -10.0, 5.0, 1.0) };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: p,
+        side: Side::Outside,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: None,
+        entry: None,
+        open_chain: chain,
+    };
+    let geo = if chain {
+        let front = vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(60.0, 0.0) }];
+        let open = solidcraft_cam_toolpath::open_chain::OpenChain { area: block, chain: front, outside_area: true, on: false };
+        Geometry { open_chains: vec![open], ..Default::default() }
+    } else {
+        Geometry { regions: vec![block], ..Default::default() }
+    };
+    let keep = fixtures.map(|f| f as &dyn solidcraft_cam_toolpath::fixtures::Fixtures);
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, keep, Stop::NEVER).unwrap();
+    let moves: Vec<Move> = tp.moves.into_iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
+    let next = moves.iter().position(|m| (m.to[2] + 10.0).abs() < 1e-9).unwrap();
+    let first = moves.iter().position(|m| (m.to[2] + 5.0).abs() < 1e-9).unwrap();
+    moves[first + 1..=next].to_vec()
+}
+
+/// George, 2026-12-23, on lifting between depths: "Go round and down". One fed arc down and off
+/// the part, never a rapid; and a lift, as before, where there is no whole pass or no way round.
+#[test]
+fn a_contour_goes_round_and_down_between_depths_and_lifts_where_it_cannot() {
+    let lifts = |moves: &[Move]| moves.iter().any(|m| m.to[2] > -5.0 + 1e-6);
+    let round = between_two_depths(None, false, None);
+    let down = round.last().unwrap();
+    assert!(!lifts(&round) && round.iter().all(|m| m.kind != MoveKind::Rapid), "{round:?}");
+    assert!(matches!(down.kind, MoveKind::Arc { .. }) && down.role == solidcraft_cam_model::MoveRole::LeadIn, "{down:?}");
+    // 5 mm down over half a 2 mm circle, 8.0 mm of arc: slowed so it drops at the plunge feed.
+    let along = (4.0 * PI * PI + 25.0).sqrt();
+    assert!((down.feed * 5.0 / along - feeds().plunge).abs() < 1e-6, "{}", down.feed);
+    assert!(lifts(&between_two_depths(Some(0.05), false, None)), "a ramp starts from the depth above");
+    assert!(lifts(&between_two_depths(None, true, None)), "an open chain ends away from where it starts");
+    // Clamps off the block's corners, clear of the pass and its leads by 1 mm and more but in the
+    // way of the far side of the lead circle, 9 mm out on the diagonal.
+    let out = |far: f64| (far + 5.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE) * std::f64::consts::FRAC_1_SQRT_2;
+    let at_corners = |d: f64| {
+        let far = |lo: f64, hi: f64, high: bool| if high { (hi + d, hi + d + 10.0) } else { (lo - d - 10.0, lo - d) };
+        let clamp = |x: bool, y: bool| {
+            let ((x0, x1), (y0, y1)) = (far(0.0, 60.0, x), far(0.0, 40.0, y));
+            ("clamp", [x0, y0, -50.0], [x1, y1, 5.0])
+        };
+        Boxes(vec![clamp(false, false), clamp(true, false), clamp(true, true), clamp(false, true)], vec![])
+    };
+    let (near, clear) = (at_corners(out(8.0)), at_corners(out(9.5)));
+    let lifted = between_two_depths(None, false, Some(&near));
+    assert!(lifts(&lifted), "a clamp stands in the way round: {lifted:?}");
+    let round = between_two_depths(None, false, Some(&clear));
+    assert!(!lifts(&round), "no clamp in the way round: {round:?}");
+}
+
 #[test]
 fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
     // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
@@ -6026,6 +6089,43 @@ fn an_adaptive_load_past_the_most_is_cut_at_the_most_and_said() {
     }
 }
 
+#[test]
+fn an_adaptive_load_wider_than_the_flat_of_the_tool_says_its_ridges() {
+    // Verify Vera, 2026-12-23: a .75 in bull nose with a .12 in corner at .600 in passes over .09 in
+    // of floor with its corners alone, and leaves .0088 in there. By hand: .12 - sqrt(.12^2 - .045^2).
+    let i = 25.4;
+    assert!((adaptive::floor_ridge(0.375 * i, 0.12 * i, 0.6 * i) / i - 0.008_757).abs() < 1e-6);
+    // A ball .5 in across at .1 in: .25 - sqrt(.25^2 - .05^2).
+    assert!((adaptive::floor_ridge(0.25 * i, 0.25 * i, 0.1 * i) / i - 0.005_051).abs() < 1e-6);
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 6.0 * i, 4.0 * i), vec![])], ..Default::default() };
+    let ridge = |corner: f64, load: f64| {
+        let mut t = tool();
+        (t.diameter, t.shaft_diameter, t.corner_radius) = (0.75 * i, 0.75 * i, corner * i);
+        t.kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { ToolKind::FlatEndMill };
+        let s = Strategy::Adaptive2d {
+            faces: vec![],
+            passes: passes(0.0, -6.0, 3.0, 0.0),
+            optimal_load: load * i,
+            from_outside: false,
+            heavy_bite: Default::default(),
+            rest: false,
+        };
+        let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+        let said: Vec<(f64, f64)> = tp
+            .findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == adaptive::FLOOR_RIDGE_NOTE => Some((lengths[0] / i, f.at[2])),
+                _ => None,
+            })
+            .collect();
+        said
+    };
+    let said = ridge(0.12, 0.6);
+    assert!(said.len() == 1 && (said[0].0 - 0.008_757).abs() < 1e-6 && said[0].1 == -6.0, "{said:?}");
+    assert!(ridge(0.12, 0.5).is_empty() && ridge(0.0, 0.6).is_empty());
+}
+
 /// Another part body of the setup as one box prism, `a..b`.
 fn other_part(name: &str, a: [f64; 3], b: [f64; 3]) -> solidcraft_cam_toolpath::probe::Obstacle {
     solidcraft_cam_toolpath::probe::Obstacle {
@@ -6690,8 +6790,9 @@ fn a_descent_rapids_down_over_floor_already_cut_and_never_into_stock() {
 #[test]
 fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
     // Verify Vera, 2026-12-23. Four levels 4 deep, a contour with no lead: every descent is at
-    // one point on the wall it has just finished, so it is fed. With stock left on, or with a
-    // lead, it comes down at rapid.
+    // one point on the wall it has just finished, so it is fed. With stock left on it comes down at
+    // rapid; so it does with a lead where a depth's first pass is not its last, and with one pass
+    // it goes round and down on the lead circle, never lifting.
     let geo = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
     let rapids = |lead: f64, leave: f64, stepovers: u32, t: &Tool| {
         let s = Strategy::Contour2d {
@@ -6710,7 +6811,8 @@ fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
     };
     assert_eq!(rapids(0.0, 0.0, 1, &tool()), 0);
     assert_eq!(rapids(0.0, 0.3, 1, &tool()), 3);
-    assert_eq!(rapids(2.0, 0.0, 1, &tool()), 3);
+    assert_eq!(rapids(2.0, 0.0, 2, &tool()), 3);
+    assert_eq!(rapids(2.0, 0.0, 1, &tool()), 0);
     // Two passes with no lead: the outer one runs against stock nothing takes away. Fed too.
     assert_eq!(rapids(0.0, 0.0, 2, &tool()), 0);
     // Flutes shorter than a level leave metal over them: nothing it cut is open.

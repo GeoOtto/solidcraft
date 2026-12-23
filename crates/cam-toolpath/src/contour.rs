@@ -25,21 +25,6 @@ pub fn contour<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
-    every_depth(kernel, regions, cutter, side, passes, feeds, ROUND_AND_DOWN, stop)
-}
-
-/// [`contour`], going from one depth to the next round the lead circle when `round` ([`round_and_down`]).
-#[allow(clippy::too_many_arguments)]
-fn every_depth<K: Regions>(
-    kernel: &K,
-    regions: &[Region2],
-    cutter: Cutter,
-    side: Side,
-    passes: &Passes,
-    feeds: &Feeds,
-    round: bool,
-    stop: Stop,
-) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -62,7 +47,7 @@ fn every_depth<K: Regions>(
                     path.segs_at(&rest, z);
                 }
                 (None, Some((lead_in, lead_out))) => {
-                    if !(round && round_and_down(&mut path, &paths, &lead_in, &lead_out, z)) {
+                    if !round_and_down(&mut path, &paths, &lead_in, &lead_out, z) {
                         path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                     }
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -703,7 +688,7 @@ fn pass_round<K: Regions>(
                     Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f, stop)?,
                     None => true,
                 };
-                if !(ROUND_AND_DOWN && clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
+                if !(clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                 }
                 path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -825,11 +810,6 @@ fn two_arcs(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Option<Vec<Seg2>> {
     Some(vec![one, two])
 }
 
-/// Whether a contour goes from one depth to the next round its lead circle, without lifting
-/// ([`round_and_down`]). Off: it can come down into stock on the way, which George ruled out by
-/// default for ramps (2026-12-08); on again when he says so (asked 2026-12-23).
-const ROUND_AND_DOWN: bool = false;
-
 /// The half of the lead circle between the end of the lead-out and the start of `lead_in`, on the
 /// free side: the lead-in and lead-out are its other two quarters.
 fn rest_of_lead_circle(lead_in: &Seg2) -> Seg2 {
@@ -843,10 +823,11 @@ fn rest_of_lead_circle(lead_in: &Seg2) -> Seg2 {
 
 /// From the end of a pass's lead-out down to `z` at the start of the next pass's `lead_in`,
 /// round the rest of the lead circle: off the part, without lifting and going straight down
-/// beside it. At the cutting
-/// feed, slowed where that would go down faster than the plunge feed. Returns whether it was
-/// done: only from right above, a depth down, and where the circle meets the kept-out region
-/// nowhere but where the pass touches it.
+/// beside it (George, 2026-12-23: "Go round and down"). It can come down through stock no pass
+/// has cut, so it is fed all the way: at the cutting feed, slowed where that would go down faster
+/// than the plunge feed. Returns whether it was done: only from right above, a depth down, and
+/// where the circle meets the kept-out region nowhere but where the pass touches it. A pass that
+/// is not whole, one on a ramp and an open chain lift.
 fn round_and_down(path: &mut Path, paths: &CentreLoops, lead_in: &Seg2, lead_out: &Seg2, z: f64) -> bool {
     let Some([x, y, from]) = path.pos() else { return false };
     let (end, touch) = (lead_out.end(), lead_in.end());
@@ -1260,8 +1241,7 @@ mod tests {
             height_refs: None,
             leads: None,
         };
-        let moves =
-            every_depth(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), true, Stop::NEVER).unwrap();
+        let moves = contour(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), Stop::NEVER).unwrap();
         let cut: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
         let last = cut.iter().rposition(|m| (m.to[2] + 0.25 * INCH).abs() < 1e-9).unwrap();
         let next = (last + 1..cut.len()).find(|&i| (cut[i].to[2] + 0.5 * INCH).abs() < 1e-9).unwrap();
