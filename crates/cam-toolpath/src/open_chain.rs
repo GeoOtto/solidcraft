@@ -67,27 +67,23 @@ pub struct RunOut<'a> {
     pub floor: f64,
 }
 
-/// The tool-centre path of one pass along `oc`, `d` (tool radius plus what the pass leaves) off
-/// the chain, run out past both ends, in the climb direction. Findings name an end that could
-/// not run out.
-pub fn chain_path<K: Regions>(
-    kernel: &K,
-    oc: &OpenChain,
-    d: f64,
-    tool_radius: f64,
-    run: &RunOut<'_>,
-    stop: Stop,
-    notes: &mut Vec<Finding>,
-) -> Result<ChainPath, ToolpathError> {
+/// The side the tool runs on, as a normal off a chain running along `t`: the area is on the
+/// chain's left.
+fn side_of(oc: &OpenChain, t: Vec2) -> Vec2 {
+    if oc.outside_area { Vec2::new(t.y, -t.x) } else { -Vec2::new(t.y, -t.x) }
+}
+
+/// The path `d` off the chain toward the tool's side (negative: over the part), from beside the
+/// chain's start to beside its end, in the chain's direction.
+fn beside<K: Regions>(kernel: &K, oc: &OpenChain, d: f64, stop: Stop) -> Result<Vec<Seg2>, ToolpathError> {
     let (Some(first), Some(last)) = (oc.chain.first(), oc.chain.last()) else {
         return Err(ToolpathError::NoGeometry);
     };
     let (Some(ts), Some(te)) = (first.start_tangent().normalized(), last.end_tangent().normalized()) else {
         return Err(ToolpathError::NoGeometry);
     };
-    // The side the tool runs on, as a normal off the chain: the area is on the chain's left.
-    let side = |t: Vec2| if oc.outside_area { Vec2::new(t.y, -t.x) } else { -Vec2::new(t.y, -t.x) };
-    let mut segs: Vec<Seg2> = if oc.on || d <= TOL {
+    let side = |t: Vec2| side_of(oc, t);
+    let segs = if oc.on || d.abs() <= TOL {
         oc.chain.clone()
     } else {
         let off = offset_regions_until(kernel, std::slice::from_ref(&oc.area), if oc.outside_area { d } else { -d }, stop)?;
@@ -104,14 +100,57 @@ pub fn chain_path<K: Regions>(
             }
         }
         let Some((lp, gap)) = best else { return Err(ToolpathError::ToolDoesNotFit) };
-        if gap > d.max(1.0) {
+        if gap > d.abs().max(1.0) {
             return Err(ToolpathError::ToolDoesNotFit);
         }
         between(lp, s, e, m)
     };
-    if segs.is_empty() {
-        return Err(ToolpathError::NoGeometry);
+    if segs.is_empty() { Err(ToolpathError::NoGeometry) } else { Ok(segs) }
+}
+
+/// The path of a chamfer tool's centre along `oc`, `d` off it toward the air (negative: over the
+/// part), in the climb direction: no run-out, since the tool cuts the edge right beside its
+/// centre, so the first and last points finish the edge's ends.
+pub fn edge_path<K: Regions>(kernel: &K, oc: &OpenChain, d: f64, stop: Stop) -> Result<Vec<Seg2>, ToolpathError> {
+    let mut segs = beside(kernel, oc, d, stop)?;
+    if d < -TOL {
+        // Over the part the path stops short of a corner by `d`: carried straight on to beside
+        // the edge's own end.
+        let (p, q) = (segs[0].start(), segs[segs.len() - 1].end());
+        let (first, last) = (oc.chain[0], oc.chain[oc.chain.len() - 1]);
+        if let (Some(t0), Some(t1)) = (first.start_tangent().normalized(), last.end_tangent().normalized()) {
+            let (s, e) = (first.start() + side_of(oc, t0) * d, last.end() + side_of(oc, t1) * d);
+            let on = |from: Vec2, to: Vec2, t: Vec2| {
+                let v = to - from;
+                v.dot(t) > TOL && (v - t * v.dot(t)).length() < 1e-6
+            };
+            if on(s, p, t0) {
+                segs.insert(0, Seg2::Line { a: s, b: p });
+            }
+            if on(q, e, t1) {
+                segs.push(Seg2::Line { a: q, b: e });
+            }
+        }
     }
+    // The metal on the right of the way the tool goes, as in [`chain_path`].
+    let metal_on_left = !oc.on && oc.outside_area;
+    Ok(split_full_circles(if metal_on_left { segs.iter().rev().map(|s| s.reversed()).collect() } else { segs }))
+}
+
+/// The tool-centre path of one pass along `oc`, `d` (tool radius plus what the pass leaves) off
+/// the chain, run out past both ends, in the climb direction. Findings name an end that could
+/// not run out.
+pub fn chain_path<K: Regions>(
+    kernel: &K,
+    oc: &OpenChain,
+    d: f64,
+    tool_radius: f64,
+    run: &RunOut<'_>,
+    stop: Stop,
+    notes: &mut Vec<Finding>,
+) -> Result<ChainPath, ToolpathError> {
+    let side = |t: Vec2| side_of(oc, t);
+    let mut segs = beside(kernel, oc, d, stop)?;
     // Run straight on past each end, along the path's own direction there.
     let (p0, p1) = (segs[0].start(), segs[segs.len() - 1].end());
     let (Some(d0), Some(d1)) = (segs[0].start_tangent().normalized(), segs[segs.len() - 1].end_tangent().normalized()) else {

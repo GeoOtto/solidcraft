@@ -40,9 +40,10 @@ mod error;
 pub mod face;
 pub mod figures;
 pub mod fixtures;
-pub mod keep_clear;
+pub mod floor_left;
 mod geom2;
 mod grow;
+pub mod keep_clear;
 pub mod link;
 pub mod offset;
 mod open_floor;
@@ -52,8 +53,8 @@ pub mod pocket;
 pub mod probe;
 pub mod remaining;
 pub mod resolve;
-pub mod rough3d;
 pub mod rest;
+pub mod rough3d;
 pub mod slot;
 mod tabs;
 pub mod thread;
@@ -70,7 +71,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy,
+    TabPlacement, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -136,6 +138,9 @@ pub struct Geometry {
     /// For a 2D contour with `open_chain` set: the picked edges as open chains, each with the
     /// face area it runs along and which side of it the tool goes (the engine reads the side).
     pub open_chains: Vec<open_chain::OpenChain>,
+    /// For a 2D chamfer: the top each of `open_chains` is cut from and the width of the chamfer
+    /// modelled on it, index for index, as `region_tops` and `region_chamfers`.
+    pub chain_levels: Vec<(f64, f64)>,
     /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
     /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
     pub own_part: Vec<fixtures::OwnSection>,
@@ -440,7 +445,7 @@ fn made<K: Regions>(
             if work_plane.is_some() {
                 return Err(ToolpathError::Unsupported("probing from the stock on a tilted work plane"));
             }
-            probe::onto_stock(&geometry.probe_targets, &geometry.obstacles, &setup.stock)?
+            probe::onto_stock(settings.probe, &geometry.probe_targets, &geometry.obstacles, &setup.stock)?
         } else {
             (geometry.probe_targets.clone(), geometry.obstacles.clone())
         };
@@ -580,7 +585,7 @@ fn made<K: Regions>(
         // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
         // whole loop come as `regions`, and those with their air inside as `openings` (a hole):
         // each is cut round as a closed contour on its own air side (Verify Vera on #577).
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, open_chain: true, .. }
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, .. }
             if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) =>
         {
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
@@ -630,7 +635,35 @@ fn made<K: Regions>(
             // big for is said, and the rest is still cut.
             let outlines = std::iter::once((geometry.regions.as_slice(), *side)).filter(|(r, _)| !r.is_empty());
             let holes = geometry.openings.iter().map(|r| (std::slice::from_ref(r), Side::Inside));
-            for (region, side) in outlines.chain(holes) {
+            let closed: Vec<(&[Region2], Side)> = outlines.chain(holes).collect();
+            // The tabs and the picked start go to the loop each belongs to. An open run carries
+            // neither, and says so (Verify Vera on #695).
+            let runs = geometry.open_chains.iter().map(|c| vec![c.chain.as_slice()]);
+            let groups: Vec<Vec<&[cad_values::Seg2]>> =
+                closed.iter().map(|(r, _)| r.iter().flat_map(Region2::loops).map(|l| l.segs.as_slice()).collect()).chain(runs).collect();
+            let shared = tabs.as_ref().map(|t| tabs::share(&tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref()), &groups));
+            let start = entry.map(|p| {
+                let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
+                Vec2::new(q[0], q[1])
+            });
+            let start_on = start.and_then(|q| tabs::nearest_group(&groups, q));
+            for (k, c) in geometry.open_chains.iter().enumerate() {
+                let k = closed.len() + k;
+                let at = c.chain.first().map(solidcraft_math::Seg2Geom::start).unwrap_or_default();
+                if let Some(t) = shared.as_ref().and_then(|s| s.get(k)?.as_ref()) {
+                    let at = match &t.placement {
+                        TabPlacement::At { points } => points.first().map_or(at, |p| Vec2::new(p[0], p[1])),
+                        TabPlacement::Even { .. } => at,
+                    };
+                    let why = "the tabs on the open part of this contour; hold the part another way".to_string();
+                    findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+                }
+                if start_on == Some(k) {
+                    let text = "The picked start is not used on an open contour: the tool comes in at its end";
+                    findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::note(text, &[]) });
+                }
+            }
+            for (k, (region, side)) in closed.into_iter().enumerate() {
                 let around = contour::contour_passes_around(
                     kernel,
                     region,
@@ -640,8 +673,8 @@ fn made<K: Regions>(
                     *stepovers,
                     *finish_passes,
                     *finish_stepover,
-                    None,
-                    None,
+                    shared.as_ref().and_then(|s| s.get(k)?.as_ref()),
+                    start.filter(|_| start_on == Some(k)),
                     keep.as_ref(),
                     remaining,
                     &feeds,
@@ -769,7 +802,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Drill { cycle, chamfer, tip_through, break_through, .. } => {
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height, .. } => {
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
             let geometry_holes: &[drill::Hole] = match chamfer {
@@ -786,19 +819,23 @@ fn made<K: Regions>(
                 None => &geometry.holes,
             };
             let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
-            // The model carries no drill heights yet: rapids between holes run above the stock.
+            let stock_bottom = face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2];
+            let reached: Vec<drill::Hole> = geometry_holes
+                .iter()
+                .map(|h| if *to_stock_bottom && chamfer.is_none() { drill::to_stock_bottom(h, stock_bottom) } else { *h })
+                .collect();
+            // Rapids between holes run above the stock, and never below the highest R plane.
             let top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
-            let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
+            let above = feed_height.unwrap_or(drill::DEFAULT_RETRACT_ABOVE);
+            let clearance = reached.iter().fold(top + drill::DEFAULT_CLEARANCE_ABOVE, |z, h| z.max(h.top + above));
             // A chamfer's depth is the chamfer's own: going through the part is for drilling.
             let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
-            let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
-            findings.extend(drill::through_findings(
-                geometry_holes,
-                extra,
-                face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2],
-                has_workholding(setup),
-            ));
-            let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge);
+            let deep: Vec<drill::Hole> = reached.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            // Material standing over a hole lifts its R plane; the rapids between stay over it.
+            let clearance = deep.iter().map(|h| h.r_plane(above)).fold(clearance, f64::max);
+            findings.extend(drill::standing_findings(&deep));
+            findings.extend(drill::through_findings(&reached, extra, stock_bottom, has_workholding(setup)));
+            let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
@@ -823,7 +860,7 @@ fn made<K: Regions>(
             let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let levels = chamfer_levels(geometry, geometry.top.unwrap_or(stock_top));
             // Retract and clearance over the stock and over the highest picked edge.
-            let over = levels.iter().map(|l| l.0).fold(stock_top, f64::max);
+            let over = levels.iter().map(|l| l.top).fold(stock_top, f64::max);
             let mut retract = over + drill::DEFAULT_RETRACT_ABOVE;
             let mut clearance = over + drill::DEFAULT_CLEARANCE_ABOVE;
             // Among fixtures: the heights raised over them, each loop cut where it would enter
@@ -837,14 +874,19 @@ fn made<K: Regions>(
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
             // clearance, so the move to the next comes over everything.
-            for (top, modelled, regions, openings) in &levels {
+            for ChamferLevel { top, modelled, regions, openings, chains } in &levels {
                 let heights = chamfer::ChamferHeights { top: *top, retract, clearance };
                 // The width past a modelled chamfer, so the whole chamfer from the sharp corner it
                 // replaced is the model's plus the operation's. An operation saved before Width
                 // meant that is cut as it was, never twice as wide, and shown red until saved.
                 let whole = solidcraft_cam_model::chamfer_whole_width(*width, *modelled, *past_model);
                 if !*past_model && *modelled > 0.0 {
-                    let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first()).map(solidcraft_math::Seg2Geom::start);
+                    let at = regions
+                        .iter()
+                        .chain(openings)
+                        .find_map(|r| r.outer.segs.first())
+                        .or_else(|| chains.iter().find_map(|c| c.chain.first()))
+                        .map(solidcraft_math::Seg2Geom::start);
                     if let Some(p) = at {
                         findings.push(Finding {
                             at: [p.x, p.y, *top],
@@ -855,9 +897,9 @@ fn made<K: Regions>(
                 // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
                 // 2026-12-21: ball mills, and edge rounds).
                 let cut = if tool.tip_angle.is_some() && profile.is_chamfer() {
-                    chamfer::chamfer_around(kernel, regions, openings, tool, whole, *tip_offset, heights, keep.as_ref(), &feeds, stop)
+                    chamfer::chamfer_around(kernel, regions, openings, chains, tool, whole, *tip_offset, heights, keep.as_ref(), &feeds, stop)
                 } else {
-                    chamfer::chamfer_stepped(kernel, regions, openings, tool, *profile, whole, *cusp, heights, keep.as_ref(), &feeds, stop)
+                    chamfer::chamfer_stepped(kernel, regions, openings, chains, tool, *profile, whole, *cusp, heights, keep.as_ref(), &feeds, stop)
                 };
                 match cut {
                     Ok((m, found)) => {
@@ -1052,6 +1094,7 @@ fn made<K: Regions>(
             radial_passes,
             spring_pass,
             direction,
+            feed_at,
             ..
         } => {
             // The named thread (`thread`) is read by the app through its thread service, which
@@ -1069,6 +1112,7 @@ fn made<K: Regions>(
                 radial_passes: *radial_passes,
                 spring_pass: *spring_pass,
                 direction: *direction,
+                feed_at: *feed_at,
             };
             let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;
             let clearance = stock_top + drill::DEFAULT_CLEARANCE_ABOVE;
@@ -1206,6 +1250,8 @@ fn made<K: Regions>(
         Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
+        | Strategy::Flow3d { .. }
+        | Strategy::Blend3d { .. }
         | Strategy::Scallop3d { .. }
         | Strategy::Pencil3d { .. }
         | Strategy::Contour3d { .. }
@@ -1232,6 +1278,14 @@ fn made<K: Regions>(
     // Named where the operation starts cutting (a fixture that can't be sectioned has no place
     // of its own); a checked fixture a strategy doesn't keep out of yet, at the fixture.
     let mut fixture_findings = Vec::new();
+    // Said, never silently ignored: these run on the picked line, with no side to leave stock on.
+    if let Strategy::Trace { passes, .. } | Strategy::Slot { passes, .. } = strategy
+        && passes.radial_stock_to_leave != 0.0
+        && let Some(at) = moves.first().map(|m| m.to)
+    {
+        let text = "The stock to leave on the sides was not used: the tool runs on the picked line. To cut one side of an edge, use a 2D Contour with Open chain";
+        fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+    }
     if let Some(fx) = fixtures {
         let at =
             moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
@@ -1665,37 +1719,52 @@ fn preset_stepover(op: &Operation, tool: &Tool) -> Option<f64> {
     op.preset.and_then(|i| tool.presets.get(i)).and_then(|p| p.stepover).filter(|v| v.is_finite() && *v > 0.0)
 }
 
-/// A 2D chamfer's picks grouped by height and modelled chamfer, highest first:
-/// `(Z, modelled width, regions, openings)`, each loop at its `region_tops`/`opening_tops` entry
-/// or else at `top`, with its `region_chamfers`/`opening_chamfers` entry or else 0. Heights (and
+/// What a 2D chamfer cuts at one height.
+struct ChamferLevel {
+    top: f64,
+    /// How wide the chamfer modelled there is across the top (mm); 0 for a sharp edge.
+    modelled: f64,
+    regions: Vec<Region2>,
+    openings: Vec<Region2>,
+    /// Edges picked on their own.
+    chains: Vec<open_chain::OpenChain>,
+}
+
+/// A 2D chamfer's picks grouped by height and modelled chamfer, highest first, each loop at its
+/// `region_tops`/`opening_tops` entry or else at `top`, with its
+/// `region_chamfers`/`opening_chamfers` entry or else 0, and each open chain at its
+/// `chain_levels` entry. Heights (and
 /// modelled widths) closer than [`LEVEL_TOL`] are one level. Always at least one level (empty
 /// lists at `top` when nothing was picked), so the strategy reports as before.
-fn chamfer_levels(g: &Geometry, top: f64) -> Vec<(f64, f64, Vec<Region2>, Vec<Region2>)> {
-    let mut levels: Vec<(f64, f64, Vec<Region2>, Vec<Region2>)> = Vec::new();
-    let mut add = |z: f64, modelled: f64, region: &Region2, opening: bool| {
-        let z = if z.is_finite() { z } else { top };
-        let modelled = if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
-        let i = match levels.iter().position(|l| (l.0 - z).abs() <= LEVEL_TOL && (l.1 - modelled).abs() <= LEVEL_TOL) {
-            Some(i) => i,
-            None => {
-                levels.push((z, modelled, Vec::new(), Vec::new()));
-                levels.len() - 1
-            }
-        };
-        if let Some(l) = levels.get_mut(i) {
-            if opening { l.3.push(region.clone()) } else { l.2.push(region.clone()) }
+fn chamfer_levels(g: &Geometry, top: f64) -> Vec<ChamferLevel> {
+    fn at(levels: &mut Vec<ChamferLevel>, z: f64, modelled: f64) -> &mut ChamferLevel {
+        let i = levels.iter().position(|l| (l.top - z).abs() <= LEVEL_TOL && (l.modelled - modelled).abs() <= LEVEL_TOL).unwrap_or(levels.len());
+        if i == levels.len() {
+            levels.push(ChamferLevel { top: z, modelled, regions: Vec::new(), openings: Vec::new(), chains: Vec::new() });
         }
+        &mut levels[i]
+    }
+    let read = |z: Option<f64>, modelled: Option<f64>| {
+        (z.filter(|z| z.is_finite()).unwrap_or(top), modelled.filter(|m| m.is_finite()).unwrap_or(0.0).max(0.0))
     };
+    let mut levels: Vec<ChamferLevel> = Vec::new();
     for (i, r) in g.regions.iter().enumerate() {
-        add(g.region_tops.get(i).copied().unwrap_or(top), g.region_chamfers.get(i).copied().unwrap_or(0.0), r, false);
+        let (z, modelled) = read(g.region_tops.get(i).copied(), g.region_chamfers.get(i).copied());
+        at(&mut levels, z, modelled).regions.push(r.clone());
     }
     for (i, r) in g.openings.iter().enumerate() {
-        add(g.opening_tops.get(i).copied().unwrap_or(top), g.opening_chamfers.get(i).copied().unwrap_or(0.0), r, true);
+        let (z, modelled) = read(g.opening_tops.get(i).copied(), g.opening_chamfers.get(i).copied());
+        at(&mut levels, z, modelled).openings.push(r.clone());
+    }
+    for (i, c) in g.open_chains.iter().enumerate() {
+        let level = g.chain_levels.get(i);
+        let (z, modelled) = read(level.map(|l| l.0), level.map(|l| l.1));
+        at(&mut levels, z, modelled).chains.push(c.clone());
     }
     if levels.is_empty() {
-        levels.push((top, 0.0, Vec::new(), Vec::new()));
+        at(&mut levels, top, 0.0);
     }
-    levels.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    levels.sort_by(|a, b| b.top.total_cmp(&a.top).then(a.modelled.total_cmp(&b.modelled)));
     levels
 }
 

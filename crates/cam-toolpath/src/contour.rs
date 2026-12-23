@@ -672,7 +672,7 @@ fn pass_round<K: Regions>(
                     Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f)?,
                     None => true,
                 };
-                if !(clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
+                if !(ROUND_AND_DOWN && clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                 }
                 path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -792,6 +792,11 @@ fn two_arcs(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Option<Vec<Seg2>> {
     let two = arc(m, one.end_tangent().normalized()?, b);
     Some(vec![one, two])
 }
+
+/// Whether a contour goes from one depth to the next round its lead circle, without lifting
+/// ([`round_and_down`]). Off: it can come down into stock on the way, which George ruled out by
+/// default for ramps (2026-12-08); on again when he says so (asked 2026-12-23).
+const ROUND_AND_DOWN: bool = false;
 
 /// The half of the lead circle between the end of the lead-out and the start of `lead_in`, on the
 /// free side: the lead-in and lead-out are its other two quarters.

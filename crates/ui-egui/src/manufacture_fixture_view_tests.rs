@@ -59,12 +59,12 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     if let Some(w) = h.app.manufacture.as_mut() {
         w.pick = Some(Pick::Setup(id.clone()));
     }
-    let setup = shown_setup(&h.app).unwrap();
-    assert_eq!(setup.id, id);
+    let drawn = shown_setup(&h.app).unwrap();
+    assert_eq!(drawn.0.id, id);
     let ctx = egui::Context::default();
     let mut got = None;
     for _ in 0..600 {
-        got = answer(&ctx, setup.clone(), library_folder(&h.app, false));
+        got = answer(&ctx, drawn.clone(), library_folder(&h.app, false));
         if got.is_some() {
             break;
         }
@@ -95,7 +95,7 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
     HIDDEN.store(false, Ordering::Release);
     // Asked again for the same setup, the kept answer comes straight back.
-    assert!(answer(&ctx, setup, library_folder(&h.app, false)).is_some());
+    assert!(answer(&ctx, drawn, library_folder(&h.app, false)).is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
 

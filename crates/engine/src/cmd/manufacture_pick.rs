@@ -3,9 +3,12 @@
 //! read from exact geometry here, never from the mesh, and the form only shows and sends it.
 
 use solidcraft_kernel::api::eval::CurveEval as _;
+use std::sync::Arc;
+
 use serde_json::Value;
+use solidcraft_cam_fixture::StockBox;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Stock, Wcs};
+use solidcraft_doc::manufacture::model::{Setup, Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::record::brep::Curve;
 
@@ -131,13 +134,23 @@ pub enum Zero {
 pub fn zero_kind(st: &ModelState, geometry: &str) -> Option<Zero> {
     let (body, name) = geometry.rsplit_once("::")?;
     let b = st.body(body)?;
+    if super::manufacture_zero::round_edge_center(b, name).is_some() {
+        return Some(Zero::RoundCentre);
+    }
     if solidcraft_doc::naming::vertex_names(b).iter().any(|n| n == name) {
         return Some(Zero::Corner);
     }
-    if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
-        return Some(if solidcraft_kernel::edge_circle(&b.body, i).is_some() { Zero::RoundCentre } else { Zero::Corner });
+    if solidcraft_doc::naming::edge_names(b).iter().any(|n| n == name) {
+        return Some(Zero::Corner);
     }
     solidcraft_doc::naming::face_names(b).iter().any(|n| n == name).then_some(Zero::FaceHeight)
+}
+
+/// The stock the form's `cam.setup.create` or `cam.setup.update` parameters `p` would make, in
+/// the setup's WCS; nothing changes. The form reads it to start a fixed-size stock at the size a
+/// stock around the part would be. Errors are the command's own words.
+pub fn stock_of(s: &Session, p: &Value) -> Result<Stock, String> {
+    setup_preview(s, p).map(|setup| setup.stock).map_err(|e| e.to_string())
 }
 
 /// What the view draws while the setup form is open: the WCS (zero and its axes) and the stock's
@@ -150,6 +163,24 @@ pub struct Preview {
     pub z: [f64; 3],
     pub stock_edges: Vec<[[f64; 3]; 2]>,
     pub stock_faces: Vec<Vec<[f64; 3]>>,
+    /// Every joint point of the setup's fixtures; none while they can't be placed.
+    pub joints: Vec<ShownJoint>,
+    /// The setup itself, and its stock's box when the stock is a body or an earlier setup's
+    /// result: what its fixtures are drawn from.
+    pub made: Option<Arc<(Setup, Option<StockBox>)>>,
+}
+
+/// A joint point of a fixture in the setup, to draw and click.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownJoint {
+    /// The fixture it is on, by what the setup knows it by.
+    pub on: String,
+    /// Its place in that fixture's list, from 1.
+    pub station: u32,
+    /// In design coordinates.
+    pub at: [f64; 3],
+    /// What stands on it.
+    pub holds: Option<String>,
 }
 
 /// Sides of a round stock's drawn outline.
@@ -196,6 +227,19 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
             }
         }
     }
+    let box_of = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } if !setup.workholding.is_empty() => stock_box("cam.setup.create", s, w, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    if !setup.workholding.is_empty()
+        && let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, box_of)
+    {
+        out.joints = solidcraft_cam_fixture::joints(&setup.workholding, &placed)
+            .into_iter()
+            .map(|j| ShownJoint { on: j.on, station: j.station, at: from_wcs(w, j.frame.origin), holds: j.holds })
+            .collect();
+    }
+    out.made = Some(Arc::new((setup, box_of)));
     Ok(out)
 }
 
