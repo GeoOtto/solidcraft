@@ -557,6 +557,16 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
     let read = run(&mut s, "cam.toolpath", json!({"operation": op}));
     let shown: Vec<&str> = read["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str()).collect();
     assert!(shown.contains(&"import_not_compared") && !shown.contains(&"import_cuts_deeper"), "{shown:?}");
+    // So does the list in the panel, on every ask.
+    for _ in 0..2 {
+        let listed: Vec<String> = crate::cmd::manufacture_toolpath::shown_toolpaths(&s)
+            .iter()
+            .filter(|t| t.operation == op)
+            .flat_map(|t| t.findings.iter())
+            .map(|f| serde_json::to_value(&f.kind).unwrap()["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert!(listed.iter().any(|k| k == "import_not_compared") && !listed.iter().any(|k| k == "import_cuts_deeper"), "{listed:?}");
+    }
     let before = s.doc.manufacture.setups[si].operations[0].id.clone();
     assert!(s.execute("cam.toolpath", &json!({"operation": before})).is_err());
     let after = kinds(&mut s);
