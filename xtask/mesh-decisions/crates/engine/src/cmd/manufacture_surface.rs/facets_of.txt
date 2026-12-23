@@ -1,0 +1,1 @@
+3D toolpaths ask the part's faces as facets within a bound of the tolerance (George's decision card 2026-12-08, cam-plan/Plan - CAM speed (2026-12-08).md)

@@ -264,7 +264,8 @@ fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
     })
 }
 
-fn program_name(comment: &str, hand: Option<u32>) -> String {
+/// The name of one program of a split job: the job's `comment`, with the hand-loaded tool's number.
+pub fn program_name(comment: &str, hand: Option<u32>) -> String {
     match hand {
         Some(n) if comment.trim().is_empty() => format!("T{n} BY HAND"),
         Some(n) => format!("{comment} - T{n} BY HAND"),
@@ -795,6 +796,21 @@ impl<'a> Haas<'a> {
         }
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
+        }
+        // Before the tool list, where the operator reads first: a tool on another tool's offsets.
+        // The tools the program runs, and those whose diameter offset a probe corrects (`T`).
+        let corrected = job.setups.iter().flat_map(|s| s.toolpaths).zip(order.iter()).filter(|(_, slot)| slot.is_ok()).flat_map(|(tp, _)| &tp.moves);
+        let corrected = corrected.filter_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => job.tools.iter().find(|t| t.id == *tool),
+            _ => None,
+        });
+        let mut runs: Vec<&Tool> = order.iter().flatten().flatten().copied().chain(corrected).collect();
+        runs.sort_by_key(|t| t.number);
+        for w in runs.into_iter().filter_map(|t| crate::offset_warning(t, true)) {
+            if !self.warnings.contains(&w) {
+                self.w.long_comment(&format!("WARNING: {}", w.text));
+                self.warnings.push(w);
+            }
         }
         // Each tool's lowest tip Z over the program, per work offset (the shop's programs list
         // it, so the operator can check the stick-out): `None` once a toolpath of that tool on

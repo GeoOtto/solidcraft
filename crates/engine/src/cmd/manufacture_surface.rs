@@ -17,19 +17,22 @@
 
 use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
+use solidcraft_cam_surface::blend::{self, Blend};
 use solidcraft_cam_surface::facets::{Facets, Mixed};
+use solidcraft_cam_surface::flow::{self, Cutters, Flow, FlowAlong, FlowFace};
 use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::search::Surface;
 use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
+use solidcraft_cam_toolpath::floor_left::floor_left;
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Stock, Tool,
-    Toolpath,
+    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock,
+    Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
@@ -179,10 +182,22 @@ fn make_3d(
         | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
+        Strategy::Flow3d { faces, passes, tolerance, surfaces, .. } | Strategy::Blend3d { faces, passes, tolerance, surfaces, .. } => {
+            (faces, passes, *tolerance, &Boundary3d::Part, surfaces)
+        }
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
         _ => return Ok(None),
     };
+    // Flow and Blend run on the picked faces and nowhere else.
+    let is_flow = matches!(strategy, Strategy::Flow3d { .. } | Strategy::Blend3d { .. });
+    if is_flow && faces.is_empty() {
+        return Err(match strategy {
+            Strategy::Blend3d { .. } => "pick the faces for Blend to follow",
+            _ => "pick the faces for Flow to follow",
+        }
+        .into());
+    }
     // Warnings about what was asked for and done another way.
     let mut asked = Vec::new();
     // The same, with lengths written in the reader's units (`{}` in the text).
@@ -209,7 +224,7 @@ fn make_3d(
     let grouped: Vec<&String> = surfaces.iter().flat_map(|g| g.faces.iter()).collect();
     let own: Vec<String> = faces.iter().filter(|f| !grouped.contains(f)).cloned().collect();
     let picked_group = if own.is_empty() {
-        if !faces.is_empty() {
+        if !faces.is_empty() && !is_flow {
             asked.push("The faces picked to machine are all in surface groups: the whole part was machined".to_string());
         }
         None
@@ -229,13 +244,31 @@ fn make_3d(
     clock.lap("read the part (faces and facets)");
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
+    // The faces Flow or Blend follows, whichever surface groups they are in.
+    let follow = if is_flow { flow_faces(st, setup, &used, faces, &exact)? } else { Vec::new() };
+    let followed = |face: usize| follow.iter().any(|f| f.face == face);
     // The picked faces alone: their outline is the boundary, their heights the passes' band.
-    let picked: Option<Part3d> = picked_group.map(|g| {
+    let picked: Option<Part3d> = if is_flow {
         let mut p = exact.clone();
-        p.patches.retain(|q| q.group == g);
-        p.unread.retain(|u| u.group == g);
-        p
-    });
+        p.patches.retain(|q| followed(q.face));
+        p.unread.clear();
+        Some(p)
+    } else {
+        picked_group.map(|g| {
+            let mut p = exact.clone();
+            p.patches.retain(|q| q.group == g);
+            p.unread.retain(|u| u.group == g);
+            p
+        })
+    };
+    // The most stock left on top of any picked face: a face in a surface group keeps that group's.
+    let on_top = picked.iter().flat_map(|p| &p.patches).filter_map(|q| surfaces.get(q.group.checked_sub(1)?)).fold(
+        passes.axial_stock_to_leave.max(0.0),
+        |most, g| match g.role {
+            SurfaceRole::Cut { axial_stock_to_leave, .. } => most.max(axial_stock_to_leave),
+            SurfaceRole::Avoid { clearance: up } | SurfaceRole::Ride { offset: up } => most.max(up),
+        },
+    );
     let narrowed;
     // The heights as asked, and the picked faces' heights, for saying why nothing was cut.
     let (asked_top, asked_bottom) = (passes.top, passes.bottom);
@@ -245,16 +278,20 @@ fn make_3d(
             // The tool's tip stands no higher than the faces' top (and the stock on it), and no
             // more than a tool width under their lowest point (a round or pointed end touches
             // above its tip).
-            let reach = tool.diameter + passes.axial_stock_to_leave.max(0.0) + tolerance;
-            narrowed = Passes {
-                top: passes.top.min(b.max[2] + passes.axial_stock_to_leave.max(0.0) + tolerance),
-                bottom: passes.bottom.max(b.min[2] - reach),
-                ..passes.clone()
+            let reach = tool.diameter + on_top + tolerance;
+            narrowed = if matches!(strategy, Strategy::Adaptive3d { .. }) {
+                // Roughing cuts all the stock standing over the faces, from the top down, and
+                // stops at their lowest point (Finn, 2026-12-22: a pocket's floor picked cut
+                // nothing, the levels starting at the floor itself).
+                let lowest = Some(b.min[2] + passes.axial_stock_to_leave.max(0.0)).filter(|z| *z < passes.top - tolerance);
+                Passes { bottom: passes.bottom.max(lowest.unwrap_or(passes.bottom)), ..passes.clone() }
+            } else {
+                Passes { top: passes.top.min(b.max[2] + on_top + tolerance), bottom: passes.bottom.max(b.min[2] - reach), ..passes.clone() }
             };
             &narrowed
         }
         None => {
-            if picked.is_some() {
+            if picked.is_some() && !is_flow {
                 asked.push("The faces picked to machine could not be read: the whole part was machined".to_string());
             }
             passes
@@ -301,6 +338,8 @@ fn make_3d(
         _ => boundary,
     };
     let region = match boundary {
+        // Flow's passes run on the picked faces and nowhere else: no outline is needed.
+        _ if is_flow => Vec::new(),
         Boundary3d::Part => {
             // The tool's centre may go a tool width (and the radial stock) outside the part's
             // outline: the outside walls are finished, and roughing has room to clear round
@@ -314,7 +353,10 @@ fn make_3d(
             } else {
                 0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance
             };
-            let loops = solidcraft_cam_surface::silhouette::outline(outlined, grow, stop).map_err(|e| e.to_string())?;
+            // Finishing picked faces, what a ring of them goes round is another surface: left out.
+            let around = outlined_is_picked(picked.as_ref()) && !matches!(strategy, Strategy::Adaptive3d { .. });
+            let read = if around { solidcraft_cam_surface::silhouette::outline_with_holes } else { solidcraft_cam_surface::silhouette::outline };
+            let loops = read(outlined, grow, stop).map_err(|e| e.to_string())?;
             if loops.is_empty() {
                 asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
                 boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
@@ -371,7 +413,22 @@ fn make_3d(
         Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
-            let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
+            // Picked faces and those of a surface group too, each with its own group's stock.
+            let floors: Vec<[f64; 2]> = exact
+                .flat_heights()
+                .into_iter()
+                .filter_map(|(g, h)| {
+                    let left = match g.checked_sub(1).map(|g| surfaces.get(g).map(|g| &g.role)) {
+                        None => passes.axial_stock_to_leave,
+                        Some(Some(SurfaceRole::Cut { axial_stock_to_leave, .. })) => *axial_stock_to_leave,
+                        // Kept off or ridden on, never cut down to.
+                        Some(_) => return None,
+                    };
+                    Some([h, h + left.max(0.0)])
+                })
+                .collect();
+            let every_flat = *flats && surfaces.iter().all(|g| matches!(g.role, SurfaceRole::Cut { .. }));
+            let flats = if *flats { floors.iter().map(|f| f[1]).collect() } else { Vec::new() };
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
             // Within the stock, the tool's edge reaches the stock's edge from outside: its
@@ -382,13 +439,15 @@ fn make_3d(
                 (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
                 _ => None,
             };
-            let regions: Vec<Region2> =
-                past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
+            let regions: Vec<Region2> = past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
             // The Adaptive passes reach at most the tool's radius sideways: a larger optimal load
             // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
             // (George, 2026-12-08: Generate never refuses).
             let load_note = (optimal_load.is_finite() && *optimal_load > cutter.radius && cutter.radius > 0.0).then(|| {
-                FindingKind::note("Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes", &[*optimal_load, cutter.radius])
+                FindingKind::note(
+                    "Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes",
+                    &[*optimal_load, cutter.radius],
+                )
             });
             let ae = if load_note.is_some() { cutter.radius } else { *optimal_load };
             // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
@@ -411,13 +470,16 @@ fn make_3d(
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
                 fine_stepdown: *fine_stepdown,
                 flats,
+                floors,
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
             // setup's stock as a prism (its extent seen from above, up to its top).
+            // A region the person drew holds the tool's center: no coming in past it.
+            let past_boundary = !matches!(boundary, Boundary3d::Region { .. });
             let outside = match (stock, prism.as_ref()) {
-                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures }),
-                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures }),
+                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures, past_boundary }),
+                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures, past_boundary }),
                 (None, None) => None,
             };
             let got = rough3d::rough_outside(
@@ -436,6 +498,17 @@ fn make_3d(
             )
             .map_err(|e| e.to_string())?;
             let mut found = got.findings;
+            // A floor left high is red whatever the reason, read from the moves and the part itself.
+            // A fixture in the way is named already.
+            let standing = stock.or(prism.as_ref().map(|p| p as &dyn Remaining));
+            if let Some(standing) = standing
+                && !found.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
+                && let Some(floor) = floor_left(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, every_flat, &got.moves, stop)
+                    .map_err(|e| e.to_string())?
+            {
+                let why = "stock is left standing on a flat floor here: no roughing pass goes over it at the depth asked".to_string();
+                found.insert(0, Finding { at: floor.at, kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+            }
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
@@ -458,6 +531,73 @@ fn make_3d(
                 smoothing: Some(smoothing),
             };
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            (got.moves, got.findings)
+        }
+        Strategy::Blend3d { extension, order, cusp, direction, .. } => {
+            if follow.is_empty() {
+                return Err("none of the faces picked for Blend could be read".into());
+            }
+            let cutters = cutters_for(&stack, &follow, &exact)?;
+            let frame_in = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
+            let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
+            let smoothing = 0.5 * tolerance;
+            let s = Blend {
+                stepover: passes.stepover,
+                cusp: *cusp,
+                extension: *extension,
+                order: match order {
+                    BlendOrder::OutsideIn => blend::BlendOrder::OutsideIn,
+                    BlendOrder::InsideOut => blend::BlendOrder::InsideOut,
+                },
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = blend::blend(part, &guide, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
+            if follow.len() < faces.len() {
+                asked.push(format!("{} of the faces picked for Blend could not be read and were left out", faces.len() - follow.len()));
+            }
+            if cusp.is_some() && !cutters.round() {
+                asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
+            }
+            (got.moves, got.findings)
+        }
+        Strategy::Flow3d { along, cusp, direction, .. } => {
+            if follow.is_empty() {
+                return Err("none of the faces picked for Flow could be read".into());
+            }
+            let cutters = cutters_for(&stack, &follow, &exact)?;
+            // Smoothed at half the tolerance as Parallel is.
+            let smoothing = 0.5 * tolerance;
+            let s = Flow {
+                along: match along {
+                    FlowLines::Longer => FlowAlong::Longer,
+                    FlowLines::U => FlowAlong::U,
+                    FlowLines::V => FlowAlong::V,
+                },
+                stepover: passes.stepover,
+                cusp: *cusp,
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = flow::flow(part, &exact, &follow, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
+            if follow.len() < faces.len() {
+                asked.push(format!("{} of the faces picked for Flow could not be read and were left out", faces.len() - follow.len()));
+            }
+            if cusp.is_some() && !cutters.round() {
+                asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
+            }
             (got.moves, got.findings)
         }
         Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
@@ -663,6 +803,71 @@ fn read_part(
     Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
 }
 
+/// The faces named by `faces` as Flow follows them: numbered as [`read_part`] numbers them (the
+/// bodies `used` in order, each one's faces in order), with the side the material is not on.
+/// A face `part` could not read is left out.
+fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String], part: &Part3d) -> Result<Vec<FlowFace>, String> {
+    let mut starts = Vec::with_capacity(used.len());
+    let mut records = Vec::with_capacity(used.len());
+    let mut count = 0;
+    for name in used {
+        let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
+        starts.push((name.as_str(), count));
+        count += b.body.record().faces.len();
+        records.push(b.body.record());
+    }
+    let outward = flow::outward_faces(&records);
+    let mut out: Vec<FlowFace> = Vec::with_capacity(faces.len());
+    for reference in faces {
+        let (b, own) = locate(st, &setup.part_bodies, reference, RefKind::Face)?;
+        let Some(face) = starts.iter().find(|(n, _)| *n == b.name).map(|(_, start)| start + own) else { continue };
+        if part.patches.iter().any(|p| p.face == face) && !out.iter().any(|f| f.face == face) {
+            out.push(FlowFace { face, outward: outward.get(face).copied().unwrap_or(true) });
+        }
+    }
+    Ok(out)
+}
+
+/// The tool's round end as it meets each face of `follow`: a face in a surface group of its own
+/// keeps that group's stock.
+fn cutters_for(stack: &Stack, follow: &[FlowFace], part: &Part3d) -> Result<Cutters, String> {
+    let group = |face: usize| part.patches.iter().find(|p| p.face == face).map_or(0, |p| p.group);
+    Cutters::of_groups(stack, follow.iter().map(|f| (f.face, group(f.face))))
+        .ok_or_else(|| "the tool has no cutting edges to follow the faces with".to_string())
+}
+
+/// The facets of the faces `follow` names (numbered as [`flow_faces`] does), for Blend: each corner
+/// with its face's outward normal, no further than `bound` off the true faces.
+fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &SurfaceFrame, bound: f64) -> Result<Vec<blend::GuideFacet>, String> {
+    let mut out = Vec::new();
+    let mut base = 0;
+    for name in used {
+        let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
+        let faces = b.body.record().faces.len();
+        if follow.iter().any(|f| f.face >= base && f.face < base + faces) {
+            // The same facets the tool is dropped on, so where faces meet they share their points.
+            let mesh = b.body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+            let at = |i: u32| {
+                let (p, n) = (mesh.positions.get(i as usize)?, mesh.normals.get(i as usize)?);
+                let (p, n) = (frame.map([p.x, p.y, p.z, 1.0]), frame.map([n.x, n.y, n.z, 0.0]));
+                Some(([p[0], p[1], p[2]], [n[0], n[1], n[2]]))
+            };
+            for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+                let face = base + *face as usize;
+                if !follow.iter().any(|f| f.face == face) {
+                    continue;
+                }
+                let (Some(a), Some(b), Some(c)) = (at(t[0]), at(t[1]), at(t[2])) else {
+                    return Err("the mesher gave a triangle that names no corner".into());
+                };
+                out.push(blend::GuideFacet { face, p: [a.0, b.0, c.0], n: [a.1, b.1, c.1] });
+            }
+        }
+        base += faces;
+    }
+    Ok(out)
+}
+
 /// Whether `picked` holds any face to outline.
 fn outlined_is_picked(picked: Option<&Part3d>) -> bool {
     picked.is_some_and(|p| !p.patches.is_empty() || !p.unread.is_empty())
@@ -762,6 +967,11 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
 struct StockPrism {
     regions: Vec<Region2>,
     top: f64,
+    /// On a tilted plane, the stock's own edges in the toolpath's frame (empty when not tilted, or
+    /// for a stock with no simple shape): what stands in a band of heights is read from them. The
+    /// box round a tilted stock is mostly air, and roughing cut all of it (Finn's block,
+    /// 2026-12-22).
+    tilted: Vec<[[f64; 3]; 2]>,
 }
 
 impl StockPrism {
@@ -781,7 +991,11 @@ impl StockPrism {
             }
             _ => lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]),
         };
-        Some(StockPrism { regions: vec![Region2 { outer, holes: Vec::new() }], top: hi[2] })
+        Some(StockPrism {
+            regions: vec![Region2 { outer, holes: Vec::new() }],
+            top: hi[2],
+            tilted: work_plane.and_then(|w| stock_edges(stock, w)).unwrap_or_default(),
+        })
     }
 
     /// Its outline grown by `by`: a bar's circle, or a box with its corners kept square.
@@ -802,9 +1016,88 @@ impl StockPrism {
     }
 }
 
+/// Sides of the prism that stands in for a round bar on a tilted plane, each touching it from
+/// outside.
+const BAR_SIDES: usize = 32;
+
+/// The edges of a box, or of a prism round a bar, in the frame of the tilted `plane`.
+fn stock_edges(stock: &Stock, plane: &([f64; 3], [f64; 3], [f64; 3])) -> Option<Vec<[[f64; 3]; 2]>> {
+    let (ring, low, high): (Vec<[f64; 2]>, f64, f64) = match stock {
+        Stock::Box { min, max, .. } => (vec![[min[0], min[1]], [max[0], min[1]], [max[0], max[1]], [min[0], max[1]]], min[2], max[2]),
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
+            let half = std::f64::consts::PI / BAR_SIDES as f64;
+            let r = radius / half.cos();
+            let at = |k: usize| {
+                let (s, c) = (2.0 * half * k as f64).sin_cos();
+                [center[0] + r * c, center[1] + r * s]
+            };
+            ((0..BAR_SIDES).map(at).collect(), *z_min, *z_max)
+        }
+        _ => return None,
+    };
+    let axes = face::plane_axes(plane.1, plane.2).ok()?;
+    let seen = |p: [f64; 2], z: f64| {
+        let d = [p[0] - plane.0[0], p[1] - plane.0[1], z - plane.0[2]];
+        axes.map(|u| d[0] * u[0] + d[1] * u[1] + d[2] * u[2])
+    };
+    let mut out = Vec::with_capacity(3 * ring.len());
+    for (p, q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        out.push([seen(*p, low), seen(*q, low)]);
+        out.push([seen(*p, high), seen(*q, high)]);
+        out.push([seen(*p, low), seen(*p, high)]);
+    }
+    out.iter().flatten().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// The outline, counter-clockwise, of what stands between the heights `low` and `high` of the
+/// convex body with these `edges`, seen along Z: round its corners in the band and the points
+/// where its edges cross the band's two ends.
+fn band_hull(edges: &[[[f64; 3]; 2]], low: f64, high: f64) -> Vec<[f64; 2]> {
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    for [a, b] in edges {
+        for p in [a, b] {
+            if p[2] >= low && p[2] <= high {
+                pts.push([p[0], p[1]]);
+            }
+        }
+        for z in [low, high] {
+            if (a[2] - z) * (b[2] - z) < 0.0 {
+                let t = (z - a[2]) / (b[2] - a[2]);
+                pts.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+        }
+    }
+    pts.sort_by(|p, q| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1])));
+    pts.dedup_by(|p, q| (p[0] - q[0]).hypot(p[1] - q[1]) <= 1e-6);
+    // The lower chain, then the upper one back (Andrew's monotone chain).
+    let chain = |it: &mut dyn Iterator<Item = &[f64; 2]>| {
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for &p in it {
+            while let [.., a, b] = out.as_slice()
+                && (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) <= 1e-9
+            {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+        out
+    };
+    let mut hull = chain(&mut pts.iter());
+    hull.extend(chain(&mut pts.iter().rev()));
+    hull
+}
+
 impl Remaining for StockPrism {
-    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
-        Ok(if low > self.top { Vec::new() } else { self.regions.clone() })
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > self.top {
+            return Ok(Vec::new());
+        }
+        if self.tilted.is_empty() {
+            return Ok(self.regions.clone());
+        }
+        let hull = band_hull(&self.tilted, low, high.max(low));
+        Ok(if hull.len() < 3 { Vec::new() } else { vec![Region2 { outer: lines(&hull), holes: Vec::new() }] })
     }
     fn top(&self) -> Option<f64> {
         Some(self.top)
@@ -1037,17 +1330,28 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 Some(None) => f64::NEG_INFINITY,
                 None => f64::INFINITY,
             };
-            if to[2] >= floor
-                && to[2] < whole
+            // Where stock stands under the start as well (a floor the roughing left), the column
+            // goes down to over that floor and the rest is fed at the start itself: beside a boss
+            // the feed never starts over the boss's top (Bill's run, 2026-12-23).
+            let over = if floor > to[2] { [to[0], to[1], floor + OVER_FLOOR] } else { to };
+            if over[2] < whole.min(p[2])
                 && from.is_some()
-                && let Some((q, back)) = clear_column(tops, p, to, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
+                && let Some((q, back)) = clear_column(tops, p, over, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
+                    .or_else(|| column_beside(tops, p, over, radius, clearance))
             {
                 fed.changed += 1;
                 out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
-                out.push(Move { to: [q[0], q[1], to[2]], ..m.clone() });
+                out.push(Move { to: [q[0], q[1], over[2]], ..m.clone() });
                 out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed: plunge_feed, role: MoveRole::LeadIn, ..m.clone() }));
+                if over[2] > to[2] {
+                    out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+                }
                 continue;
             }
+            // No such column: what stands within the disc may be a wall's leftover or stock no
+            // operation has taken (SurfCAM rows 188, 236 and 260, 2026-12-23: a lead-in beside a
+            // plate's corner rapided .395 in down along it), so the feed starts over it.
+            let floor = floor.max(whole);
             if to[2] >= floor {
                 out.push(m);
                 continue;
@@ -1086,6 +1390,40 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     }
     *moves = out;
     fed
+}
+
+/// How far (mm) over the height a rapid down may reach over a floor's stock a column beside is
+/// asked for, so the same floor under the column does not count as standing in it.
+const OVER_FLOOR: f64 = 0.05;
+
+/// How far to the side (mm) [`column_beside`] looks, nearest first: past a wall's leftover (its
+/// skin and [`WALL_LEFT`]), and little enough that the tool, feeding back, covers next to no floor
+/// that neither of its two places does.
+const BESIDE: [f64; 5] = [0.25, 0.5, 0.75, 1.0, 1.5];
+
+/// How many ways round the start [`column_beside`] looks.
+const BESIDE_WAYS: usize = 16;
+
+/// The nearest place just beside `to` where the tool, coming from `p`, is clear of the stock over
+/// its whole disc down to `clearance` under `to`, and the straight feed back to `to`: where
+/// [`clear_column`] finds none on the pass itself (it runs along the wall, or along the uncut
+/// stock's edge, all the way).
+fn column_beside(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64, clearance: f64) -> Option<([f64; 2], Vec<(MoveKind, [f64; 3])>)> {
+    let below = |x: f64, y: f64, r: f64, z: f64| match tops.near_whole(x, y, r) {
+        Some(None) => true,
+        Some(Some(top)) => top < z,
+        None => false,
+    };
+    for d in BESIDE.into_iter().filter(|d| *d <= 0.5 * radius) {
+        for k in 0..BESIDE_WAYS {
+            let (s, c) = (std::f64::consts::TAU * k as f64 / BESIDE_WAYS as f64).sin_cos();
+            let q = [to[0] + d * c, to[1] + d * s];
+            if below(q[0], q[1], radius, to[2] - clearance) && below(q[0], q[1], radius + d, p[2] - SIDEWAYS_CLEAR) {
+                return Some((q, vec![(MoveKind::Linear, to)]));
+            }
+        }
+    }
+    None
 }
 
 /// A point on the pass after `to` (`ahead`: the moves after the rapid down to it), between

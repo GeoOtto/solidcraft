@@ -471,6 +471,23 @@ fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     (before - after).max(0.0)
 }
 
+/// A tool's pieces along one line, each joined to the one it meets: a drill's point and its body
+/// (or a ball and its shank side) are one length of tool there, not two.
+fn joined(cut: &mut Vec<(f64, f64)>) {
+    if cut.len() < 2 {
+        return;
+    }
+    cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cut.dedup_by(|next, kept| {
+        // Pieces that meet can be a rounding apart on a leaning tool.
+        let meets = next.0 <= kept.1 + 1e-6;
+        if meets {
+            kept.1 = kept.1.max(next.1);
+        }
+        meets
+    });
+}
+
 /// The longest overlap of any of `cut` with any of a column's material, when over 1e-9 mm.
 fn longest(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<f64> {
     let mut deepest: Option<f64> = None;
@@ -483,6 +500,21 @@ fn longest(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<f64> {
         }
     }
     deepest
+}
+
+/// The heights from the lowest to the highest where any of `cut` overlaps a column's material by
+/// more than 1e-9 mm.
+fn met(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let mut out: Option<(f64, f64)> = None;
+    for &(c0, c1) in cut {
+        for &(m0, m1) in col {
+            let (a, b) = (c0.max(m0), c1.min(m1));
+            if b - a > 1e-9 {
+                out = Some(out.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
+            }
+        }
+    }
+    out
 }
 
 /// The overlap of the pieces `part` accepts with the material in `columns` (rows from `j0` on) at
@@ -522,6 +554,7 @@ fn overlap_in(
             }
             let (x, y) = g.center(i, j);
             cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
+            joined(&mut cut);
             let Some(o) = longest(&cut, col) else { continue };
             deepest = Some(deepest.map_or(o, |d| d.max(o)));
             if inner_clear && let Some(c) = inner {
@@ -717,8 +750,10 @@ impl Strip<'_> {
     /// Whether every column of the strip where the pieces `part` accepts meet material at a pose
     /// lies within `band` (and the cell's own width) of a column that a cut has lowered since
     /// `origin`, the setup's first stock: a column of this strip as it is now, any other as it
-    /// stood in `at_start` (when the run began). `origin` and `at_start` stand on this stock's
-    /// grid. `true` when the pieces meet nothing here.
+    /// stood in `at_start` (when the run began). That cut must have gone down past where the
+    /// pieces meet the column (less the skin): one that only faced the top left no skin 10 mm
+    /// down (Verify Vera, 2026-12-23). `origin` and `at_start` stand on this stock's grid.
+    /// `true` when the pieces meet nothing here.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn in_cut_skin(
         &self,
@@ -739,10 +774,15 @@ impl Strip<'_> {
         }
         let reach = band + cell;
         let r = (reach / cell).ceil().min(64.0) as usize;
-        let lowered = |i: usize, j: usize| -> bool {
+        // Lowered, and clear of material over the heights `z0..z1` but for the skin on a floor:
+        // `band` is the skin and a cell, of which half a cell is slack. A dip straight down into
+        // a floor by less than that still reads as its skin: accepted only because
+        // [`crate::sure_hits`] catches it (Verify Vera, 2026-12-23).
+        let floor = band - cell / 2.0;
+        let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
             let Some(first) = origin.columns.get(j * nx + i) else { return false };
             let now = if (r0..r1).contains(&j) { self.columns.get((j - r0) * nx + i) } else { at_start.columns.get(j * nx + i) };
-            now.is_some_and(|c| c != first)
+            now.is_some_and(|c| c != first && !c.iter().any(|&(a, b)| a < z1 && b > z0 + floor))
         };
         let mut cut = Vec::new();
         for j in ja..=jb {
@@ -753,13 +793,11 @@ impl Strip<'_> {
                 }
                 let (x, y) = self.g.center(i, j);
                 cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
-                if longest(&cut, col).is_none() {
-                    continue;
-                }
+                let Some(met) = met(&cut, col) else { continue };
                 let near = (j.saturating_sub(r)..=(j + r).min(ny.saturating_sub(1))).any(|jj| {
                     (i.saturating_sub(r)..=(i + r).min(nx.saturating_sub(1))).any(|ii| {
                         let (di, dj) = (ii.abs_diff(i) as f64 * cell, jj.abs_diff(j) as f64 * cell);
-                        di * di + dj * dj <= reach * reach && lowered(ii, jj)
+                        di * di + dj * dj <= reach * reach && lowered(ii, jj, met)
                     })
                 });
                 if !near {

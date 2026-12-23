@@ -28,7 +28,7 @@ fn dt_set() -> JawSet {
 fn form(def: &FixtureDef, stock: serde_json::Value) -> (Session, serde_json::Value) {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
-    let one = FixtureUse { id: String::new(), def: def.clone(), config: plain(), at: None, offset: None };
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: plain(), at: None, offset: None, idle: false, group: None };
     let params = json!({"stock": stock, "workholding": [one]});
     (s, params)
 }

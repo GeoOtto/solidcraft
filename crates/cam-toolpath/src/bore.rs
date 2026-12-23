@@ -25,7 +25,7 @@
 //! conventional turns the other way.
 
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Tool, ToolKind};
+use solidcraft_cam_model::{Finding, FindingKind, ManualAction, Move, MoveKind, Passes, Tool, ToolKind};
 use std::f64::consts::PI;
 
 use crate::bore_cone::{Cone, Setting, bore_cone};
@@ -60,13 +60,70 @@ pub struct BoreHole {
     /// bore's top), for one drilled from the other side. Short of the top it is not used either.
     pub start_top: Option<f64>,
     /// Inside: whether metal stays under the bore (the hole's floor, or what a bore that stops
-    /// short of the hole's foot leaves), so a core left standing stays put.
+    /// short of the hole's foot leaves, unless something before it cut that away: [`reaches`]), so
+    /// a core left standing stays put.
     pub floor: bool,
     /// Whether the picked face is a whole cylinder. A half hole or a slot end is not bored.
     pub full: bool,
     /// Inside: the wall is this cone (a countersink, a chamfer round the hole's edge), cut by the
     /// point where a ball or bull nose touches it ([`crate::bore_cone`]); `diameter` is its top's.
     pub cone: Option<Cone>,
+}
+
+/// Whether a cutter of radius `cutter` following `moves` gets as low as `at[2]` within `radius` of
+/// `at` across the tool axis. For telling whether an earlier operation cut away what holds a core:
+/// it may say yes to a near miss (an arc counts as its whole circle, a sloped move as all at its
+/// low end), never no to a cut, and it says yes to what can't be told (typed lines of code, a tool
+/// axis other than the toolpath's own).
+#[must_use]
+pub fn reaches(moves: &[Move], cutter: f64, at: [f64; 3], radius: f64) -> bool {
+    use solidcraft_math::prelude::*;
+    let c = Vec2::new(at[0], at[1]);
+    let near = cutter + radius;
+    let xy = |p: [f64; 3]| Vec2::new(p[0], p[1]);
+    let mut from: Option<[f64; 3]> = None;
+    for m in moves {
+        match &m.kind {
+            MoveKind::Manual { action: ManualAction::PassThrough { .. } } => return true,
+            // Nothing cut.
+            MoveKind::Section { .. } | MoveKind::Manual { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => continue,
+            _ => {}
+        }
+        if m.axis != [0.0, 0.0, 1.0] {
+            return true;
+        }
+        let start = from.unwrap_or(m.to);
+        let low = start[2].min(m.to[2]);
+        let (low, off) = match &m.kind {
+            MoveKind::Cycle { depth, .. } => (m.to[2] - depth, xy(m.to).dist(c)),
+            // The letters run on from the first one: how far isn't read.
+            MoveKind::TextEngrave { depth, .. } => (m.to[2] - depth, 0.0),
+            MoveKind::Arc { center, normal, .. } => {
+                let across = xy(start).dist(xy(*center));
+                if normal[0] == 0.0 && normal[1] == 0.0 {
+                    // Round the tool axis, a helix too: its own circle.
+                    (low, (xy(*center).dist(c) - across).abs())
+                } else {
+                    // Any other way round: the ball it is in.
+                    let r = across.hypot(start[2] - center[2]);
+                    (center[2] - r, xy(*center).dist(c) - r)
+                }
+            }
+            _ => {
+                let (a, b) = (xy(start), xy(m.to));
+                let along = b - a;
+                let l2 = along.dot(along);
+                let t = if l2 > 0.0 { ((c - a).dot(along) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                (low, (a + along * t).dist(c))
+            }
+        };
+        // Written so that a number that isn't one says yes.
+        if !(low > at[2] || off >= near) {
+            return true;
+        }
+        from = Some(m.to);
+    }
+    false
 }
 
 /// What the operation asks, read from `Strategy::Bore`.

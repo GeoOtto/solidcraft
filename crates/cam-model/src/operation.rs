@@ -171,6 +171,15 @@ pub enum Strategy {
         tabs: Option<Tabs>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry: Option<Vec3>,
+        /// Cut only the picked edges, as open chains, instead of the whole face loop each lies
+        /// on (Verify Vera, 2026-12-20). `side` then reads per chain: `Outside` the air side,
+        /// `Inside` the metal side, `On` the tool centre on the edge. Picks that close a loop
+        /// cut that loop as a closed contour with a note; separate runs cut as their own chains;
+        /// a fork or a gap leaves that run out with a red finding. False (older files and the
+        /// default): one picked edge means its whole loop, as before. Left out of the file when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -238,6 +247,12 @@ pub enum Strategy {
         /// saved again. The form always writes `true`. Sharp edges cut `width` either way.
         #[serde(default)]
         past_model: bool,
+        /// Chamfer only the picked edges, as open chains, each from its air side, instead of the
+        /// whole loop each lies on (as `Contour2d.open_chain`). Picks that close a loop are cut
+        /// all the way round. False (older files and the default): one picked edge means its
+        /// whole loop. Left out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
     /// the cycle goes deeper than the hole's depth by the tool's point length
@@ -257,6 +272,15 @@ pub enum Strategy {
         tip_through: bool,
         #[serde(default)]
         break_through: f64,
+        /// A hole that runs through the part is drilled on to the bottom of the stock (then the
+        /// point and `break_through` past it), so the stock left under the part is cut too. A
+        /// blind hole keeps its own depth. Left out of the file when off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        to_stock_bottom: bool,
+        /// Feed height (mm above each hole's top): the cycle's R plane, where it starts feeding.
+        /// `None` (older files) is [`DEFAULT_DRILL_FEED_HEIGHT`]. Above 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed_height: Option<f64>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -299,6 +323,10 @@ pub enum Strategy {
         spring_pass: bool,
         #[serde(default)]
         direction: ThreadDirection,
+        /// Where the cutting feed is measured. Left out of the file at the default, the cutting
+        /// edge, which is how every older file reads (George's card, 2026-12-22).
+        #[serde(default, skip_serializing_if = "ThreadFeed::is_default")]
+        feed_at: ThreadFeed,
     },
     /// Helical boring of round holes (`internal`) or bosses, picked by their round wall face as
     /// for `Drill`: down on a helix at `pitch` per turn (mm; None = 10% of the tool's diameter),
@@ -399,6 +427,50 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+    },
+    /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
+    /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
+    /// dropped onto the whole part so nothing else is cut into. The faces are the boundary.
+    Flow3d {
+        faces: Vec<String>,
+        passes: Passes,
+        #[serde(default)]
+        along: FlowLines,
+        /// The scallop height to leave (mm). Set, a round-ended tool's passes are spaced by it
+        /// and the face's own curve, in place of `passes.stepover`; a flat end mill keeps the
+        /// stepover and the toolpath says so. `None` uses `passes.stepover`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// Blend finishing (Fusion's 3D Blend offsetting from the surface boundary; not the Blend band
+    /// inside Steep and Shallow): passes that follow the outline of the picked faces and step in
+    /// from it, no more than `passes.stepover` apart measured on the faces, each dropped onto the
+    /// whole part so nothing else is cut into. The faces are the boundary.
+    Blend3d {
+        faces: Vec<String>,
+        passes: Passes,
+        /// How far past the faces' outline the passes carry on, straight on in line with the faces
+        /// (mm; George, 2026-12-22: "adding the tanget extension in there on blend would be
+        /// fantastic"). 0 stops at the outline.
+        #[serde(default)]
+        extension: f64,
+        #[serde(default)]
+        order: BlendOrder,
+        /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
     },
     /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
     Scallop3d {
@@ -591,8 +663,8 @@ pub fn finish_tolerance() -> f64 {
 #[serde(tag = "boundary", rename_all = "snake_case")]
 pub enum Boundary3d {
     /// Within the setup's stock outline; for 3D Adaptive the tool's edge reaches it from outside
-    /// (its center a radius past it), so all the stock can be cut. What a saved operation without a boundary reads (it
-    /// meant the stock when saved); a new operation starts with `Part`.
+    /// (its center a radius past it), so all the stock can be cut. What a saved operation without
+    /// a boundary reads (it meant the stock when saved); a new operation starts with `Part`.
     #[default]
     Stock,
     /// Within the outline of the part seen along the tool axis, grown by the tool's diameter
@@ -662,6 +734,50 @@ pub enum ThreadDirection {
     #[default]
     Climb,
     Conventional,
+}
+
+/// Which of a picked face's own lines Flow follows (George, 2026-12-22: "We just need a flow
+/// toolpath"): the ones that run longer across the face, or the one or the other way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowLines {
+    /// The lines that are longer (measured on the face), so the tool turns round least.
+    #[default]
+    Longer,
+    U,
+    V,
+}
+
+/// Which of Blend's passes are cut first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendOrder {
+    /// From the faces' outline to the middle.
+    #[default]
+    OutsideIn,
+    InsideOut,
+}
+
+/// Where a thread mill's cutting feed is measured. The tool orbits a circle smaller than the
+/// thread it cuts inside a hole (larger round a boss), so its center and its cutting edge move at
+/// different speeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadFeed {
+    /// The edge moves at the cutting feed: inside a hole the program's feed, the center's, is
+    /// slower.
+    #[default]
+    CuttingEdge,
+    /// The program's feed is the cutting feed as given: inside a hole the edge moves faster.
+    ToolCenter,
+}
+
+impl ThreadFeed {
+    /// Whether it is the default, which files leave out.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
@@ -1108,6 +1224,9 @@ impl EdgeProfile {
         *self == EdgeProfile::Chamfer
     }
 }
+
+/// A drilling cycle's R plane above each hole's top when the operation names none, mm.
+pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

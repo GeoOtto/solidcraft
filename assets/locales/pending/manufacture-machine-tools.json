@@ -1,7 +1,7 @@
 {
   "en": {
     "cmd.cam.tools.check": "Check Tools Against Machine",
-    "cmd.cam.tools.library": "Machine Tool Library"
+    "cmd.cam.tools.library": "Tools"
   },
   "ar": {
     "cmd.cam.tools.check": "مطابقة الأدوات مع الماكينة",

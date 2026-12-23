@@ -93,23 +93,26 @@ pub struct Part3d {
 }
 
 impl Part3d {
-    /// The heights of the flat faces of the part (group 0) facing up: faces whose every point
-    /// stands at one height, not turned downward ([`Part3d::undersides`]), so a level just above each clears it (3D Adaptive's flats; George, 2026-12-10: "I
-    /// also want it to detect where flats are"). Lowest first, each once.
-    pub fn flat_heights(&self) -> Vec<f64> {
-        let mut out: Vec<f64> = Vec::new();
-        for p in self.patches.iter().filter(|p| p.group == 0 && !self.undersides.contains(&p.face)) {
+    /// The heights of the flat faces of the part facing up, each with the group its face is in:
+    /// faces whose every point stands at one height, not turned downward
+    /// ([`Part3d::undersides`]), so a level just above each clears it (3D Adaptive's flats;
+    /// George, 2026-12-10: "I also want it to detect where flats are"). Faces picked to machine
+    /// and those of a surface group count like the rest: a picked pocket's floor left out here had
+    /// its last level dropped (Bill's run, 2026-12-23). Lowest first, each once a group.
+    pub fn flat_heights(&self) -> Vec<(usize, f64)> {
+        let mut out: Vec<(usize, f64)> = Vec::new();
+        for p in self.patches.iter().filter(|p| !self.undersides.contains(&p.face)) {
             let zs: Vec<f64> = p.patch.pts.iter().flatten().filter(|h| h[3].abs() > 1e-12).map(|h| h[2] / h[3]).collect();
             let (lo, hi) = zs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| (a.min(z), b.max(z)));
             if zs.is_empty() || !(lo.is_finite() && hi.is_finite()) || hi - lo > FLAT_HEIGHT_TOL {
                 continue;
             }
             let z = 0.5 * (lo + hi);
-            if !out.iter().any(|o| (o - z).abs() <= FLAT_HEIGHT_TOL) {
-                out.push(z);
+            if !out.iter().any(|(g, o)| *g == p.group && (o - z).abs() <= FLAT_HEIGHT_TOL) {
+                out.push((p.group, z));
             }
         }
-        out.sort_by(f64::total_cmp);
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
         out
     }
 
