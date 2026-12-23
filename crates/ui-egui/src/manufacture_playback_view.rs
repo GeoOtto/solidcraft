@@ -835,7 +835,16 @@ fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Draws the played stock and the tool where it is now.
+/// The played stock as cut so far; none while the playback is closed or has none yet.
+pub(crate) fn stock(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
+    let shared = state(ctx);
+    let st = shared.lock().ok().filter(|st| st.on)?;
+    st.player.as_ref()?;
+    st.stock.as_ref().map(|(_, s)| s.clone())
+}
+
+/// Draws the tool where it is now, over the played stock: that is drawn here only without a
+/// graphics card (`manufacture_stock_view` puts it in the model scene).
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if app.manufacture.as_ref().is_none_or(|w| !w.is_on(&app.session.document_id)) {
         return;
@@ -848,7 +857,8 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         }
         let Some((_, player)) = st.player.clone() else { return };
         let machine = if st.hide_machine { None } else { st.machine.as_ref().map(|(_, m)| m.clone()) };
-        (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at, machine)
+        let stock = st.stock.as_ref().filter(|_| app.viewport.gpu.is_none()).map(|(_, s)| s.clone());
+        (stock, player, st.at, machine)
     };
     // The machine first, behind the rest: the part, the stock and the tool read through it.
     if let Some(machine) = machine {

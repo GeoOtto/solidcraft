@@ -335,21 +335,18 @@ thread_local! {
     static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The still stock to draw now: none with the Manufacture window closed, or while the playback
-/// draws its own stock, as cut so far.
-fn still(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
+/// The stock to draw now: while the playback is open its own, as cut so far, else the picked
+/// operation's; none with the Manufacture window closed.
+fn drawn_now(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
-    if crate::manufacture_playback_view::active(ctx) {
-        return None;
-    }
-    current(ctx)
+    if crate::manufacture_playback_view::active(ctx) { crate::manufacture_playback_view::stock(ctx) } else { current(ctx) }
 }
 
 /// Works out which stock this frame's model scene draws ([`add_to_scene`]); call it before the
 /// model scene's key is taken.
 pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
     use std::hash::{Hash, Hasher};
-    let plan = still(app, ctx).map(|stock| {
+    let plan = drawn_now(app, ctx).map(|stock| {
         let (colour, ppp) = (crate::prefs::cam_stock_colour(&app.preferences), ctx.pixels_per_point());
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (Arc::as_ptr(&stock) as usize, colour, ppp.to_bits()).hash(&mut h);
@@ -395,12 +392,13 @@ fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, colour: Color3
     }
 }
 
-/// Draws the stock where there is no graphics card to ([`add_to_scene`]), as in tests.
+/// Draws the still stock where there is no graphics card to ([`add_to_scene`]), as in tests; the
+/// playback draws its own there.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if app.viewport.gpu.is_some() {
+    if app.viewport.gpu.is_some() || crate::manufacture_playback_view::active(painter.ctx()) {
         return;
     }
-    let Some(stock) = still(app, painter.ctx()) else { return };
+    let Some(stock) = drawn_now(app, painter.ctx()) else { return };
     paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
 }
 
