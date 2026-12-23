@@ -1924,7 +1924,7 @@ fn strategy_toolpath(
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
             // Over the material really there: after `bore_starts`, which reads the holes' own tops.
-            let before = if starts_over_stock(strategy) { Some(holes_over_stock(s, st, setup, op, stop)?) } else { None };
+            let before = if starts_over_stock(strategy) { Some(holes_over_stock(s, st, op, stop)?) } else { None };
             let lifted = match (&before, tool) {
                 (Some(before), Some(tool)) => start_over_stock(s, before, setup, op, tool, &mut geometry),
                 _ => None,
@@ -2019,15 +2019,9 @@ struct HolesOver {
     used: Vec<String>,
 }
 
-/// The stock `op` of `setup` starts from, where it comes down over holes. One whose stock can't be
+/// The stock `op` starts from, where it comes down over holes. One whose stock can't be
 /// made still goes ahead (from the raw stock's top, said in a note); an error only when stopped.
-fn holes_over_stock(
-    s: &Session,
-    st: &ModelState,
-    setup: &Setup,
-    op: &Operation,
-    stop: Option<&AtomicBool>,
-) -> std::result::Result<HolesOver, String> {
+fn holes_over_stock(s: &Session, st: &ModelState, op: &Operation, stop: Option<&AtomicBool>) -> std::result::Result<HolesOver, String> {
     let mfg = &s.doc.manufacture;
     let Some((si, oi, chain)) = mfg.find_operation(&op.id).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?))) else {
         return Ok(HolesOver { ends: Err("the operation is not in the program".into()), skipped: Vec::new(), used: Vec::new() });
