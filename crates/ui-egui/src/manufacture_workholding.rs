@@ -326,7 +326,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
 }
 
 /// Read the library in `folder`; an empty folder reads nothing.
-fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
+pub(crate) fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
     f.folder = folder.to_string();
     f.library.clear();
     f.default_fixture = None;

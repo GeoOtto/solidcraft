@@ -330,6 +330,7 @@ mod manufacture_job_import;
 mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
+mod manufacture_new_plate;
 pub mod manufacture_output;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
@@ -1042,6 +1043,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_output::COMMANDS.iter());
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_built_fixtures::COMMANDS.iter());
+    v.extend(manufacture_new_plate::COMMANDS.iter());
     v.extend(manufacture_fixture_edit::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());
     v.extend(manufacture_heights::COMMANDS.iter());
