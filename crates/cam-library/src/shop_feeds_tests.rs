@@ -23,6 +23,7 @@ fn query(material: &str, tool: &str, cut: &str, diameter_in: f64, flutes: u32) -
         cut: cut.into(),
         diameter: diameter_in * 25.4,
         flutes,
+        made_of: crate::materials::ToolMaterial::Carbide,
         tap_pitch: None,
         max_rpm: None,
     }
@@ -126,6 +127,9 @@ fn materials_are_grouped_and_banded_by_their_words() {
         ("D2 58-60 HRC", Some(("Steel", "hardened (over 40 HRC)"))),
         ("304 Stainless Steel", Some(("Stainless steel", "as supplied"))),
         ("Delrin", Some(("Plastic", "as supplied"))),
+        ("Aluminum Bronze C954", Some(("Bronze and copper", "as supplied"))),
+        ("Nickel Aluminum Bronze", Some(("Bronze and copper", "as supplied"))),
+        ("6061 Aluminum", Some(("Aluminum", "as supplied"))),
         ("C932 Bronze", Some(("Bronze and copper", "as supplied"))),
         ("Kirksite", None),
         ("", None),
@@ -169,4 +173,23 @@ fn a_tap_feeds_one_pitch_a_turn() {
     let s = suggest(Ok(&table()), &q);
     near(s.cutting_feed.value, s.spindle_rpm.value * 1.27);
     assert_eq!(s.plunge_feed.value, s.cutting_feed.value);
+}
+
+/// The built-in numbers follow what the tool is made of, and a material nobody knows (titanium,
+/// Inconel) starts at 100 sfm.
+#[test]
+fn the_built_in_speeds_are_slower_for_high_speed_steel_and_slowest_for_an_unknown_material() {
+    use crate::materials::ToolMaterial::{Carbide, Cobalt, Hss};
+    let sfm = |material: &str, tool: &str, made_of| {
+        let cut = if tool == "end mill" { "2D and other" } else { "holes" };
+        suggest(Err("no file"), &Query { made_of, ..query(material, tool, cut, 0.5, 4) }).surface_speed / 0.3048
+    };
+    near(sfm("1018", "end mill", Carbide), 350.0);
+    near(sfm("1018", "end mill", Hss), 122.5);
+    assert!(sfm("1018", "drill", Hss) < 80.0);
+    assert!(sfm("1018", "end mill", Cobalt) < 160.0);
+    near(sfm("Inconel 718", "end mill", Carbide), 100.0);
+    near(sfm("Ti-6Al-4V", "end mill", Hss), 35.0);
+    // A tap is high-speed steel to begin with.
+    near(sfm("1018", "tap", Hss), sfm("1018", "tap", Carbide));
 }

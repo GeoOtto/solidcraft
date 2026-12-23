@@ -853,15 +853,15 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let old = &s.doc.manufacture.setups[i];
     let reads = (&setup.material, &setup.material_text, &setup.machine) != (&old.material, &old.material_text, &old.machine);
-    let feeds_filled = match feeds_folder.filter(|_| reads) {
+    let (feeds_filled, feeds_kept) = match feeds_folder.filter(|_| reads) {
         Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, &s.doc.manufacture),
-        None => Vec::new(),
+        None => Default::default(),
     };
     let id = setup.id.clone();
     let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
     manufacture(s).setups[i] = setup;
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
-    serde_json::to_value(SetupUpdated { setup: id, offset_changed: said, followed, feeds_filled }).map_err(|e| bad(CMD, e.to_string()))
+    serde_json::to_value(SetupUpdated { setup: id, offset_changed: said, followed, feeds_filled, feeds_kept }).map_err(|e| bad(CMD, e.to_string()))
 }
 
 /// The later setups whose zero was taken from setup `from`'s (or from one that followed it), solved
