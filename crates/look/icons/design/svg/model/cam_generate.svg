@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Generate toolpaths</title>
+  <path d="M8.93 38.17L8.93 16.18L20.93 16.18L20.93 60.17L32.92 60.17L32.92 38.17" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37.92 8.18L37.92 26.66A9 5.2 0 0 0 55.92 26.66L55.92 8.18Z" fill="#b8c3cf"/>
+  <path d="M37.92 26.66L37.92 52.17A9 5.2 0 0 0 55.92 52.17L55.92 26.66A9 5.2 0 0 1 37.92 26.66Z" fill="#328bd3"/>
+  <path d="M37.92 8.18L37.92 26.66A9 5.2 0 0 0 55.92 26.66L55.92 8.18Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37.92 26.66L37.92 52.17A9 5.2 0 0 0 55.92 52.17L55.92 26.66A9 5.2 0 0 1 37.92 26.66Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37.92 35.66L55.92 29.66" fill="none" stroke="#34465b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37.92 46.75L55.92 40.75" fill="none" stroke="#34465b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37.92 8.18A9 5.2 0 1 0 55.92 8.18A9 5.2 0 1 0 37.92 8.18Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
