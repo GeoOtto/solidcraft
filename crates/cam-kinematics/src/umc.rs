@@ -35,7 +35,7 @@
 //! posted programs do not depend on these; simulation and travel checks do. A machine re-measured
 //! after a crash or a service visit needs its new settings here (or through [`with_mrzp`]).
 
-use solidcraft_cam_model::{Axis, AxisKind, Machine, RotaryLimits};
+use solidcraft_cam_model::{Axis, AxisKind, BodyRole, BodyShape, Machine, Primitive, RotaryLimits, TableTop};
 
 use crate::frame::Vec3;
 
@@ -112,6 +112,14 @@ fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, pl
         // On the table of both UMCs (George, 2026-12-22).
         tool_setter: Some(true),
         timing: crate::haas_vertical::haas_timing(Some(2.8), true),
+        // The platter's middle is the C centerline, as the MRZP has it. Its top is not on the control.
+        table: Some(TableTop {
+            middle: [pivot[0], pivot[1], crate::bodies::umc_platter_top(pivot, travel_in[2])],
+            size: [platter_mm; 2],
+            round: true,
+            measured: false,
+            source: "X and Y: the C centerline, Settings 255 and 256. Top 2.0 in under the B centerline (the shop's UMC-750 Fusion definition; taken for the UMC-500 too), not measured. Haas: platter diameter.".into(),
+        }),
     };
     with_mrzp(machine, pivot[0], pivot[1], pivot[2])
 }
@@ -146,10 +154,36 @@ pub fn pivot_is_nominal(machine: &Machine) -> bool {
 
 /// `machine` with its B/C pivot from the control's MRZP settings, in millimetres (a machine
 /// working in inches: multiply the settings by 25.4): `setting_255` the B centreline in X,
-/// `setting_256` the C centreline in Y, `setting_257` the B centreline in Z, each from home.
+/// `setting_256` the C centreline in Y, `setting_257` the B centreline in Z, each from home. A
+/// platter nobody measured was placed from the old pivot, so it moves by the same amount: the
+/// table ([`Machine::table`]) and the nominal platter and cradle bodies together. A measured table
+/// says where it is on the machine, whatever the settings, so then none of them move.
 #[must_use]
 pub fn with_mrzp(mut machine: Machine, setting_255: f64, setting_256: f64, setting_257: f64) -> Machine {
     let pivot = [setting_255, setting_256, setting_257];
+    let before = machine.table_axes.iter().find(|a| a.kind == AxisKind::Rotary).map(|a| a.pivot);
+    if let (Some(table), Some(before)) = (&mut machine.table, before)
+        && !table.measured
+    {
+        let shift = |p: &mut Vec3| {
+            for i in 0..3 {
+                p[i] += pivot[i] - before[i];
+            }
+        };
+        shift(&mut table.middle);
+        for body in machine.models.iter_mut().filter(|b| matches!(b.role, BodyRole::Platter | BodyRole::Trunnion)) {
+            let BodyShape::Primitives { shapes } = &mut body.shape else { continue };
+            for shape in shapes.iter_mut().chain(&mut body.envelope) {
+                match shape {
+                    Primitive::Box { min, max } => {
+                        shift(min);
+                        shift(max);
+                    }
+                    Primitive::Cylinder { base, .. } | Primitive::Frustum { base, .. } => shift(base),
+                }
+            }
+        }
+    }
     for axis in &mut machine.table_axes {
         if axis.kind == AxisKind::Rotary {
             axis.pivot = pivot;

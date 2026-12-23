@@ -11,6 +11,10 @@
 //!   Mini Mill 2 release (Today's Medical Developments, "Mini Mill 2 extended travels") and
 //!   Haas's Mini Mill 2 layout drawing (haas.co.uk `MLD-MM2_SMM2_G_Dimensions-1.pdf`: X 20 in,
 //!   Y 16 in); 833 ipm cutting and a 20-pocket carousel from Haas's Mini Mill series flyer.
+//! - Tables (length x width, and spindle nose to table with Z home): VF-2SS 36 x 14 in, 24 in and
+//!   VF-9 84 x 36 in, 34 in, from the pages above; VM-3 54 x 25 in (`VM-3_Dimensions.pdf`; the
+//!   page says 24), 29.2 in (the page); VM-6 64 x 28 in, 34 in (`VM-6_Dimensions.pdf`); Super Mini
+//!   Mill 2 40 x 14 in, 18 in (haascnc.com pdp_feed `mini mill 2_mld__2_2022.pdf`).
 //!
 //! These are today's published figures. The shop's machines are 2013 to 2022 builds, so a
 //! number can differ on an older one (most likely spindle speed or tool count): read it off the
@@ -21,7 +25,7 @@
 //! holds each machine's ProShop work cell number (the part of the resource name before the first
 //! `_`: `VM-05_VF2A_Haas` is `VM-05`), from the shop's ProShop resource list.
 
-use solidcraft_cam_model::{Axis, AxisKind, Machine, MachineTiming, PostOptions, RotaryLimits};
+use solidcraft_cam_model::{Axis, AxisKind, Machine, MachineTiming, PostOptions, RotaryLimits, TableTop};
 
 const INCH: f64 = 25.4;
 
@@ -37,7 +41,8 @@ fn linear(address: char, direction: [f64; 3], travel_mm: f64) -> Axis {
     }
 }
 
-/// One Haas vertical: travel in inches, spindle rpm, rapid and cutting feed in inches a minute, and
+/// One Haas vertical: travel in inches, the table (its length and width, and how far it is under
+/// the spindle nose with Z home) in inches, spindle rpm, rapid and cutting feed in inches a minute, and
 /// whether it has a tool setter on its table (George, 2026-12-22: the VF-2SS, VM-6 and Super Mini
 /// Mill 2 do; the VF-9 and both VM-3s don't).
 #[allow(clippy::too_many_arguments)]
@@ -46,6 +51,7 @@ fn vertical(
     name: &str,
     resource: &str,
     travel_in: [f64; 3],
+    table_in: [f64; 3],
     rpm: f64,
     rapid_ipm: f64,
     max_feed_ipm: f64,
@@ -68,9 +74,8 @@ fn vertical(
         tool_change_position: None,
         tcpc: false,
         dynamic_work_offset: false,
-        // Nominal head bodies for the machine check (see `bodies`). No table body: Haas's
-        // spindle-nose-to-table figures are not on file yet, and the vise or fixture on it is
-        // checked as the job's own body.
+        // Nominal head bodies for the machine check (see `bodies`). No table body: `table` below
+        // is nominal, and the vise or fixture on it is checked as the job's own body.
         models: crate::bodies::haas_head(),
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
@@ -82,6 +87,16 @@ fn vertical(
         tool_library: None,
         tool_setter: Some(tool_setter),
         timing: haas_timing(tool_change_s, false),
+        // Taken, not published: the middle of the table is under the spindle at half of X and
+        // half of Y travel.
+        table: Some(TableTop {
+            middle: [-x / 2.0, -y / 2.0, -table_in[2] * INCH],
+            size: [table_in[0] * INCH, table_in[1] * INCH],
+            round: false,
+            measured: false,
+            source: "Haas: table size and the most from spindle nose to table. The middle is taken as the middle of X and Y travel, not measured."
+                .into(),
+        }),
     }
 }
 
@@ -110,7 +125,7 @@ pub fn haas_shop_post_defaults() -> PostOptions {
 /// tool changer.
 #[must_use]
 pub fn vf_2ss() -> Machine {
-    vertical("haas-vf-2ss", "Haas VF-2SS", "VM-05", [30.0, 16.0, 20.0], 12_000.0, 1400.0, 833.0, true, Some(1.6))
+    vertical("haas-vf-2ss", "Haas VF-2SS", "VM-05", [30.0, 16.0, 20.0], [36.0, 14.0, 24.0], 12_000.0, 1400.0, 833.0, true, Some(1.6))
 }
 
 /// Haas VM-3 2013 (ProShop VM-01), on the Classic Haas control (posted by the NGC post, which
@@ -118,34 +133,34 @@ pub fn vf_2ss() -> Machine {
 /// 30+1 side-mount tool changer.
 #[must_use]
 pub fn vm_3_2013() -> Machine {
-    vertical("haas-vm-3-2013", "Haas VM-3 (2013)", "VM-01", [40.0, 26.0, 25.0], 12_000.0, 710.0, 500.0, false, Some(2.8))
+    vertical("haas-vm-3-2013", "Haas VM-3 (2013)", "VM-01", [40.0, 26.0, 25.0], [54.0, 25.0, 29.2], 12_000.0, 710.0, 500.0, false, Some(2.8))
 }
 
 /// Haas VM-3 2017 (ProShop VM-03): as the 2013 one, on the NGC control.
 #[must_use]
 pub fn vm_3_2017() -> Machine {
-    vertical("haas-vm-3-2017", "Haas VM-3 (2017)", "VM-03", [40.0, 26.0, 25.0], 12_000.0, 710.0, 500.0, false, Some(2.8))
+    vertical("haas-vm-3-2017", "Haas VM-3 (2017)", "VM-03", [40.0, 26.0, 25.0], [54.0, 25.0, 29.2], 12_000.0, 710.0, 500.0, false, Some(2.8))
 }
 
 /// Haas VF-9 (ProShop VM-02): travel 84 x 40 x 30 in, 8,100 rpm 40-taper, 600 ipm rapids,
 /// 500 ipm cutting, 30+1 side-mount tool changer.
 #[must_use]
 pub fn vf_9() -> Machine {
-    vertical("haas-vf-9", "Haas VF-9", "VM-02", [84.0, 40.0, 30.0], 8100.0, 600.0, 500.0, false, Some(2.8))
+    vertical("haas-vf-9", "Haas VF-9", "VM-02", [84.0, 40.0, 30.0], [84.0, 36.0, 34.0], 8100.0, 600.0, 500.0, false, Some(2.8))
 }
 
 /// Haas VM-6 (ProShop VM-04): travel 64 x 32 x 30 in, 12,000 rpm 40-taper, 600 ipm rapids,
 /// 500 ipm cutting, 30+1 side-mount tool changer.
 #[must_use]
 pub fn vm_6() -> Machine {
-    vertical("haas-vm-6", "Haas VM-6", "VM-04", [64.0, 32.0, 30.0], 12_000.0, 600.0, 500.0, true, Some(2.8))
+    vertical("haas-vm-6", "Haas VM-6", "VM-04", [64.0, 32.0, 30.0], [64.0, 28.0, 34.0], 12_000.0, 600.0, 500.0, true, Some(2.8))
 }
 
 /// Haas Super Mini Mill 2 (ProShop VM-06, the shop's SMM2SS): travel 20 x 16 x 14 in,
 /// 10,000 rpm 40-taper, 1,200 ipm rapids, 833 ipm cutting, 20-pocket carousel.
 #[must_use]
 pub fn super_mini_mill_2() -> Machine {
-    vertical("haas-smm2", "Haas Super Mini Mill 2", "VM-06", [20.0, 16.0, 14.0], 10_000.0, 1200.0, 833.0, true, None)
+    vertical("haas-smm2", "Haas Super Mini Mill 2", "VM-06", [20.0, 16.0, 14.0], [40.0, 14.0, 18.0], 10_000.0, 1200.0, 833.0, true, None)
 }
 
 /// The shop's own machine with this id.

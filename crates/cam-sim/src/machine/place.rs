@@ -313,6 +313,7 @@ mod tests {
             tool_library: None,
             tool_setter: None,
             timing: Default::default(),
+            table: None,
         }
     }
 

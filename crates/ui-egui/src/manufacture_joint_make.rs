@@ -25,7 +25,8 @@ pub enum Making {
     /// The next click in the view is on the face or hole it goes on; what was wrong with the last.
     Click(Option<String>),
     /// It is there, its place still to be typed.
-    Place { new: Box<NewJoint>, x: String, y: String, keep: bool, said: Option<String> },
+    /// `on_face`: whether the face is still under the place last looked at.
+    Place { new: Box<NewJoint>, x: String, y: String, keep: bool, said: Option<String>, on_face: Option<([f64; 2], bool)> },
 }
 
 /// `mm` as a place to start from: to the tenth of an inch, or the millimetre.
@@ -37,7 +38,7 @@ fn round_start(doc: &Document, mm: f64) -> String {
 impl Making {
     pub(crate) fn placed(doc: &Document, new: NewJoint) -> Self {
         let [x, y] = new.off.map(|mm| round_start(doc, mm));
-        Self::Place { new: Box::new(new), x, y, keep: true, said: None }
+        Self::Place { new: Box::new(new), x, y, keep: true, said: None, on_face: None }
     }
 }
 
@@ -105,13 +106,23 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
                 ui_kit::text(ui, why, ui_kit::Text::Error("cam_fix_joint_wrong"));
             }
         }
-        Making::Place { new, x, y, keep, said } => {
+        Making::Place { new, x, y, keep, said, on_face } => {
             let name = f.uses.iter().find(|u| u.use_id() == new.on).map(|u| u.def.name.clone()).unwrap_or_default();
-            let where_ = if new.hole { tr!("ui.cam.fix_joint_hole", name = name.as_str()) } else { tr!("ui.cam.fix_joint_face", name = name.as_str()) };
+            let where_ =
+                if new.hole { tr!("ui.cam.fix_joint_hole", name = name.as_str()) } else { tr!("ui.cam.fix_joint_face", name = name.as_str()) };
             ui_kit::text(ui, &where_, ui_kit::Text::Note("cam_fix_joint_where"));
             if !new.hole {
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_joint_x"), x);
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_joint_y"), y);
+                if let Ok(off) = offset(&app.session.doc, new, x, y) {
+                    if on_face.is_none_or(|(at, _)| at != off) {
+                        *on_face =
+                            Some((off, new.on_its_face(std::path::Path::new(&crate::manufacture_fixture_view::library_folder(app, false)), off)));
+                    }
+                    if on_face.is_some_and(|(_, on)| !on) {
+                        ui_kit::text(ui, tr!("ui.cam.fix_joint_off_face"), ui_kit::Text::Error("cam_fix_joint_off_face"));
+                    }
+                }
             }
             if ui_kit::checkbox_row(ui, "cam_fix_joint_keep", tr!("ui.cam.fix_joint_keep"), *keep) {
                 *keep = !*keep;
