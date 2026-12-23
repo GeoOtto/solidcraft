@@ -2017,6 +2017,16 @@ pub(crate) fn flute_levels(passes: &Passes, flutes: Option<f64>) -> Result<Vec<f
     depth_levels(&Passes { stepdown: flutes.map_or(0.0, |f| f + FLUTE_SLACK), ..passes.clone() })
 }
 
+/// Every depth a 2D contour in `passes` with `tool` may cut at, lowest first: its step-downs, and
+/// its finish passes', which go as deep as the flutes reach.
+pub fn contour_depths(passes: &Passes, tool: &Tool) -> Result<Vec<f64>, ToolpathError> {
+    let mut depths = depth_levels(passes)?;
+    depths.extend(flute_levels(passes, flutes_of(tool))?);
+    depths.sort_by(f64::total_cmp);
+    depths.dedup();
+    Ok(depths)
+}
+
 /// What the flutes say about the passes of a cut, at `at`: red where a pass is deeper than they are,
 /// and a note where the tool has no flute length to check against. For a contour also how a finish
 /// goes down in several depths, and how much of the wall a shank as wide as the cutter runs beside.

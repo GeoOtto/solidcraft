@@ -5303,7 +5303,7 @@ fn a_fillet_cut_by_side_walls_is_read_down_to_its_floor() {
     let plain = resolve::section_regions(&Solidcore, &native, &frame.plane_at(floor + 0.00402 * IN).unwrap());
     assert!(plain.unwrap_err().to_string().contains("does not close"));
     for (what, part) in [("modelled", modelled), (".001 mm STEP", through_step(&native, 0.001)), (".01 mm STEP", through_step(&native, 0.01))] {
-        let (sections, unread) = standing_over(&frame, &part, floor, 0.03 * IN).unwrap();
+        let (sections, unread) = standing_over(&frame, &part, floor, 0.03 * IN, &[]).unwrap();
         let mut low = f64::INFINITY;
         for s in sections.iter().filter(|s| s.bottom < floor + 0.03 * IN) {
             low = low.min(s.bottom - floor);
@@ -5317,8 +5317,9 @@ fn a_fillet_cut_by_side_walls_is_read_down_to_its_floor() {
 
 /// The same part cut: a .500 end mill with a .030 corner round one side's floor. The pass ends
 /// where it meets the boss, and there it went .0036 in into the fillet.
-#[test]
-fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
+/// A contour round the floor of [`ring_fillet_cut_by_walls`] in step-downs of `stepdown` in: the
+/// heights over the floor (in) it cuts at, and how far into the fillet the worst of it goes (in).
+fn nick_in_the_ring_fillet(stepdown: f64) -> (Vec<f64>, f64) {
     const IN: f64 = 25.4;
     let (floor, _, _, wall) = RING;
     let path = std::env::temp_dir().join(format!("solidcraft-ring-fillet-{}.step", std::process::id()));
@@ -5353,20 +5354,24 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
         .unwrap()
         .to_string();
     let mut passes = passes(IN, floor);
-    passes["stepdown"] = json!(2.0 * IN);
+    passes["stepdown"] = json!(stepdown * IN);
     let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes, "side": "outside"});
     let op = add_op_with(&mut s, &setup, "T2", kind);
     let found = findings_of(&mut s, &op);
     assert!(!found.iter().any(|(k, _)| k == "part_not_kept"), "{found:?}");
     let moves = moves_of(&mut s, &op);
     // How deep the corner is into the boss, tried up its height at points along every cut.
-    let mut deepest = f64::NEG_INFINITY;
-    let mut at = [0.0; 3];
+    let (mut depths, mut deepest) = (Vec::new(), f64::NEG_INFINITY);
     for pair in moves.windows(2) {
         let (from, m) = (pair[0].to, &pair[1]);
         let cut = matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
-        if !cut || (from[2] - floor).abs() > 1e-6 || (m.to[2] - floor).abs() > 1e-6 {
+        let z = m.to[2] - floor;
+        // Over the boss' top there is nothing to cut into.
+        if !cut || (from[2] - m.to[2]).abs() > 1e-6 || z > 0.7 * IN {
             continue;
+        }
+        if !depths.iter().any(|d: &f64| (d - z / IN).abs() < 1e-6) {
+            depths.push(z / IN);
         }
         for k in 0..=200 {
             let t = f64::from(k) / 200.0;
@@ -5386,7 +5391,7 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
                 let h = corner * f64::from(j) / 60.0;
                 let cutter = r - corner + (corner * corner - (corner - h) * (corner - h)).sqrt();
                 // The boss there: a disc of the fillet's reach between the walls.
-                let reach = ring_reach(h);
+                let reach = ring_reach(z + h);
                 let off = if y.abs() <= wall * x.hypot(y) / reach || reach <= wall {
                     x.hypot(y) - reach
                 } else {
@@ -5395,14 +5400,23 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
                 };
                 if cutter - off > deepest {
                     deepest = cutter - off;
-                    at = [x, y, h];
                 }
             }
         }
     }
-    assert!(deepest > -0.01 * IN, "the pass runs up to the boss: {} in at {at:?}", deepest / IN);
-    // A touch of .0004 in is let through by design (`PART_TOUCH`).
-    assert!(deepest < 0.0006 * IN, "{} in into the fillet at {at:?}", deepest / IN);
+    (depths, deepest / IN)
+}
+
+#[test]
+fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
+    // Every depth is held to the same: one read only as close as an eighth of the fillet let the
+    // cutter's corner .0034 in into it. A touch of .0004 in is let through by design (`PART_TOUCH`).
+    for (stepdown, at_least) in [(2.0, 1), (0.05, 12)] {
+        let (depths, deepest) = nick_in_the_ring_fillet(stepdown);
+        assert!(depths.len() >= at_least, "{depths:?}");
+        assert!(deepest > -0.01, "the pass runs up to the boss: {deepest} in");
+        assert!(deepest < 0.0006, "{deepest} in into the fillet, cutting at {depths:?} in over the floor");
+    }
 }
 
 /// The view asks for the current and the out-of-date toolpaths on every repaint. A toolpath that is

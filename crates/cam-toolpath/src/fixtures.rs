@@ -114,9 +114,9 @@ pub struct OwnSection {
     pub regions: Vec<Region2>,
     pub bottom: f64,
     pub top: f64,
-    /// The height of the edges a chamfer was picked on that this stands over, for a cut along
-    /// those edges alone: picks at several heights have sections for each. None for a contour,
-    /// kept out at every depth.
+    /// The one height of cut this counts for: that of the edges a chamfer was picked on (picks at
+    /// several heights have sections for each), or a contour's depth its corner was read beside.
+    /// None: kept out at every depth.
     pub over: Option<f64>,
 }
 
@@ -540,7 +540,7 @@ impl<'a> KeepOut<'a> {
         let mut by_radius: Vec<(&str, f64, Vec<Vec<Region2>>)> = Vec::new();
         // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
         let past = self.fixtures.past_own_part();
-        // The edges a chamfer's cut is at: the lowest at or over its tip.
+        // The edges a chamfer's cut is at, or a contour's depth: the lowest at or over the tip.
         let own = self.fixtures.own_part();
         let at = own.iter().filter_map(|s| s.over).filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min);
         for s in own {
