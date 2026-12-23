@@ -326,8 +326,8 @@ fn post_program(
 }
 
 /// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
-/// control has no correct form for), with a line per one left out. Refused as a whole only when
-/// nothing can be posted for a reason that is not one operation's (no machine).
+/// control has no correct form for), with the id and a line of each one left out. Refused as a
+/// whole only when nothing can be posted for a reason that is not one operation's (no machine).
 fn post_what_can_be(
     m: &Manufacture,
     setup: &Setup,
@@ -335,7 +335,7 @@ fn post_what_can_be(
     others: &BTreeSet<u32>,
     comment: &str,
     toolpaths: &[Toolpath],
-) -> std::result::Result<(Vec<cam_post::Program>, Vec<String>), String> {
+) -> std::result::Result<(Vec<cam_post::Program>, Vec<(String, String)>), String> {
     if toolpaths.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -350,7 +350,7 @@ fn post_what_can_be(
     for t in toolpaths {
         match post_program(m, setup, numbers, others, comment, std::slice::from_ref(t)) {
             Ok(_) => kept.push(t.clone()),
-            Err(e) => left_out.push(format!("{} is left out of the program: {e}", name_of(&t.operation))),
+            Err(e) => left_out.push((t.operation.clone(), format!("{} is left out of the program: {e}", name_of(&t.operation)))),
         }
     }
     if kept.is_empty() {
@@ -361,6 +361,16 @@ fn post_what_can_be(
         Ok(p) => Ok((p, left_out)),
         Err(e) => Err(e),
     }
+}
+
+/// Whether `programs` cut nothing: every operation of `toolpaths` was `refused` by the post, or
+/// left out by the program itself with a warning.
+fn nothing_posted(toolpaths: &[Toolpath], programs: &[cam_post::Program], refused: &[(String, String)]) -> bool {
+    let left_out = |id: &str| {
+        refused.iter().any(|(r, _)| r == id)
+            || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
+    };
+    toolpaths.iter().all(|t| left_out(&t.operation))
 }
 
 /// `seconds` after 1970-01-01 as ISO 8601 UTC (`2026-12-05T21:30:00Z`); the civil date from the
@@ -865,7 +875,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // What the control can't be given is left out, said in red, and the rest is posted.
     let (mut programs, refused) =
         post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
-    left_out.extend(refused);
+    let cuts_nothing = nothing_posted(&toolpaths, &programs, &refused);
+    left_out.extend(refused.into_iter().map(|(_, line)| line));
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
     let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
@@ -887,8 +898,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     if let Some(n) = &mut named {
         // With every operation left out the program would hold only their comments: it is not
         // written under a name the machinist runs, and what is in the folder stays as it is.
-        let left_out = |id: &str| programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id));
-        if toolpaths.iter().all(|t| left_out(&t.operation)) {
+        if cuts_nothing {
             post_notes.push("no operation was posted, so no program was written; the programs already in the folder were left there".into());
             programs.clear();
             n.archive.clear();
