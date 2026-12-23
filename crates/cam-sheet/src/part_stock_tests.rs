@@ -22,7 +22,7 @@ fn near(a: Option<f64>, b: f64) -> bool {
 #[test]
 fn a_bar_comes_in_as_millimetres_with_its_words() {
     let p = parsed(&file(json!([bar()])));
-    let r = &p.rows_for(&JobContext::default())[0];
+    let r = &p.rows_for(&JobContext::default()).1[0];
     let StockShape::Box { height, width, length } = r.shape else { panic!("{r:?}") };
     assert!(near(height, 19.05) && near(width, 142.875) && near(length, 203.2), "{r:?}");
     assert!(r.sure && r.notes.is_empty() && r.parts_per_length == "2");
@@ -38,7 +38,7 @@ fn round_and_tube_come_in_and_a_wall_that_leaves_no_hole_does_not() {
         {"shape": "tube", "unit": "in", "diameter": 2, "wall": 1, "length": 3, "sure": true},
         {"shape": "hex", "unit": "in", "height": 1, "sure": true}
     ])));
-    let r = p.rows_for(&JobContext::default());
+    let r = p.rows_for(&JobContext::default()).1;
     assert_eq!(r[0].shape, StockShape::Round { diameter: Some(50.0), length: Some(80.0) });
     let StockShape::Tube { diameter, wall, length } = r[1].shape else { panic!("{r:?}") };
     assert!(near(diameter, 50.8) && near(wall, 6.35) && near(length, 76.2));
@@ -51,7 +51,7 @@ fn a_size_without_a_unit_or_that_is_no_size_is_left_out_and_said() {
     let mut no_unit = bar();
     no_unit.as_object_mut().unwrap().remove("unit");
     let p = parsed(&file(json!([no_unit, {"shape": "box", "unit": "in", "height": 0, "width": "2 1/2", "length": 1e9, "sure": true}])));
-    for r in p.rows_for(&JobContext::default()) {
+    for r in p.rows_for(&JobContext::default()).1 {
         assert_eq!(r.shape, StockShape::Box { height: None, width: None, length: None }, "{r:?}");
         assert!(!r.sure && r.notes.len() == 3, "{r:?}");
     }
@@ -70,16 +70,24 @@ fn the_work_orders_rows_count_for_that_work_order_only() {
         work_order: wo.map(str::to_string),
         ..JobContext::default()
     };
-    let round = |j: &JobContext| matches!(p.rows_for(j)[0].shape, StockShape::Round { .. });
+    let round = |j: &JobContext| {
+        let (from, rows) = p.rows_for(j);
+        let round = matches!(rows[0].shape, StockShape::Round { .. });
+        assert_eq!(from == RowsFrom::WorkOrder, round);
+        round
+    };
     assert!(round(&job(Some("test-1"), Some(" 26-1177 "))));
     assert!(!round(&job(Some("TEST-1"), Some("26-1178"))));
     assert!(!round(&job(Some("TEST-1"), None)));
     assert!(!round(&job(None, None)));
     // Another part's file never fills this one, whatever the Work Order.
-    assert!(p.rows_for(&job(Some("TEST-2"), Some("26-1177"))).is_empty());
+    assert!(p.rows_for(&job(Some("TEST-2"), Some("26-1177"))).1.is_empty());
+    // A file that names no part can be checked by nobody.
+    let nameless = PartStock { part: String::new(), ..p.clone() };
+    assert!(nameless.rows_for(&job(None, None)).1.is_empty());
     // A Work Order with no rows of its own says nothing about the stock.
     v["work_order"]["stock"] = json!([]);
-    assert_eq!(parsed(&v).rows_for(&job(Some("TEST-1"), Some("26-1177"))).len(), 1);
+    assert_eq!(parsed(&v).rows_for(&job(Some("TEST-1"), Some("26-1177"))).1.len(), 1);
 }
 
 #[test]
@@ -104,20 +112,36 @@ fn a_file_that_is_not_ours_or_newer_is_refused_and_odd_fields_are_not() {
 fn the_file_is_found_from_the_parts_folder() {
     let job = |folder: &str| JobContext { sheet_folder: Some(folder.into()), ..JobContext::default() };
     let none = JobContext::default();
-    let want = Some(PathBuf::from("K:\\Millmold Part Stock\\ACME\\1234-5.json"));
-    assert_eq!(find(&job("K:\\Current Projects\\ACME\\1234-5\\G-Code"), None), want);
-    assert_eq!(find(&none, Some("K:\\current projects\\ACME\\1234-5\\CAM_Data\\1234-5.sc")), want);
+    let find = |j: &JobContext, design| super::find(j, design, "K:\\Jobs", "App");
+    let want = Some(PathBuf::from("K:\\App Part Stock\\ACME\\1234-5.json"));
+    assert_eq!(find(&job("K:\\Jobs\\ACME\\1234-5\\G-Code"), None), want);
+    assert_eq!(find(&none, Some("K:\\jobs\\ACME\\1234-5\\CAM_Data\\1234-5.sc")), want);
     // The job wins over where the open model happens to be.
-    assert_eq!(find(&job("K:\\Current Projects\\ACME\\1234-5\\G-Code"), Some("K:\\Current Projects\\B\\9\\Part Information\\9.step")), want);
-    assert_eq!(find(&none, Some("/mnt/k/Current Projects/ACME/12/CAM_Data/a.sc")), Some(PathBuf::from("/mnt/k/Millmold Part Stock/ACME/12.json")));
+    assert_eq!(find(&job("K:\\Jobs\\ACME\\1234-5\\G-Code"), Some("K:\\Jobs\\B\\9\\Models\\9.step")), want);
+    let design = Some("K:\\Jobs\\ACME\\1234-5\\a.sc");
+    for customers in ["K:\\Jobs\\", "k:/jobs/", " K:\\Jobs "] {
+        assert_eq!(super::find(&none, design, customers, "App"), want, "{customers}");
+    }
+    // Deeper, on a server, and on another system.
+    let at = |path, customers| super::find(&none, Some(path), customers, "App").map(|p| p.to_string_lossy().into_owned());
+    assert_eq!(at("K:\\Shop\\Jobs\\A\\1\\a.sc", "K:\\Shop\\Jobs").as_deref(), Some("K:\\Shop\\App Part Stock\\A\\1.json"));
+    assert_eq!(at("\\\\srv\\share\\Jobs\\A\\1\\a.sc", "\\\\srv\\share\\Jobs").as_deref(), Some("\\\\srv\\share\\App Part Stock\\A\\1.json"));
+    assert_eq!(at("/mnt/k/Jobs/ACME/12/a.sc", "/mnt/k/Jobs").as_deref(), Some("/mnt/k/App Part Stock/ACME/12.json"));
+    // No customers folder set, or a whole drive.
+    for customers in ["", " ", "\\", "K:", "K:\\"] {
+        assert_eq!(at("K:\\Jobs\\ACME\\1234-5\\a.sc", customers), None, "{customers:?}");
+    }
     for not_a_part in [
         "",
         "C:\\Users\\me\\Desktop\\a.sc",
-        "K:\\Current Projects",
-        "K:\\Current Projects\\ACME\\a.sc",
-        "K:\\Current Projects\\..\\x\\a.sc",
-        "K:\\Current Projects\\ACME\\..\\a.sc",
-        "K:\\Current Projects\\\\1234\\a.sc",
+        "K:\\Jobs",
+        "K:\\Jobs\\ACME\\a.sc",
+        "K:\\Jobs\\..\\x\\a.sc",
+        "K:\\Jobs\\ACME\\..\\a.sc",
+        "K:\\Jobs\\\\1234\\a.sc",
+        "K:\\Jobs 2\\ACME\\1234-5\\a.sc",
+        "C:\\backup\\Jobs\\ACME\\1234-5\\a.sc",
+        "C:\\Jobs\\ACME\\1234-5\\a.sc",
     ] {
         assert_eq!(find(&none, Some(not_a_part)), None, "{not_a_part}");
     }

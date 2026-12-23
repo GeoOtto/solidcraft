@@ -2,7 +2,7 @@
 
 A small JSON file the shop's ProShop tools leave on the shop's drive, so that a new setup's fixed size stock fills in with the size ProShop has. SolidCraft only reads it. With no file, or one it can't use, a setup works as it does without (`src/part_stock.rs`).
 
-**Where.** `<drive>:\Millmold Part Stock\<customer folder>\<part folder>.json`, for the part at `<drive>:\Current Projects\<customer folder>\<part folder>`. The folder is found from the job's sheet folder, or from where the open design or model is. Part numbers are never matched. Write it whole: a temporary file, then a rename.
+**Where.** Beside the shop's customers folder (Preferences > Manufacture > Customers folder), in a folder named after the program: with the customers folder `K:\Jobs`, the part at `K:\Jobs\<customer folder>\<part folder>` has `K:\<program name> Part Stock\<customer folder>\<part folder>.json` (`Millmold Part Stock` for Millmold). The part's folder comes from the job's sheet folder, or from where the open design or model is. With no customers folder set nothing is looked for. Write the file whole: a temporary file, then a rename.
 
 ```json
 {
@@ -21,7 +21,7 @@ A small JSON file the shop's ProShop tools leave on the shop's drive, so that a 
 
 | Field | Meaning |
 |---|---|
-| `part` | ProShop's part number, as given in `--part`. A design opened for another part gets nothing from the file |
+| `part` | ProShop's part number, as given in `--part`. A design opened for another part gets nothing from the file, and a file without it is not used |
 | `format`, `version` | As above. A newer version is refused |
 | `read_at` | When it was read from ProShop, ISO 8601 with its offset |
 | `part_stock` | The Part's rows, in ProShop's order, at most 64 |

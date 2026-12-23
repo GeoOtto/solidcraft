@@ -1935,12 +1935,21 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     }
     let Some(params) = params_without_picks(&app.session.doc, &probe) else { return };
     // The bore follows a typed diameter and a dovetail blank's height its tenon, so both count too.
-    let from = json!([app.session.doc_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, params]);
+    // So does ProShop's answer, whenever the drive gives it.
+    let from = json!([app.session.doc_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, f.stock.proshop.key(), params]);
     if f.stock.filled.from.as_ref() == Some(&from) {
         return;
     }
-    let stock = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &params).ok().and_then(|s| serde_json::to_value(s).ok());
-    if let Some(stock) = stock {
+    let read =
+        |params: &Value| solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, params).ok().and_then(|s| serde_json::to_value(s).ok());
+    // The part on its own, for which way ProShop's block sits and whether the stock covers it.
+    let none = crate::length_input::shown(&app.session.doc, 0.0);
+    for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom, &mut probe.stock.round_to] {
+        extra.clone_from(&none);
+    }
+    f.stock.filled.part =
+        params_without_picks(&app.session.doc, &probe).and_then(|p| read(&p)).as_ref().and_then(crate::manufacture_stock::part_size);
+    if let Some(stock) = read(&params) {
         crate::manufacture_stock::refill(&app.session.doc, &mut f.stock, &stock);
         crate::manufacture_stock::drive_tenon_width(&app.session.doc, &mut f.stock);
     }
@@ -2115,6 +2124,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         if selection {
             start_stock_selection(app, f);
         }
+    }
+    // Only the first setup is cut from the stock as bought; a later one has what was left.
+    if f.stock.setups.is_empty() {
+        f.stock.proshop.start(app, ui.ctx());
     }
     follow_stock_sizes(app, f);
     if !selection && f.place.pick == Some(PickFor::Stock) {

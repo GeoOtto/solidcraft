@@ -17,6 +17,7 @@ use solidcraft_engine::doc::expr::Kind;
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_part_stock::Given;
 use crate::ui_kit;
 
 /// The stock types, in the picker's order, with their label ids.
@@ -103,6 +104,8 @@ pub struct StockFields {
     pub fixed_top: String,
     /// What the form put in the sizes above itself.
     pub filled: FilledSizes,
+    /// The stock sizes ProShop has for the part.
+    pub proshop: crate::manufacture_part_stock::PartStockFields,
     /// A dovetail blank's tenon: its width at the top, height, flank angle from vertical, and
     /// the axis it runs along (0 X, 1 Y).
     pub tenon_width: String,
@@ -151,6 +154,11 @@ pub struct FilledSizes {
     inner_diameter: String,
     /// The top above the part as it was before the extra on top went in it, and with it in.
     top: Option<(String, String)>,
+    /// The sizes ProShop gave (mm).
+    given: Given,
+    /// The part's own size along the setup's X, Y and Z (mm), nothing added; round stock's
+    /// diameter twice.
+    pub part: Option<[f64; 3]>,
     /// What the sizes were last worked out from, so an unchanged form does not do it again.
     pub from: Option<Value>,
 }
@@ -620,6 +628,47 @@ fn selected_face(app: &SolveApp) -> Result<String, String> {
     }
 }
 
+/// The part's size along X, Y and Z in `around` (a stock parameter with nothing added), mm.
+pub fn part_size(around: &Value) -> Option<[f64; 3]> {
+    let span = |lo: &Value, hi: &Value| lo.as_f64().zip(hi.as_f64()).map(|(lo, hi)| hi - lo).filter(|v| v.is_finite());
+    if around["kind"] == "box" {
+        let side = |i: usize| span(&around["min"][i], &around["max"][i]);
+        return Some([side(0)?, side(1)?, side(2)?]);
+    }
+    let across = 2.0 * around["radius"].as_f64().filter(|r| r.is_finite())?;
+    Some([across, across, span(&around["z_min"], &around["z_max"])?])
+}
+
+/// What the part takes of a fixed stock along X, Y and Z: its size, and the tenon under it.
+fn needed(doc: &Document, f: &StockFields) -> Option<[f64; 3]> {
+    let [x, y, z] = f.filled.part?;
+    let tenon = length_input::eval(doc, &f.tenon_height, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
+    Some([x, y, z + if f.stock_type().dovetail() { tenon.unwrap_or(TENON_HEIGHT_MM) } else { 0.0 }])
+}
+
+/// Which sizes of a fixed stock are smaller than the part, in the boxes' own names; `None` when it
+/// is big enough, or a size doesn't read yet.
+pub(crate) fn smaller_than_part(doc: &Document, f: &StockFields) -> Option<String> {
+    let t = f.stock_type();
+    let [x, y, z] = needed(doc, f)?;
+    let boxes: Vec<(&str, &String, f64)> = if t.boxed() {
+        let [sx, sy, sz] = &f.size;
+        vec![(tr!("ui.cam.stock_size_x"), sx, x), (tr!("ui.cam.stock_size_y"), sy, y), (tr!("ui.cam.stock_size_z"), sz, z)]
+    } else {
+        vec![(tr!("ui.cam.stock_diameter"), &f.diameter, x), (tr!("ui.cam.stock_length"), &f.length, z)]
+    };
+    let short = |(name, text, part): (&str, &String, f64)| {
+        let mm = length_input::eval(doc, text, Kind::Length).ok()?;
+        // Less than half a thousandth is the box's own rounding.
+        let less = part - mm;
+        // To the ten-thousandth of an inch: the last digits of a size worked out mean nothing.
+        let shown = length_input::shown(doc, (less / 0.00254).round() * 0.00254);
+        (less > 0.0127).then(|| tr!("ui.cam.stock_smaller_by", size = name, by = &shown).to_string())
+    };
+    let short: Vec<String> = boxes.into_iter().filter_map(short).collect();
+    (!short.is_empty()).then(|| tr!("ui.cam.stock_smaller", sizes = &short.join(", ")).to_string())
+}
+
 /// The sizes the form filled in, worked out again from `around` (see [`fill_blanks`]): the ones
 /// typed over and the ones cleared to type again stay as they are.
 pub fn refill(doc: &Document, f: &mut StockFields, around: &Value) {
@@ -679,6 +728,9 @@ fn fill_from(doc: &Document, f: &mut StockFields, around: &Value) {
     let round = (around["kind"] == "cylinder").then(|| (num("radius").map(|r| 2.0 * r), num("z_max").zip(num("z_min")).map(|(hi, lo)| hi - lo)));
     let read = |v: &str, kind: Kind| length_input::eval(doc, v, kind).ok().filter(|n| n.is_finite());
     let tenon_height = read(&f.tenon_height, Kind::Length).filter(|mm| *mm > 0.0).unwrap_or(TENON_HEIGHT_MM);
+    let given = f.proshop.row(t).filter(|_| !t.relative()).zip(needed(doc, f)).map(|(row, part)| crate::manufacture_part_stock::given(row, part));
+    f.filled.given = given.unwrap_or_default();
+    let given = f.filled.given;
     if !t.relative() {
         // The height filled here has the extra on top in it: the stock's top goes up by that, not
         // its bottom down. A top typed over stays.
@@ -686,25 +738,32 @@ fn fill_from(doc: &Document, f: &mut StockFields, around: &Value) {
         let top_untouched = f.fixed_top.trim().is_empty() || read(&f.fixed_top, Kind::Length) == Some(0.0);
         if height.trim().is_empty() && top_untouched && read(&f.top, Kind::Length).is_some_and(|mm| mm > 0.0) {
             f.fixed_top = f.top.clone();
+            // ProShop's height is what it is: no more goes on top than it leaves over the part.
+            let height = if t.boxed() { given.size[2] } else { given.length };
+            if let Some(spare) = height.zip(needed(doc, f)).map(|(h, [_, _, part])| (h - part).max(0.0))
+                && read(&f.top, Kind::Length).is_some_and(|top| top > spare)
+            {
+                f.fixed_top = length_input::shown(doc, spare);
+            }
         }
         if let Some(mut e) = extents.filter(|_| t.boxed()) {
             // Unless the bottom of the box around the part already has it ([`room_for_tenon`]).
             if t.dovetail() && f.tenon_added.is_none() {
                 e[2] += tenon_height;
             }
-            for (v, mm) in f.size.iter_mut().zip(e) {
-                fill(v, Some(mm));
+            for ((v, mm), given) in f.size.iter_mut().zip(e).zip(given.size) {
+                fill(v, given.or(Some(mm)));
             }
         }
         if let Some((diameter, length)) = round.filter(|_| !t.boxed()) {
-            fill(&mut f.diameter, diameter);
-            fill(&mut f.length, length);
+            fill(&mut f.diameter, given.diameter.or(diameter));
+            fill(&mut f.length, given.length.or(length));
         }
     }
     let typed = |v: &str| length_input::eval(doc, v, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
     if matches!(t, StockType::FixedTube | StockType::RelativeTube) {
         let outside = if t.relative() { round.and_then(|(d, _)| d) } else { typed(&f.diameter) };
-        fill(&mut f.inner_diameter, outside.map(|d| d / 2.0));
+        fill(&mut f.inner_diameter, given.inner_diameter.or(outside.map(|d| d / 2.0)));
     }
     if t.dovetail() {
         let across_at = usize::from(f.tenon_along == 0);
@@ -856,16 +915,43 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
         }
         _ => {
             ui_kit::text(ui, tr!("ui.cam.stock_fixed_note"), ui_kit::Text::Note("cam_stock_fixed_note"));
+            // Several of ProShop's rows fit, or it isn't sure of the one: the programmer says.
+            let rows: Vec<String> = f.proshop.rows(t).iter().map(|r| r.words()).collect();
+            if f.proshop.asks(t) {
+                let none = tr!("ui.cam.stock_proshop_pick").to_string();
+                let names: Vec<&str> = std::iter::once(&none).chain(&rows).map(String::as_str).collect();
+                f.proshop.picked = f.proshop.picked.min(rows.len());
+                ui_kit::choice_row(ui, tr!("ui.cam.stock_proshop"), "cam_stock_proshop", &mut f.proshop.picked, &names);
+            }
+            // Where a size came from is in its hover, not a line of its own (George, 2026-12-23:
+            // "we dont need the extra text").
+            let from_proshop = f.proshop.source(t);
+            let around = match f.proshop.error() {
+                Some(why) => format!("{}\n{}", tr!("ui.cam.stock_from_part"), tr!("ui.cam.stock_proshop_error", why = why)),
+                None => tr!("ui.cam.stock_from_part").to_string(),
+            };
+            let given = f.filled.given;
+            let mut size_row = |label: &str, text: &mut String, was: &str, given: Option<f64>| {
+                let filled = !text.trim().is_empty() && text.as_str() == was;
+                match from_proshop.as_ref().filter(|_| given.is_some()).or(Some(&around)).filter(|_| filled) {
+                    Some(tip) => ui_kit::with_row_label_tooltip(ui, tip, |ui| ui_kit::expr_row(ui, label, text)),
+                    None => ui_kit::expr_row(ui, label, text),
+                };
+            };
+            let was = &f.filled;
             if t.boxed() {
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_x"), &mut f.size[0]);
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_y"), &mut f.size[1]);
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_z"), &mut f.size[2]);
+                size_row(tr!("ui.cam.stock_size_x"), &mut f.size[0], &was.size[0], given.size[0]);
+                size_row(tr!("ui.cam.stock_size_y"), &mut f.size[1], &was.size[1], given.size[1]);
+                size_row(tr!("ui.cam.stock_size_z"), &mut f.size[2], &was.size[2], given.size[2]);
             } else {
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_diameter"), &mut f.diameter);
+                size_row(tr!("ui.cam.stock_diameter"), &mut f.diameter, &was.diameter, given.diameter);
                 if t == StockType::FixedTube {
-                    ui_kit::expr_row(ui, tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter);
+                    size_row(tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter, &was.inner_diameter, given.inner_diameter);
                 }
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_length"), &mut f.length);
+                size_row(tr!("ui.cam.stock_length"), &mut f.length, &was.length, given.length);
+            }
+            if let Some(why) = smaller_than_part(&app.session.doc, f) {
+                ui_kit::text(ui, &why, ui_kit::Text::Error("cam_stock_smaller"));
             }
             ui_kit::expr_row(ui, tr!("ui.cam.stock_fixed_top"), &mut f.fixed_top);
             if t.dovetail() {
