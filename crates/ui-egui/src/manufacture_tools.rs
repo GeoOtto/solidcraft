@@ -693,11 +693,12 @@ fn tool_row(app: &crate::SolveApp, ui: &mut egui::Ui, t: &Value, used: usize, pi
         let cell = if i == 0 { cell.with_min_x(icon.right()) } else { cell };
         ui.scope_builder(egui::UiBuilder::new().max_rect(cell.shrink2(egui::vec2(2.0, 0.0))), |ui| {
             ui.set_clip_rect(cell.intersect(ui.clip_rect()));
-            // The offsets that are not the T number, in red before the description.
+            // The offsets that are not the T number, in red after the description.
             if i == 1 {
                 ui.horizontal(|ui| {
-                    crate::manufacture_tool_offsets::mark(ui, t);
-                    ui_kit::text(ui, &text, style());
+                    crate::manufacture_tool_offsets::marked(ui, t, |ui| {
+                        ui_kit::text(ui, &text, style());
+                    });
                 });
             } else {
                 ui_kit::text(ui, &text, style());

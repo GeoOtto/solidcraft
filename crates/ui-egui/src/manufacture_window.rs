@@ -1590,8 +1590,9 @@ fn program_view(
                         let size = ui_kit::row_height() * 0.8;
                         let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
                         crate::icons::paint_icon(ui.painter(), at, tool_icon(t), 1.0);
-                        ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-                        crate::manufacture_tool_offsets::mark(ui, t);
+                        crate::manufacture_tool_offsets::marked(ui, t, |ui| {
+                            ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                        });
                     })
                     .response;
                 let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));

@@ -38,11 +38,24 @@ pub fn words(tool: &Value) -> Option<String> {
     apart(tool).map(|offsets| tr!("ui.cam_tool_offsets_apart", offsets = &offsets, number = &tool["number"].to_string()).to_string())
 }
 
-/// The red mark on a tool's line: the offsets that stand apart.
-pub fn mark(ui: &mut egui::Ui, tool: &Value) {
-    if let Some(offsets) = apart(tool) {
-        ui_kit::status_line(ui, &offsets, ui_kit::StatusTone::Error);
-    }
+/// A tool's name on its line, drawn by `name`, with the offsets that stand apart in red at the
+/// line's right end. The name gives way to the mark, so a narrow panel never cuts the mark off.
+/// Returns where the mark is.
+pub fn marked(ui: &mut egui::Ui, tool: &Value, name: impl FnOnce(&mut egui::Ui)) -> Option<egui::Rect> {
+    let Some(offsets) = apart(tool) else {
+        name(ui);
+        return None;
+    };
+    let t = solidcraft_theme::Tokens::get();
+    let mark = egui::RichText::new(&offsets).size(t.font_label).color(t.error);
+    let width = ui.painter().layout_no_wrap(offsets.clone(), egui::FontId::proportional(t.font_label), t.error).size().x.ceil();
+    let left = (ui.available_width() - width - ui.spacing().item_spacing.x).max(0.0);
+    let row = egui::vec2(left, ui_kit::row_height());
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_width(left);
+        name(ui);
+    });
+    Some(ui.add(egui::Label::new(mark).extend()).rect)
 }
 
 /// The red sentence, and the button that sets H and D to the T number. Returns whether it was
