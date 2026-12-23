@@ -128,3 +128,17 @@ fn fixtures_are_see_through_by_default_and_never_vanish_on_the_slider() {
     assert_eq!(alphas(0), alphas(LEAST_OPACITY), "the eye hides them, not the slider");
     assert!(alphas(LEAST_OPACITY).0 > 0);
 }
+
+#[test]
+fn the_row_in_the_corner_keeps_clear_of_what_lies_over_the_view() {
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+    let (view, size) = (r(0.0, 160.0, 1600.0, 1000.0), egui::vec2(296.0, 28.0));
+    assert_eq!(row_spot(view, &[], size), r(8.0, 964.0, 304.0, 992.0));
+    // The left panel, the History bar and the navigation bar, as the window opens: the row goes
+    // over the History bar, between the other two.
+    let (left, history, navigation) = (r(8.0, 166.0, 257.0, 941.0), r(8.0, 949.0, 1592.0, 992.0), r(610.0, 906.0, 990.0, 944.0));
+    assert_eq!(row_spot(view, &[left, history, navigation], size), r(265.0, 913.0, 561.0, 941.0));
+    // No room between them: over the navigation bar.
+    let wide = r(400.0, 906.0, 990.0, 944.0);
+    assert_eq!(row_spot(view, &[left, history, wide], size), r(265.0, 870.0, 561.0, 898.0));
+}

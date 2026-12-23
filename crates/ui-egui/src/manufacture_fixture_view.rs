@@ -317,6 +317,21 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     }
 }
 
+/// Where a row of `size` goes in `area`: as low, then as far left, as `covers` (what lies over the
+/// view) leave free. In the corner when they leave no room.
+fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::Rect {
+    const GAP: f32 = 8.0;
+    let mut bottoms = vec![area.bottom()];
+    bottoms.extend(covers.iter().map(|c| c.top()).filter(|y| *y < area.bottom()));
+    bottoms.sort_by(|a, b| b.total_cmp(a));
+    let mut lefts = vec![area.left()];
+    lefts.extend(covers.iter().map(|c| c.right()).filter(|x| *x > area.left()));
+    lefts.sort_by(f32::total_cmp);
+    let at = |left: f32, bottom: f32| egui::Rect::from_min_size(egui::pos2(left + GAP, bottom - GAP - size.y), size);
+    let free = |r: &egui::Rect| area.contains_rect(*r) && !covers.iter().any(|c| c.intersects(*r));
+    bottoms.iter().flat_map(|b| lefts.iter().map(move |l| (*l, *b))).map(|(l, b)| at(l, b)).find(free).unwrap_or_else(|| at(area.left(), area.bottom()))
+}
+
 /// Keep the shown setup's fixtures worked out (on a thread), and draw in the view's corner the eye
 /// that shows or hides them and, in words, what of them is not drawn: a fixture whose model
 /// couldn't be read, a part drawing, or a placement that failed. An empty view never reads as
@@ -331,16 +346,19 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
     let shown = answer(app, painter.ctx(), setup, library_folder(app, false));
     let tokens = Tokens::get();
-    let area = painter.clip_rect();
     let hidden = HIDDEN.load(Ordering::Acquire);
-    let eye = egui::Rect::from_min_size(area.left_bottom() + egui::vec2(8.0, -32.0), egui::vec2(24.0, 24.0));
+    // Clear of the panels, the History bar and the navigation bar that lie over the view: what is
+    // not drawn is said here, so it must be where it can be read.
+    let mut covers = crate::shell::covered_rects(app);
+    covers.extend(app.viewport.layout.as_ref().map(|l| l.navigation));
+    let row = row_spot(painter.clip_rect(), &covers, egui::vec2(296.0, tokens.control_height));
+    let eye = egui::Rect::from_center_size(row.left_center() + egui::vec2(12.0, 0.0), egui::vec2(24.0, 24.0));
     let label = if hidden { tr!("ui.cam.fix_view_show") } else { tr!("ui.cam.fix_view_hide") };
     let ink = hidden.then_some(tokens.text_dim);
     if crate::ui_kit::icon_button_colored(ui, eye, "eye", label, ink).clicked() {
         HIDDEN.store(!hidden, Ordering::Release);
         ui.ctx().request_repaint();
     }
-    let mut notes_at = eye.right_bottom() + egui::vec2(8.0, 0.0);
     if !hidden {
         let mut opacity = opacity(app);
         // As high as the kit draws a control, on one middle line with the eye.
@@ -368,7 +386,6 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             app.preferences.cam_fixture_opacity = if solid { back } else { 100 };
             ui.ctx().request_repaint();
         }
-        notes_at = egui::pos2(button.right() + 8.0, eye.bottom());
     }
     let notes = match shown.as_deref() {
         _ if hidden => Vec::new(),
@@ -380,7 +397,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         return;
     }
     let font = egui::TextStyle::Small.resolve(&painter.ctx().global_style());
-    painter.text(notes_at, egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
+    painter.text(row.left_top() - egui::vec2(0.0, 4.0), egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
 }
 
 /// The lines that say what of `shown` is missing from the drawing, in words.
