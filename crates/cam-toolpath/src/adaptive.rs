@@ -1636,7 +1636,7 @@ fn piece_plan_rounding<K: Regions>(
     // end check. From the air each front's inside corners are rounded, and every front takes
     // the stock it would leave standing thinner than a share of the stepover (see [`settled`]).
     let air_round = if seed.is_some() { AIR_ROUND * r } else { 0.0 };
-    let mut walls = ThinWalls { half: THIN_WALL * ae / 2.0, least: r, room: None, piece_closed: None };
+    let mut walls = ThinWalls { half: thin_wall(ae, r) / 2.0, least: r, room: None, piece_closed: None };
     // Where the first front [`settled`] changed stands, with today's front for it (see
     // `go_back` below), and whether settling is still on.
     let mut undo: Option<(usize, Vec<Region2>, Vec<Chain>, f64)> = None;
@@ -2561,6 +2561,14 @@ pub const CORNER_ROUND: f64 = 0.2;
 /// stepdowns; "the load may float slightly"): the side cut there is up to `1 + THIN_WALL` times
 /// the stepover, over a short stretch, and its feed is slowed as any over-limit stretch is.
 pub const THIN_WALL: f64 = 0.5;
+
+/// The thinnest wall (mm) a pass at the load `ae` leaves for the next one: thinner goes with it.
+/// [`THIN_WALL`] of the load, but no more than half of what the load leaves of the tool's width:
+/// at 1.5 in on a 2 in tool the last pass along a wall took up to 2.25, all the tool has (George's
+/// long part, 2026-12-23).
+fn thin_wall(ae: f64, r: f64) -> f64 {
+    (THIN_WALL * ae).min((2.0 * r - ae) / 2.0).max(0.0)
+}
 
 /// What [`settled`] keeps between fronts: half the thinnest wall to leave, and the piece shrunk
 /// by it (made on first use; `Some(None)` once it could not be made exactly).
@@ -5040,6 +5048,17 @@ mod tests {
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
         Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+    }
+
+    /// The thin wall that goes with a pass is half the load up to a load of the tool's radius, as it
+    /// always was, and above that never more than half of what the load leaves of the tool.
+    #[test]
+    fn a_thin_wall_leaves_the_tool_some_of_its_width() {
+        for ae in [0.1, 2.0, 5.0] {
+            assert_eq!(thin_wall(ae, 5.0), THIN_WALL * ae);
+        }
+        assert_eq!(thin_wall(7.5, 5.0), 1.25);
+        assert_eq!(thin_wall(10.0, 5.0), 0.0);
     }
 
     #[test]
