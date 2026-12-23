@@ -455,3 +455,41 @@ fn a_folder_that_is_not_there_still_answers_and_says_so() {
     assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("built_in"));
     assert!(o["feeds_filled"][0]["from"]["why"].as_str().unwrap().contains("can't be reached"));
 }
+
+/// The setup changed while the shop's folder is away: another machine keeps the shop's numbers and
+/// their marks, another material takes built-in ones, marked (Verify Vera, 2026-12-23).
+#[test]
+fn a_setup_changed_with_the_folder_away_keeps_the_shops_numbers_for_the_same_material() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-feeds-setup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shop-feeds.json"), MADE_UP).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    for said in [true, false] {
+        let mut s = session();
+        let setup = setup_id(&s);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shop-feeds.json"), MADE_UP).unwrap();
+        let id = create(&mut s, json!({"feeds_folder": folder.clone()}));
+        let shops = op(&mut s, &id);
+        assert_eq!(from(&shops, "spindle_rpm").as_deref(), Some("shop_row"));
+        // The caller says it is away, though it is there; or it is found gone.
+        if !said {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": setup.clone(), "machine": "umc-750", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
+        );
+        assert_eq!(op(&mut s, &id), shops, "another machine, said: {said}");
+        let r = run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": setup, "material_text": "Steel 1018", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
+        );
+        assert_eq!(r["feeds_filled"][0], id.as_str());
+        let steel = op(&mut s, &id);
+        assert_eq!(from(&steel, "spindle_rpm").as_deref(), Some("built_in"));
+        assert_ne!(steel["spindle_rpm"], shops["spindle_rpm"]);
+    }
+}
