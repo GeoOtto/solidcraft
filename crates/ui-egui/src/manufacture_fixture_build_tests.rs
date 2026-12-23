@@ -156,7 +156,9 @@ fn a_saved_fixture_comes_in_with_its_first_vise_holding_the_stock_and_a_second_s
         state(&f),
         [("two/riser", None, false, false), ("two/vise", on("two/riser", 1), true, false), ("two/vise-2", on("two/riser", 2), false, false)]
     );
-    assert_eq!(groups(&f), ["two", "two", "two"]);
+    assert!(f.uses.iter().all(|u| u.group.as_ref().is_some_and(|g| g.id == "two")));
+    // The names a next pick must not take again.
+    assert!(!groups(&f).is_empty() && groups(&f).iter().all(|g| g == "two"));
     add_pieces(&doc, &mut f, saved_pieces("two-2"));
     assert_eq!(state(&f)[3], ("two-2/riser", None, false, true));
     assert_eq!(f.uses[3].place_beside.as_deref(), Some("two/riser"));
