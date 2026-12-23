@@ -260,6 +260,22 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
         c.warning("flutes", "is 0");
     }
 
+    // The shaft above the neck.
+    if tool.shaft.len() > MAX_HOLDER_SEGMENTS {
+        c.error("shaft", format!("has {} segments, the limit is {MAX_HOLDER_SEGMENTS}", tool.shaft.len()));
+    } else {
+        for (i, s) in tool.shaft.iter().enumerate() {
+            c.length(&format!("shaft[{i}].height"), s.height);
+            c.length(&format!("shaft[{i}].lower_diameter"), s.lower_diameter);
+            c.length(&format!("shaft[{i}].upper_diameter"), s.upper_diameter);
+        }
+        // The sections sit above the shoulder; reaching past the stick-out puts them in the holder.
+        let top = tool.shoulder_length + tool.shaft.iter().map(|s| s.height).sum::<f64>();
+        if !tool.shaft.is_empty() && longer(top, tool.body_length) {
+            c.warning("shaft", format!("runs to {top:.3} mm, past the stick-out ({:.3} mm), into the holder", tool.body_length));
+        }
+    }
+
     // The holder.
     if let Some(holder) = &tool.holder {
         c.text("holder.description", &holder.description);
@@ -315,13 +331,39 @@ pub fn check_tool(index: usize, tool: &Tool) -> Vec<Problem> {
     c.out
 }
 
-/// Tools with a point, whose tip angle matters to a toolpath.
 /// An angle stored in radians, as a person reads it in a problem message.
 fn degrees(angle: f64) -> String {
     let d = angle.to_degrees();
     if d.is_finite() { format!("{} degrees", (d * 1000.0).round() / 1000.0) } else { format!("{angle} rad") }
 }
 
+/// A chamfer mill's point as another program states it: Fusion gives the angle of one side from
+/// the tool's axis, where [`Tool::tip_angle`] is the angle across the point. A chamfer mill with
+/// only the side angle gets its point from it (45 degrees a side is a 90 degree point), and the
+/// side angle is cleared, which every strategy would refuse on a pointed tool. When both are given
+/// and disagree, the point is kept as given and a warning names both numbers.
+pub fn point_from_side_angle(index: usize, tool: &mut Tool) -> Option<Problem> {
+    if tool.kind != ToolKind::ChamferMill {
+        return None;
+    }
+    // Anything that isn't a side angle stays for `check_tool` to refuse.
+    let side = tool.taper_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < FRAC_PI_2)?;
+    tool.taper_angle = None;
+    let point = *tool.tip_angle.get_or_insert(2.0 * side);
+    if (point - 2.0 * side).abs() <= crate::lookup::ANGLE_TOLERANCE {
+        return None;
+    }
+    let message = format!(
+        "is {} across the point, but its side angle of {} makes {}; {} is used, check the tool",
+        degrees(point),
+        degrees(side),
+        degrees(2.0 * side),
+        degrees(point)
+    );
+    Some(Problem::warning(Some(ToolRef::of(index, tool)), "tip_angle", message))
+}
+
+/// Tools with a point, whose tip angle matters to a toolpath.
 fn needs_tip_angle(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
 }

@@ -335,7 +335,8 @@ fn engraved_text_posts_the_strokes_and_a_serial_number_is_refused() {
 fn what_the_control_has_no_code_for_is_left_out_and_the_rest_is_posted() {
     // George's go-through rule: the post never holds the program. A toolpath with something the
     // control has no correct code for is left out with a comment in its place; the next one posts.
-    let lean = Move { kind: MoveKind::Linear, to: p(1.0, 0.0, 0.0), axis: [0.6, 0.0, 0.8], feed: 10.0 * IN };
+    let lean =
+        Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: p(1.0, 0.0, 0.0), axis: [0.6, 0.0, 0.8], feed: 10.0 * IN };
     let swarf = path("Swarf", "em", 6000.0, vec![rapid(p(0.0, 0.0, 1.0)), lean]);
     let (text, warnings) = posted(&vcez(), &[swarf.clone(), contour()], PostOptions::default(), Some(&TestTable));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -368,12 +369,19 @@ fn what_the_control_has_no_code_for_is_left_out_and_the_rest_is_posted() {
 #[test]
 fn what_used_to_hold_the_program_is_now_a_warning_and_posts() {
     // Options this control has no code for are not used, and the program says nothing else.
-    let smooth = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01) }), ..PostOptions::default() };
+    let smooth =
+        PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: Some(0.01), face: None }), ..PostOptions::default() };
     let (text, why) = warned(&mill(), &[contour()], smooth, Some(&TestTable));
     assert!(why.contains("G187") && text.contains("G01 Z-0.25"), "{why}");
-    let park = PostOptions { park_table_forward: true, ..PostOptions::default() };
+    let park = PostOptions { park_at_end: ParkAtEnd::TableForward, ..PostOptions::default() };
     let (text, why) = warned(&mill(), &[contour()], park, Some(&TestTable));
-    assert!(why.contains("forward") && !text.contains("G53 Y"), "{why}");
+    assert!(why.contains("parking the table") && !text.contains("G53 Y"), "{why}");
+    let clamps = PostOptions { rotary_clamps: true, ..PostOptions::default() };
+    let (text, why) = warned(&mill(), &[contour()], clamps, Some(&TestTable));
+    assert!(why.contains("M10 to M13") && !text.contains("M10") && !text.contains("M11"), "{why}");
+    let fast = PostOptions { fast_tool_change: true, ..PostOptions::default() };
+    let (_, why) = warned(&mill(), &[contour()], fast, Some(&TestTable));
+    assert!(why.contains("fast tool change"), "{why}");
     // An R plane below the hole's top: posted as programmed (R-0.1 under a top at 0), with a warning.
     let low = cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, -0.1, 8.0);
     let (text, why) = warned(
@@ -419,10 +427,11 @@ fn a_toolpath_under_control_or_wear_comp_is_left_out_and_the_rest_posts() {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let w = &warnings[0];
         assert!(w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(&format!("{comp:?}")) && w.text.contains("G41"), "{w:?}");
-        assert!(text.contains("(CONTOUR LEFT OUT: "), "{text}");
+        // The comment names the operation by its name ("Contour name"), the warning by its id.
+        assert!(text.contains("(CONTOUR NAME LEFT OUT: "), "{text}");
         let code: Vec<&str> = text.lines().filter(|l| !l.starts_with('(')).collect();
         assert!(!text.contains("G01 Z-0.25") && !code.iter().any(|l| l.contains("G41") || l.contains("G42")), "{text}");
-        assert!(text.contains("(SPOT)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
+        assert!(text.contains("(SPOT NAME)") && text.contains("G01 Z-0.05") && text.contains("M30"), "{text}");
     }
 }
 
@@ -466,15 +475,27 @@ fn hostile_toolpaths_never_panic_on_the_mazak_post() {
         {
             let mut text_move = engrave(text("A"), [v, w, 0.0], v, w, v, w, v > 0.0);
             if let MoveKind::TextEngrave { strokes, .. } = &mut text_move.kind {
-                strokes.push(Move { kind: MoveKind::Linear, to: [w, v, w], axis: UP, feed: v });
+                strokes.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [w, v, w], axis: UP, feed: v });
             }
             let moves = vec![
                 section("x", v > 0.0),
-                Move { kind: MoveKind::Rapid, to: [v, w, v], axis: [0.0, 0.0, 1.0], feed: v },
-                Move { kind: MoveKind::Arc { center: [w, v, 0.0], normal: [v, w, v], ccw: v > 0.0 }, to: [v, 0.0, w], axis: UP, feed: w },
-                Move { kind: MoveKind::Cycle { cycle: c, depth: v, retract: w }, to: [w, w, w], axis: UP, feed: v },
+                Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [v, w, v], axis: [0.0, 0.0, 1.0], feed: v },
+                Move {
+                    role: solidcraft_cam_model::MoveRole::Auto,
+                    kind: MoveKind::Arc { center: [w, v, 0.0], normal: [v, w, v], ccw: v > 0.0 },
+                    to: [v, 0.0, w],
+                    axis: UP,
+                    feed: w,
+                },
+                Move {
+                    role: solidcraft_cam_model::MoveRole::Auto,
+                    kind: MoveKind::Cycle { cycle: c, depth: v, retract: w },
+                    to: [w, w, w],
+                    axis: UP,
+                    feed: v,
+                },
                 text_move,
-                Move { kind: MoveKind::Linear, to: [1.0, 2.0, 3.0], axis: [v, 0.0, w], feed: w },
+                Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [1.0, 2.0, 3.0], axis: [v, 0.0, w], feed: w },
             ];
             for plane in [None, Some(([v, 0.0, 0.0], [w, 1.0, 0.0], [v, w, 1.0])), Some(([0.0; 3], [w, 1.0, v], [1.0, v, w]))] {
                 let mut tp = path("Junk", "tap", if i % 2 == 0 { v } else { 500.0 }, moves.clone());
@@ -670,7 +691,7 @@ fn smoothing_wraps_finishing_sections_in_g61_1_and_g64() {
     let mut b = contour();
     b.operation = "Contour 2".into();
     b.moves.insert(0, section("Finish 2", true));
-    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None }), ..PostOptions::default() };
+    let options = PostOptions { smoothing: Some(ControlSmoothing { rough: 2, finish: 3, tolerance: None, face: None }), ..PostOptions::default() };
     let text = match run_with(&mill(), 54, &[a.clone(), b.clone()], options, None) {
         Ok(t) => t,
         Err(e) => panic!("post failed: {e}"),
@@ -698,4 +719,25 @@ fn probing_is_refused_on_the_mazak_until_its_cycles_are_cited() {
     ];
     let r = run_setup(&mill(), &setup(54), &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), Some(&TestTable));
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe top" && why.contains("move 2 is a probe move")), "{r:?}");
+}
+
+#[test]
+fn g17_is_back_before_anything_that_follows_an_upright_arc_on_the_mazak() {
+    let hole = |c| cycle(p(1.0, 1.0, 0.0), c, 0.5, 0.1, 10.0);
+    let paths = [
+        upright("Round A"),
+        path("Drill", "drill", 3000.0, vec![hole(DrillCycle::Drill { dwell_s: 0.0 })]),
+        upright("Round B"),
+        path("Tap", "tap", 500.0, vec![hole(DrillCycle::Tap { rigid: true })]),
+    ];
+    let (text, warnings) = posted(&mill(), &paths, PostOptions::default(), None);
+    assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
+    assert_order(&text, &["(ROUND A)", "G18 G03", "T2 ", "(DRILL)", "G17", "G43", "G98 G81"]);
+    assert_order(&text, &["(ROUND B)", "G18 G03", "T3 ", "(TAP)", "G17", "G43", "G98 G84"]);
+    assert_eq!(g17s(&text), 2, "{text}");
+    // Inside one operation.
+    let mut moves = upright("x").moves;
+    moves.push(hole(DrillCycle::Drill { dwell_s: 0.0 }));
+    let (text, _) = posted(&mill(), &[path("Mixed", "em", 5000.0, moves)], PostOptions::default(), None);
+    assert_order(&text, &["G18 G03", "G17", "G98 G81"]);
 }

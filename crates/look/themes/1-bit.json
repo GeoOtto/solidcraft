@@ -71,6 +71,18 @@
       "#000000",
       "#000000"
     ],
+    "toolpath_moves": [
+      "#000000",
+      "#000000",
+      "#000000",
+      "#000000",
+      "#000000",
+      "#000000",
+      "#000000",
+      "#000000",
+      "#000000",
+      "#000000"
+    ],
     "control_border": "#000000",
     "control_fill": "#ffffff",
     "navigator_border": "#000000",
@@ -85,6 +97,7 @@
     "dialog_rule": "#000000",
     "dimension": "#000000",
     "dimension_driven": "#000000",
+    "end_plate_mating": "#000000",
     "error": "#000000",
     "field": "#ffffff",
     "file_background": "#ffffff",

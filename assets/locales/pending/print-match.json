@@ -1,0 +1,34 @@
+{
+  "en": {
+    "cmd.print_features": "Print Feature List",
+    "cmd.print_match": "Match Print Callouts"
+  },
+  "ar": {
+    "cmd.print_features": "قائمة ميزات الرسم",
+    "cmd.print_match": "مطابقة تعليقات الرسم"
+  },
+  "de": {
+    "cmd.print_features": "Merkmalliste der Zeichnung",
+    "cmd.print_match": "Zeichnungsangaben zuordnen"
+  },
+  "he": {
+    "cmd.print_features": "רשימת מאפייני השרטוט",
+    "cmd.print_match": "התאמת הערות השרטוט"
+  },
+  "ja": {
+    "cmd.print_features": "図面フィーチャー一覧",
+    "cmd.print_match": "図面の注記を照合"
+  },
+  "ko": {
+    "cmd.print_features": "도면 형상 목록",
+    "cmd.print_match": "도면 주석 맞추기"
+  },
+  "vi": {
+    "cmd.print_features": "Danh sách đặc điểm bản vẽ",
+    "cmd.print_match": "Khớp chú thích bản vẽ"
+  },
+  "zh": {
+    "cmd.print_features": "图纸特征清单",
+    "cmd.print_match": "匹配图纸标注"
+  }
+}

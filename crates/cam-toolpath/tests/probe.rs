@@ -26,7 +26,17 @@ fn ball() -> [ToolBand; 1] {
 }
 
 fn settings(kind: ProbeKind) -> Probe {
-    Probe { probe: kind, target: vec![], overtravel: Q, feed: FEED, clearance: RC, from_stock: false, update: Default::default() }
+    Probe {
+        probe: kind,
+        target: vec![],
+        overtravel: Q,
+        feed: FEED,
+        clearance: RC,
+        from_stock: false,
+        update: Default::default(),
+        angle: Default::default(),
+        print: Default::default(),
+    }
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
@@ -206,12 +216,38 @@ fn a_pocket_starts_at_its_centre_at_the_measuring_height() {
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &walls, &pocketed(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 40.0 });
-    // 26 mm wide is under 2r + 2Q = 26.32: too narrow, left out.
+    // 6 mm wide is under 2r + WALL_MARGIN = 7: too narrow, left out. (The overtravel runs into
+    // the material, so it does not count: 26 mm, under 2r + 2Q, is measured.)
     let narrow =
-        [target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0))];
+        [target("a", side(ProbeAxis::X, 1.0, 37.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 43.0, (10.0, 40.0), -15.0, 0.0))];
+    let (moves, findings) = probe(
+        &K,
+        &settings(ProbeKind::PocketX),
+        &[
+            target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)),
+            target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0)),
+        ],
+        &[],
+        &ball(),
+        SAFE,
+    )
+    .unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 26.0 });
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &narrow, &[], &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("a, b".to_string(), ProbeLeftOut::TooNarrow)]);
+    // 7.5 mm wide: 1.5 mm to spare, under TIGHT_ROOM: probed, with a note to check the first run.
+    let tight = [
+        target("a", side(ProbeAxis::X, 1.0, 36.25, (10.0, 40.0), -15.0, 0.0)),
+        target("b", side(ProbeAxis::X, -1.0, 43.75, (10.0, 40.0), -15.0, 0.0)),
+    ];
+    let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &tight, &[], &ball(), SAFE).unwrap();
+    assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 7.5 });
+    assert!(
+        matches!(&findings[..], [f] if matches!(&f.kind, FindingKind::Note { text, lengths } if text == solidcraft_cam_toolpath::probe::TIGHT_NOTE && (lengths[0] - 1.5).abs() < 1e-9)),
+        "{findings:?}"
+    );
     // 6 mm deep: the tip at -7 would be below the floor at -6, so the wall is too short.
     let shallow =
         [target("a", side(ProbeAxis::X, 1.0, 20.0, (10.0, 40.0), -6.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 60.0, (10.0, 40.0), -6.0, 0.0))];
@@ -238,7 +274,13 @@ fn a_bore_and_a_boss_take_their_size_from_the_cylinder() {
     close(moves[1].to, [50.0, 25.0, 15.08]);
     assert_eq!(
         moves[2].kind,
-        MoveKind::Probe { cycle: ProbeCycle::Boss { diameter: 20.0, z: 3.0 }, overtravel: Q, clearance: RC, stylus_radius: R_BALL, update: Default::default() }
+        MoveKind::Probe {
+            cycle: ProbeCycle::Boss { diameter: 20.0, z: 3.0 },
+            overtravel: Q,
+            clearance: RC,
+            stylus_radius: R_BALL,
+            update: Default::default()
+        }
     );
     // A 2 mm tall boss would put the ball on the block: its wall is too short.
     let short =
@@ -260,11 +302,41 @@ fn a_tall_fixture_on_the_way_down_is_no_clear_approach() {
 }
 
 #[test]
-fn angle_cycles_are_left_out_until_their_macro_is_cited() {
+fn an_angle_starts_like_a_side_surface_with_its_touches_1_mm_inside_the_wall_ends() {
+    use solidcraft_cam_model::{AngleSettings, AngleUse};
+    // The block's +X wall at X100, Y 0..50, Z -20 to 0: start (108.08, 25, -7) as a side surface;
+    // touches 50 - 2 x (3 + 1) = 42 apart, so the ball stays 1 mm inside each end. The angle's
+    // use and tolerance come from the operation.
     let t = [target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0))];
+    let mut s = settings(ProbeKind::AngleX);
+    s.angle = AngleSettings { apply: AngleUse::Rotate, tolerance_deg: 0.25 };
+    let (moves, findings) = probe(&K, &s, &t, &block(), &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(
+        &moves,
+        [108.08, 25.0, -7.0],
+        &ProbeCycle::Angle { axis: ProbeAxis::X, target: 100.0, spacing: 42.0, nominal_deg: 90.0, angle: s.angle },
+    );
+    // A Y-plane angle on the -Y wall.
+    let t = [target("part::south", side(ProbeAxis::Y, -1.0, 0.0, (0.0, 100.0), -20.0, 0.0))];
+    let (moves, _) = probe(&K, &settings(ProbeKind::AngleY), &t, &block(), &ball(), SAFE).unwrap();
+    assert_cycle(
+        &moves,
+        [50.0, -8.08, -7.0],
+        &ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 92.0, nominal_deg: 0.0, angle: AngleSettings::default() },
+    );
+    // A wall 14 mm long leaves 6 mm between touches, not more than the 6 mm ball: left out.
+    let t = [target("part::tab", side(ProbeAxis::X, 1.0, 100.0, (0.0, 14.0), -20.0, 0.0))];
     let (moves, findings) = probe(&K, &settings(ProbeKind::AngleX), &t, &block(), &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
-    assert_eq!(left_out(&findings), vec![("part::east".to_string(), ProbeLeftOut::NotSupported)]);
+    assert_eq!(left_out(&findings), vec![("part::tab".to_string(), ProbeLeftOut::TooNarrow)]);
+    // One wall only, square to the cycle's axis.
+    let two = [
+        target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0)),
+        target("part::west", side(ProbeAxis::X, -1.0, 0.0, (0.0, 50.0), -20.0, 0.0)),
+    ];
+    assert!(probe(&K, &settings(ProbeKind::AngleX), &two, &block(), &ball(), SAFE).is_err());
+    assert!(probe(&K, &settings(ProbeKind::AngleY), &two[..1], &block(), &ball(), SAFE).is_err());
 }
 
 #[test]
@@ -408,6 +480,7 @@ fn probe_tool() -> Tool {
         overall_length: 100.0,
         shaft_diameter: 6.0,
         neck_diameter: None,
+        shaft: Vec::new(),
         taper_angle: None,
         flutes: 0,
         thread_pitch: None,
@@ -421,11 +494,14 @@ fn probe_tool() -> Tool {
         holder: None,
         presets: vec![],
         extra: Default::default(),
+        source: None,
     }
 }
 
 fn probe_op(p: Probe) -> Operation {
     Operation {
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         id: "probe1".into(),
         name: "Probe top".into(),
         tool: "probe".into(),
@@ -439,11 +515,13 @@ fn probe_op(p: Probe) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        imported: None,
     }
 }
 
 fn probe_setup() -> Setup {
     Setup {
+        fixture_avoid: None,
         id: "s1".into(),
         name: "OP1".into(),
         op_number: Some(1),
@@ -456,6 +534,8 @@ fn probe_setup() -> Setup {
         findings: vec![],
         part_bodies: vec![],
         zero_from: None,
+        made_by: None,
+        offset_place: None,
         operations: vec![],
         material: None,
         material_text: None,
@@ -483,7 +563,14 @@ fn generate_makes_a_probing_toolpath_with_no_spindle_or_coolant_and_only_with_a_
     // An end mill is refused.
     let mut mill = probe_tool();
     mill.kind = ToolKind::FlatEndMill;
-    assert!(matches!(generate(&K, &probe_setup(), &op, &mill, &geo), Err(ToolpathError::Probe(_))));
+    // An end mill makes no probing toolpath, saying why (George's go-through rule: never a refusal).
+    let made = generate(&K, &probe_setup(), &op, &mill, &geo).expect("generate never refuses");
+    assert!(made.moves.is_empty());
+    assert!(
+        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::NotMade { why, .. } if why.starts_with("No probe cycles made: tool"))),
+        "{:?}",
+        made.findings
+    );
 }
 
 /// An OMP40-like probe: a 6 mm ball on a 30 mm stylus, a 40 mm body to 80 mm above the tip,

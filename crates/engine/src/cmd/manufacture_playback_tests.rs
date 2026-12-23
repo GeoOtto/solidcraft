@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::json;
 
 use super::{ToolOutline, begin_playback};
+use crate::cmd::manufacture_stock_view::tests::rounded_out;
 use crate::cmd::manufacture_stock_view::{STOPPED, ShownStock, begin_stock_view};
 use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
 
@@ -29,11 +30,12 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     let played = &player.operations()[0];
     assert!(played.id == op && played.start == 0.0 && played.end == player.duration() && player.duration() > 0.0, "{played:?}");
     assert!(played.tool.starts_with('T'), "{played:?}");
-    // Before anything moves the whole 64 x 44 x 21 stock is there; at the end, the stock the
-    // stock view shows after the operation (same cutting; the grids may differ, so within the
-    // pocket's wall area times a cell of each).
+    // Before anything moves the whole 64 x 44 x 21 stock is there (rounded out to the grid); at
+    // the end, the stock the stock view shows after the operation (same cutting; the grids may
+    // differ, so within the pocket's wall area times a cell of each).
     let start = player.stock(0.0, &go).unwrap();
-    assert!((volume(&start) - 64.0 * 44.0 * 21.0).abs() < 1e-6, "{}", volume(&start));
+    let full = rounded_out(&start, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&start) - full).abs() < 1e-6, "{} vs {full}", volume(&start));
     let end = player.stock(player.duration(), &go).unwrap();
     let still = begin_stock_view(&s, &op).unwrap().run(&go).unwrap();
     let slack = 2.0 * 80.0 * 6.0 * (end.cell + still.cell);
@@ -53,6 +55,15 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     assert!(shank.first().is_some_and(|p| p[0] >= flutes[flutes.len() - 1][0] - 1e-9), "{flutes:?} {shank:?}");
     // A time that is no number is the start.
     assert_eq!(player.pose(f64::NAN), player.pose(0.0));
+    // Stepping by move walks from the start to the end and back, never leaving the playback.
+    let (mut t, mut steps) = (0.0, 0);
+    while t < player.duration() && steps < 100_000 {
+        let next = player.step(t, true);
+        assert!(next > t && next <= player.duration(), "{next} after {t}");
+        (t, steps) = (next, steps + 1);
+    }
+    assert!(steps > 3 && t == player.duration(), "{steps} steps to {t}");
+    assert!(player.step(t, false) < t && player.step(0.0, false) == 0.0);
 }
 
 #[test]
@@ -86,4 +97,53 @@ fn a_playback_names_an_operation_it_leaves_out_and_refuses_what_it_cannot_play()
         run(&mut s, "cam.operation.update", json!({"operation": id, "suppressed": true}));
     }
     assert!(begin_playback(&s, &setup).is_err());
+}
+
+#[test]
+fn a_setup_on_the_umc_draws_the_machine_around_the_part_and_says_where_the_offset_was_put() {
+    use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let go = AtomicBool::new(false);
+    // No machine on the setup: nothing to draw, and nothing said about it.
+    let bare = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(bare.machine(0.0, None).is_none());
+    assert!(!bare.notes().iter().any(|n| n.contains("not drawn")), "{:?}", bare.notes());
+    // A machine the job does not have: not drawn, and said.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setup_mut(&setup).unwrap().machine = Some("no-such-mill".into());
+    let missing = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(missing.machine(0.0, None).is_none());
+    assert!(missing.notes().iter().any(|n| n.contains("not drawn") && n.contains("no-such-mill")), "{:?}", missing.notes());
+    {
+        let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.machines.push(solidcraft_cam_kinematics::umc_750());
+        mfg.setup_mut(&setup).unwrap().machine = Some("haas-umc-750".into());
+    }
+    let player = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(player.notes().iter().any(|n| n.contains("made-up place")), "{:?}", player.notes());
+    let t = player.duration() * 0.5;
+    let at = player.machine(t, None).unwrap().unwrap();
+    assert!(!at.bodies.is_empty(), "{at:?}");
+    // An upright tool stands B at 0, and the next moment keeps the C it was handed.
+    assert!(at.joints[3].abs() < 1e-9, "{:?}", at.joints);
+    let mut prev = at.joints.clone();
+    prev[4] = 0.7;
+    let next = player.machine(t, Some(&prev)).unwrap().unwrap();
+    assert!((next.joints[4] - 0.7).abs() < 1e-9, "{:?}", next.joints);
+    // With the offset typed in the setup, the machine is drawn there and the note goes.
+    {
+        let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.setup_mut(&setup).unwrap().offset_place = Some(OffsetPlace { at: [-400.0, -200.0, -500.0], from: OffsetFrom::Typed });
+    }
+    let typed = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(!typed.notes().iter().any(|n| n.contains("made-up place")), "{:?}", typed.notes());
+    let pose = typed.pose(t).unwrap().pose;
+    let placed = typed.machine(t, None).unwrap().unwrap();
+    // Upright, the rotaries stay at 0 and X and Y are the offset plus the tip in the setup's WCS.
+    let wcs = solidcraft_cam_sim::process::wcs_frame(&s.doc.manufacture.setup(&setup).unwrap().wcs).unwrap();
+    let tip = wcs.inverse().point(pose.tip);
+    let j = &placed.joints;
+    assert!(j.len() == 5 && j[3].abs() < 1e-9 && j[4].abs() < 1e-9, "{j:?}");
+    assert!((j[2] - (-400.0 + tip.x)).abs() < 1e-6 && (j[1] - (-200.0 + tip.y)).abs() < 1e-6, "{j:?} {tip:?}");
 }

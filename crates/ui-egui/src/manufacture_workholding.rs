@@ -81,6 +81,9 @@ pub struct WorkholdingFields {
     pub design: Vec<String>,
     /// What they were when the form opened, so an edit sends them only when changed.
     pub design_was: Option<Vec<String>>,
+    /// The shop's parallels height as shown, filled in when parallels are ticked with no height
+    /// yet; empty: left for the person to type.
+    pub parallels_height: String,
 }
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
@@ -355,6 +358,15 @@ fn save_config(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) {
     }
 }
 
+/// Parallels ticked on or off; ticked on with no height yet, the shop's height is filled in
+/// (`shop`, as shown; empty: left for the person to type).
+pub(crate) fn tick_parallels(u: &mut UseFields, shop: &str) {
+    u.parallels = !u.parallels;
+    if u.parallels && u.parallel_height.trim().is_empty() {
+        u.parallel_height = shop.to_string();
+    }
+}
+
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
     let doc = &app.session.doc;
@@ -372,7 +384,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         && without_configs(lib) != without_configs(&u.def)
     {
         ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "", true, false).clicked() {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
             let configs = std::mem::take(&mut u.def.configs);
             u.def = FixtureDef { configs, ..lib.clone() };
         }
@@ -404,7 +416,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
         if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
-            u.parallels = !u.parallels;
+            tick_parallels(u, &f.parallels_height);
         }
         if u.parallels {
             ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
@@ -437,9 +449,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut save = false;
     if library_def.is_some() && !f.folder.is_empty() {
         ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
-        save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "", true, false).clicked();
+        save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "save", true, false).clicked();
     }
-    let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "", true, true).clicked();
+    let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
     if save {
         save_config(app, f, i);
     }
@@ -467,7 +479,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     if let Some(note) = &f.library_note {
         ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
     }
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "", true, false).clicked() {
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "library", true, false).clicked() {
         choose_folder(app);
     }
     if f.uses.is_empty() {
@@ -497,12 +509,22 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         let names: Vec<&str> = free.iter().map(|d| d.name.as_str()).collect();
         f.add = f.add.min(free.len() - 1);
         ui_kit::choice_row(ui, tr!("ui.cam.fix_add_pick"), "cam_fix_add_pick", &mut f.add, &names);
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_add"), "", true, false).clicked()
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_add"), "cam_fixture", true, false).clicked()
             && let Some(def) = free.get(f.add).map(|d| (*d).clone())
         {
             f.uses.push(fresh_use(&app.session.doc, &def));
             f.add = 0;
         }
+    }
+}
+
+/// Hands the engine the fixture library folder preference before each command, so Generate keeps
+/// the tool clear of the setups' library fixtures (blank: none, and they are named unchecked).
+pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, prefs: &crate::prefs::Prefs) {
+    let folder = prefs.cam_fixture_library.trim();
+    let folder = (!folder.is_empty()).then(|| folder.to_string());
+    if session.cam_fixture_folder != folder {
+        session.cam_fixture_folder = folder;
     }
 }
 

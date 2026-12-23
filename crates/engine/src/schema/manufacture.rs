@@ -188,6 +188,40 @@ pub struct SetupCreateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub workholding: Option<Vec<Value>>,
+    /// Where the setup's work offset sits on the machine: `{"at": [x, y, z]}`, the register's
+    /// machine X Y Z of the work zero in mm (rotaries at zero, Z at the spindle gauge line), as
+    /// typed; `{"at": null}` clears it (not known). Left out: not known.
+    #[serde(default)]
+    pub offset_place: Option<OffsetPlaceParams>,
+    /// How far the setup's toolpaths keep off its fixtures: `{"set": {"radial": mm, "axial": mm}}`.
+    /// Left out or `{"set": null}`: the shop default, .100" (2.54 mm) both ways.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
+}
+
+/// Fixture avoid distances, typed; `set: null` clears them (the setup's, then the shop default).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureAvoidParams {
+    pub set: Option<FixtureAvoidDistances>,
+}
+
+/// How far toolpaths keep off fixtures, mm.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureAvoidDistances {
+    /// Sideways from the tool's side.
+    pub radial: f64,
+    /// Up and down from the tool's tip.
+    pub axial: f64,
+}
+
+/// A setup's work offset place on the machine, typed.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OffsetPlaceParams {
+    /// The register's machine X, Y and Z of the work zero, mm; `null` clears the place.
+    pub at: Option<[f64; 3]>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -231,6 +265,15 @@ pub struct SetupUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<Vec<Value>>")]
     pub workholding: Option<Vec<Value>>,
+    /// Where the setup's work offset sits on the machine: `{"at": [x, y, z]}`, the register's
+    /// machine X Y Z of the work zero in mm (rotaries at zero, Z at the spindle gauge line), as
+    /// typed; `{"at": null}` clears it (not known). Left out: kept (a zero move carries it).
+    #[serde(default)]
+    pub offset_place: Option<OffsetPlaceParams>,
+    /// How far the setup's toolpaths keep off its fixtures (see `cam.setup.create`); `{"set":
+    /// null}` goes back to the shop default. Left out: kept.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
 }
 
 /// Name one setup.
@@ -250,7 +293,9 @@ pub struct OperationCreateParams {
     /// The operation's name; the strategy's name and a number when left out.
     #[serde(default)]
     pub name: Option<String>,
-    /// The id of a tool in the program's tool list (`cam.tools.add`).
+    /// The id of a tool in the program's tool list (`cam.tools.add`). Left out (or empty) for a
+    /// Manual NC entry, which has no tool; every other operation needs one.
+    #[serde(default)]
     pub tool: String,
     /// Which of the tool's presets gives the speeds and feeds (index); the first when left out.
     #[serde(default)]
@@ -276,6 +321,13 @@ pub struct OperationCreateParams {
     /// Insert before this operation of the same setup; at the end when left out.
     #[serde(default)]
     pub before: Option<String>,
+    /// How far this operation keeps off the setup's fixtures: `{"set": {"radial": mm, "axial":
+    /// mm}}`. Left out: the setup's distances.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
+    /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
+    #[serde(default)]
+    pub fixtures_ignored: Vec<String>,
 }
 
 /// Change an operation. Only the fields given change.
@@ -305,6 +357,18 @@ pub struct OperationUpdateParams {
     /// Suppressed operations stay in the program but make no toolpath and are not posted.
     #[serde(default)]
     pub suppressed: Option<bool>,
+    /// For an operation rebuilt from an imported job: lines of what did not carry over that the
+    /// programmer has dealt with, each exactly as the operation holds it. They are taken off, so
+    /// their red findings go. Only lines it holds can be taken off; none can be added.
+    #[serde(default)]
+    pub clear_import_gaps: Vec<String>,
+    /// How far this operation keeps off the setup's fixtures; `{"set": null}` follows the setup
+    /// again. Left out: kept.
+    #[serde(default)]
+    pub fixture_avoid: Option<FixtureAvoidParams>,
+    /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
+    #[serde(default)]
+    pub fixtures_ignored: Option<Vec<String>>,
 }
 
 /// Name one operation.

@@ -4,6 +4,7 @@
 //! George's card 2026-12-04). Plain rules with no file system: the post command carries out a
 //! [`FilingPlan`]. Plan: `cam-plan/Plan - Filing posted programs on K (2026-12-06).md`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::windows_reserved;
@@ -173,7 +174,13 @@ fn read_ending(tail: &str) -> Option<(Option<u32>, String, Option<(char, u32)>)>
     Some((stage, rev, try_mark))
 }
 
+/// Program numbers no program of ours is ever given: Haas locks the 9000s (Setting 23) and the
+/// shop's probing macros live there.
+pub const MACRO_NUMBERS: std::ops::RangeInclusive<u32> = 9000..=9999;
+
 /// George's program number: O + op x 100 + stage, written as five digits; no stage counts as 1.
+/// Ops 90 to 99 would land in [`MACRO_NUMBERS`], so they are 8000 + op x 10 + stage instead
+/// (George, 2026-12-22: OP98-1 is O08981), which has room for stages 0 to 9.
 /// Revisions and tries don't change it. An op that is not a whole number or is 1000 or more has
 /// no number by the rule: `Err` is the warning to show (ProShop issue #14: flag it, never guess
 /// or cut it short). The program is still filed; only its O-number is left for a person.
@@ -184,10 +191,48 @@ pub fn o_number(op: &str, stage: Option<u32>) -> Result<u32, String> {
     if op_n >= 1000 {
         return Err(format!("OP{op} is 1000 or more: its program number would not fit in five digits, so set it by hand"));
     }
+    if (90..100).contains(&op_n) {
+        if stage >= 10 {
+            return Err(format!("OP{op}-{stage} has no program number by the shop's rule: ops 90 to 99 have room for stages 0 to 9"));
+        }
+        return Ok(8000 + op_n * 10 + stage);
+    }
     if stage >= 100 {
         return Err(format!("stage -{stage} is 100 or more: it would run into the next op's program numbers, so set it by hand"));
     }
     Ok(op_n * 100 + stage)
+}
+
+/// The next number after `after` that isn't in `taken`: below 9000 for a number below it (going
+/// down from `after` when there is none above), never in [`MACRO_NUMBERS`].
+pub fn next_free_number(after: u32, taken: &BTreeSet<u32>) -> Option<u32> {
+    let (low, high) = if after < 10_000 { (1, 8999) } else { (10_000, 99_999) };
+    (after.saturating_add(1)..=high).chain((low..after.min(high + 1)).rev()).find(|n| !taken.contains(n))
+}
+
+/// The program numbers of every setup of a job, so no two of its programs share one: each entry of
+/// `setups` is the number its name gives and how many programs it posts (more than one when a tool
+/// is loaded by hand). The first setup to want a number has it; a later one takes the next free
+/// one, and the further programs take free numbers after their setup's own, never one that another
+/// setup's name gives.
+pub fn job_numbers(setups: &[(u32, usize)]) -> Vec<Vec<u32>> {
+    let mut taken: BTreeSet<u32> = setups.iter().map(|(n, _)| *n).collect();
+    let mut given = BTreeSet::new();
+    let mut out: Vec<Vec<u32>> = Vec::with_capacity(setups.len());
+    for (wanted, _) in setups {
+        let number = if given.insert(*wanted) && !MACRO_NUMBERS.contains(wanted) { Some(*wanted) } else { next_free_number(*wanted, &taken) };
+        taken.extend(number);
+        out.push(number.into_iter().collect());
+    }
+    for ((_, programs), numbers) in setups.iter().zip(&mut out) {
+        while numbers.len() < *programs
+            && let Some(next) = numbers.last().and_then(|last| next_free_number(*last, &taken))
+        {
+            taken.insert(next);
+            numbers.push(next);
+        }
+    }
+    out
 }
 
 /// The program number as the control shows it: `O05001`.
