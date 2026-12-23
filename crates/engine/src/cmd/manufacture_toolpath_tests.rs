@@ -1553,6 +1553,60 @@ fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
 }
 
 #[test]
+fn a_wall_is_contoured_by_its_edge_on_a_rounded_corner() {
+    // Comparison part 8 (2026-12-23): its round walls end in fillets, not flat faces, and both
+    // contours were refused where Fusion takes them. The plate's top corner and the bore's rim are
+    // rounded 2; a boss stands on it with its foot rounded 1.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let mut round = |x: f64, r: f64, base: f64, height: f64, operation: &str| {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": r, "height": height, "base": [x, 20, base], "axis": [0, 0, 1], "operation": operation, "targets": ["Part"]}),
+        );
+    };
+    round(45.0, 8.0, 0.0, 20.0, "cut");
+    round(16.0, 6.0, 20.0, 10.0, "join");
+    run(&mut s, "solid.fillet", json!({"edges": [[30, 0, 20], [60, 20, 20], [30, 40, 20], [0, 20, 20], [53, 20, 20]], "radius": 2, "body": "Part"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[22, 20, 20]], "radius": 1, "body": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let from = |p: &Vec3, x: f64| (p.x - x).hypot(p.y - 20.0);
+    let front = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 18.0).abs() < 1e-9);
+    let bore = part_edge(&s, |p| (from(p, 45.0) - 8.0).abs() < 1e-6 && (p.z - 18.0).abs() < 1e-9);
+    let boss = part_edge(&s, |p| (from(p, 16.0) - 6.0).abs() < 1e-6 && (p.z - 21.0).abs() < 1e-9);
+    let mut cut = |edge: &str, side: &str, top: f64, bottom: f64| {
+        let op = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(top, bottom), "side": side}),
+        );
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::PickLeftOut { .. })), "{side}: {found:?}");
+        let deep: Vec<[f64; 3]> = moves_of(&mut s, &op).iter().map(|m| m.to).filter(|p| p[2] < bottom + 1e-6).collect();
+        assert!(!deep.is_empty(), "{side}: {found:?}");
+        deep
+    };
+    // Round the plate, the tool's 5 radius out from its walls.
+    let round_plate = cut(&front, "outside", 20.0, 0.0);
+    let most = |i: usize| round_plate.iter().fold(f64::MIN, |m, p| m.max(p[i]));
+    assert!((most(0) - 65.0).abs() < 1e-6 && (most(1) - 45.0).abs() < 1e-6, "{round_plate:?}");
+    // Inside the bore, 3 from its middle; round the boss, 11 from its middle.
+    let far = |deep: &[[f64; 3]], x: f64| deep.iter().fold(f64::MIN, |m, p| m.max((p[0] - x).hypot(p[1] - 20.0)));
+    let near = |deep: &[[f64; 3]], x: f64| deep.iter().fold(f64::MAX, |m, p| m.min((p[0] - x).hypot(p[1] - 20.0)));
+    let (in_bore, round_boss) = (cut(&bore, "inside", 20.0, 0.0), cut(&boss, "outside", 30.0, 21.0));
+    assert!((far(&in_bore, 45.0) - 3.0).abs() < 1e-6, "{in_bore:?}");
+    assert!((near(&round_boss, 16.0) - 11.0).abs() < 1e-6, "{round_boss:?}");
+}
+
+#[test]
 fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_edge_it_replaced() {
     let (mut s, setup) = plate();
     // 1 mm chamfers round the plate's top and 0.5 mm round the Ø6 hole's rim, as on an imported

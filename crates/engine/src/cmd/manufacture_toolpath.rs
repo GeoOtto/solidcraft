@@ -462,7 +462,8 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// bottom of a chamfer already modelled on the part (a tilted flat face or a cone round the tool
 /// axis, above a wall) stands for the sharp edge the chamfer replaced: its loop is the wall's
 /// outline, read from a section of the part at the edge's height, and the height is the chamfer
-/// face's top.
+/// face's top. An edge where a wall along the tool axis ends in any other face stands for that
+/// wall's outline, at the edge's own height.
 pub(crate) struct EdgeLoops {
     /// The loops' regions, each with whether it is a hole's loop (turned round) and its height
     /// (the flat face's, or the top of the modelled chamfer the edge is under).
@@ -506,6 +507,21 @@ fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usiz
     chamfer.filter(|_| wall)
 }
 
+/// Which way a wall along the tool axis runs from a level edge at height `z`: 1 up, -1 down.
+/// `None` when no such wall borders the edge.
+fn wall_from_edge(b: &ModelBody, frame: &Frame, faces: &[u32], z: f64) -> Option<f64> {
+    let along = |v: Vec3| dot(arr(v), frame.z).abs();
+    faces.iter().map(|f| *f as usize).find_map(|f| {
+        let upright = match solidcraft_kernel::face_surface(&b.body, f)? {
+            FaceSurface::Plane { normal, .. } => along(normal.vec()) <= 1e-9,
+            FaceSurface::Cylinder { axis, .. } => along(axis.vec()) > 1.0 - 1e-9,
+            _ => false,
+        };
+        let (lo, hi) = span(face_edge_points(&b.body, f).into_iter().map(|p| frame.height(p))).filter(|_| upright)?;
+        Some(if (lo + hi) / 2.0 >= z { 1.0 } else { -1.0 })
+    })
+}
+
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
     let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
@@ -531,39 +547,52 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         });
         // The loops to look in: the flat face's own outline, or for an edge under a modelled
         // chamfer, the part's section at the edge's height (the wall's outline there), then a
-        // hair below it should the section through the edge itself not be read.
-        let (face, regions, loop_top, modelled): (Option<usize>, Vec<Region2>, f64, f64) = match level {
-            Some(face) => {
-                let plane = frame.plane_at(z)?;
-                let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
-                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z, 0.0)
-            }
-            None => {
-                let Some((chamfer, angle)) = modelled_chamfer(b, frame, faces) else {
-                    return Err(format!(
-                        "`{reference}` is not on a flat face square to the tool axis or along the bottom of a modelled chamfer: pick an edge of a flat face"
-                    ));
-                };
-                let mut regions = Vec::new();
-                for at in [z, z - 1e-3_f64.max(section_clearance(b))] {
-                    regions =
-                        frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
-                    if regions.iter().any(|r| {
-                        std::iter::once(&r.outer)
-                            .chain(r.holes.iter())
-                            .any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local))
-                    }) {
-                        break;
-                    }
+        // hair below it should the section through the edge itself not be read. Along any other
+        // wall, the section just off the edge.
+        let (face, regions, loop_top, modelled): (Option<usize>, Vec<Region2>, f64, f64) = 'read: {
+            match level {
+                Some(face) => {
+                    let plane = frame.plane_at(z)?;
+                    let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+                    (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z, 0.0)
                 }
-                let top = span(face_edge_points(&b.body, chamfer).into_iter().map(|p| frame.height(p))).map_or(z, |(_, top)| top);
-                found.top.get_or_insert(top);
-                let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
-                found.chamfers.push(([first[0], first[1], top], angle));
-                // Across the top: its height over the edge times the tangent of its angle from
-                // the tool axis (a 45° chamfer is as wide as it is tall).
-                let across = (top - z).max(0.0) * angle.tan();
-                (None, regions, top, if across.is_finite() { across } else { 0.0 })
+                None => {
+                    // Under a modelled chamfer, else along a wall that ends in anything else (a
+                    // fillet, a cone, a round face): that wall's outline just off the edge, as
+                    // Fusion takes it (comparison part 8's two round walls, 2026-12-23).
+                    let chamfer = modelled_chamfer(b, frame, faces);
+                    let off = 1e-3_f64.max(section_clearance(b));
+                    let heights = match (chamfer, wall_from_edge(b, frame, faces, z)) {
+                        (Some(_), _) => vec![z, z - off],
+                        (None, Some(way)) => vec![z + way * off, z + way * 3.0 * off, z + way * 10.0 * off],
+                        (None, None) => {
+                            return Err(format!(
+                                "`{reference}` is not along a flat face square to the tool axis or a wall along it: pick an edge at the top or bottom of a wall"
+                            ));
+                        }
+                    };
+                    let mut regions = Vec::new();
+                    for at in heights {
+                        regions =
+                            frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
+                        if regions.iter().any(|r| {
+                            std::iter::once(&r.outer)
+                                .chain(r.holes.iter())
+                                .any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local))
+                        }) {
+                            break;
+                        }
+                    }
+                    let Some((chamfer, angle)) = chamfer else { break 'read (None, regions, z, 0.0) };
+                    let top = span(face_edge_points(&b.body, chamfer).into_iter().map(|p| frame.height(p))).map_or(z, |(_, top)| top);
+                    found.top.get_or_insert(top);
+                    let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
+                    found.chamfers.push(([first[0], first[1], top], angle));
+                    // Across the top: its height over the edge times the tangent of its angle from
+                    // the tool axis (a 45° chamfer is as wide as it is tall).
+                    let across = (top - z).max(0.0) * angle.tan();
+                    (None, regions, top, if across.is_finite() { across } else { 0.0 })
+                }
             }
         };
         found.top.get_or_insert(z);
