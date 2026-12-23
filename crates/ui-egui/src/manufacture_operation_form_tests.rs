@@ -2195,7 +2195,7 @@ fn a_saved_face_keeps_its_run_out_when_the_tool_changes() {
     let (mut app, setup) = job();
     let mut big = end_mill();
     (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
-    app.run("cam.tools.add", json!({"tools": [big]}));
+    app.run("cam.tools.add", json!({"tools": [big]})).unwrap();
     let p = program(&mut app);
     let mut kind = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).kind(&app.session.doc).unwrap();
     // The job's 10 mm tool, 2 mm past the stock on an arc of a fifth of it.
