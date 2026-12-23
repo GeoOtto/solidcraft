@@ -19,13 +19,15 @@ pub mod filing;
 pub mod job;
 pub mod motion;
 pub mod naming;
+pub mod part_stock;
 pub mod pictures;
+pub mod tries;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
+    Compensation, Coolant, Finding, FindingKind, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
@@ -127,6 +129,9 @@ pub struct Program {
     /// The program's comment (the text the post puts after the O number).
     #[serde(default)]
     pub comment: Option<String>,
+    /// The try's mark (`R2`) while the program is being proven; left out on every other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_mark: Option<String>,
 }
 
 /// An axis-aligned box in a setup's WCS, mm.
@@ -461,7 +466,10 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         }
         let tool_id = path.map_or(op.tool.as_str(), |t| t.tool.as_str());
         let tool = input.tools.iter().find(|t| t.id == tool_id);
-        if tool.is_none() {
+        // A Manual NC entry has no tool of its own, and changes none.
+        let manual =
+            matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. });
+        if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
@@ -469,7 +477,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
         let spindle = finite(spindle).filter(|v| *v > 0.0);
         let feed = finite(op.cutting_feed).filter(|v| *v > 0.0);
-        if path.is_some() && last_tool.as_deref() != Some(tool_id) {
+        if path.is_some() && !manual && last_tool.as_deref() != Some(tool_id) {
             if last_tool.is_some() {
                 tool_changes += 1;
             }
@@ -682,6 +690,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::ZeroNotFromTemplate { why } => {
             ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
         }
+        SetupFinding::OffsetPlaceDropped { why } => (
+            "offset_place_dropped",
+            format!("Where the work offset sits on the machine was cleared ({why}): set it again if you want it checked there"),
+        ),
         SetupFinding::PreOpMissing { pre_op } => {
             ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
         }
@@ -695,6 +707,23 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JawSetMissing { fixture, wanted, why } => (
             "jaw_set_missing",
             format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::JointMisses { fixture, miss } => (
+            "joint_misses",
+            match miss {
+                JointMiss::PastEnd { by } => format!("{fixture}: joined past the end of the stock, its jaws are {} clear of it", length(*by, units, true)),
+                JointMiss::Above { by } => format!("{fixture}: joined too low, the stock is {} above its jaws", length(*by, units, true)),
+                JointMiss::UnderFloor { by } => {
+                    format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
+                }
+            },
+        ),
+        SetupFinding::JointLost { fixture, why } => {
+            ("joint_lost", format!("{fixture}: what it is joined to can't be found ({why}), so it is where it last was: join it again"))
+        }
+        SetupFinding::JointOffStation { fixture, on, by } => (
+            "joint_off_station",
+            format!("{fixture}: joined to the part {} off its spot on {on}: move the joint, or stand it on something else", length(*by, units, true)),
         ),
         SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
             "opening_not_on_stock",
@@ -718,7 +747,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))
         }
         SetupFinding::OperationsNotFollowed { operations, why } => {
-            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+            ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
         SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
@@ -822,7 +851,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
     let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
-        FindingKind::EngagementOverLimit { angle, limit, length: run } => {
+        FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean) } if *limit > 0.0 => {
+            let wider = |a: f64| match 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0) {
+                more if more.is_finite() => format!("{:.0}%", more.max(0.0)),
+                _ => "?%".to_string(),
+            };
+            let run = length(*run, units, true);
+            ("engagement_over_limit", format!("Cut {} wider than the load set along {run}, {} at the worst, {place}", wider(*mean), wider(*angle)))
+        }
+        FindingKind::EngagementOverLimit { angle, limit, length: run, .. } => {
             ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
         }
         FindingKind::NoEntry { helix_diameter } => {
@@ -879,6 +916,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::ProbeEmptyFixture => {
+            ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
             "chamfer_width_unconfirmed",
@@ -891,6 +931,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::HoleNotOpen { stands } => (
             "hole_not_open",
             format!("Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first", length(*stands, units, true)),
+        ),
+        FindingKind::DeeperThanFlutes { cut, flutes } => (
+            "deeper_than_flutes",
+            format!(
+                "Deeper than the flutes: each pass is {} deep and the tool has {} of flute. Type a smaller stepdown",
+                length(*cut, units, true),
+                length(*flutes, units, true)
+            ),
         ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::FixtureBlocked { fixture, length: run } => {
@@ -906,7 +954,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("rest_skipped", format!("Rest roughing does not count what {operation} cuts ({why}): it may cut air {place}"))
         }
         FindingKind::HeightUnresolved { height, why } => {
-            ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
+            ("height_unresolved", format!("The {height} height was not updated ({why}): its last height was used"))
         }
         FindingKind::EngraveCharsLeftOut { cut, left_out } => {
             ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))
@@ -943,6 +991,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::ImportOriginalActive { original } => {
             ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
         }
+        FindingKind::DeepFirstCut { over, depth } => (
+            "deep_first_cut",
+            format!("The first pass cuts {} deep: {} of stock still stands over its top", length(*depth, units, true), length(*over, units, true)),
+        ),
         FindingKind::ImportCutsDeeper { by, cell, at_least } => (
             "import_cuts_deeper",
             format!(

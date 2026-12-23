@@ -94,6 +94,27 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert!(hidden.tris.is_empty() && hidden.glass.is_empty(), "the eye hides it");
     assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
     HIDDEN.store(false, Ordering::Release);
+    // The eye on its card in the open setup form hides that piece alone.
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = crate::manufacture_window::edit_setup_form(&h.app, &program, &program["setups"][0]);
+    h.app.manufacture.as_mut().unwrap().form = Some(Form::Setup(Box::new(form)));
+    let edited = shown_setup(&h.app).unwrap();
+    for _ in 0..600 {
+        let _ = answer(&h.app, &ctx, edited.clone(), library_folder(&h.app, false));
+        if !BUSY.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for (pieces, seen) in [(vec!["another".to_string()], true), (vec!["vise".to_string()], false)] {
+        if let Some(Form::Setup(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+            f.workholding.hidden = pieces;
+        }
+        let mut sc = GpuScene::default();
+        add_to_scene(&h.app, &mut sc);
+        assert_eq!(!sc.glass.is_empty(), seen);
+    }
+    h.app.manufacture.as_mut().unwrap().form = None;
     // Asked again for the same setup, the kept answer comes straight back.
     assert!(answer(&h.app, &ctx, drawn, library_folder(&h.app, false)).is_some());
     let _ = std::fs::remove_dir_all(&root);
@@ -142,4 +163,20 @@ fn the_row_in_the_corner_keeps_clear_of_what_lies_over_the_view() {
     let to = |right: f32| r(400.0, 906.0, right, 944.0);
     assert_eq!(row_spot(view, &[left, history, to(990.0)], size), r(998.0, 913.0, 1294.0, 941.0));
     assert_eq!(row_spot(view, &[left, history, to(1592.0)], size), r(265.0, 870.0, 561.0, 898.0));
+}
+
+#[test]
+fn only_a_drive_that_never_was_there_says_this_is_not_a_shop_computer() {
+    let now = Instant::now();
+    let mut d = ShopDrive::default();
+    assert!(d.is_shop() && d.ask(), "not asked yet: the first Generate keeps off the vise");
+    // No K: on this computer: none, and asked again later.
+    d.answered(now, false);
+    assert!(!d.is_shop() && !d.ask());
+    // K: mounted late.
+    d.answered(now, true);
+    assert!(d.is_shop() && !d.ask(), "there: never asked again");
+    // Away for a moment (an answer that was on its way): still the shop's folder.
+    d.answered(now, false);
+    assert!(d.is_shop() && !d.ask());
 }

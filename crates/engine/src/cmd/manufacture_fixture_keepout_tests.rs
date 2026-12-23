@@ -5,7 +5,7 @@ use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Paral
 use solidcraft_math::Vec3;
 
 use super::super::manufacture_fixture_solids::frame_matrix;
-use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, vise, write_vise};
+use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_soft_jaws, write_vise};
 use super::*;
 
 fn stock() -> Stock {
@@ -62,7 +62,16 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
     let mut st = setup(stock(), vise(&hash), config);
     let idle = |x: f64| Some(Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
-    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: idle(240.0), offset: None, idle: false, group: None });
+    st.workholding.push(FixtureUse {
+        id: "vise-2".into(),
+        def: vise(&hash),
+        config: plain(),
+        at: idle(240.0),
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+    });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.names(), ["vise", "vise-2"]);
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
@@ -179,6 +188,28 @@ fn the_key_changes_with_the_setup_the_library_and_the_model_file() {
     let mut bare = st.clone();
     bare.workholding.clear();
     assert_eq!(key(&bare, Some(dir.path())), key(&bare, None));
+}
+
+/// A fitted jaw set's own file taken away and put back leaves no toolpath current that was made
+/// without it (Verify Vera, 2026-12-23).
+#[test]
+fn the_key_changes_with_a_fitted_jaw_sets_own_file() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let jaws = dir.path().join("jaws.step");
+    std::fs::write(&jaws, b"jaws").unwrap();
+    let def = vise_with_soft_jaws(&hash, &sha256_hex(b"jaws"), 50.0, &["Fixed", "Moving"]);
+    let key = |config: FixtureConfig| fixture_keepout_key(&setup(stock(), def.clone(), config), Some(dir.path()), None, &SAME_FRAME);
+    let (with, bare) = (key(soft()), key(plain()));
+    std::fs::remove_file(&jaws).unwrap();
+    let without = key(soft());
+    assert_ne!(with, without);
+    // The vise with its own jaws never reads that file.
+    assert_eq!(bare, key(plain()));
+    std::fs::write(&jaws, b"JAWS").unwrap();
+    assert!(key(soft()) != with && key(soft()) != without);
+    std::fs::write(&jaws, b"jaws").unwrap();
+    assert_eq!(key(soft()), with);
 }
 
 #[test]

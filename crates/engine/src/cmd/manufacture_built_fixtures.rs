@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use solidcraft_cam_fixture::built::{self, BuiltFixture};
+use solidcraft_cam_fixture::{answers, number, saved};
 use solidcraft_doc::manufacture::model::Stock;
 
 use super::CommandSpec;
@@ -21,6 +22,10 @@ use crate::{Result, Session};
 
 /// The most files read from the folder: more than any shop's, so a wrong folder ends.
 const MAX_FILES: usize = 2000;
+
+/// Whether the ProShop side reads records of built fixtures yet (GeoOtto/proshop-project#45).
+/// Until it does none is written, and the form does not offer it.
+pub const PROSHOP_READS_BUILT: bool = false;
 
 const LIST: TypedContract<FixtureLibraryParams> = TypedContract::new();
 const SAVE: TypedContract<BuiltFixtureSaveParams> = TypedContract::new();
@@ -41,7 +46,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<BuiltFixtureSaved>)
         .noundo()
         .doc_only()
-        .params("folder; setup: its id, or cam.setup.create/update parameters; uses: ids; name; id? + was? to replace one; proshop? → id, fixture, sha256, replaced"),
+        .params("folder; setup: its id, or cam.setup.create/update parameters; uses: ids; name; id? + was? to replace one; proshop?; number?: {ask: new} | {ask: existing, fixture_number} → id, fixture, sha256, replaced, asked"),
+    CommandSpec::new("cam.fixtures.built.numbers", "ProShop Numbers Of Saved Fixtures", crate::checked!("cam.fixtures.built.numbers", numbers))
+        .icon("library")
+        .contract(&LIST)
+        .output(output_schema_for::<BuiltFixtureNumbers>)
+        .noundo()
+        .doc_only()
+        .params("folder → fixtures: [{id, name, number?, proshop?, waits, problem?}] that have a number or asked for one (an answered one is kept in its file), problems"),
     CommandSpec::new("cam.fixtures.built.expand", "Pieces Of A Saved Fixture", crate::checked!("cam.fixtures.built.expand", expand))
         .icon("library")
         .contract(&EXPAND)
@@ -119,10 +131,36 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.fixtures.built.save";
     let r: BuiltFixtureSaveParams = crate::schema::read(CMD, p)?;
+    save_built(s, r, PROSHOP_READS_BUILT)
+}
+
+/// The time now as the records write it.
+fn time_now() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let stamp = utc_stamp(secs);
+    let (day, time) = stamp.split_once(' ').unwrap_or((&stamp, "000000"));
+    let part = |k: usize| time.get(k..k + 2).unwrap_or("00");
+    format!("{day}T{}:{}:{}Z", part(0), part(2), part(4))
+}
+
+/// `reads`: whether ProShop can be asked for a built fixture's number.
+fn save_built(s: &Session, r: BuiltFixtureSaveParams, reads: bool) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.built.save";
+    let wanted = r.number.map(|n| match n {
+        BuiltFixtureNumber::New => number::Wanted::New,
+        BuiltFixtureNumber::Existing { fixture_number } => number::Wanted::Existing(fixture_number),
+    });
+    if wanted.is_some() && !reads {
+        return Err(bad(CMD, "`number`: ProShop can't be asked for a built fixture's number yet"));
+    }
+    if matches!(&wanted, Some(number::Wanted::Existing(n)) if n.trim().is_empty()) {
+        return Err(bad(CMD, "`number`: type the fixture number ProShop has"));
+    }
     let setup = match r.setup.as_str() {
         Some(id) => {
             let found = s.doc.manufacture.setups.iter().find(|x| x.id == id);
-            found.cloned().ok_or_else(|| bad(CMD, format!("no setup {id:?}")))?
+            let found = found.ok_or_else(|| bad(CMD, format!("no setup {id:?}")))?;
+            super::manufacture_stock_joint::follow(s, found).into_owned()
         }
         None => super::manufacture::setup_preview(s, &r.setup)?,
     };
@@ -135,7 +173,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let mut shelf = shelf(CMD, &r.folder)?;
     let id = r.id.unwrap_or_else(|| built::plain_id(&r.name));
     let uses: Vec<&str> = r.uses.iter().map(String::as_str).collect();
-    let made = built::from_uses((&id, r.name.trim(), r.proshop.as_deref()), &uses, &setup.workholding, &placement, &shelf.fixtures, &library)
+    let mut made = built::from_uses((&id, r.name.trim(), r.proshop.as_deref()), &uses, &setup.workholding, &placement, &shelf.fixtures, &library)
         .map_err(|e| bad(CMD, e))?;
 
     let file = file_of(&r.folder, &id);
@@ -151,6 +189,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Refused here rather than found out on the next pick: one inside itself, or a piece that is
     // no library fixture.
+    let now = time_now();
+    number::carry(&mut made, shelf.fixtures.iter().find(|b| b.id == id), wanted.as_ref(), &now).map_err(|e| bad(CMD, e))?;
     shelf.fixtures.retain(|b| b.id != id);
     shelf.fixtures.push(made.clone());
     let back = built::expand(&id, &shelf.fixtures, &library, "check").map_err(|e| bad(CMD, e))?;
@@ -159,7 +199,67 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let text = built::write(&made).map_err(|e| bad(CMD, e))?;
     write_file(CMD, &file, before.as_deref(), &text, &DISK)?;
-    Ok(json!({"id": id, "fixture": made, "sha256": sha256_hex(text.as_bytes()), "replaced": before.is_some()}))
+    let sha256 = sha256_hex(text.as_bytes());
+    let replaced = before.is_some();
+    let record = number::record(&made, &shelf.fixtures, &library, sha256.clone(), replaced, &now).filter(|_| reads);
+    let asked = record.map(|r2| saved::write(Path::new(&r.folder), &r2));
+    let mut out = json!({"id": id, "fixture": made, "sha256": sha256, "replaced": replaced, "asked": matches!(asked, Some(Ok(_)))});
+    if let Some(Err(why)) = asked {
+        out["ask_problem"] = json!(why);
+    }
+    Ok(out)
+}
+
+/// Reads ProShop's answers, and keeps each number and link in its fixture's file.
+fn numbers(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.built.numbers";
+    let r: FixtureLibraryParams = crate::schema::read(CMD, p)?;
+    numbers_in(&r.folder)
+}
+
+/// [`numbers`] for the library `folder`: files only, so a window can run it beside its thread.
+///
+/// # Errors
+/// The folder can't be read.
+pub fn numbers_in(folder: &str) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.built.numbers";
+    let shelf = shelf(CMD, folder)?;
+    let asking: Vec<BuiltFixture> = shelf.fixtures.into_iter().filter(|b| b.asked.is_some() || b.number.is_some()).collect();
+    // Thousands of small files at worst: only read while one waits.
+    let waits = asking.iter().any(|b| b.asked.is_some());
+    let (answers, mut problems) = if waits { answers::read(Path::new(folder)) } else { Default::default() };
+    let mut fixtures = Vec::new();
+    for b in asking {
+        let found = number::answer(&b, &answers);
+        let mut kept = b.clone();
+        if found.is_some_and(|a| number::take(&mut kept, a))
+            && let Err(why) = keep_number(CMD, folder, &b, &kept)
+        {
+            problems.push(format!("{}: {why}", kept.name));
+        }
+        let mut line = json!({"id": kept.id, "name": kept.name, "waits": kept.asked.is_some()});
+        for (key, value) in [("number", &kept.number), ("proshop", &kept.proshop), ("problem", &found.and_then(|a| a.problem.clone()))] {
+            if let Some(v) = value {
+                line[key] = json!(v);
+            }
+        }
+        fixtures.push(line);
+    }
+    Ok(json!({"fixtures": fixtures, "problems": problems}))
+}
+
+/// Puts the number and link of `kept` in its file, unless what it asks changed since it was read
+/// as `was`.
+fn keep_number(cmd: &str, folder: &str, was: &BuiltFixture, kept: &BuiltFixture) -> Result<()> {
+    let file = file_of(folder, &kept.id);
+    let Some(before) = bytes_of(cmd, &file)? else { return Ok(()) };
+    let mut now = built::read(&before).map_err(|e| bad(cmd, e))?;
+    if now.asked != was.asked || now.proshop != was.proshop {
+        return Ok(());
+    }
+    (now.number, now.proshop, now.asked) = (kept.number.clone(), kept.proshop.clone(), None);
+    let text = built::write(&now).map_err(|e| bad(cmd, e))?;
+    write_file(cmd, &file, Some(&before), &text, &DISK)
 }
 
 /// Writes one built fixture's file: to a temp file of its own, a last look that the file is still

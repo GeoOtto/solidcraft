@@ -393,3 +393,82 @@ fn a_taps_own_preset_feeds_one_pitch_a_turn() {
     assert_eq!(ask(Some(1.25)), [500.0, 625.0, 625.0]);
     assert_eq!(ask(None), [500.0, 900.0, 300.0]);
 }
+
+/// With no folder, or one that is gone, the answer is the tool's own numbers or built-in ones and
+/// says which it was; a folder that comes back is read (George, 2026-12-23: nothing blank).
+#[test]
+fn a_folder_that_is_not_there_still_answers_and_says_so() {
+    let mut s = session();
+    let setup = setup_id(&s);
+    let gone = std::env::temp_dir().join(format!("solidcraft-feeds-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&gone);
+    let gone = gone.to_string_lossy().into_owned();
+    let ask = |s: &mut Session, folder: Option<&str>, tool: &str| {
+        let mut p = json!({"setup": setup, "tool": tool, "strategy": "adaptive2d"});
+        if let Some(f) = folder {
+            p["folder"] = json!(f);
+        }
+        run(s, "cam.feeds.suggest", p)
+    };
+    for (folder, word, why) in [
+        (None, "not_set", "no tool library folder is set"),
+        (Some(""), "not_set", "no tool library folder is set"),
+        (Some(gone.as_str()), "unreachable", "the shop's folder can't be reached"),
+    ] {
+        let told = ask(&mut s, folder, "half");
+        assert_eq!(told["folder"], word);
+        assert!(told["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains(why)), "{told}");
+        let rpm = &told["values"][0];
+        assert_eq!(
+            (rpm["field"].as_str(), rpm["from"]["kind"].as_str(), rpm["from"]["why"].as_str()),
+            (Some("spindle_rpm"), Some("built_in"), Some(why))
+        );
+        assert!(num(&rpm["value"]) > 0.0);
+        assert_eq!(ask(&mut s, folder, "preset")["values"][0]["from"]["kind"], "tool_preset");
+    }
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::write(std::path::Path::new(&gone).join("shop-feeds.json"), MADE_UP).unwrap();
+    std::thread::sleep(super::LOOK_AGAIN);
+    let told = ask(&mut s, Some(&gone), "half");
+    assert_eq!((told["folder"].as_str(), told["values"][0]["from"]["kind"].as_str()), (Some("read"), Some("shop_row")), "{told}");
+
+    // Gone again between the form and OK: the numbers given are the ones saved.
+    std::fs::remove_dir_all(&gone).unwrap();
+    let all = json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]);
+    let given = json!({"feeds_folder": gone.clone(), "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all.clone()});
+    let id = create(&mut s, given.clone());
+    let o = op(&mut s, &id);
+    assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"]), num(&o["plunge_feed"])), (7777.0, 700.0, 350.0));
+    let mut again = given;
+    (again["operation"], again["spindle_rpm"]) = (json!(id), json!(8888.0));
+    run(&mut s, "cam.operation.update", again);
+    let o = op(&mut s, &id);
+    assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"])), (8888.0, 700.0));
+
+    // A form's Save fills from the reading it shows, without looking at the drive again: with the
+    // folder just gone it is still the shop's row. One reading is kept for the whole program, so
+    // another test's folder may take its place in between: tried again then.
+    let from_reading = (0..50).any(|_| {
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(std::path::Path::new(&gone).join("shop-feeds.json"), MADE_UP).unwrap();
+        let read = create(&mut s, json!({"feeds_folder": gone.clone()}));
+        let shown = num(&op(&mut s, &read)["spindle_rpm"]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let id = create(
+            &mut s,
+            json!({"feeds_folder": gone.clone(), "feeds_folder_as_read": true, "spindle_rpm": shown, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all.clone()}),
+        );
+        let o = op(&mut s, &id);
+        num(&o["spindle_rpm"]) == shown && from(&o, "spindle_rpm").as_deref() == Some("shop_row")
+    });
+    assert!(from_reading);
+
+    // A caller that says the folder is away gets the built-in values, marked, unread.
+    let away =
+        json!({"feeds_folder": gone, "feeds_folder_away": true, "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all});
+    let id = create(&mut s, away);
+    let o = op(&mut s, &id);
+    assert_ne!(num(&o["spindle_rpm"]), 7777.0);
+    assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("built_in"));
+    assert!(o["feeds_filled"][0]["from"]["why"].as_str().unwrap().contains("can't be reached"));
+}

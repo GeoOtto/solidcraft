@@ -648,6 +648,8 @@ fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnc
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.zero", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
     };
+    // A named place of a vise joined to the part is where the vise stands now.
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let context = ZeroContext {
         wcs: &setup.wcs,
         stock: &setup.stock,

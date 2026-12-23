@@ -55,6 +55,20 @@ macro_rules! unpaged_preferences {
             cam_fixture_opacity: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
             /// The see-through opacity the Solid button goes back to, percent (below 100).
             cam_fixture_see_through: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
+            /// The Manufacture panel's Live toolpath updates, as last set there.
+            cam_live_toolpaths: bool = true;
+            /// The person's own starting values for new toolpaths and setups, set by a right-click on a
+            /// form's box and listed under Preferences > Manufacture > My defaults, which resets them
+            /// one by one or all together; the page's Defaults, which is the shop's, leaves them.
+            #[serde(deserialize_with = "crate::manufacture_my_defaults::that_read")]
+            cam_my_defaults: crate::manufacture_my_defaults::Saved = Default::default();
+            /// The user pulled the Manufacture panels that shared one spot apart: they are left where they
+            /// were put, however small the window. Reset Layout clears it.
+            cam_panels_apart: bool = false;
+            /// What Manufacture calls one cut of a setup: an operation when on, else a toolpath
+            /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
+            /// commands and saved files keep their names.
+            cam_say_operation: bool = false;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.
@@ -106,6 +120,11 @@ macro_rules! unpaged_preferences {
             /// discards them.
             #[serde(deserialize_with = "places_that_read")]
             library_places: Vec<solidcraft_engine::io::library::PlaceRow> = Vec::new();
+            /// Measure opens with its Dual units box ticked: sizes in inches and millimetres. A mode of
+            /// Measure, set by the box itself and kept for the next time, across restarts too; no
+            /// Preferences page shows or resets it. On by default in the shop's build (George,
+            /// 2026-12-23), off otherwise.
+            measure_dual_units: bool = crate::fork_options::MEASURE_DUAL_UNITS;
             /// My Library: the folder new libraries are saved to, listed right after the built-in library.
             /// Empty where there is no data folder (the browser): then there is no My Library.
             my_library_folder: String = solidcraft_engine::recovery::data_dir().map(|d| d.join("libraries").to_string_lossy().into_owned()).unwrap_or_default();
@@ -137,6 +156,12 @@ macro_rules! unpaged_preferences {
             /// Importer options, by plugin id and entry name: each entry's own "Remember these options"
             /// choice and its last-run values. Bookkeeping, never design data.
             plugin_importer_options: std::collections::BTreeMap<String, std::collections::BTreeMap<String, crate::plugin_menu::ImporterMemory>> = std::collections::BTreeMap::new();
+            /// Read with the shop's build showing the selection's size by default. Missing (false) only
+            /// in preferences saved before that, which all carry `quick_measure: false` whether it was
+            /// chosen or not: [`migrate`] turns it on once in the shop's build and sets this, so turning
+            /// it off in Preferences stays.
+            #[serde(default)]
+            quick_measure_migrated: bool = true;
             /// Resource identities and history belong to the user, never the design.
             render_library_favorites: std::collections::BTreeSet<(String, String)> = Default::default();
             render_library_recent: std::collections::VecDeque<(String, String)> = Default::default();

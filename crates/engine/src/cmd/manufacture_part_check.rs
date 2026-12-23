@@ -424,8 +424,12 @@ fn check_inner(
         return Ok(out);
     }
     // The bodies' shapes, for keeping each operation's answer ([`CHECKS`]).
-    let shapes: Vec<(String, solidcraft_kernel::Body)> =
+    let mut shapes: Vec<(String, solidcraft_kernel::Body)> =
         su.part_bodies.iter().chain(&su.fixture_bodies).filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
+    // Soft jaws are checked as cut to what they hold, which can be a stock body.
+    if super::manufacture_soft_jaws::wanted(&su.workholding) {
+        shapes.extend(super::manufacture_soft_jaws::held(su, &st).bodies);
+    }
     let bare = {
         let mut bare = su.clone();
         bare.operations.clear();
@@ -458,7 +462,7 @@ fn check_inner(
             break;
         }
         let Some((si, oi)) = s.doc.manufacture.find_operation(op_id) else {
-            out.unchecked.push((op_id.clone(), "the operation is gone".into()));
+            out.unchecked.push((op_id.clone(), "the toolpath is gone".into()));
             continue;
         };
         let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
@@ -621,7 +625,7 @@ fn check_inner(
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
-                mine.partly.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                mine.partly.push((op_id.clone(), "the part check was stopped partway through this toolpath".into()));
                 mine.add_to(&mut out);
                 out.cancelled = true;
                 break;

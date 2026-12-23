@@ -106,7 +106,7 @@ pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownT
     let draft = draft_shown(app);
     let mut drawn: Vec<ShownToolpath> = shown_toolpaths(&app.session)
         .into_iter()
-        .filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation))
+        .filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation) && !retyped(app, &tp.operation))
         .filter(|tp| s.contains(&tp.operation) && !h.contains(&tp.operation))
         .collect();
     drawn.extend(draft.filter(|(d, _)| !h.contains(&d.operation)).map(|(d, _)| d));
@@ -142,12 +142,19 @@ fn out_of_date_drawn(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> 
     let draft = draft_shown(app).map(|(d, _)| d.operation);
     solidcraft_engine::cmd::manufacture_toolpath::out_of_date_toolpaths(&app.session)
         .into_iter()
-        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()) && s.contains(&tp.operation) && !h.contains(&tp.operation))
+        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()) && !retyped(app, &tp.operation))
+        .filter(|tp| s.contains(&tp.operation) && !h.contains(&tp.operation))
         .collect()
 }
 
 /// How an out-of-date toolpath is drawn: thin and faded.
 const OUT_OF_DATE: Look = Look { cut: 1.0, rapid: 1.0, faded: true };
+
+/// Whether the open form has changed `operation` to another type: its saved toolpath is no longer
+/// what the form stands for.
+fn retyped(app: &SolveApp, operation: &str) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.is_on(&app.session.document_id) && w.live.other_type() == Some(operation))
+}
 
 /// The open operation form's toolpath, and whether it matches the form as it is now.
 fn draft_shown(app: &SolveApp) -> Option<(ShownToolpath, bool)> {
@@ -408,16 +415,18 @@ fn faded(c: Color32) -> Color32 {
     c.gamma_multiply(0.35)
 }
 
-/// Points the model scene holds for all toolpaths' moves at feed at most; past it the rest is
+/// Points the model scene holds for all toolpaths' moves at most; past it the rest is
 /// left out (64 MB of lines on the graphics card).
 const MAX_SCENE_POINTS: usize = 2_000_000;
 
-/// What the model scene draws of the toolpaths: their moves at feed, as lines on the graphics
+/// What the model scene draws of the toolpaths: their moves, as lines on the graphics
 /// card, kept while the camera moves. Before 2026-12-17 every point of every shown toolpath was
 /// projected and its line re-made on the processor on every frame, so a 3D toolpath of a few
 /// hundred thousand points made each frame of an orbit, pan or zoom crawl (George, on
 /// 102936-3262-0002: "this is really choppy ... when trying to move the part around and zoom in
-/// and out"). Rapids (dashed), finding marks and the tool axis stay in [`paint`]: they are few.
+/// and out"). Rapids, dashed, went the same way on
+/// 2026-12-23: a finishing toolpath has thousands. Finding marks and the tool axis stay in
+/// [`paint`]: they are few.
 #[derive(Clone, Default)]
 struct ScenePlan {
     /// The design the plan was made for.
@@ -436,7 +445,7 @@ thread_local! {
     static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Whether the model scene on the graphics card draws the toolpaths' moves at feed (without a
+/// Whether the model scene on the graphics card draws the toolpaths' moves (without a
 /// card, as in tests, [`paint`] draws them all).
 fn drawn_on_card(app: &SolveApp) -> bool {
     app.viewport.gpu.is_some()
@@ -481,7 +490,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> u64 {
     SCENE_PLAN.with_borrow(|plan| plan.as_ref().filter(|p| p.document == app.session.document_id).map_or(0, |p| p.key))
 }
 
-/// The shown toolpaths' moves at feed into the model scene, drawn over everything as they were
+/// The shown toolpaths' moves into the model scene, drawn over everything as they were
 /// when drawn on the processor ([`prepare`] says which and how).
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     let Some(plan) = SCENE_PLAN.with_borrow(|plan| plan.clone()).filter(|p| p.document == app.session.document_id) else { return };
@@ -490,7 +499,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     for (paths, look) in &plan.drawn {
         let shade = |c: Color32| if look.faded { faded(c) } else { c };
         let width = look.cut * plan.ppp;
-        for path in paths.iter().filter(|p| !p.rapid) {
+        for path in paths.iter() {
             if budget < path.points.len() {
                 return;
             }
@@ -502,7 +511,11 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
             let c = sc.color(crate::viewport::c4(shade(colour)));
             for w in path.points.windows(2) {
                 if let [a, b] = w {
-                    sc.line(a.to_f32(), b.to_f32(), c, width, true);
+                    if path.rapid {
+                        sc.dashed_line(a.to_f32(), b.to_f32(), c, look.rapid * plan.ppp, RAPID_DASH.map(|l| l * plan.ppp));
+                    } else {
+                        sc.line(a.to_f32(), b.to_f32(), c, width, true);
+                    }
                 }
             }
         }
@@ -530,7 +543,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     // The open form's toolpath while a newer one is being made: faded, as out of date.
     let stale = draft_shown(app).filter(|(_, current)| !current).map(|(d, _)| d.operation);
     // Saved operations' out-of-date toolpaths: faded, under the current ones, until made again.
-    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()).filter(|p| !on_card || p.rapid) {
+    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()).filter(|_| !on_card) {
         if budget < path.points.len() {
             return;
         }
@@ -542,7 +555,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         let mut look = look(picked.as_deref(), &tp.operation);
         look.faded |= stale.as_deref() == Some(tp.operation.as_str());
         let shade = |c: Color32| if look.faded { faded(c) } else { c };
-        for path in tp.paths.iter().filter(|p| !on_card || p.rapid) {
+        for path in tp.paths.iter().filter(|_| !on_card) {
             if budget < path.points.len() {
                 return;
             }
@@ -563,6 +576,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         for f in tp.findings.iter() {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
+    }
+    // The place picked in the warnings list: a second, wider ring round it.
+    if let Some([x, y, z]) = crate::manufacture_warnings::spot(painter.ctx())
+        && let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(x, y, z))
+    {
+        painter.circle_stroke(at, FINDING_MARK * 2.0, Stroke::new(3.0, t.error));
     }
     crate::manufacture_toolpath_pick::paint(painter, proj, &toolpaths);
 }
@@ -616,7 +635,12 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
 pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
-        FindingKind::EngagementOverLimit { angle, limit, length } => {
+        // How much wider than the typed load, not angles: 136° for 120° says nothing in the shop.
+        FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean) } if *limit > 0.0 => {
+            let wider = |a: f64| format!("{:.0}", 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0).max(0.0));
+            tr!("ui.cam.finding.engagement_wider_along", wider = &wider(*mean), length = &write(*length), worst = &wider(*angle)).to_string()
+        }
+        FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
             tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &write(*length)).to_string()
         }
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &write(*helix_diameter)).to_string(),
@@ -624,9 +648,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &write(*needs)).to_string(),
         FindingKind::CoreLeft { diameter, loose: true } => tr!("ui.cam.finding.core_loose", diameter = &both_units(*diameter, write)).to_string(),
         FindingKind::CoreLeft { diameter, loose: false } => tr!("ui.cam.finding.core_left", diameter = &both_units(*diameter, write)).to_string(),
-        FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
+        FindingKind::EditSkipped { why, .. } => tr!("ui.cam.finding.edit_skipped", why = &skip_reason_text(*why)).to_string(),
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &write(*lift)).to_string(),
-        FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
+        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &write(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
         FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => tr!("ui.cam.finding.scribe_nothing", why = why).to_string(),
         FindingKind::ScribeLineLeftOut { line, why } => tr!("ui.cam.finding.scribe_line_left_out", line = line, why = why).to_string(),
@@ -634,11 +658,15 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
         // The strategy's own sentence for an operation that cut nothing.
         FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write),
+        FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &write(*width), model_width = &write(*modelled)).to_string()
         }
         FindingKind::HoleNotOpen { stands } => tr!("ui.cam.finding.hole_not_open", stands = &write(*stands)).to_string(),
+        FindingKind::DeeperThanFlutes { cut, flutes } => {
+            tr!("ui.cam.finding.deeper_than_flutes", cut = &write(*cut), flutes = &write(*flutes)).to_string()
+        }
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
@@ -663,6 +691,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::DeepFirstCut { over, depth } => tr!("ui.cam.finding.deep_first_cut", depth = &write(*depth), over = &write(*over)).to_string(),
         FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {
             tr!("ui.cam.finding.import_cuts_deeper", by = &write(*by), cell = &write(*cell)).to_string()
         }
@@ -707,7 +736,7 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 
 /// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
 /// Generate could not make it, else how many warnings its toolpath has, else nothing. True when
-/// the line was clicked (pick the operation then: its warnings are listed under the tree).
+/// the line was clicked (pick the operation then); a click on the warnings also opens their list.
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
         let error = shop_words(app, operation, &error);
@@ -715,16 +744,14 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
             crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
         return r.interact(egui::Sense::click()).clicked();
     }
-    let found = findings_count(app, operation);
-    if found == 0 {
-        return false;
-    }
-    let r = crate::ui_kit::text(
-        ui,
-        &tr!("ui.cam.findings_count", count = &found.to_string()),
-        crate::ui_kit::Text::Report(&format!("cam_findings_{operation}"), true),
-    );
-    r.interact(egui::Sense::click()).clicked()
+    let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
+    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings_of(app, operation)))
+}
+
+/// The findings of `operation`'s current toolpath as the lines of their list, in the design's
+/// units.
+pub(crate) fn warning_lines(app: &SolveApp, operation: &str) -> Vec<crate::manufacture_warnings::Line> {
+    crate::manufacture_warnings::finding_lines(&findings_of(app, operation), crate::length_input::unit(&app.session.doc))
 }
 
 /// How long operation `operation`'s current toolpath took to make, s; none while it has none.
@@ -761,20 +788,6 @@ pub(crate) fn generate_time_line(app: &SolveApp, ui: &mut egui::Ui, operation: &
     }
 }
 
-/// The picked operation's findings, one line each, under the tree. Nothing when it has none.
-pub(crate) fn findings_list(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
-    let findings = findings_of(app, operation);
-    if findings.is_empty() {
-        return;
-    }
-    crate::ui_kit::text(ui, &tr!("ui.cam.findings_heading", count = &findings.len().to_string()), crate::ui_kit::Text::Heading("cam_findings"));
-    let units = crate::length_input::unit(&app.session.doc);
-    let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, units, 3);
-    for (i, f) in findings.iter().enumerate() {
-        crate::ui_kit::text(ui, &finding_text_with(&f.kind, &length), crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false));
-    }
-}
-
 /// Length of the tool axis arrow on screen, points.
 const AXIS_ARROW: f32 = 36.0;
 
@@ -792,13 +805,16 @@ fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::V
     painter.arrow(a, v * (AXIS_ARROW / l), stroke);
 }
 
+/// A rapid's dash and the gap after it, points.
+const RAPID_DASH: [f32; 2] = [6.0, 4.0];
+
 fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, stroke: Stroke) {
     // A point behind the eye breaks the line there.
     let mut run: Vec<Pos2> = Vec::with_capacity(path.points.len());
     let flush = |run: &mut Vec<Pos2>| {
         if run.len() >= 2 {
             if path.rapid {
-                painter.extend(egui::Shape::dashed_line(run, stroke, 6.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(run, stroke, RAPID_DASH[0], RAPID_DASH[1]));
             } else {
                 painter.add(egui::Shape::line(std::mem::take(run), stroke));
             }

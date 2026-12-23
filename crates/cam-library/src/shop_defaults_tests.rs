@@ -12,13 +12,12 @@ fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
     assert_eq!((d.stock_round_to, d.tenon_height, d.parallels_height), (0.0, 0.080 * 25.4, 0.0));
     assert_eq!(d.lead_radius_of_diameter, 0.25);
     assert_eq!((d.rough_tolerance, d.finish_tolerance, d.thread_radial_passes), (0.004 * 25.4, 0.0004 * 25.4, 1));
-    assert_eq!((d.face_run_out, d.face_arc_of_diameter), (2.0, 0.1));
     assert!(d.problems().is_empty(), "{:?}", d.problems());
 }
 
 #[test]
 fn a_written_file_reads_back_the_same() {
-    let d = ShopDefaults { clearance_above: 25.4, retract_above: 2.0, rigid_tap: false, heavy_bite: 1, face_run_out: 0.0, face_arc_of_diameter: 0.0, ..ShopDefaults::default() };
+    let d = ShopDefaults { clearance_above: 25.4, retract_above: 2.0, rigid_tap: false, heavy_bite: 1, ..ShopDefaults::default() };
     let text = write(&d).unwrap();
     assert!(text.contains(r#""format": "solidcraft-shop-defaults/1""#), "{text}");
     let r = read(text.as_bytes()).unwrap();
@@ -47,8 +46,6 @@ fn values_outside_their_limits_are_never_written_or_seeded() {
         ShopDefaults { rough_tolerance: 0.0, ..ShopDefaults::default() },
         ShopDefaults { finish_tolerance: 2.0, ..ShopDefaults::default() },
         ShopDefaults { thread_radial_passes: 0, ..ShopDefaults::default() },
-        ShopDefaults { face_run_out: -0.1, ..ShopDefaults::default() },
-        ShopDefaults { face_arc_of_diameter: 1.1, ..ShopDefaults::default() },
     ] {
         assert!(write(&bad).is_err(), "{bad:?}");
     }
@@ -101,6 +98,20 @@ fn a_save_keeps_values_a_later_build_added() {
     assert_eq!(read(text.as_bytes()).unwrap().defaults, d);
     assert_eq!(write_keeping(&d, Some(b"not json")).unwrap(), write(&d).unwrap());
     assert_eq!(write_keeping(&d, None).unwrap(), write(&d).unwrap());
+}
+
+/// A file from a build that still had the facing run past the stock and arc (now the cutter's)
+/// reads with nothing to say and every other value as it was, even with a number there that
+/// build would refuse, and a save leaves both where they were (Verify Vera).
+#[test]
+fn a_file_with_the_old_facing_values_reads_and_saves_as_it_was() {
+    let old = br#"{"format": "solidcraft-shop-defaults/1", "clearance_above": 30.0, "drill_feed_above": 5.0,
+        "face_run_out": 3.0, "face_arc_of_diameter": -1}"#;
+    let r = read(old).unwrap();
+    let kept = ShopDefaults { clearance_above: 30.0, drill_feed_above: 5.0, ..ShopDefaults::default() };
+    assert_eq!(r, Read { defaults: kept.clone(), bad: Vec::new(), newer: false });
+    let v: Value = serde_json::from_str(&write_keeping(&kept, Some(old)).unwrap()).unwrap();
+    assert_eq!((&v["face_run_out"], &v["face_arc_of_diameter"]), (&serde_json::json!(3.0), &serde_json::json!(-1)));
 }
 
 /// A record sent without a field a later build added (a script written before it) gives that

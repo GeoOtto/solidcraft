@@ -15,6 +15,7 @@ pub(super) const FIXED_LABEL: &str = "sc_fixed_label_width";
 pub(super) const GROW_LABEL: &str = "sc_grow_label_column";
 const LABEL_TOOLTIP: &str = "sc_row_label_tooltip";
 const LABEL_ICONS: &str = "sc_label_icons";
+const LABEL_ABOVE: &str = "sc_label_above";
 
 /// What [`with_label_icons`] keeps on the UI stack.
 #[derive(Clone, Copy)]
@@ -26,6 +27,41 @@ struct LabelIcons(fn(&str) -> Option<&'static str>);
 /// room. Tokens: `form_icon_size, space_4`.
 pub fn with_label_icons<R>(ui: &mut Ui, icons: fn(&str) -> Option<&'static str>, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_ICONS, LabelIcons(icons))), add).inner
+}
+
+/// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
+const STEADY_ROWS: &str = "sc_steady_rows";
+
+/// Within `add`, a row's controls are known by the row's label and not by how many widgets were
+/// drawn before them, so a line that comes and goes above a box (a progress line, a note, a
+/// warning) does not take the cursor out of it. For forms whose rows change while someone types.
+/// Two rows with one label are told apart by their order. Tokens: none.
+pub fn with_steady_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let seen = ui.scope_id().with(STEADY_ROWS);
+    ui.data_mut(|data| data.insert_temp(seen, RowsSeen::new()));
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(STEADY_ROWS, seen)), add).inner
+}
+
+/// How many rows of each label have been drawn inside a [`with_steady_rows`] this pass.
+type RowsSeen = std::collections::HashMap<egui::Id, usize>;
+
+/// The id of the controls of the row labelled `text`, inside [`with_steady_rows`].
+fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
+    let seen = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(STEADY_ROWS).copied())?;
+    let row = ui.scope_id().with((STEADY_ROWS, text));
+    let before = ui.data_mut(|data| {
+        let count = data.get_temp_mut_or_default::<RowsSeen>(seen).entry(row).or_default();
+        *count += 1;
+        *count - 1
+    });
+    Some(row.with(before))
+}
+
+/// Within `add`, every labelled row stacks: its label is a small line over a control the full
+/// width of the row, so two or more rows fit side by side in a narrow panel. Handles, label
+/// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
+pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
 }
 
 /// Whether rows here are inside [`with_label_icons`].
@@ -298,7 +334,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
 }
 
 /// Semantic ink for a form's explanatory message.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusTone {
     Dim,
     Warning,
@@ -308,13 +344,23 @@ pub enum StatusTone {
 /// Full-width, wrapping status or refusal text. Place directly in the form, outside a `row`:
 /// rows clip their controls to one line. Tokens: `font_label, text_dim, warning, error`.
 pub fn status_line(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Wrap)
+}
+
+/// [`status_line`] on one line, for a strip of a fixed height: cut short where it does not fit,
+/// with the whole of it on hover. Tokens: `font_label, text_dim, warning, error`.
+pub fn status_line_short(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Truncate)
+}
+
+fn status(ui: &mut Ui, text: &str, tone: StatusTone, wrap: egui::TextWrapMode) -> Response {
     let t = Tokens::get();
     let ink = match tone {
         StatusTone::Dim => t.text_dim,
         StatusTone::Warning => t.warning,
         StatusTone::Error => t.error,
     };
-    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap());
+    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap_mode(wrap));
     solidcraft_ui_registry::publish_rect(&format!("dialog:status:{text}"), response.rect);
     response
 }
@@ -399,13 +445,26 @@ pub struct RowMark<'a> {
 /// Returns whether Enter was accepted in the field, and whether the mark's button was pressed.
 /// Tokens: `row, hint_field, icon button, form_icon_inset, form_dim, space_4`.
 pub fn marked_expr_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    marked_row(ui, label, value, hint, mark, true)
+}
+
+/// [`marked_expr_row`] for a value that may be below zero (a height). Tokens: `marked_expr_row`.
+pub fn marked_signed_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    marked_row(ui, label, value, hint, mark, false)
+}
+
+fn marked_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Option<RowMark<'_>>, positive: bool) -> (bool, bool) {
     scrub_row(ui, label, |ui, scrub| {
         if let Some(scrub) = scrub {
-            super::fields::scrub(ui, scrub, value, true);
+            super::fields::scrub(ui, scrub, value, positive);
         }
-        let Some(mark) = mark else { return (super::hint_field(ui, value, hint), false) };
         let t = Tokens::get();
         let all = ui.max_rect();
+        // In a child of its own with a mark or without, so a mark that arrives while the box is
+        // being typed in leaves the cursor in it.
+        let Some(mark) = mark else {
+            return (ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| super::hint_field(ui, value, hint)).inner, false);
+        };
         let side = all.height().min(all.width());
         let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
         let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
@@ -516,15 +575,19 @@ fn row_with<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control: impl 
 fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control: impl FnOnce(&mut Ui, Option<&Response>) -> R) -> R {
     let t = Tokens::get();
     let width = dimension(ui.available_width());
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let above = !text.trim().is_empty() && ui.stack().iter().any(|node| node.tags().contains(LABEL_ABOVE));
+    let label_height = if above { t.space_16 + t.space_4 } else { height };
+    let row_size = vec2(width, if above { label_height + height } else { height });
+    let (rect, _) = ui.allocate_exact_size(row_size, egui::Sense::hover());
     super::settings_search::remember(ui, text, rect);
     super::settings_search::follow(ui, text, rect);
     // A nested row (`"  Of"`) lines up under the one above: the lookup uses the text without its
     // indent and the indent stays in front of the translation. The `LABEL` tag keeps the original.
     let shown = indented_label(text);
     // Measuring takes the original text and prepares it the same way, so column and row agree.
-    let label_width = label_column(ui, text, width);
-    let label_rect = egui::Rect::from_min_size(rect.min, vec2(label_width, rect.height()));
+    let label_width = if above { width } else { label_column(ui, text, width) };
+    let label_rect = egui::Rect::from_min_size(rect.min, vec2(label_width, label_height));
+    let label_font = if above { t.font_small } else { t.font_label };
     let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(super::preferences_small::ROW_HELP)).cloned();
     let tooltip = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP)).cloned();
     let icon = label_icon(ui, text);
@@ -536,7 +599,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
             ui.add_space(t.space_4);
         }
         let response = ui.add(
-            egui::Label::new(RichText::new(shown.clone()).size(t.font_label).color(t.dialog_label))
+            egui::Label::new(RichText::new(shown.clone()).size(label_font).color(t.dialog_label))
                 .truncate()
                 .show_tooltip_when_elided(tooltip.is_none()),
         );
@@ -551,7 +614,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
                 let label = ui
                     .scope_builder(
                         egui::UiBuilder::new()
-                            .max_rect(egui::Rect::from_min_size(label_rect.min, vec2(width, height)))
+                            .max_rect(egui::Rect::from_min_size(label_rect.min, vec2(width, label_height)))
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         add_label,
                     )
@@ -567,15 +630,19 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     // Sensed after the label, so a drag on it reaches this rather than the label; a help icon
     // beside the label keeps its own hover and click.
     let scrub_width = if help.is_some() { (label_width - t.space_16 - t.space_4).max(0.0) } else { label_width };
-    let scrub_rect = egui::Rect::from_min_size(label_rect.min, vec2(scrub_width, rect.height()));
+    let scrub_rect = egui::Rect::from_min_size(label_rect.min, vec2(scrub_width, label_height));
     // Pointer-only scrub drag; keep labels out of keyboard Tab order.
     let drag = (scrub && scrub_width > 0.0).then(|| ui.interact(scrub_rect, ui.scope_id().with(("sc_row_scrub", text)), egui::Sense::DRAG));
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
-    let control_rect = egui::Rect::from_min_max(egui::pos2((label_rect.right() + gutter).min(rect.right()), rect.top()), rect.max);
+    let control_min = if above { label_rect.left_bottom() } else { egui::pos2((label_rect.right() + gutter).min(rect.right()), rect.top()) };
+    let control_rect = egui::Rect::from_min_max(control_min, rect.max);
+    let known_by = match steady_row_id(ui, text) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(text),
+    };
     let result = ui
         .scope_builder(
-            egui::UiBuilder::new()
-                .id_salt(text)
+            known_by
                 .max_rect(control_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center))
                 .ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, text.to_string())),
@@ -1243,8 +1310,12 @@ pub fn divider(ui: &mut Ui, key: &str) {
 /// Give a compound row's subfield its accessible name without allocating layout space.
 /// Name a subfield without allocating another row. Tokens: `none`.
 pub fn named_control<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().id_salt(label).ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add)
-        .inner
+    // As a row's control: a line that comes and goes above it leaves the cursor in it.
+    let known_by = match steady_row_id(ui, label) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(label),
+    };
+    ui.scope_builder(known_by.ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add).inner
 }
 
 /// Publish geometry without replacing native accessibility. Tokens: `none`.

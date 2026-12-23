@@ -235,6 +235,49 @@ impl SurfaceBound {
         }
     }
 
+    /// How far `p` is off the surface to its `normal`'s side (below 0 behind it), where the
+    /// surface is in closed form and within `near` of `p` is one sheet curving no tighter than
+    /// three times that: exact, the nearest point of the surface being on that sheet. `None` for
+    /// any other surface, and nearer than four times `near` to an axis or the middle of a round.
+    pub(crate) fn beside(&self, p: Vec3, near: f64) -> Option<(f64, Vec3)> {
+        let clear = 4.0 * near;
+        let (d, normal) = match self {
+            SurfaceBound::Plane { origin, normal } => (normal.dot(p - *origin), *normal),
+            SurfaceBound::Revolved { origin, axis, profile } => {
+                let w = p - *origin;
+                let h = w.dot(*axis);
+                let out = w - *axis * h;
+                let rho = out.len();
+                if !(rho > clear) {
+                    return None;
+                }
+                let out = out * (1.0 / rho);
+                match *profile {
+                    Profile::Line { r0, slope } => {
+                        // The sheet on `p`'s side of the axis.
+                        let sheet = if r0 + h * slope < 0.0 { -1.0 } else { 1.0 };
+                        let long = (1.0 + slope * slope).sqrt();
+                        // The other sheet: near a cone that is almost flat, both may be.
+                        if !((rho + (r0 + h * slope).abs()) / long > clear) {
+                            return None;
+                        }
+                        ((rho - sheet * (r0 + h * slope)) / long, (out - *axis * (sheet * slope)) * (1.0 / long))
+                    }
+                    Profile::Circle { centre, radius } => {
+                        let c = out * (rho - centre) + *axis * h;
+                        let far = c.len();
+                        if !(far > clear && radius > clear) {
+                            return None;
+                        }
+                        (far - radius, c * (1.0 / far))
+                    }
+                }
+            }
+            SurfaceBound::Patches(_) | SurfaceBound::BoxOnly => return None,
+        };
+        (d.is_finite() && normal.is_finite()).then_some((d, normal))
+    }
+
     /// Whether this is a spline's patches: for tests.
     #[cfg(test)]
     pub(crate) fn is_patches(&self) -> bool {

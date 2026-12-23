@@ -80,8 +80,17 @@ pub enum FindingKind {
     /// Away from any corner (mostly where a front meets a wall at a shallow angle), the engagement
     /// is above the operation's limit along a stretch of the path, and the toolpath cuts it
     /// anyway: `at` is the worst point, `angle` its engagement and `limit` the limit (radians),
-    /// `length` the stretch's length along the path (mm, to the nearest sample).
-    EngagementOverLimit { angle: f64, limit: f64, length: f64 },
+    /// `length` the stretch's length along the path (mm, to the nearest sample). `mean` is the
+    /// engagement along the stretch on average, where the feed is slowed for it (none: `angle` is
+    /// held all along it): the worst can be one spot of many inches (2026-12-23, a 2 in tool at
+    /// 136° beside a block, 180° at its corner, read as a slot 250 in long).
+    EngagementOverLimit {
+        angle: f64,
+        limit: f64,
+        length: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mean: Option<f64>,
+    },
     /// A separate pocket (or piece of one) with no room for the entry helix: it is left uncut.
     /// `helix_diameter` is the hole the smallest helix tried would cut (mm).
     NoEntry { helix_diameter: f64 },
@@ -95,6 +104,10 @@ pub enum FindingKind {
     /// holds it from below (a through hole), so it can come loose. Red. Decided 2026-12-23
     /// (integrator, Verify Vera).
     CoreLeft { diameter: f64, loose: bool },
+    /// A probing of the fixture alone comes down where the stock sits when it is loaded: it is
+    /// made for the empty fixture, and run with the stock in the probe comes down on the stock. Red.
+    /// Decided 2026-12-23 (Verify Vera).
+    ProbeEmptyFixture,
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -165,6 +178,10 @@ pub enum FindingKind {
     /// material may still stand where it comes down, which it feeds through and can't cut. `at`
     /// is the hole, at the material's top.
     HoleNotOpen { stands: f64 },
+    /// The step-down typed (or saved) cuts `cut` (mm) deep at a time, and the tool has only
+    /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
+    /// is where the operation starts cutting (George, 2026-12-23).
+    DeeperThanFlutes { cut: f64, flutes: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -272,6 +289,9 @@ pub enum FindingKind {
     /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
     /// it still posts.
     ImportCompareCoarse { cell: f64 },
+    /// Stock no operation before has cut (`over` mm of it) stands over this one's top, so its first
+    /// pass takes that and its own depth in one bite, `depth` mm. Shown red; it still posts.
+    DeepFirstCut { over: f64, depth: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -311,6 +331,7 @@ impl FindingKind {
             | Self::ImportLeavesMore { .. }
             | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
+            | Self::ProbeEmptyFixture
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
@@ -326,8 +347,10 @@ impl FindingKind {
             | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::HoleNotOpen { .. }
+            | Self::DeeperThanFlutes { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
+            | Self::DeepFirstCut { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }
@@ -382,6 +405,30 @@ pub fn engrave_left_out_text(cut: &str, left_out: &[LeftOutChar]) -> String {
     }
     let them = if left_out.len() == 1 { "it" } else { "them" };
     format!("Engraving \"{quoted}\" (left out: {}; the engraving cycle can't cut {them}).", named.join(", "))
+}
+
+/// Why cutter compensation asked for was not placed on a loop, a pass or a whole operation: each
+/// is the text of a [`FindingKind::Note`] the strategy leaves where it cut as Computer instead.
+/// The post reads them ([`comp_left_off`]): a path with no compensation is the tool centre's own,
+/// right for the tool's own size, so it can be posted without G41/G42.
+pub mod comp_notes {
+    pub const NO_ROOM: &str = "No room for the cutter comp lead: this loop is cut without comp (no G41/G42), as Computer";
+    pub const ON_EDGE: &str = "A contour on the edge has no side for cutter comp: it is cut without comp (no G41/G42), as Computer";
+    pub const LIFTED: &str = "Cutter comp is off on passes that lift over tabs or round fixtures: they are cut as Computer";
+    pub const NOT_BUILT: &str = "Cutter comp at the control isn't built for this toolpath yet: it is cut as Computer (no G41/G42)";
+    pub const CHAMFER_CONTROL: &str = "Control comp isn't offered on a chamfer (the chamfer tool runs closer to the edge than its radius): it is cut as Computer (no G41/G42). Use Wear to adjust it at the machine";
+    pub const TIGHT_CORNER: &str = "This loop can't be offset by the tool radius for Control comp (a corner tighter than the tool): it is cut without comp (no G41/G42), as Computer";
+    pub const OPEN_CHAIN: &str =
+        "Cutter comp isn't built for edges cut from end to end (Open chain) yet: they are cut without comp (no G41/G42), as Computer";
+    pub(super) const ALL: [&str; 7] = [NO_ROOM, ON_EDGE, LIFTED, NOT_BUILT, CHAMFER_CONTROL, TIGHT_CORNER, OPEN_CHAIN];
+}
+
+/// Whether the strategy says it left cutter compensation off somewhere in this toolpath
+/// ([`comp_notes`]). A toolpath with neither markers nor such a note says nothing: it may be old
+/// or imported, its moves perhaps on the part's edge.
+#[must_use]
+pub fn comp_left_off(findings: &[Finding]) -> bool {
+    findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if comp_notes::ALL.contains(&text.as_str())))
 }
 
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which

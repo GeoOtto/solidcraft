@@ -218,12 +218,20 @@ pub struct FixtureAvoidDistances {
     pub axial: f64,
 }
 
-/// A setup's work offset place on the machine, typed.
+/// A setup's work offset place on the machine: typed (`at`), or worked out from where one of its
+/// fixtures stands on the machine's table (`fixture` and `mount`).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct OffsetPlaceParams {
     /// The register's machine X, Y and Z of the work zero, mm; `null` clears the place.
+    #[serde(default)]
     pub at: Option<[f64; 3]>,
+    /// The fixture that stands on the table, by its id in the setup. With `mount`, instead of `at`.
+    #[serde(default)]
+    pub fixture: Option<String>,
+    /// The machine X, Y and Z of that fixture's mount, mm, with every rotary at zero.
+    #[serde(default)]
+    pub mount: Option<[f64; 3]>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -320,6 +328,12 @@ pub struct OperationCreateParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer (the path allows for the tool, no G41/G42), wear (G41/G42,
+    /// D holds the difference from the tool's size), inverse_wear, or control (G41/G42 on the
+    /// part's edge, D holds the tool's size). Computer when left out.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     /// What to cut, in the CAM model's form, for example
     /// `{"kind": "three_axis", "strategy": "face", "passes": {...}}`.
     #[schemars(with = "Value")]
@@ -342,6 +356,14 @@ pub struct OperationCreateParams {
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it, fill from the tool's own speeds or the
+    /// built-in ones, marked so.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values given in this call that nobody typed (a form's own starting
     /// steps), so the table may fill them too.
     #[serde(default)]
@@ -380,12 +402,19 @@ pub struct OperationUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer, wear, inverse_wear or control. Left out: kept.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub kind: Option<Value>,
     /// Suppressed operations stay in the program but make no toolpath and are not posted.
     #[serde(default)]
     pub suppressed: Option<bool>,
+    /// With `suppressed` alone: more operations suppressed or not in the same step (one undo).
+    #[serde(default)]
+    pub also: Vec<String>,
     /// For an operation rebuilt from an imported job: lines of what did not carry over that the
     /// programmer has dealt with, each exactly as the operation holds it. They are taken off, so
     /// their red findings go. Only lines it holds can be taken off; none can be added.
@@ -406,17 +435,28 @@ pub struct OperationUpdateParams {
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it, fill from the tool's own speeds or the
+    /// built-in ones, marked so.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values to take from the shop's table again, typed or not.
     #[serde(default)]
     pub fill: Vec<FillField>,
 }
 
-/// Name one operation.
+/// Delete an operation, or several in one step.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-pub struct OperationRef {
+pub struct OperationDeleteParams {
     /// The operation's id.
     pub operation: String,
+    /// More operations deleted with it in the same step (one undo), from any setup.
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// Move an operation within its setup or to another setup.

@@ -2,9 +2,10 @@
 //! follows the part, the clearance, and a jaw that can't be cut left out with why.
 
 use solidcraft_derive::json;
-use solidcraft_math::prelude::*;
 use solidcraft_doc::manufacture::model::{FixtureConfig, Frame, JawCut, Setup, SetupFinding, SoftJawNote, Stock};
+use solidcraft_math::prelude::*;
 
+use super::super::manufacture_fixture_keepout::{FixtureKeepout, SAME_FRAME, fixture_keepout, fixture_keepout_as_cut};
 use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
 use super::*;
 use crate::Session;
@@ -105,6 +106,39 @@ fn jaws_that_cant_be_cut_are_left_out_with_why() {
     assert!(solids.solids.is_empty());
     assert_eq!(solids.unchecked.len(), 1);
     assert!(solids.unchecked[0].reason.contains("no part"), "{}", solids.unchecked[0].reason);
+}
+
+/// The part check reads the jaws as cut: over the pocket nothing is in the way down to its floor,
+/// the jaw beside it still is, and under the floor the whole jaw is. Generate reads the blank.
+#[test]
+fn the_check_sees_the_pocket_and_generate_the_blank() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (s, setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    let now = held_now(&s, &setup);
+    let inside = |k: &FixtureKeepout, x: f64, y: f64, low: f64| {
+        let at = solidcraft_cam_toolpath::Vec2::new(x, y);
+        k.section(low, 100.0, 0.01).iter().any(|(_, r)| solidcraft_math::Region2Geom::contains(r, at))
+    };
+    let cut = fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&now), &|| false);
+    let blank = fixture_keepout(&setup, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    // Jaw tops at -20, the pocket's floor at -30; the fixed jaw reaches in to y 5.
+    for (what, x, y, low, as_cut, as_blank) in [
+        ("over the jaw", 30.0, 2.5, -19.0, false, false),
+        ("in the pocket", 30.0, 2.5, -25.0, false, true),
+        ("at its floor", 30.0, 2.5, -30.0, true, true),
+        ("under it", 30.0, 2.5, -35.0, true, true),
+        ("behind it", 30.0, -5.0, -25.0, true, true),
+        ("past its end", 70.0, 2.5, -25.0, true, true),
+        ("in the other jaw's", 30.0, 47.5, -25.0, false, true),
+    ] {
+        assert_eq!((inside(&cut, x, y, low), inside(&blank, x, y, low)), (as_cut, as_blank), "{what}");
+    }
+    assert_eq!((cut.boxes.clone(), cut.top()), (blank.boxes.clone(), blank.top()));
+    // Nothing held, or seen from the side: the whole blank.
+    let side = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    assert!(fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &side, Some(&now), &|| false).pockets.is_empty());
+    assert!(fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&Held::default()), &|| false).pockets.is_empty());
 }
 
 #[test]

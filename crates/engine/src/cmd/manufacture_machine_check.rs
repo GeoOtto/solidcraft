@@ -12,9 +12,9 @@
 
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::SheetUnits;
-use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, TimeOptions, check_posted, program_time, tool_lengths};
+use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, PostedReport, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, NcTime, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, NcTime, OffsetFrom, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -69,14 +69,33 @@ pub(crate) fn check_programs(
     // Where the setup's offset sits on the machine, when typed (#433): the whole program is then
     // checked on the machine; else each offset's window.
     let offsets = setup.offset_place.as_ref().map(|p| vec![(setup.wcs.offset, p.at)]);
-    // The probing ranges are gone then, so say where the check put the offset (Verify Vera, #445).
+    // A place worked out from a table nobody measured proves nothing: the ranges to probe the
+    // offset in are given as well, and it is said in red (Verify Vera).
+    let nominal = setup.offset_place.as_ref().is_some_and(|p| matches!(p.from, OffsetFrom::Fixture { .. }))
+        && super::manufacture_on_machine::table(m, &machine.id).is_some_and(|t| !t.measured);
+    if nominal {
+        out.unchecked.push(format!(
+            "travel on the {} was checked with the maker's numbers for where its table is, not measured on this machine: probe {} inside the ranges given",
+            machine.name,
+            offset_name(setup.wcs.offset)
+        ));
+    }
+    let places = if nominal { vec![offsets.clone(), None] } else { vec![offsets.clone()] };
+    // Say where the check put the offset (Verify Vera, #445).
     if let Some(p) = &setup.offset_place {
         out.notes.push(format!(
-            "Checked on the machine with {} at X {}, Y {}, Z {} (typed in the setup): the check holds only if the offset is set there",
+            "Checked on the machine with {} at X {}, Y {}, Z {} ({}): the check holds only if the offset is set there",
             offset_name(setup.wcs.offset),
             length_words(p.at[0], units),
             length_words(p.at[1], units),
-            length_words(p.at[2], units)
+            length_words(p.at[2], units),
+            match &p.from {
+                OffsetFrom::Typed => "typed in the setup".to_string(),
+                OffsetFrom::Fixture { use_id, .. } => {
+                    let name = setup.workholding.iter().find(|u| u.use_id() == use_id).map_or(use_id.as_str(), |u| u.def.name.as_str());
+                    format!("worked out from where {name} is set on the table")
+                }
+            }
         ));
     }
     let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
@@ -94,69 +113,71 @@ pub(crate) fn check_programs(
             (Some(t), all) => *all = Some(t),
             (None, all) => *all = None,
         }
-        let report = match check_posted(&read, machine, &m.tools, &offsets, None, cancel) {
-            Ok(r) => r,
-            Err(e) => {
-                out.unchecked.push(format!("{of}the program could not be checked on the {}: {e}", machine.name));
-                continue;
-            }
-        };
-        match &report.check {
-            PostedCheck::Windows(fit) => {
-                for past in &fit.past {
-                    out.alerts.push(format!(
-                        "{of}{} goes past its travel ({}) on line {}",
-                        past.axis,
-                        axis_value(machine, past.axis, past.limit, units),
-                        past.line
-                    ));
-                }
-                for w in &fit.windows {
-                    let offset = offset_name(w.offset);
-                    if w.fits() {
-                        out.notes.push(format!(
-                            "{of}{offset} {} must be probed between {} and {}",
-                            w.axis,
-                            length_words(w.lowest, units),
-                            length_words(w.highest, units)
-                        ));
-                    } else {
-                        out.alerts.push(format!(
-                            "{of}the program reaches farther along {} in {offset} than the machine travels (lines {} and {}): no {offset} {} fits",
-                            w.axis, w.low_line, w.high_line, w.axis
-                        ));
-                    }
-                }
-                not_checked_lines(&of, &fit.not_checked, &read.motions, &mut out.unchecked);
-            }
-            PostedCheck::Full { check, not_checked } => {
-                for f in &check.findings {
-                    match f {
-                        MachineFinding::OutOfTravel { axis, value, line } => {
-                            out.alerts
-                                .push(format!("{of}{axis} goes past its travel ({}) on line {line}", axis_value(machine, *axis, *value, units)));
-                        }
-                        MachineFinding::NearLimit { axis, limit, line, .. } => {
-                            out.notes
-                                .push(format!("{of}{axis} comes near its travel ({}) on line {line}", axis_value(machine, *axis, *limit, units)));
-                        }
-                        MachineFinding::Collision { a, b, line, resolved, .. } => {
-                            let may = if *resolved { "" } else { " (may: it could not be proved clear)" };
-                            out.alerts.push(format!("{of}{a} and {b} collide on line {line}{may}"));
-                        }
-                    }
-                }
-                out.unchecked.extend(check.not_checked.iter().map(|b| format!("{of}not checked on the machine: {b}")));
-                not_checked_lines(&of, not_checked, &read.motions, &mut out.unchecked);
-            }
-        }
-        for n in report.notes {
-            if !out.notes.contains(&n) {
-                out.notes.push(n);
+        for offsets in &places {
+            match check_posted(&read, machine, &m.tools, offsets, None, cancel) {
+                Ok(report) => say(&mut out, report, &of, machine, &read.motions, units),
+                Err(e) => out.unchecked.push(format!("{of}the program could not be checked on the {}: {e}", machine.name)),
             }
         }
     }
+    // The two runs can say the same thing.
+    for lines in [&mut out.alerts, &mut out.unchecked, &mut out.notes] {
+        let mut seen = std::collections::HashSet::new();
+        lines.retain(|l| seen.insert(l.clone()));
+    }
     out
+}
+
+/// Puts what one run of the check found in words.
+fn say(out: &mut MachineLines, report: PostedReport, of: &str, machine: &Machine, motions: &[NcMotion], units: SheetUnits) {
+    match &report.check {
+        PostedCheck::Windows(fit) => {
+            for past in &fit.past {
+                out.alerts.push(format!(
+                    "{of}{} goes past its travel ({}) on line {}",
+                    past.axis,
+                    axis_value(machine, past.axis, past.limit, units),
+                    past.line
+                ));
+            }
+            for w in &fit.windows {
+                let offset = offset_name(w.offset);
+                if w.fits() {
+                    out.notes.push(format!(
+                        "{of}{offset} {} must be probed between {} and {}",
+                        w.axis,
+                        length_words(w.lowest, units),
+                        length_words(w.highest, units)
+                    ));
+                } else {
+                    out.alerts.push(format!(
+                        "{of}the program reaches farther along {} in {offset} than the machine travels (lines {} and {}): no {offset} {} fits",
+                        w.axis, w.low_line, w.high_line, w.axis
+                    ));
+                }
+            }
+            not_checked_lines(of, &fit.not_checked, motions, &mut out.unchecked);
+        }
+        PostedCheck::Full { check, not_checked } => {
+            for f in &check.findings {
+                match f {
+                    MachineFinding::OutOfTravel { axis, value, line } => {
+                        out.alerts.push(format!("{of}{axis} goes past its travel ({}) on line {line}", axis_value(machine, *axis, *value, units)));
+                    }
+                    MachineFinding::NearLimit { axis, limit, line, .. } => {
+                        out.notes.push(format!("{of}{axis} comes near its travel ({}) on line {line}", axis_value(machine, *axis, *limit, units)));
+                    }
+                    MachineFinding::Collision { a, b, line, resolved, .. } => {
+                        let may = if *resolved { "" } else { " (may: it could not be proved clear)" };
+                        out.alerts.push(format!("{of}{a} and {b} collide on line {line}{may}"));
+                    }
+                }
+            }
+            out.unchecked.extend(check.not_checked.iter().map(|b| format!("{of}not checked on the machine: {b}")));
+            not_checked_lines(of, not_checked, motions, &mut out.unchecked);
+        }
+    }
+    out.notes.extend(report.notes);
 }
 
 /// "Lines 80-95 not checked: <why>", one line for each operation and reason: the stretches of
@@ -187,7 +208,7 @@ pub(crate) fn not_checked_lines(of: &str, stretches: &[NotChecked], motions: &[N
         }
         let lines: usize = list.iter().map(|n| n.to.saturating_sub(n.from) + 1).sum();
         let last = list.iter().map(|n| n.to).max().unwrap_or(first.to);
-        let op = op.map_or_else(|| "Before the first operation".to_string(), str::to_string);
+        let op = op.map_or_else(|| "Before the first toolpath".to_string(), str::to_string);
         out.push(format!(
             "{of}{op}: {} and {} more stretches to line {last} ({lines} lines in all) not checked on the machine: {why}",
             span(first).to_lowercase(),

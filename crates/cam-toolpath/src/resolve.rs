@@ -251,6 +251,15 @@ pub fn section_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane) ->
     Ok(lines_and_arcs(regions, TRUE_SHAPE))
 }
 
+/// [`section_regions`] with the ends of the section's curves joined when within `join` (mm), for a
+/// body whose edges are looser than [`ON_PLANE`]; corners left open are closed. A flat
+/// face within `join` of the plane counts as in it, so keep the plane further than that off the
+/// body's flat faces.
+pub fn section_regions_joined<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane, join: f64) -> Result<Vec<Region2>, ToolpathError> {
+    let regions = kernel.plane_section_regions(body, plane, join).map_err(ToolpathError::kernel)?;
+    Ok(lines_and_arcs(crate::weld::welded(&regions).unwrap_or(regions), TRUE_SHAPE))
+}
+
 /// A level edge as one segment in the frame's XY plane, for a trace: `points` are the edge's
 /// points in the frame (start to end, on the exact curve) and `circle` the centre (frame X, Y)
 /// and radius of the circle it runs on, `None` for a straight edge. An arc's start, end and side

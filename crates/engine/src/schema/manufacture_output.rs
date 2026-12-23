@@ -77,6 +77,9 @@ pub struct SimulationIssue {
     /// plain hit, never before one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_touch: bool,
+    /// It happens on a rapid move: said before every hit at feed, however deep that one is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rapid: bool,
 }
 
 /// The result of `cam.simulate`.
@@ -122,6 +125,30 @@ pub struct UncheckedOperation {
     pub why: String,
 }
 
+/// What a post is for (the shop's program-name standard, rev F; George, 2026-12-23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PostAsParam {
+    /// The program at its revision now (`OP50-1A`), over the one there, which goes to the archive.
+    #[default]
+    Program,
+    /// A rough try, `OP50-1AR1`, then `R2` ...; the try of the same kind before it goes to the archive.
+    TryRough,
+    /// A semi-finish try, `OP50-1AS1`.
+    TrySemiFinish,
+    /// A finish try, `OP50-1AF1`.
+    TryFinish,
+    /// A drill try, `OP50-1AD1`.
+    TryDrill,
+    /// A try of anything else, `OP50-1AT1`.
+    TryOther,
+    /// The tries are done: `OP50-1A`, and every try goes to the archive. Said in red when the
+    /// program is not the same as the last try.
+    Proven,
+    /// The next revision, `OP50-1B`; the earlier one goes to the archive.
+    NextRevision,
+}
+
 /// Post one setup: write its program and, beside it, its setup sheet.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -142,6 +169,13 @@ pub struct PostParams {
     /// 8981). Never in the 9000s, and never one another setup of the job posts under.
     #[serde(default)]
     pub program_number: Option<u32>,
+    /// What the post is for, which picks the program's ending and what happens to the earlier ones
+    /// in the op's folder. Only for a post into the job's sheet folder (not with `path`).
+    #[serde(default)]
+    pub post_as: PostAsParam,
+    /// The try's number, for a `try_...` post. Without it: one more than the highest used.
+    #[serde(default)]
+    pub try_number: Option<u32>,
     /// Ignored: a post is always written now, whatever the checks find (George, 2026-12-08); what
     /// they find is in `alerts`. Kept so older callers are still read.
     #[serde(default)]
@@ -242,6 +276,22 @@ pub struct JobSetParams {
     /// inside it.
     #[serde(default)]
     pub sheet_folder: Option<String>,
+}
+
+/// Set the short part name for a control that can't take the shop's whole program name.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ShortPartParams {
+    /// 1 to 8 letters, digits or `+ - _ .`, such as `11D6`. Left out or empty: cleared, and the end
+    /// of the part number is used.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The result of `cam.short_part.set`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ShortPart {
+    pub name: Option<String>,
 }
 
 /// Read the job (takes nothing).

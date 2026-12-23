@@ -71,7 +71,7 @@ fn read_list(app: &mut SolveApp, folder: &str) -> Result<Vec<(String, String, Op
 /// a zero on its fixtures' named places. The part bodies stay the form's own, and so does the
 /// origin when the template has no zero.
 pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<String>, String> {
-    let folder = app.preferences.cam_fixture_library.clone();
+    let folder = crate::manufacture_fixture_view::library_folder(app, false);
     let answer = app.session.execute("cam.setup.template_params", &json!({ "folder": folder, "template": id })).map_err(|e| e.to_string())?;
     let preview = &answer["preview"];
     let doc = &app.session.doc;
@@ -116,7 +116,7 @@ fn apply(app: &mut SolveApp, f: &mut SetupForm) {
 
 /// Read the list when the folder is first known or changes, and start the form as asked.
 pub fn refresh(app: &mut SolveApp, f: &mut SetupForm) {
-    let folder = app.preferences.cam_fixture_library.clone();
+    let folder = crate::manufacture_fixture_view::library_folder(app, f.template.read.is_none());
     if f.template.read.as_deref() == Some(folder.as_str()) {
         return;
     }
@@ -150,9 +150,8 @@ pub fn refresh(app: &mut SolveApp, f: &mut SetupForm) {
 }
 
 /// The Template row at the top of a new setup's form.
-pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
-    refresh(app, f);
-    if !f.template.list.is_empty() {
+pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, open: bool) {
+    if open && !f.template.list.is_empty() {
         let mut names = vec![tr!("ui.cam.template_none").to_string()];
         names.extend(f.template.list.iter().map(|(_, label, _)| label.clone()));
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -179,7 +178,7 @@ pub struct SaveTemplateForm {
 
 /// The parameters Save as Template sends, or why it can't.
 pub fn save_params(app: &SolveApp, f: &SaveTemplateForm) -> Result<Value, String> {
-    let folder = app.preferences.cam_fixture_library.trim().to_string();
+    let folder = crate::manufacture_fixture_view::library_folder(app, false);
     if folder.is_empty() {
         return Err(tr!("ui.cam.template_no_folder").to_string());
     }

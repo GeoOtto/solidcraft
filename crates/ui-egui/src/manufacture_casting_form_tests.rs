@@ -141,7 +141,7 @@ fn holes_fill_faces_move_and_the_setup_takes_the_copy() {
     assert!(!h.app.session.body_visible("Part casting") && h.app.session.body_visible("Part"));
     // Opened again, the setup shows the casting and its changes.
     let made = h.app.run("cam.setup.create", p).unwrap();
-    let stock = serde_json::to_value(&h.app.session.doc.manufacture.setup(made["setup"].as_str().unwrap()).unwrap()).unwrap();
+    let stock = serde_json::to_value(h.app.session.doc.manufacture.setup(made["setup"].as_str().unwrap()).unwrap()).unwrap();
     let again =
         crate::manufacture_stock::edit_fields(&h.app.session.doc, &stock, vec!["Part".into(), "Part casting".into()], vec![]).with_casting(&h.app);
     assert!(again.is_casting());

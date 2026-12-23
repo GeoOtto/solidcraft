@@ -6,13 +6,16 @@
 //! operation as usual, and the toolpath made for it is then already its own. The form never
 //! waits: a slow operation keeps its last toolpath drawn, faded, with how far the new one has got.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-
-use solidcraft_engine::cmd::manufacture_toolpath::{GenerateDone, ShownToolpath};
+use solidcraft_engine::cmd::manufacture_toolpath::ShownToolpath;
+use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
+use crate::manufacture_generate::Generating;
+use crate::manufacture_operation_form::StrategyChoice;
+use crate::manufacture_warnings::Line;
+use crate::manufacture_window::{Checks, Then};
+use crate::ui_kit;
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
 /// one, not three.
@@ -31,20 +34,28 @@ pub(crate) struct Live {
     /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
     /// until the form or the design changes.
     failed: Option<(String, String)>,
+    /// The `seen` text a toolpath made already was last looked for, how many had been made then,
+    /// whether a Generate was running, and how often the fixture files had changed: looked for again
+    /// only when one of those does.
+    looked: Option<(String, u64, bool, u64)>,
+    /// How often the fixture files had changed as last seen.
+    files: u64,
+    /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
+    away: Option<String>,
+    /// The operation this form stopped a Generate's work on: closed without saving, or with live
+    /// updates switched off, that toolpath is due again.
+    pub(crate) took_over: Option<String>,
+    /// The type picked in the form.
+    choice: Option<StrategyChoice>,
+    /// The saved operation the form edits, while the form has it as another type.
+    other_type: Option<String>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct DraftJob {
     for_seen: String,
-    stop: Arc<AtomicBool>,
-    at: Arc<Mutex<f64>>,
-    done: mpsc::Receiver<GenerateDone>,
-}
-
-impl Drop for DraftJob {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
+    /// The worker making it; dropped, it stops.
+    work: Generating,
 }
 
 impl Live {
@@ -54,18 +65,81 @@ impl Live {
         self.shown.as_ref().map(|(t, current)| (t, *current))
     }
 
-    /// The line under the form: how far its toolpath has got while it is made, or why it could
-    /// not be. `None` while there is nothing to say.
-    pub(crate) fn status(&self) -> Option<(String, bool)> {
-        if let Some(job) = &self.job {
-            let f = job.at.lock().map(|f| *f).unwrap_or(0.0);
-            return Some((tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string(), false));
-        }
-        let (seen, why) = self.failed.as_ref()?;
-        (self.seen.as_ref().map(|s| &s.0) == Some(seen)).then(|| (tr!("ui.cam.draft_not_generated", why = why).to_string(), true))
+    /// The saved operation whose toolpath is of a type the open form has changed: not drawn.
+    pub(crate) fn other_type(&self) -> Option<&str> {
+        self.other_type.as_deref()
     }
 
-    /// Whether the form's toolpath is being made now (Stop is shown beside it).
+    /// The form's type now, and the operation it edits. A toolpath of the type it had before says
+    /// nothing about the new one, so it is no longer drawn, not even faded, nor made.
+    pub(crate) fn type_is(&mut self, doc: &Document, editing: Option<&str>, choice: StrategyChoice) {
+        if self.choice.replace(choice).is_some_and(|was| was != choice) {
+            self.shown = None;
+            self.job = None;
+        }
+        let saved = editing.and_then(|id| {
+            let (si, oi) = doc.manufacture.find_operation(id)?;
+            StrategyChoice::of_kind(&doc.manufacture.setups.get(si)?.operations.get(oi)?.kind)
+        });
+        self.other_type = editing.filter(|_| saved.is_some_and(|s| s != choice)).map(str::to_string);
+    }
+
+    /// What to check on the form's toolpath, for the pop-up: why the form as it is now could not be
+    /// made, or the warnings of the toolpath last drawn, which stay listed while a new one is made.
+    pub(crate) fn lines(&self, doc: &Document) -> Vec<Line> {
+        if let Some(why) = self.why_not() {
+            return if self.stopped() { Vec::new() } else { vec![Line::words(why, true)] };
+        }
+        let findings = self.shown.as_ref().map_or(&[][..], |(path, _)| &path.findings[..]);
+        crate::manufacture_warnings::finding_lines(findings, crate::length_input::unit(doc))
+    }
+
+    /// Why the form as it is now could not be made.
+    fn why_not(&self) -> Option<&str> {
+        self.failed.as_ref().filter(|(seen, _)| self.seen.as_ref().map(|s| &s.0) == Some(seen)).map(|(_, why)| why.as_str())
+    }
+
+    /// Stop was pressed on the form as it is now.
+    fn stopped(&self) -> bool {
+        self.why_not() == Some(tr!("ui.cam.draft_stopped"))
+    }
+
+    /// The line over the form's buttons, with `lines` as [`Self::lines`] gives them: how far the
+    /// toolpath has got while it is made, why it could not be, how many things to check on it, or
+    /// how long it took. `None` while there is nothing to say.
+    pub(crate) fn checks(&self, ctx: &egui::Context, lines: &[Line]) -> Option<Checks> {
+        if let Some(job) = &self.job {
+            let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
+            let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.work.elapsed()));
+            let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
+            return Some(Checks { line, then: Then::Stop, tone: ui_kit::StatusTone::Dim });
+        }
+        if let Some(why) = self.why_not() {
+            return Some(if self.stopped() {
+                Checks { line: why.to_string(), then: Then::Nothing, tone: ui_kit::StatusTone::Dim }
+            } else {
+                Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), then: Then::Show, tone: ui_kit::StatusTone::Error }
+            });
+        }
+        if let Some(line) = &self.away
+            && !self.shown.as_ref().is_some_and(|(_, current)| *current)
+        {
+            return Some(Checks { line: line.clone(), then: Then::Nothing, tone: ui_kit::StatusTone::Warning });
+        }
+        let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
+        let red = lines.iter().filter(|l| l.red).count();
+        Some(match crate::manufacture_warnings::summary(crate::manufacture_warnings::Counts { red, other: lines.len() - red }) {
+            Some((line, red)) => Checks { line, then: Then::Show, tone: if red { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning } },
+            None => Checks {
+                line: tr!("ui.cam.generated_in", time = &crate::manufacture_toolpath_view::time_text(path.generate_time_s)).to_string(),
+                then: Then::Nothing,
+                tone: ui_kit::StatusTone::Dim,
+            },
+        })
+    }
+
+    /// Whether the form's toolpath is being made now.
+    #[cfg(test)]
     pub(crate) fn generating(&self) -> bool {
         self.job.is_some()
     }
@@ -77,26 +151,63 @@ impl Live {
         }
     }
 
+    /// As while the form's toolpath is being made (or not), without making one.
+    #[cfg(test)]
+    pub(crate) fn pretend_generating(&mut self, on: bool) {
+        self.job = on.then(|| DraftJob { for_seen: String::new(), work: Generating::pretend(&["draft"], 0.0).1 });
+    }
+
+    /// Whether the form has a toolpath made or being made, to keep when it is saved.
+    pub(crate) fn has_work(&self) -> bool {
+        self.job.is_some() || self.shown.is_some()
+    }
+
+    /// The form closed: what it was making goes on as the operation it was saved as, never
+    /// started over (George's laptop, 2026-12-23: Save threw the work away and made it all
+    /// again). `None` when nothing was being made or it was not saved as it stood; the work stops.
+    pub(crate) fn hand_over(&mut self, app: &SolveApp) -> Option<Generating> {
+        let (_, setup, op, _) = self.seen.as_ref()?;
+        let saved = solidcraft_engine::cmd::manufacture_toolpath::saved_as(&app.session, setup, op)?;
+        // Finished before the form closed: taken as it is.
+        if saved != op.id {
+            solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, &saved);
+        }
+        let job = self.job.take()?;
+        let seen = self.seen.as_ref().map(|s| &s.0);
+        let wanted = solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&app.session).contains(&saved);
+        (wanted && seen == Some(&job.for_seen)).then(|| job.work.saved_as(app, &saved))
+    }
+
     /// Forgets the form (closed, or live toolpaths switched off), stopping any work on it.
     pub(crate) fn clear(&mut self) {
         *self = Live::default();
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a toolpath made already was looked for (tests).
+    static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One frame of the open form's toolpath: `draft` is the form's unsaved operation and its setup
 /// (`None` while a value doesn't read), `now` egui's clock. Starts, stops and takes up the work,
 /// and asks for a repaint when the pause ends.
-pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: Option<(String, Operation)>, now: f64, generating: bool) {
+pub(crate) fn tick(
+    app: &SolveApp,
+    ctx: &egui::Context,
+    live: &mut Live,
+    draft: Option<(String, Operation)>,
+    now: f64,
+    generating: Option<&Generating>,
+) {
     // Take up finished work first: a finished draft is shown at once if the form still matches.
     if let Some(job) = &live.job
-        && let Some(done) = match job.done.try_recv() {
-            Ok(done) => Some(Some(done)),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(None),
-        }
+        && let Some(done) = job.work.finished()
     {
         let for_seen = job.for_seen.clone();
         live.job = None;
+        live.looked = None;
         match done {
             Some(done) if done.stopped.is_empty() => {
                 if let Err(e) = done.answer {
@@ -109,6 +220,8 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     }
     // A value that doesn't read keeps the last toolpath, faded.
     let Some((setup, op)) = draft else {
+        // Typed back as it was, its toolpath is looked for again (Verify Vera).
+        live.looked = None;
         if let Some((_, current)) = &mut live.shown {
             *current = false;
         }
@@ -125,6 +238,13 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
             live.job = None;
         }
     }
+    // A vise's model file changed: the toolpath shown was made round the old one.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    if std::mem::replace(&mut live.files, files) != files
+        && let Some((_, current)) = &mut live.shown
+    {
+        *current = false;
+    }
     let Some((seen, setup, op, since)) = live.seen.clone() else { return };
     if live.shown.as_ref().is_some_and(|(_, current)| *current) || live.job.is_some() {
         return;
@@ -139,50 +259,55 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     if live.failed.as_ref().is_some_and(|(f, _)| *f == seen) {
         return;
     }
-    // Made already (or saved unchanged): shown without making it again.
-    if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
-        live.shown = Some((t, true));
-        live.failed = None;
+    // Made already (or saved unchanged): shown without making it again. Looked for once, and
+    // again when another toolpath has been made: a form open on the operation a Generate is at
+    // waits here for minutes, on every repaint.
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), generating.is_some(), files);
+    if live.looked.as_ref() != Some(&look) {
+        #[cfg(test)]
+        LOOKS.with(|n| n.set(n.get() + 1));
+        live.looked = Some(look);
+        if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
+            live.shown = Some((t, true));
+            live.failed = None;
+            return;
+        }
+    }
+    // With the fixture folder out of reach, or not read yet, it would be made round no vise.
+    live.away = crate::manufacture_fixture_read::away_line(&app.session);
+    if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
         return;
     }
-    // A Generate in hand goes first.
-    if generating {
-        return;
+    // The toolpath being edited never waits for the others a Generate is making (George,
+    // 2026-12-23): it is made beside them, and the Generate's own work on it, from its values
+    // before this edit, stops. Opened and not changed, the one being made is the one wanted.
+    if let Some(job) = generating
+        && job.row(&op.id).is_some()
+    {
+        let mfg = &app.session.doc.manufacture;
+        let saved = mfg.find_operation(&op.id).and_then(|(si, oi)| mfg.setups.get(si)?.operations.get(oi));
+        if saved == Some(&op) {
+            return;
+        }
+        job.drop_operation(&op.id);
+        live.took_over = Some(op.id.clone());
     }
     live.failed = None;
-    live.job = start(app, ctx, &setup, &op, seen);
+    live.job = start(app, ctx, &setup, &op, seen, generating.is_some());
 }
 
 /// Makes `op` (in `setup`) on a worker thread. `None` in the browser, or when no thread starts:
 /// the form then waits for OK and Generate, as before.
-fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_seen: String) -> Option<DraftJob> {
+fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_seen: String, beside: bool) -> Option<DraftJob> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).ok()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let at = Arc::new(Mutex::new(0.0_f64));
-        let (tx, rx) = mpsc::channel();
-        let (worker_stop, worker_at, worker_ctx) = (stop.clone(), at.clone(), ctx.clone());
-        std::thread::Builder::new()
-            .name("generate open operation".into())
-            .spawn(move || {
-                let progress = |_: usize, f: f64| {
-                    if let Ok(mut at) = worker_at.lock() {
-                        *at = f.max(*at);
-                    }
-                    // Ten times a second at most (see `manufacture_generate`).
-                    worker_ctx.request_repaint_after(crate::manufacture_generate::PROGRESS_REPAINT);
-                };
-                let done = job.run(&worker_stop, &progress);
-                let _ = tx.send(done);
-                worker_ctx.request_repaint();
-            })
-            .ok()?;
-        Some(DraftJob { for_seen, stop, at, done: rx })
+        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).ok()?.beside(beside);
+        let work = crate::manufacture_generate::spawn(app, job, serde_json::json!({"operation": op.id}), ctx)?;
+        Some(DraftJob { for_seen, work })
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (app, ctx, setup, op, for_seen);
+        let _ = (app, ctx, setup, op, for_seen, beside);
         None
     }
 }
@@ -198,6 +323,11 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    /// The saved operations of `revision` are being made, since `now`.
+    pub(crate) fn made_for(revision: u64, now: f64) -> Self {
+        Saved { seen: Some((revision, now)), tried: Some(revision) }
+    }
+
     /// Whether the design changed since `revision` was seen: work started for an older revision is
     /// stopped and started again from the newest.
     pub(crate) fn changed_since_tried(&self, revision: u64) -> bool {

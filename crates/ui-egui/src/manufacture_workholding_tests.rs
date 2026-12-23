@@ -277,6 +277,42 @@ fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
     }
 }
 
+/// A vise added starts in the setup's offset, the next ones in the next free ones; the setup's
+/// offset and the holding vise's move together; the vise the stock leaves keeps the one it ran in.
+#[test]
+fn each_vise_added_gets_its_own_work_offset() {
+    let doc = inch_doc();
+    let mut setup = String::from("G54");
+    let mut f = WorkholdingFields::default();
+    follow_offsets(&mut f, &mut setup);
+    for _ in 0..3 {
+        build::add(&doc, &mut f, &vise());
+        follow_offsets(&mut f, &mut setup);
+    }
+    let offsets = |f: &WorkholdingFields| f.uses.iter().map(|u| u.offset.clone()).collect::<Vec<_>>();
+    assert_eq!(offsets(&f), ["G54", "G55", "G56"]);
+    // Typed on the way to G58: the holding vise follows once it reads.
+    for typed in ["G5", "G58"] {
+        setup = typed.into();
+        follow_offsets(&mut f, &mut setup);
+    }
+    assert_eq!((offsets(&f), setup.as_str()), (vec!["G58".into(), "G55".into(), "G56".into()], "G58"));
+    // One another vise has is not taken from it: the setup says it differs.
+    setup = "G55".into();
+    follow_offsets(&mut f, &mut setup);
+    assert_eq!((offsets(&f)[0].as_str(), setup.as_str()), ("G58", "G55"));
+
+    // The stock goes to another vise: the setup runs in its offset, and one with none keeps
+    // the offset it ran in.
+    setup = "G54".into();
+    f.uses[0].offset.clear();
+    follow_offsets(&mut f, &mut setup);
+    f.uses[0].table = true;
+    (f.uses[2].table, f.uses[2].place_beside) = (false, None);
+    follow_offsets(&mut f, &mut setup);
+    assert_eq!((offsets(&f), setup.as_str()), (vec!["G54".into(), "G55".into(), "G56".into()], "G56"));
+}
+
 /// Three vises, one per work offset: each typed offset is sent and read back, a wrong one is
 /// refused by the fixture's name, and the setup's offset follows the vise holding the stock
 /// only when that vise (or its offset) changes.
@@ -329,7 +365,7 @@ fn the_grip_and_parallels_length_show_the_jaws_own_until_typed_over() {
         seat.jaw_width = Some(152.4);
     }
     let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
-    follow_jaws(&doc, &mut u);
+    follow_jaws(&doc, &mut u, None);
     assert_eq!(u.grip, length_input::shown(&doc, 40.0), "the full jaw height");
     assert_eq!(u.parallel_length, length_input::shown(&doc, 152.4), "the jaws' width");
     assert_eq!(config_of(&doc, &u).unwrap().grip, None, "still the jaws' own: sent blank");
@@ -338,21 +374,98 @@ fn the_grip_and_parallels_length_show_the_jaws_own_until_typed_over() {
     if let Some(seat) = u.def.seat.as_mut() {
         seat.jaw_height = 50.0;
     }
-    follow_jaws(&doc, &mut u);
+    follow_jaws(&doc, &mut u, None);
     assert_eq!(u.grip, length_input::shown(&doc, 50.0));
 
     // Typed over: kept, sent, and no longer follows.
     u.grip = "1".into();
-    follow_jaws(&doc, &mut u);
+    follow_jaws(&doc, &mut u, None);
     assert_eq!(config_of(&doc, &u).unwrap().grip, Some(25.4));
     if let Some(seat) = u.def.seat.as_mut() {
         seat.jaw_height = 45.0;
     }
-    follow_jaws(&doc, &mut u);
+    follow_jaws(&doc, &mut u, None);
     assert_eq!(u.grip, "1");
     u.parallels = true;
     u.parallel_height = "1".into();
     u.parallel_fixed = "0.125".into();
     u.parallel_moving = "0.125".into();
     assert_eq!(config_of(&doc, &u).unwrap().parallels.unwrap().length, None, "the jaws' width, sent blank");
+}
+
+/// Bill's case of 2026-12-23: a Kurt on 1.5 in stock came in with its full 1.735 in jaws. The grip
+/// nobody typed leaves 1/4 in of stock over the jaws, follows the stock, and is sent as shown.
+#[test]
+fn the_grip_follows_the_stock_height_until_typed_over() {
+    let doc = inch_doc();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    let mut def = vise();
+    if let Some(seat) = def.seat.as_mut() {
+        seat.jaw_height = 1.735 * 25.4;
+    }
+    let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
+    let at = |u: &mut UseFields, h: Option<f64>| {
+        follow_jaws(&doc, u, h.map(|h| h * 25.4));
+        (u.grip.clone(), config_of(&doc, u).unwrap().grip.map(|g| (g / 25.4 * 1e4).round() / 1e4))
+    };
+    assert_eq!(at(&mut u, Some(1.5)), (inch(1.25), Some(1.25)));
+    assert!((above_bed(&doc, &u).unwrap() / 25.4 - 0.485).abs() < 1e-6, "needs parallels this high");
+    assert_eq!(at(&mut u, Some(1.75)), (inch(1.5), Some(1.5)), "taller stock");
+    assert_eq!(at(&mut u, None), (inch(1.5), Some(1.5)), "a size half typed leaves it");
+    assert_eq!(at(&mut u, Some(6.0)), (inch(1.735), None), "never more than the jaws");
+    assert_eq!(above_bed(&doc, &u), None, "on the bed");
+    assert_eq!(at(&mut u, Some(0.3)), (inch(0.15), Some(0.15)), "thin stock: half of it, never more than it has");
+    u.grip = "1".into();
+    assert_eq!(at(&mut u, Some(2.0)), ("1".to_string(), Some(1.0)), "typed: the person's");
+}
+
+/// A setup saved with the full jaw height keeps it when it is opened, on any stock and with other
+/// jaws; one saved with the grip that follows its stock goes on following.
+#[test]
+fn opening_a_saved_setup_moves_no_vise() {
+    let doc = inch_doc();
+    let (tall, short) = (Some(100.0), Some(20.0));
+    let saved = |grip: Option<f64>| {
+        let config = FixtureConfig { grip, ..plain_config() };
+        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None }];
+        edit_fields(&doc, &json!({ "workholding": uses }))
+    };
+    let grip = |f: &WorkholdingFields| config_of(&doc, &f.uses[0]).unwrap().grip;
+    let mut f = saved(None);
+    for h in [None, short, None, short] {
+        f.stock_height = h;
+        follow_stock(&doc, &mut f);
+        assert_eq!((f.uses[0].grip.clone(), grip(&f)), (length_input::shown(&doc, 40.0), None), "{h:?}");
+    }
+    if let Some(seat) = f.uses[0].def.seat.as_mut() {
+        seat.jaw_height = 50.0;
+    }
+    follow_stock(&doc, &mut f);
+    assert_eq!((f.uses[0].grip.clone(), grip(&f)), (length_input::shown(&doc, 50.0), None), "the whole of the new jaws");
+    // On tall stock the whole jaw is what the stock gives, so it follows from there.
+    let mut f = saved(None);
+    for (h, want) in [(tall, None), (short, Some(starting_grip(40.0, 20.0)))] {
+        f.stock_height = h;
+        follow_stock(&doc, &mut f);
+        assert_eq!(grip(&f).map(|g| (g * 1e3).round()), want.map(|g| (g * 1e3).round()));
+    }
+    let mut f = saved(Some(5.0));
+    f.stock_height = short;
+    follow_stock(&doc, &mut f);
+    assert_eq!(grip(&f).map(|g| (g * 1e3).round()), Some(5000.0), "a typed grip stays");
+}
+
+/// A saved setup of the vise names no grip: following the stock does not make it another one.
+#[test]
+fn a_saved_setup_of_the_vise_keeps_its_name_while_the_grip_follows() {
+    let doc = inch_doc();
+    let mut def = vise();
+    def.configs = vec![FixtureConfig { name: "Kurt".into(), ..plain_config() }];
+    let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
+    follow_jaws(&doc, &mut u, Some(20.0));
+    let c = config_of(&doc, &u).unwrap();
+    assert!(c.name == "Kurt" && c.grip.is_some(), "{c:?}");
+    assert_eq!(use_fields(&doc, def, &c, None).config, u.config, "and opens as it again");
+    u.grip = "0.1".into();
+    assert_eq!(config_of(&doc, &u).unwrap().name, "", "a typed grip is another setup");
 }

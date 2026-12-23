@@ -31,6 +31,74 @@ pub fn openings(tris: &[[P3; 3]], max_width: f64, weld: f64) -> Vec<[P3; 3]> {
 
 /// [`openings`], with how many openings were capped.
 pub fn openings_counted(tris: &[[P3; 3]], max_width: f64, weld: f64) -> (Vec<[P3; 3]>, usize) {
+    openings_where(tris, max_width, weld, &|_| true)
+}
+
+/// One closed opening's mouth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mouth {
+    /// The middle of its rim, seen from above.
+    pub center: [f64; 2],
+    /// Its extent along X or Y, the wider.
+    pub width: f64,
+    /// The rim's lowest point.
+    pub low: f64,
+    /// The rim is a circle seen from above (every point of it as far from the middle, within
+    /// [`ROUND`]).
+    pub round: bool,
+}
+
+/// Openings no wider than this (mm, 1 in) can be holes still to drill ([`undrilled`]).
+pub const WIDEST_HOLE: f64 = 25.4;
+/// A round opening no deeper than this share of its width is a shallow pocket, not a hole.
+const HOLE_DEPTH: f64 = 0.5;
+/// How far a round rim's points may be off one circle, as a share of its width.
+const ROUND: f64 = 0.02;
+
+/// Caps over the holes no drill has been in yet (George's part 7312-07, 2026-12-23: finishing went
+/// down the walls of holes the stock still filled): round openings up to [`WIDEST_HOLE`], deep
+/// enough to be holes, where `filled` says stock still stands above the height given at the
+/// hole's middle. That height is half the hole's width under its rim (less in a shallow hole), so
+/// a spot drill's mark still counts as filled and a drilled hole doesn't. Only openings wider than `wider` (mm; 0 for all). A hole
+/// with any of `named`'s faces in it was picked to be cut, and is never covered. With how many, and
+/// the widest one's width (0 for none).
+pub fn undrilled(tris: &[[P3; 3]], named: &[[P3; 3]], weld: f64, wider: f64, filled: &dyn Fn([f64; 2], f64) -> bool) -> (Vec<[P3; 3]>, usize, f64) {
+    let widest = std::cell::Cell::new(0.0f64);
+    let (over, n) = openings_where(tris, WIDEST_HOLE, weld, &|m| {
+        if !m.round || m.width <= wider {
+            return false;
+        }
+        let inside = |t: &[P3; 3]| {
+            t.iter().all(|p| (p[0] - m.center[0]).hypot(p[1] - m.center[1]) <= (0.5 + ROUND) * m.width) && t.iter().any(|p| p[2] < m.low - weld)
+        };
+        if named.iter().any(inside) {
+            return false;
+        }
+        // The hole's floor at its middle; none, and it goes through.
+        let floor = tris.iter().filter_map(|t| height_at(t, m.center)).filter(|z| *z < m.low - weld).fold(f64::NEG_INFINITY, f64::max);
+        let depth = m.low - floor;
+        let hole = depth >= HOLE_DEPTH * m.width && filled(m.center, m.low - 0.5 * depth.min(m.width));
+        if hole {
+            widest.set(widest.get().max(m.width));
+        }
+        hole
+    });
+    (over, n, widest.get())
+}
+
+/// The height of `t` at `at`, seen from above; `None` beside it, or where it stands upright.
+fn height_at(t: &[P3; 3], at: [f64; 2]) -> Option<f64> {
+    let turn = |a: P3, b: P3| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
+    let (a, b, c) = (turn(t[1], t[2]), turn(t[2], t[0]), turn(t[0], t[1]));
+    let area = a + b + c;
+    if !(area.abs() > 1e-12) || [a, b, c].iter().any(|w| w / area < -1e-9) {
+        return None;
+    }
+    Some((a * t[0][2] + b * t[1][2] + c * t[2][2]) / area)
+}
+
+/// [`openings_counted`], only over the openings whose mouth `keep` says yes to.
+pub fn openings_where(tris: &[[P3; 3]], max_width: f64, weld: f64, keep: &dyn Fn(&Mouth) -> bool) -> (Vec<[P3; 3]>, usize) {
     if !(max_width.is_finite() && max_width > 0.0 && weld.is_finite() && weld > 0.0) {
         return (Vec::new(), 0);
     }
@@ -103,13 +171,23 @@ pub fn openings_counted(tris: &[[P3; 3]], max_width: f64, weld: f64) -> (Vec<[P3
             ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
         });
         let width = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-        if width > max_width {
+        if width > max_width || !keep(&mouth(&pts, lo, hi, width)) {
             continue;
         }
         caps.extend(cap(&pts, width));
         count += 1;
     }
     (caps, count)
+}
+
+/// The mouth of a rim whose extent is `lo` to `hi`.
+fn mouth(rim: &[P3], lo: [f64; 2], hi: [f64; 2], width: f64) -> Mouth {
+    let center = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+    let far = |p: &P3| (p[0] - center[0]).hypot(p[1] - center[1]);
+    let (near, wide) = rim.iter().map(far).fold((f64::INFINITY, 0.0_f64), |(a, b), d| (a.min(d), b.max(d)));
+    // A square or a hexagon has every corner as far out too: a circle has more, close together.
+    let round = wide - near <= ROUND * width && (0..rim.len()).all(|k| dist_xy(rim[k], rim[(k + 1) % rim.len()]) <= 0.45 * width);
+    Mouth { center, width, low: rim.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min), round }
 }
 
 /// The cap over one opening (its rim clockwise seen from above).
@@ -256,5 +334,45 @@ mod tests {
         for p in caps.iter().flatten() {
             assert!(p[2] >= 2.0 - 1e-9 && p[2] <= 3.0 + 1e-9, "{p:?}");
         }
+    }
+
+    /// A plate's top at 3 (0..10 square) with a hole of `sides` flats about (5, 5), 2 across, and
+    /// its floor at `floor` if it has one.
+    fn drilled(sides: usize, floor: Option<f64>) -> Vec<[P3; 3]> {
+        let on = |k: usize, r: f64, z: f64| {
+            let a = std::f64::consts::TAU * k as f64 / sides as f64;
+            [5.0 + r * a.cos(), 5.0 + r * a.sin(), z]
+        };
+        let mut t = Vec::new();
+        for k in 0..sides {
+            t.push([on(k, 1.0, 3.0), on(k, 5.0, 3.0), on(k + 1, 5.0, 3.0)]);
+            t.push([on(k, 1.0, 3.0), on(k + 1, 5.0, 3.0), on(k + 1, 1.0, 3.0)]);
+            if let Some(z) = floor {
+                t.push([[5.0, 5.0, z], on(k, 1.0, z), on(k + 1, 1.0, z)]);
+            }
+        }
+        t
+    }
+
+    #[test]
+    fn only_a_round_deep_opening_the_stock_fills_is_an_undrilled_hole() {
+        let count = |t: &[[P3; 3]], stock: f64| undrilled(t, &[], 1e-6, 0.0, &|_, z| stock > z).1;
+        // Through, and to a floor 2 down: stock at the top fills it, stock at its floor doesn't, and
+        // a spot drill's mark .5 deep is not a hole.
+        for floor in [None, Some(1.0)] {
+            let t = drilled(24, floor);
+            assert_eq!([3.2, 2.5, 1.0, -5.0].map(|stock| count(&t, stock)), [1, 1, 0, 0], "{floor:?}");
+        }
+        assert_eq!(count(&drilled(24, Some(2.2)), 3.2), 0, "a shallow round pocket");
+        assert_eq!(count(&drilled(6, None), 3.2), 0, "a hexagon");
+        assert_eq!(count(&drilled(4, None), 3.2), 0, "a square");
+        assert_eq!(undrilled(&drilled(24, None), &[], 1e-6, 2.5, &|_, _| true).1, 0, "ridden over already");
+        // Its wall picked to be cut; the top round it picked instead changes nothing.
+        let t = drilled(24, None);
+        let wall = [[[6.0, 5.0, 3.0], [6.0, 5.0, 0.0], [5.0, 6.0, 0.0]]];
+        assert_eq!(undrilled(&t, &wall, 1e-6, 0.0, &|_, _| true).1, 0, "picked");
+        let (_, n, widest) = undrilled(&t, &t, 1e-6, 0.0, &|_, _| true);
+        assert_eq!(n, 1, "the top picked");
+        assert!((widest - 2.0).abs() < 1e-9, "{widest}");
     }
 }

@@ -26,7 +26,7 @@ fn a_toolpath_written_before_findings_reads_with_none() {
 fn findings_round_trip_with_their_kind_beside_the_point() {
     let t = path(vec![
         Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 } },
-        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None } },
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
@@ -88,6 +88,9 @@ mod compensation {
         assert!(refused(vec![on(CompSide::Left), line(), rapid(), off(), line()]), "a rapid inside");
         let cycle = mv(MoveKind::Cycle { cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.0 }, depth: 1.0, retract: 1.0 });
         assert!(refused(vec![on(CompSide::Left), line(), cycle, off(), line()]), "a cycle inside");
+        // A probe move inside a span: that toolpath is refused (its operation left out at Post).
+        assert!(refused(vec![on(CompSide::Left), line(), mv(MoveKind::ProbeMove), off(), line()]), "a protected probe move inside");
+        assert!(compensation_spans(&[rapid(), mv(MoveKind::ProbeMove), rapid()]).is_ok(), "probe moves outside any span are not this check's");
     }
 
     #[test]
@@ -189,6 +192,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::ImportCutsDeeper { by: 0.2, cell: 0.05, at_least: false },
         FindingKind::ImportLeavesMore { by: 0.2, cell: 0.05, at_least: true },
         FindingKind::ImportCompareCoarse { cell: 0.1 },
+        // Raw stock over the part cut with the first pass.
+        FindingKind::DeepFirstCut { over: 12.7, depth: 19.05 },
         // Later operations trust the offset this cycle would have checked.
         FindingKind::ProbeCycleLeftOut {
             cycle: solidcraft_cam_model::ProbeKind::SurfaceZ,
@@ -208,7 +213,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     }
     let warns = [
         FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
-        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0 },
+        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None },
         FindingKind::NoEntry { helix_diameter: 12.0 },
         FindingKind::Unreached,
         FindingKind::TooNarrow { needs: 0.4 },

@@ -1,9 +1,9 @@
 //! Placing workholding around fixed stock: hand-made fixtures, every frame worked out by hand.
 
-use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, joints, mount_place, place};
+use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, jaw_points, joints, mount_place, place};
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels,
-    PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Mount, Opening, Parallels,
+    PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, StockJoint, Tenon, ZeroGeometry, ZeroPick,
 };
 
 const EPS: f64 = 1e-9;
@@ -97,7 +97,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None }
+    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
@@ -538,7 +538,7 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
 }
 
 fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
-    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None }
+    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None, joined: None }
 }
 
 #[test]
@@ -667,7 +667,7 @@ fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
     // Standing idle on the table at 100 mm: both jaws out 25 mm from where its place puts it.
     let mut c = config(QuarterTurn::R0, None);
     c.opening = Opening::Value { mm: 100.0 };
-    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None };
+    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None, joined: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Body"), [0.0, 0.0, 0.0], X);
     assert_frame(body(&r, "Fixed"), [0.0, -25.0, 0.0], X);
@@ -819,7 +819,7 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
     // A vise standing idle on the table picks nothing.
     let mut c = config(QuarterTurn::R0, None);
     c.gripper = true;
-    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None };
+    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None, joined: None };
     let q = place(&[idle], &stock(), None).unwrap();
     assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
 }
@@ -978,7 +978,7 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
     assert!(near(q.parallels[0].min, [0.0, 0.0, -50.0]) && near(q.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", q.parallels);
     // Standing idle: the same.
     let idle =
-        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None, idle: false, group: None };
+        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None, idle: false, group: None, joined: None };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);
     assert_frame(body(&r, "Moving"), [0.0, -35.0, 0.0], X);
@@ -1172,4 +1172,101 @@ fn vises_that_stand_on_each_other_are_refused_by_name() {
     assert!(place(std::slice::from_ref(&alone), &stock(), None).unwrap_err().0.contains("not in the workholding"));
     alone.config.on = on("a");
     assert!(place(&[alone], &stock(), None).unwrap_err().0.contains("stands on itself"));
+}
+
+fn joined(end: i8, floor: bool, at: [f64; 3], offset: [f64; 2]) -> StockJoint {
+    let to = ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name: "+z".into(), at } };
+    StockJoint { point: JawPoint { end, floor }, to, at, offset, keep_grip: false }
+}
+
+/// A vise with jaws 100 mm wide.
+fn wide_vise() -> FixtureDef {
+    let mut d = vise();
+    d.seat.as_mut().unwrap().jaw_width = Some(100.0);
+    d
+}
+
+/// 400 x 60 x 30, its top at Z 0.
+fn long_stock() -> Stock {
+    Stock::Box { min: [0.0, 0.0, -30.0], max: [400.0, 60.0, 0.0], tenon: None }
+}
+
+#[test]
+fn a_joined_vise_lines_up_with_its_point_and_the_jaws_still_close_on_the_stock() {
+    let plain = uses(wide_vise(), config(QuarterTurn::R0, None));
+    let auto = place(std::slice::from_ref(&plain), &long_stock(), None).unwrap();
+    let was = &auto.fixtures[0];
+    // The middle of the jaws' top, 60 mm from the left end and 12 mm above the stock's bottom.
+    let there = |j: StockJoint| place(&[FixtureUse { joined: Some(j), ..plain.clone() }], &long_stock(), None).unwrap();
+    let p = there(joined(0, false, [60.0, 0.0, -18.0], [0.0; 2]));
+    let f = &p.fixtures[0];
+    assert!((f.frame.origin[0] - (was.frame.origin[0] - 140.0)).abs() < 1e-9, "{f:?}");
+    assert!((f.frame.origin[1] - was.frame.origin[1]).abs() < 1e-9 && f.opening == was.opening, "across the jaws nothing changes: {f:?} {was:?}");
+    assert!((f.grip.unwrap() - 12.0).abs() < 1e-9 && p.findings.is_empty(), "{p:?}");
+    let points = jaw_points(std::slice::from_ref(&plain), &p, plain.use_id());
+    assert_eq!(points.len(), 6);
+    let at = |end, floor| points.iter().find(|(q, _)| *q == JawPoint { end, floor }).unwrap().1;
+    assert!((at(0, false)[0] - 60.0).abs() < 1e-9 && (at(0, false)[2] + 18.0).abs() < 1e-9, "{points:?}");
+    assert!((at(1, false)[0] - 110.0).abs() < 1e-9 && (at(-1, true)[0] - 10.0).abs() < 1e-9 && (at(0, true)[2] + 58.0).abs() < 1e-9, "{points:?}");
+    // The left end of the jaws on the stock's left end, 5 mm in and 2 mm up.
+    let p = there(joined(-1, false, [0.0, 0.0, -18.0], [5.0, 2.0]));
+    let points = jaw_points(std::slice::from_ref(&plain), &p, plain.use_id());
+    let left = points.iter().find(|(q, _)| *q == JawPoint { end: -1, floor: false }).unwrap().1;
+    assert!((left[0] - 5.0).abs() < 1e-9 && (left[2] + 16.0).abs() < 1e-9, "{points:?}");
+    // The floor on the stock's bottom: a full grip.
+    let p = there(joined(0, true, [60.0, 0.0, -30.0], [0.0; 2]));
+    assert!((p.fixtures[0].grip.unwrap() - 40.0).abs() < 1e-9 && p.findings.is_empty(), "{p:?}");
+    // The height left to the grip.
+    let p = there(StockJoint { keep_grip: true, ..joined(0, false, [60.0, 30.0, 0.0], [0.0; 2]) });
+    assert_eq!(p.fixtures[0].grip, was.grip);
+    assert!((p.fixtures[0].frame.origin[0] - f.frame.origin[0]).abs() < 1e-9);
+}
+
+#[test]
+fn jaws_joined_where_they_miss_the_stock_are_said_and_still_placed() {
+    let plain = uses(wide_vise(), config(QuarterTurn::R0, None));
+    let miss = |at: [f64; 3], floor| {
+        let u = FixtureUse { joined: Some(joined(0, floor, at, [0.0; 2])), ..plain.clone() };
+        let p = place(&[u], &long_stock(), None).unwrap();
+        assert_eq!(p.fixtures.len(), 1);
+        let of = |f: &SetupFinding| if let SetupFinding::JointMisses { miss, .. } = f { Some(*miss) } else { None };
+        p.findings.iter().find_map(of).unwrap_or_else(|| panic!("{:?}", p.findings))
+    };
+    assert_eq!(miss([-70.0, 0.0, -20.0], false), JointMiss::PastEnd { by: 20.0 });
+    assert_eq!(miss([470.0, 0.0, -20.0], false), JointMiss::PastEnd { by: 20.0 });
+    assert_eq!(miss([60.0, 0.0, -35.0], false), JointMiss::Above { by: 5.0 });
+    assert_eq!(miss([60.0, 0.0, -25.0], true), JointMiss::UnderFloor { by: 5.0 });
+}
+
+#[test]
+fn two_vises_joined_to_one_long_part_both_hold_it_on_the_table_and_on_a_plate() {
+    let at = |id: &str, x: f64| FixtureUse {
+        joined: Some(joined(0, false, [x, 0.0, -20.0], [0.0; 2])),
+        ..used_as(id, wide_vise(), config(QuarterTurn::R0, None), None)
+    };
+    let p = place(&[at("a", 80.0), at("b", 320.0)], &long_stock(), None).unwrap();
+    assert!(p.findings.is_empty(), "{:?}", p.findings);
+    let (a, b) = (&p.fixtures[0].frame.origin, &p.fixtures[1].frame.origin);
+    assert!((b[0] - a[0] - 240.0).abs() < 1e-9 && a[1] == b[1] && a[2] == b[2], "{a:?} {b:?}");
+    // One placed by itself and one joined: nothing said either, whichever comes first.
+    let auto = used_as("c", wide_vise(), config(QuarterTurn::R0, None), None);
+    for both in [[auto.clone(), at("a", 80.0)], [at("a", 80.0), auto.clone()]] {
+        let p = place(&both, &long_stock(), None).unwrap();
+        assert!(!p.findings.iter().any(|f| matches!(f, SetupFinding::StockHeldTwice { .. })), "{:?}", p.findings);
+    }
+    // Two placed by themselves are still said.
+    let p = place(&[auto.clone(), FixtureUse { id: "d".into(), ..auto }], &long_stock(), None).unwrap();
+    assert!(p.findings.iter().any(|f| matches!(f, SetupFinding::StockHeldTwice { .. })), "{:?}", p.findings);
+
+    // Both standing on one plate, joined where its spots are not: said, and both stay joined.
+    let on = |mut u: FixtureUse, station| {
+        u.def.mounts = vec![f([0.0; 3], X, Z)];
+        u.config.on = Some(Mount { fixture: "plate".into(), station, turn: QuarterTurn::R0, at: None });
+        u
+    };
+    let plate = used_as("plate", plate(), config(QuarterTurn::R0, None), None);
+    let p = place(&[on(at("a", 80.0), 1), on(at("b", 320.0), 2), plate], &long_stock(), None).unwrap();
+    assert!((p.fixtures[1].frame.origin[0] - p.fixtures[0].frame.origin[0] - 240.0).abs() < 1e-9, "{p:?}");
+    let off = |f: &SetupFinding| matches!(f, SetupFinding::JointOffStation { fixture, on, by } if fixture == "b" && on == "plate" && *by > 1.0);
+    assert!(p.findings.iter().any(off), "{:?}", p.findings);
 }

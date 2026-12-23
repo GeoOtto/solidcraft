@@ -71,7 +71,7 @@ fn head(p: &egui::Painter, tip: Pos2, from: Pos2, col: Color32) {
 }
 
 /// A dimension line from `a` to `b` with arrowheads at both ends; returns its middle.
-fn dimension(p: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) -> Pos2 {
+pub(crate) fn dimension(p: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) -> Pos2 {
     p.line_segment([a, b], stroke);
     let d = (b - a).normalized();
     if a.distance(b) < 14.0 {

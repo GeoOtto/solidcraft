@@ -485,6 +485,43 @@ fn a_level_in_a_square_pocket_follows_its_walls() {
     }
 }
 
+/// Cells so fine that the tool is more than 65,532 of them across the radius are worked out the
+/// slower way (no real tool is), and stand off a wall by the same as cells a little coarser.
+#[test]
+fn a_tool_many_cells_wide_keeps_off_a_wall_the_same() {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(0.0, 50.0, 10.0)));
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let cell = waterline::MIN_SEGMENT;
+    for across in [60_000.0, 70_000.0] {
+        let r = across * cell;
+        let (min, max) = ([r - 30.0 * cell, 0.0], [r + 30.0 * cell, 40.0 * cell]);
+        let level = waterline::level_quick(&part, &flat(2.0 * r), 5.0, min, max, cell, 0.001, Stop::NEVER).unwrap();
+        let nearest = level.loops.iter().flatten().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        assert!((r - 1e-9..r + 4.0 * cell).contains(&nearest), "{across} cells: {nearest}");
+    }
+}
+
+/// An area too long or too big for the cell asked is read in a coarser one, never refused, and a
+/// small one keeps the cell asked (George, 2026-12-23: a 2 in face mill on a part some 30 in long).
+#[test]
+fn a_big_area_is_read_in_a_coarser_cell() {
+    let inches = |w: f64, h: f64| [w * 25.4, h * 25.4];
+    assert_eq!(waterline::cell_for([0.0; 2], inches(10.0, 8.0), 0.1016), 0.1016);
+    assert_eq!(waterline::cell_for([0.0; 2], inches(60.0, 1.0), 0.1016), 0.1016, "long and narrow");
+    let part = sphere_part(20.0);
+    for (w, h) in [(40.0, 12.0), (120.0, 40.0), (400.0, 1.0), (1.0, 400.0)] {
+        let max = inches(w, h);
+        let cell = waterline::cell_for([0.0; 2], max, 0.1016);
+        assert!((0.1016..1.0).contains(&cell), "{w} x {h}: {cell}");
+        let level = waterline::level_quick(&part, &ball(10.0), 10.0, [0.0; 2], max, cell, 0.1, Stop::NEVER).unwrap();
+        assert!(!level.loops.is_empty(), "{w} x {h}");
+    }
+    for bad in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+        let _ = waterline::cell_for([0.0; 2], [bad, 10.0], 0.1);
+        let _ = waterline::cell_for([0.0; 2], [10.0, 10.0], bad);
+    }
+}
+
 #[test]
 fn a_level_refuses_cells_finer_than_the_kernel_takes_and_hostile_values() {
     let part = sphere_part(20.0);

@@ -40,7 +40,7 @@ use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_kernel::{Body, MeshTolerance, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 
-use crate::bound::{Need, box_gap, ray_to_box};
+use crate::bound::{Need, SurfaceBound, box_gap, ray_to_box};
 use crate::whole::{Crossing, Cylinder, EDGE_CHORD};
 use crate::{Member, PartSolid};
 
@@ -425,11 +425,43 @@ impl FacetSolid {
         self.settled(best)
     }
 
+    /// The signed distance at `p` where each body the facets leave open has one plain face there
+    /// ([`Facets::beside_one_face`]): NaN where one has not, or where what is left open may still
+    /// be a gouge or not. A tool a hair under a floor (0.0004 in, George's comparison part 10)
+    /// is all over in the band the facets leave open, and the kernel took minutes over it.
+    fn settled_by_one_face(&self, p: Vec3) -> f64 {
+        let mut best = (f64::INFINITY, f64::INFINITY);
+        for (b, m) in self.bodies.iter().zip(&self.exact.members) {
+            let (low, high) = match b.beside_one_face(m, p) {
+                Some(d) => (d, d),
+                None => {
+                    let at = b.between(m, p);
+                    (at.low, at.high)
+                }
+            };
+            best = (best.0.min(low), best.1.min(high));
+        }
+        // One value for the least of the bodies, or well clear of a gouge.
+        if best.0 >= -self.gate || best.1 - best.0 <= 0.0 { best.0 } else { f64::NAN }
+    }
+
+    /// The signed distance at `p`, which the facets leave open.
+    fn left_open(&self, p: Vec3) -> f64 {
+        let d = self.settled_by_the_bare(p);
+        if d.is_nan() { self.settled_by_one_face(p) } else { d }
+    }
+
     /// What the facets say at `p`, and whether they leave it to the exact part: for tests.
     #[cfg(test)]
     pub(crate) fn between(&self, p: Vec3) -> (f64, f64) {
         let at = self.on_facets(p);
         (at.low, at.high)
+    }
+
+    /// [`Facets::beside_one_face`] of the first body: for tests.
+    #[cfg(test)]
+    pub(crate) fn by_one_face(&self, p: Vec3) -> Option<f64> {
+        self.bodies.first()?.beside_one_face(self.exact.members.first()?, p)
     }
 
     #[cfg(test)]
@@ -563,7 +595,12 @@ impl Facets {
 
     /// The most any facet's value is taken down by.
     fn most(&self) -> f64 {
-        self.slack + self.tree.first().map_or(0.0, |n| n.extra)
+        self.slack + self.loosest()
+    }
+
+    /// How much further than the slack the loosest corner or edge lets the true surface stand off.
+    fn loosest(&self) -> f64 {
+        self.tree.first().map_or(0.0, |n| n.extra)
     }
 
     /// The mesh of `points` and `triangles` (counter-clockwise seen from outside), welded, if it
@@ -871,6 +908,60 @@ impl Facets {
             Some(true) => Reading { low, mesh: -n.far, high: -least, room },
             None => Reading { low, mesh: n.far, high: most, room },
         }
+    }
+
+    /// The signed distance from `p` to the body `m` where all of its surface near `p` is one
+    /// face's, on a surface in closed form: `None` anywhere else.
+    ///
+    /// The true surface is within the slack of the facets, so some of it is within `near`. No
+    /// other face comes that near and no face ends there, so what is there is the whole of the
+    /// face's own surface near `p`, one sheet of it ([`SurfaceBound::beside`]), and the distance
+    /// to it is the body's. The facet there says which side of it is out. A face may end past its
+    /// edges by what the loosest corner or edge allows, so nothing may come that much nearer.
+    fn beside_one_face(&self, m: &Member, p: Vec3) -> Option<f64> {
+        let n = self.nearest(p);
+        let t = n.facet;
+        let face = *self.on.get(t)? as usize;
+        let near = n.most + self.slack;
+        let (d, normal) = m.bounds.get(face)?.surface.beside(p, near)?;
+        if !(d.abs() <= near) {
+            return None;
+        }
+        let turned = normal.dot(*self.face_normal.get(t)?);
+        // A facet lies along its face: one that does not says nothing.
+        if !(turned.abs() > 0.9) {
+            return None;
+        }
+        let clear = near + self.loosest();
+        let others = m.bounds.iter().enumerate().filter(|&(i, b)| i != face && box_gap(p, b.lo, b.hi) <= clear);
+        if others.into_iter().any(|(_, b)| !(face_gap(m, b, p, 2.0 * clear) > clear)) || !m.seams.as_ref()?.none_within(p, clear) {
+            return None;
+        }
+        Some(if turned < 0.0 { -d } else { d })
+    }
+
+    /// No more than the signed distance from any point of the box `lo..hi` to the body `m`, where
+    /// the box lies along one flat face of it: `None` where it may not.
+    ///
+    /// The face holds the foot of the box's middle and none of its boundary comes within half the
+    /// box's diagonal of that foot, so it holds the foot of every point of the box. A point is no
+    /// further from the body's surface than from its foot, whichever side of it it is on.
+    fn along_a_flat(&self, m: &Member, lo: Vec3, hi: Vec3) -> Option<f64> {
+        let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        let t = self.nearest(mid).facet;
+        let face = *self.on.get(t)? as usize;
+        let SurfaceBound::Plane { origin, normal } = &m.bounds.get(face)?.surface else { return None };
+        let up = normal.dot(mid - *origin);
+        let foot = mid - *normal * up;
+        // The foot is in that facet, not only over the plane of a face that ends short of it.
+        let (on, _) = closest_on_triangle(foot, self.corners(t));
+        let off = on.dist(foot);
+        if !(m.seams.as_ref()?.none_within(foot, half.len() + off + self.slack + self.loosest())) {
+            return None;
+        }
+        let reach = normal.x.abs() * half.x + normal.y.abs() * half.y + normal.z.abs() * half.z;
+        let low = -(up.abs() + reach);
+        low.is_finite().then_some(low)
     }
 
     /// No more than how far `p` is from the body `m`'s surface.
@@ -1419,7 +1510,7 @@ impl Obstacle for FacetSolid {
         }
         let mut d = self.settled(self.on_facets(p));
         if d.is_nan() {
-            d = self.settled_by_the_bare(p);
+            d = self.left_open(p);
         }
         if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
     }
@@ -1436,7 +1527,7 @@ impl Obstacle for FacetSolid {
         }
         let mut d = self.settled(at);
         if d.is_nan() {
-            d = self.settled_by_the_bare(p);
+            d = self.left_open(p);
         }
         if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
     }
@@ -1449,7 +1540,7 @@ impl Obstacle for FacetSolid {
             .iter()
             .map(|&p| {
                 let d = self.settled(self.on_facets(p));
-                if d.is_nan() { self.settled_by_the_bare(p) } else { d }
+                if d.is_nan() { self.left_open(p) } else { d }
             })
             .collect();
         let deep: Vec<usize> = out.iter().enumerate().filter(|&(_, d)| d.is_nan()).map(|(i, _)| i).collect();
@@ -1513,7 +1604,16 @@ impl Obstacle for FacetSolid {
         let centre = (min + max) * 0.5;
         let half = (max - min).len() * 0.5;
         let at = self.on_facets(centre);
-        let low = at.low - half;
+        let mut low = at.low - half;
+        if low < -self.gate {
+            // The flat of a tool a hair past a floor: as deep all over, so its middle less its
+            // reach clears no part of it until the parts are as small as the resolution, 100
+            // times the work. The floor's own plane says at once how deep it can be.
+            low = self.bodies.iter().zip(&self.exact.members).fold(f64::INFINITY, |least, (b, m)| {
+                let own = b.between(m, centre).low - half;
+                least.min(if own < -self.gate { b.along_a_flat(m, min, max).map_or(own, |flat| own.max(flat)) } else { own })
+            });
+        }
         let low = match self.exact.box_bounds(min, max) {
             Some(Ok((l, _))) => low.max(l),
             _ => low,

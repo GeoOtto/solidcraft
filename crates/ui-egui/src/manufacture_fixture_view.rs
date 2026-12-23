@@ -21,7 +21,7 @@ use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
 use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_with_part};
 use solidcraft_engine::cmd::manufacture_soft_jaws;
 use solidcraft_engine::doc::Document;
-use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup};
+use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup, Stock};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
@@ -66,39 +66,80 @@ const SHOP_LIBRARY_RECHECK: Duration = Duration::from_secs(30);
 /// answer is old (the setup form, once when it opens); without it the drawing, every frame, takes
 /// the last answer and has the drive asked again on a thread of its own.
 pub(crate) fn library_folder(app: &SolveApp, wait: bool) -> String {
-    let set = app.preferences.cam_fixture_library.trim();
+    folder_of(&app.preferences, wait)
+}
+
+/// [`library_folder`] from the preferences alone: the one reader of the preference, so the form,
+/// the view, Generate and the templates never look in different places.
+pub(crate) fn folder_of(prefs: &crate::prefs::Prefs, wait: bool) -> String {
+    let set = prefs.cam_fixture_library.trim();
     if !set.is_empty() {
         return set.to_string();
+    }
+    #[cfg(test)]
+    if let Some(shop) = TEST_SHOP.with(|s| s.borrow().clone()) {
+        return shop;
     }
     if cfg!(all(windows, feature = "shop-build")) && shop_library_there(wait) { SHOP_LIBRARY.to_string() } else { String::new() }
 }
 
-/// The drive's last answer to "is the shop folder there?" and when it was given.
-static SHOP_SEEN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    /// The shop's own library folder in a test, as K: is on the shop's computers.
+    pub(crate) static TEST_SHOP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the drive has answered to "is the shop folder there?" since the app opened.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShopDrive {
+    /// The last answer and when it was given; `None`: not asked yet.
+    last: Option<(Instant, bool)>,
+    /// Whether it was ever there.
+    seen: bool,
+}
+
+impl ShopDrive {
+    fn answered(&mut self, at: Instant, there: bool) {
+        self.last = Some((at, there));
+        self.seen |= there;
+    }
+
+    /// Whether a blank preference means the shop's folder. Only a drive that has answered "not
+    /// there", and never was there, says this is not a shop computer. Before the first answer, and
+    /// while K: is away for a moment, it is still the shop's folder: a fixture that can't be read
+    /// from it is named in red, never left out unsaid.
+    fn is_shop(&self) -> bool {
+        self.seen || self.last.is_none_or(|(_, there)| there)
+    }
+
+    /// Whether the drive is worth asking (again): never once it was there.
+    fn ask(&self) -> bool {
+        !self.seen && self.last.is_none_or(|(at, _)| at.elapsed() >= SHOP_LIBRARY_RECHECK)
+    }
+}
+
+static SHOP_DRIVE: Mutex<ShopDrive> = Mutex::new(ShopDrive { last: None, seen: false });
 
 /// Whether the drive is being asked on a thread now.
 static SHOP_ASKING: AtomicBool = AtomicBool::new(false);
 
-/// Whether the shop library folder is there. K: is a network drive, slow or away at times, so it
-/// is asked at most every [`SHOP_LIBRARY_RECHECK`]; see [`library_folder`] for `wait`.
+/// Whether a blank preference means the shop library folder ([`ShopDrive::is_shop`]). K: is a
+/// network drive, slow or away at times, so until it was there once it is asked at most every
+/// [`SHOP_LIBRARY_RECHECK`]; see [`library_folder`] for `wait`.
 fn shop_library_there(wait: bool) -> bool {
-    let last = SHOP_SEEN.lock().ok().and_then(|s| *s);
-    if let Some((at, there)) = last
-        && at.elapsed() < SHOP_LIBRARY_RECHECK
-    {
-        return there;
-    }
+    let known = || SHOP_DRIVE.lock().map(|d| *d).unwrap_or_default();
     let ask = || {
         let there = Path::new(SHOP_LIBRARY).is_dir();
-        if let Ok(mut s) = SHOP_SEEN.lock() {
-            *s = Some((Instant::now(), there));
+        if let Ok(mut d) = SHOP_DRIVE.lock() {
+            d.answered(Instant::now(), there);
         }
-        there
     };
-    if wait {
-        return ask();
+    if !known().ask() {
+        return known().is_shop();
     }
-    if !SHOP_ASKING.swap(true, Ordering::AcqRel) {
+    if wait {
+        ask();
+    } else if !SHOP_ASKING.swap(true, Ordering::AcqRel) {
         let spawned = std::thread::Builder::new().name("fixture library folder".into()).spawn(move || {
             ask();
             SHOP_ASKING.store(false, Ordering::Release);
@@ -107,7 +148,7 @@ fn shop_library_there(wait: bool) -> bool {
             SHOP_ASKING.store(false, Ordering::Release);
         }
     }
-    last.is_some_and(|(_, there)| there)
+    known().is_shop()
 }
 
 /// What is drawn for one setup, by what it was worked out from.
@@ -121,24 +162,61 @@ static LAST: Mutex<Option<(String, Answer)>> = Mutex::new(None);
 
 /// The setup whose workholding is drawn: the one in the open setup form (its fixtures as picked
 /// there, once it has been made), else the picked setup, else the picked operation's.
-fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
+pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
     let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
     let mfg = &app.session.doc.manufacture;
     if let Some(Form::Setup(f)) = &w.form {
-        // As the form's rows make it, a new setup too; while a row is half typed, the saved one.
-        if let Some(made) = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(|p| p.made.as_ref()) {
-            return Some(made.as_ref().clone());
+        let uses = || {
+            let list = crate::manufacture_workholding::list_param(&app.session.doc, &f.workholding).ok()?;
+            serde_json::from_value::<Vec<FixtureUse>>(list).ok()
+        };
+        // As the form's rows make it, a new setup too.
+        if let Some((params, Some(p))) = &f.preview
+            && let Some(made) = &p.made
+        {
+            let (mut setup, stock_box) = made.as_ref().clone();
+            // A row that does not read, a size left blank say, keeps the stock and zero as they
+            // were; a fixture added or taken out shows all the same. One that needs the stock's
+            // box waits when there is none.
+            let boxed = stock_box.is_some() || !matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
+            if params.is_null()
+                && boxed
+                && let Some(now) = uses()
+            {
+                setup.workholding = now;
+            }
+            return Some((setup, stock_box));
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
-        let list = crate::manufacture_workholding::list_param(&app.session.doc, &f.workholding).ok()?;
-        setup.workholding = serde_json::from_value::<Vec<FixtureUse>>(list).ok()?;
-        return Some((setup, None));
+        setup.workholding = uses()?;
+        return Some((followed(app, setup), None));
     }
     let setup = match w.pick.as_ref()? {
         Pick::Setup(id) => mfg.setup(id).cloned(),
         Pick::Operation(op) => mfg.find_operation(op).and_then(|(si, _)| mfg.setups.get(si)).cloned(),
     };
-    setup.map(|s| (s, None))
+    setup.map(|s| (followed(app, s), None))
+}
+
+/// `setup` with its joined vises where the points they are joined to are now. Kept till the design
+/// or the setup changes: this is asked every frame.
+fn followed(app: &SolveApp, setup: Setup) -> Setup {
+    static KEPT: Mutex<Option<(String, Setup)>> = Mutex::new(None);
+    if setup.workholding.iter().all(|u| u.joined.is_none()) {
+        return setup;
+    }
+    let key = serde_json::to_string(&(app.session.document_id.to_string(), app.session.doc_revision(), &setup)).ok();
+    let mut kept = KEPT.lock().ok();
+    if let Some((k, now)) = kept.as_deref().and_then(Option::as_ref)
+        && Some(k) == key.as_ref()
+    {
+        return now.clone();
+    }
+    let now = solidcraft_engine::cmd::manufacture_stock_joint::follow(&app.session, &setup).into_owned();
+    if let (Some(kept), Some(key)) = (kept.as_deref_mut(), key) {
+        *kept = Some((key, now.clone()));
+    }
+    now
 }
 
 /// Whether a drawing is being worked out on its thread now: one at a time, so typing in a size box
@@ -165,7 +243,12 @@ fn key_of(app: &SolveApp, setup: &Setup, stock_box: Option<&StockBox>, folder: &
 
 /// The answer for `setup`, started on a thread when it is not known yet. While it is worked out,
 /// the last drawing (of this or an earlier setup), else `None`.
-fn answer(app: &SolveApp, ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
+fn answer(
+    app: &SolveApp,
+    ctx: &egui::Context,
+    (setup, stock_box): (Setup, Option<StockBox>),
+    folder: String,
+) -> Option<Arc<Result<ShownFixtures, String>>> {
     let key = key_of(app, &setup, stock_box.as_ref(), &folder)?;
     let shown = || SHOWN.lock().ok().and_then(|s| s.clone());
     let mut last = LAST.lock().ok()?;
@@ -227,6 +310,11 @@ fn answer(app: &SolveApp, ctx: &egui::Context, (setup, stock_box): (Setup, Optio
 /// Whether the fixtures are drawn: the eye in the view's corner. On at the start.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
+/// Draws the fixtures again if the eye hid them: a click is about to be asked for on one.
+pub(crate) fn unhide() {
+    HIDDEN.store(false, Ordering::Release);
+}
+
 /// The answer drawn now, without starting any work: for the shown setup when it is in, else the
 /// last one while that is worked out; `None` with no setup or no workholding shown.
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
@@ -240,13 +328,21 @@ fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
     SHOWN.lock().ok().and_then(|s| s.clone())
 }
 
+/// The fixtures (use ids) hidden one by one with the eye on their card in the open setup form.
+fn hidden_pieces(app: &SolveApp) -> &[String] {
+    match app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id)).and_then(|w| w.form.as_ref()) {
+        Some(Form::Setup(f)) => &f.workholding.hidden,
+        _ => &[],
+    }
+}
+
 /// What the model scene's fixtures depend on, for its cache key.
-pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8) {
+pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, Vec<String>) {
     let hidden = HIDDEN.load(Ordering::Acquire);
     if hidden {
-        return (true, 0, 0);
+        return (true, 0, 0, Vec::new());
     }
-    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app))
+    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), hidden_pieces(app).to_vec())
 }
 
 /// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
@@ -258,6 +354,8 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     }
     let Some(answer) = current(app) else { return };
     let Ok(shown) = answer.as_ref() else { return };
+    let pieces = hidden_pieces(app);
+    let drawn = |fixture: &String| !pieces.contains(fixture);
     let tk = Tokens::get();
     // The body colour a little darkened: a grey of the model's own hue that reads behind the part
     // and still stands out from the background.
@@ -270,7 +368,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let shaded = app.ui.visual_style != 2;
     // Opaque, or see-through like glass (far sides first): fixtures are closed solids.
     let face = |sc: &mut GpuScene, p: [f32; 3], n: [f32; 3]| if solid { sc.tri(p, n, fill) } else { sc.glass_tri(p, n, fill) };
-    for (_, m) in &shown.meshes {
+    for (_, m) in shown.meshes.iter().filter(|(fixture, _)| drawn(fixture)) {
         if shaded {
             for t in m.triangle_indices() {
                 for k in t {
@@ -292,7 +390,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let to = &shown.to_design;
     let place = |p: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * p[0] + to[1][r] * p[1] + to[2][r] * p[2] + to[3][r]) as f32) };
     let turn = |v: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * v[0] + to[1][r] * v[1] + to[2][r] * v[2]) as f32) };
-    for (_, lo, hi) in &shown.boxes {
+    for (_, lo, hi) in shown.boxes.iter().filter(|(fixture, ..)| drawn(fixture)) {
         let corner =
             |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
         if shaded {
@@ -329,7 +427,12 @@ fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::
     lefts.sort_by(f32::total_cmp);
     let at = |left: f32, bottom: f32| egui::Rect::from_min_size(egui::pos2(left + GAP, bottom - GAP - size.y), size);
     let free = |r: &egui::Rect| area.contains_rect(*r) && !covers.iter().any(|c| c.intersects(*r));
-    bottoms.iter().flat_map(|b| lefts.iter().map(move |l| (*l, *b))).map(|(l, b)| at(l, b)).find(free).unwrap_or_else(|| at(area.left(), area.bottom()))
+    bottoms
+        .iter()
+        .flat_map(|b| lefts.iter().map(move |l| (*l, *b)))
+        .map(|(l, b)| at(l, b))
+        .find(free)
+        .unwrap_or_else(|| at(area.left(), area.bottom()))
 }
 
 /// Keep the shown setup's fixtures worked out (on a thread), and draw in the view's corner the eye
@@ -381,7 +484,10 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         let solid = opacity >= 100;
         let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, tokens.control_height));
         let label = if solid { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
-        if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal).on_hover_text(tr!("ui.cam.fix_view_solid_tip")).clicked() {
+        if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal)
+            .on_hover_text(tr!("ui.cam.fix_view_solid_tip"))
+            .clicked()
+        {
             let back = app.preferences.cam_fixture_see_through.clamp(LEAST_OPACITY, 99);
             app.preferences.cam_fixture_opacity = if solid { back } else { 100 };
             ui.ctx().request_repaint();

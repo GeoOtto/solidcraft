@@ -121,8 +121,9 @@ fn workholding_and_a_tenon_round_trip() {
                 offset: None,
                 idle: false,
                 group: None,
+                joined: None,
             },
-            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None },
+            FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None },
         ],
     );
     let json = serde_json::to_string(&s).unwrap();
@@ -182,7 +183,7 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
     assert_eq!(s.findings.len(), 3, "nothing changed, nothing cleared");
     let def = vise();
     let config = def.configs[0].clone();
-    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None }];
+    s.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None }];
     s.clear_settled_findings();
     assert_eq!(s.findings, vec![SetupFinding::FixtureMissing { fixture: "riser".into() }, SetupFinding::Other]);
 }
@@ -222,6 +223,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         offset: None,
         idle: false,
         group: None,
+        joined: None,
     };
     // Zero on top of 1 in stock, then moved down to the stock bottom (25.4 mm).
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
@@ -240,7 +242,23 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         spring_pass: false,
         direction: Default::default(),
     });
+    // So do the 3D finishing passes: their heights stay where they were on the part.
+    let finish = |id: &str, strategy: &str, more: &str| {
+        let passes = serde_json::to_string(p).unwrap();
+        let mut o = op.clone();
+        o.id = id.into();
+        let kind = format!(r#"{{"strategy":"{strategy}","faces":["Part::F3"],"passes":{passes}{more}}}"#);
+        o.kind = solidcraft_cam_model::OperationKind::ThreeAxis(serde_json::from_str(&kind).unwrap());
+        o
+    };
+    let finishes = [
+        finish("op3", "parallel3d", r#","angle":0.0,"boundary":{"boundary":"region","loops":[[[0.0,0.0],[20.0,0.0],[20.0,10.0]]]}"#),
+        finish("op4", "flow3d", ""),
+        finish("op5", "blend3d", ""),
+        finish("op6", "contour3d", ""),
+    ];
     s.operations = vec![op, bore];
+    s.operations.extend(finishes);
     let old = s.wcs.clone();
     s.wcs.origin = [0.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
@@ -248,6 +266,16 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         panic!()
     };
     assert!((bp.top - 25.4).abs() < 1e-9 && (bp.bottom - 20.32).abs() < 1e-9, "{bp:?}");
+    for o in &s.operations[2..] {
+        use solidcraft_cam_model::Strategy;
+        let solidcraft_cam_model::OperationKind::ThreeAxis(
+            Strategy::Parallel3d { passes, .. } | Strategy::Flow3d { passes, .. } | Strategy::Blend3d { passes, .. } | Strategy::Contour3d { passes, .. },
+        ) = &o.kind
+        else {
+            panic!("{:?}", o.kind)
+        };
+        assert!((passes.top - 25.4).abs() < 1e-9 && (passes.bottom - 20.32).abs() < 1e-9, "{}: {passes:?}", o.id);
+    }
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!("{:?}", s.operations[0].kind)
     };
@@ -259,6 +287,14 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
     let old = s.wcs.clone();
     s.wcs.origin = [5.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
+    // A drawn boundary is in the setup's XY: it stays where it was on the part.
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Parallel3d { boundary, passes, .. }) = &s.operations[2].kind
+    else {
+        panic!("{:?}", s.operations[2].kind)
+    };
+    let drawn = vec![vec![[-5.0, 0.0], [15.0, 0.0], [15.0, 10.0]]];
+    assert_eq!(boundary, &solidcraft_cam_model::Boundary3d::Region { loops: drawn });
+    assert!((passes.top - 25.4).abs() < 1e-9, "{passes:?}");
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!()
     };
@@ -337,6 +373,7 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
         offset: None,
         idle: false,
         group: None,
+        joined: None,
     };
     let mut s = setup(Stock::Box { min: [0.0, 0.0, -25.4], max: [40.0, 30.0, 0.0], tenon: None }, vec![plate]);
     s.operations = vec![pocket, engrave];
@@ -390,7 +427,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
 
 #[test]
 fn a_fixture_in_a_setup_is_known_by_its_own_id_and_old_files_by_the_definitions() {
-    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None, idle: false, group: None };
+    let old = FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None, idle: false, group: None, joined: None };
     let text = serde_json::to_string(&old).unwrap();
     assert!(text.starts_with("{\"def\":"), "a use with no id of its own writes none: {text}");
     let read: FixtureUse = serde_json::from_str(&text).unwrap();
@@ -405,7 +442,7 @@ fn a_fixture_named_twice_in_a_template_stays_said_until_a_second_is_there_or_it_
     let stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None };
     let def = vise();
     let config = def.configs[0].clone();
-    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None, idle: false, group: None };
+    let one = FixtureUse { id: String::new(), def: def.clone(), config: config.clone(), at: None, offset: None, idle: false, group: None, joined: None };
     let mut s = setup(stock, vec![one.clone()]);
     let twice = SetupFinding::FixtureTwiceInTemplate { fixture: def.id.clone() };
     s.findings = vec![twice.clone()];
@@ -450,6 +487,7 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
         offset: None,
         idle: false,
         group: None,
+        joined: None,
     }]);
     let text = serde_json::to_string(&old).unwrap();
     for key in ["centering", "gripper", "grips"] {
@@ -474,7 +512,7 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
     def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![], grip_inset: None });
     let mut config = def.configs[0].clone();
     config.gripper = true;
-    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None }]);
+    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None }]);
     let text = serde_json::to_string(&new).unwrap();
     assert!(text.contains(r#""centering":true"#) && text.contains(r#""gripper":true"#), "{text}");
     assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");
@@ -554,7 +592,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     let mut pre4 = pre.clone();
     pre4.operations[0].suppressed = true;
     let found = pre_op_findings(&[pre4, held.clone()], &held);
-    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks operation in the pre-op".into() }]);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks toolpath in the pre-op".into() }]);
     // Gone, or naming itself: the held setup says its pre-op is missing.
     assert_eq!(pre_op_findings(std::slice::from_ref(&held), &held), vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
     let mut own = held.clone();
@@ -690,7 +728,7 @@ fn the_setup_runs_in_the_offset_of_the_vise_holding_its_stock() {
     use solidcraft_cam_model::holding_use;
     let g = |number| WorkOffset::Standard { number };
     let plain: FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap();
-    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)), idle: false, group: None };
+    let one = |id: &str, offset, at: Option<Frame>| FixtureUse { id: id.into(), def: vise(), config: plain.clone(), at, offset: Some(g(offset)), idle: false, group: None, joined: None };
     let mut s = setup(box_stock(), vec![]);
     s.workholding = vec![
         one("kurt", 54, Some(Frame { origin: [-200.0, 0.0, 0.0], ..Frame::IDENTITY })),

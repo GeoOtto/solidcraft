@@ -122,6 +122,33 @@ pub struct ImportCompare {
     /// The same for `leaves`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
+    /// Where the two cuts differ only in air: above the Conservative in-process stock the
+    /// operations before it leave, grown by the larger tool's radius and
+    /// [`ImportedFrom::COMPARE_TOLERANCE`] (leads and links that differ, Verify Vera on #570).
+    /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
+    /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_air: Option<ImportInAir>,
+    /// Why air could not be told apart (the stock before the operation could not be made): every
+    /// difference was then counted in `deeper` and `leaves`, air or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_not_known: Option<String>,
+    /// SHA-256 hex of the stock air was read from: each setup its stock comes from (id, stock,
+    /// zero) and each operation before it (id, tool, moves). The compare reads "not yet compared"
+    /// once that stock is made differently. `None` when air was not told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_key: Option<String>,
+}
+
+/// The differences of an [`ImportCompare`] that lie only in air, in the operation's frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportInAir {
+    /// Most the two cuts' heights differ there, mm, and where.
+    pub most: f64,
+    pub at: crate::Vec3,
+    /// The XY box holding every such difference, mm.
+    pub lo: [f64; 2],
+    pub hi: [f64; 2],
 }
 
 fn is_yes(v: &bool) -> bool {
@@ -193,6 +220,16 @@ pub enum OperationKind {
     MultiAxis(MultiAxisStrategy),
 }
 
+impl OperationKind {
+    /// The strategy a 3-axis or 3+2 operation runs; `None` for simultaneous multi-axis.
+    pub fn strategy(&self) -> Option<&Strategy> {
+        match self {
+            OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. } => Some(strategy),
+            OperationKind::MultiAxis(_) => None,
+        }
+    }
+}
+
 /// The 2.5D and 3D strategies. Geometry is named by design face and edge ids, resolved through
 /// `kernel-api` by the strategy crate. `Engrave` is text cut on a flat face ([`Engrave`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -208,8 +245,10 @@ pub enum Strategy {
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
-    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
-    /// on the edge at every depth, as before.
+    /// (less any radial stock), at the final depth only, or at as few even depths as the tool's
+    /// flutes reach. Older files read 1, 0 and 0: one pass on the edge at every depth, as before.
+    /// A `passes.stepdown` of 0 is one pass at full depth, or as few even ones as the flutes reach
+    /// (George, 2026-12-23).
     /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
     /// button to select the position"): a point in design coordinates, mm, so it stays put when
     /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
@@ -487,6 +526,11 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+        /// Pass over a hole the stock before this toolpath still fills, and cut it as the part shows
+        /// once it is drilled (part 7312-07, 2026-12-23). Saved files read off; new toolpaths and
+        /// commands that leave it out are on.
+        #[serde(default)]
+        cover_undrilled: bool,
     },
     /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
     /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
@@ -630,6 +674,11 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+        /// Pass over a hole the stock before this toolpath still fills, and cut it as the part shows
+        /// once it is drilled (part 7312-07, 2026-12-23). Saved files read off; new toolpaths and
+        /// commands that leave it out are on.
+        #[serde(default)]
+        cover_undrilled: bool,
         /// Spiral the steep contours (George, 2026-12-09: a spiral option for steep walls, for
         /// steel): where one closed contour has one below it, the tool goes down to it over one
         /// lap instead of stepping down; one way round. Saved files read off.
@@ -1102,39 +1151,43 @@ pub struct FaceEnds {
     pub arc_radius: f64,
 }
 
-/// How far past the stock a facing cutter's edge runs when nobody chose (mm).
-pub const FACE_RUN_OUT: f64 = 2.0;
+/// How far past the stock a facing cutter's edge runs, as a share of the tool's diameter.
+pub const FACE_RUN_OUT_OF_DIAMETER: f64 = 0.1;
+
+/// The least a facing cutter's edge runs past the stock (mm, .040 in): saw-cut stock is often off
+/// by more than a tenth of a small cutter, which feeds down right there (Verify Vera).
+pub const FACE_LEAST_RUN_OUT: f64 = 1.016;
 
 /// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
 pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
 
 impl FaceEnds {
-    /// What a facing operation starts with for a tool of this diameter: the cutter runs clear of
-    /// the stock by [`FACE_RUN_OUT`], on arcs [`FACE_ARC_OF_DIAMETER`] of it. The form and the
-    /// strategy both read this, so they never disagree. A diameter that isn't finite or above 0
-    /// counts as 0.
+    /// A facing pass's ends for a tool of this diameter, all of them set by it (George
+    /// 2026-12-23: "that should be set by the diameter of the cutter", "Not manually"): the
+    /// cutter runs clear of the stock by [`FACE_RUN_OUT_OF_DIAMETER`] of it, never less than
+    /// [`FACE_LEAST_RUN_OUT`], on arcs [`FACE_ARC_OF_DIAMETER`] of it. A diameter that isn't
+    /// finite or above 0 counts as 0.
     #[must_use]
     pub fn for_tool(diameter: f64) -> Self {
-        Self::of(diameter, FACE_RUN_OUT, FACE_ARC_OF_DIAMETER)
-    }
-
-    /// [`Self::for_tool`] with the shop's own run-out (mm) and arc share.
-    #[must_use]
-    pub fn of(diameter: f64, run_out: f64, arc_of_diameter: f64) -> Self {
         let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
-        Self { extension: 0.5 * d + run_out, arc_radius: arc_of_diameter * d }
+        Self { extension: 0.5 * d + (FACE_RUN_OUT_OF_DIAMETER * d).max(FACE_LEAST_RUN_OUT), arc_radius: FACE_ARC_OF_DIAMETER * d }
     }
 
-    /// The same run past the stock and the same share of an arc with a tool of diameter `new`
-    /// in place of `old`: kept as lengths, a bigger cutter would come down with its edge over
-    /// the stock. Unchanged unless both diameters are finite and above 0.
+    /// The same shares of the diameter with a tool of diameter `new` in place of `old`: kept as
+    /// lengths, a bigger cutter would come down with its edge over the stock. The ends
+    /// [`Self::for_tool`] gives `old` become the ones it gives `new`, so its least run-out is not
+    /// scaled. Unchanged unless both diameters are finite and above 0.
     #[must_use]
     pub fn for_another_tool(self, old: f64, new: f64) -> Self {
         let sized = |d: f64| d.is_finite() && d > 0.0;
         if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
             return self;
         }
-        Self { extension: (self.extension + 0.5 * (new - old)).max(0.0), arc_radius: self.arc_radius / old * new }
+        let own = Self::for_tool(old);
+        if (self.extension - own.extension).abs() < 1e-6 && (self.arc_radius - own.arc_radius).abs() < 1e-6 {
+            return Self::for_tool(new);
+        }
+        Self { extension: self.extension / old * new, arc_radius: self.arc_radius / old * new }
     }
 }
 
@@ -1357,6 +1410,22 @@ impl EdgeProfile {
 
 /// A drilling cycle's R plane above each hole's top when the operation names none, mm.
 pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
+
+impl Strategy {
+    /// For a strategy that cuts walls to size with the tool's side: what it leaves on them (mm,
+    /// the finished wall 0) and the geometry it was picked by. `None` for every other (a drill, a
+    /// chamfer, a face): a size probed later isn't theirs. Read by Probe Geometry, which measures
+    /// what the last such cut left and corrects its tool.
+    pub fn wall_cut(&self) -> Option<(f64, &[String])> {
+        let (passes, picked) = match self {
+            Strategy::Contour2d { passes, edges, .. } | Strategy::Slot { passes, edges, .. } => (passes, edges),
+            Strategy::Pocket2d { passes, faces, .. } | Strategy::Adaptive2d { passes, faces, .. } => (passes, faces),
+            Strategy::Bore { passes, holes, .. } => (passes, holes),
+            _ => return None,
+        };
+        Some((passes.radial_stock_to_leave, picked))
+    }
+}
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -457,14 +457,54 @@ pub struct FixtureUse {
     /// The built fixture it came in with, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<FixtureGroup>,
+    /// Joined to a point on the part or stock (George, 2026-12-23: "we should be able to joint it
+    /// to wherever we want if I need more control over the location, but automatically work how it
+    /// currently does"). `None`: placed by itself, the stock's middle in the middle of the jaws.
+    /// Only for a fixture that holds the stock. Several may be joined to one stock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined: Option<StockJoint>,
+}
+
+/// Where a fixture holding the stock is joined to it: `point` of the jaws lines up with `to`, along
+/// the jaws and in height. Across them the jaws still close on the stock's sides.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StockJoint {
+    pub point: JawPoint,
+    /// What it is joined to: a point of the part or the stock.
+    pub to: crate::ZeroPick,
+    /// Where `to` was when it was last read, in the setup's WCS, mm: used while it can't be read.
+    pub at: [f64; 3],
+    /// From `to` to `point`, mm: along the jaws (the seat's X) and up.
+    #[serde(default)]
+    pub offset: [f64; 2],
+    /// Only the place along the jaws comes from the joint: the height from the grip or parallels,
+    /// as without one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_grip: bool,
+}
+
+/// A point on a vise's jaws to join by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JawPoint {
+    /// Along the jaws: -1 and 1 their ends (against and along the seat's X), 0 their middle. The
+    /// middle too for a seat with no jaw width.
+    #[serde(default)]
+    pub end: i8,
+    /// On the floor the stock or parallels sit on, not at the jaws' top.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floor: bool,
 }
 
 /// The fixture that holds the setup's stock: the first with a seat, no place on the table and not
-/// idle (at most one holds it; a second is [`SetupFinding::StockHeldTwice`]). `None` when none does
+/// idle (a second holds it too only when it is joined to it, [`FixtureUse::joined`]; else it is
+/// [`SetupFinding::StockHeldTwice`]). `None` when none does
 /// (a base plate alone, or every vise standing idle).
 #[must_use]
 pub fn holding_use(workholding: &[FixtureUse]) -> Option<&FixtureUse> {
-    workholding.iter().find(|u| u.def.seat.is_some() && u.at.is_none() && !u.idle)
+    let holds = |u: &&FixtureUse| u.def.seat.is_some() && u.at.is_none() && !u.idle;
+    // The one placed by itself first: one joined beside it doesn't take the work offset from it by
+    // standing above it in the list.
+    workholding.iter().filter(holds).find(|u| u.joined.is_none()).or_else(|| workholding.iter().find(holds))
 }
 
 impl FixtureUse {
@@ -584,6 +624,13 @@ pub enum SetupFinding {
     /// Parallels were typed for `fixture`, but the stock is a dovetail blank: it sits on its
     /// dovetail step, so no parallels are placed under it.
     ParallelsLeftOut { fixture: String },
+    /// Where `fixture` is joined to the part, its jaws do not grip the stock: `miss` says how.
+    JointMisses { fixture: String, miss: JointMiss },
+    /// What `fixture` is joined to can't be read (`why`): it stays where it last was.
+    JointLost { fixture: String, why: String },
+    /// `fixture` is joined to the part `by` mm off the spot it stands on on `on`, which another
+    /// fixture places.
+    JointOffStation { fixture: String, on: String, by: f64 },
     /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
     /// place the library's fixture no longer has, or fixtures that could not be placed): the setup
     /// was made with the default zero, which nobody has set for this job. Cleared once the zero is
@@ -612,6 +659,11 @@ pub enum SetupFinding {
     /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
     /// takes it off.
     ZeroFollowed { from: String, by: f64 },
+    /// The setup no longer says where its work offset sits on the machine (`why`): it came from a
+    /// fixture (`OffsetFrom::Fixture`) and could not be worked out again, or was typed for another
+    /// machine. The offset's range is checked instead. A note, not red: nothing is wrong with the setup. Saving the setup again
+    /// takes it off.
+    OffsetPlaceDropped { why: String },
     /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
     /// time the jaws are cut, never stored.
     SoftJaws { fixture: String, what: SoftJawNote },
@@ -620,13 +672,25 @@ pub enum SetupFinding {
     Other,
 }
 
+/// How the jaws of a joined fixture ([`FixtureUse::joined`]) miss the stock.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "how", rename_all = "snake_case")]
+pub enum JointMiss {
+    /// Past the stock's end along the jaws, `by` mm clear of it.
+    PastEnd { by: f64 },
+    /// The stock is `by` mm above the jaws' top.
+    Above { by: f64 },
+    /// The stock's bottom would be `by` mm under the floor of the jaws.
+    UnderFloor { by: f64 },
+}
+
 impl SetupFinding {
     /// Whether the person at the machine must act on it before cutting: said in red on Post and
     /// Simulate. Only a jaw set picked for the stock, which worked, is a plain line (the sheet
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
@@ -643,6 +707,9 @@ impl SetupFinding {
             | SetupFinding::JawSetMissing { .. }
             | SetupFinding::OpeningNotOnStock { .. }
             | SetupFinding::OperationsNotFollowed { .. }
+            | SetupFinding::JointMisses { .. }
+            | SetupFinding::JointLost { .. }
+            | SetupFinding::JointOffStation { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
             | SetupFinding::Other => true,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
+use model::{Compensation, Coolant, DEFAULT_SIZE_TOLERANCE, Operation, OperationKind, ProbeUpdate, Setup, Stock, Tool, Wcs, WorkOffset};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
@@ -24,7 +24,7 @@ const SETUP_DELETE: TypedContract<SetupRef> = TypedContract::new();
 const SETUP_REFIT: TypedContract<SetupRef> = TypedContract::new();
 const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
 const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
-const OP_DELETE: TypedContract<OperationRef> = TypedContract::new();
+const OP_DELETE: TypedContract<OperationDeleteParams> = TypedContract::new();
 const OP_MOVE: TypedContract<OperationMoveParams> = TypedContract::new();
 const TOOLS_ADD: TypedContract<ToolsAddParams> = TypedContract::new();
 const TOOLS_IMPORT: TypedContract<ToolsImportParams> = TypedContract::new();
@@ -52,22 +52,22 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SETUP_DELETE)
         .output(output_schema_for::<Deleted>)
         .params("setup: id (with its operations; refused while another setup's stock comes from it) → deleted: id"),
-    CommandSpec::new("cam.operation.create", "New Operation", crate::checked!("cam.operation.create", operation_create))
+    CommandSpec::new("cam.operation.create", "New Toolpath", crate::checked!("cam.operation.create", operation_create))
         .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
-        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed) → operation: id"),
-    CommandSpec::new("cam.operation.update", "Edit Operation", crate::checked!("cam.operation.update", operation_update))
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); feeds_folder_as_read? (fill from it as last read, without looking again); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed) → operation: id"),
+    CommandSpec::new("cam.operation.update", "Edit Toolpath", crate::checked!("cam.operation.update", operation_update))
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); fill?: [field] (take from the shop's table again) → operation: id"),
-    CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again) → operation: id"),
+    CommandSpec::new("cam.operation.delete", "Delete Toolpath", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
-        .params("operation: id → deleted: id"),
-    CommandSpec::new("cam.operation.move", "Move Operation", crate::checked!("cam.operation.move", operation_move))
+        .params("operation: id; also?: [operation id] (deleted with it, one undo) → deleted: id"),
+    CommandSpec::new("cam.operation.move", "Move Toolpath", crate::checked!("cam.operation.move", operation_move))
         .icon("move")
         .contract(&OP_MOVE)
         .output(output_schema_for::<OperationId>)
@@ -493,6 +493,9 @@ fn followed_words(setups: &[Setup], picks: &[model::ZeroPick], moved: &[String])
 /// Where `picks` put `setup`'s zero, in design coordinates, against the design and program as they
 /// stand, or why they do not, in words.
 fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick]) -> std::result::Result<[f64; 3], String> {
+    // A vise joined to the part stands where that is from this setup's zero, not from the one it was
+    // sent with.
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let st = s.world_state().map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
@@ -828,6 +831,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     // A new setup runs in the work offset of the vise holding its stock, when it has one.
     let was = setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
+    super::manufacture_on_machine::settle(s, &mut setup, None);
     Ok((setup, was))
 }
 
@@ -996,8 +1000,12 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     }
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
     // A typed place is for the zero this call leaves, so it goes in after any zero move.
-    if let Some(place) = offset_place(cmd, r.offset_place.as_ref())? {
-        setup.offset_place = place;
+    match offset_place(cmd, r.offset_place.as_ref())? {
+        Some(place) => {
+            setup.offset_place = place;
+            super::manufacture_on_machine::settle(s, &mut setup, None);
+        }
+        None => super::manufacture_on_machine::settle(s, &mut setup, Some(&before)),
     }
     if let Some(avoid) = fixture_avoid(cmd, r.fixture_avoid.as_ref())? {
         setup.fixture_avoid = avoid;
@@ -1018,8 +1026,13 @@ fn fixture_avoid(cmd: &str, p: Option<&FixtureAvoidParams>) -> Result<Option<Opt
 
 fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
     let Some(p) = p else { return Ok(None) };
-    let Some(at) = p.at else { return Ok(Some(None)) };
-    let place = model::OffsetPlace { at, from: model::OffsetFrom::Typed };
+    let place = match (p.at, &p.fixture, p.mount) {
+        // `at` is worked out by `settle`, once the setup stands as this call leaves it.
+        (None, Some(use_id), Some(mount)) => model::OffsetPlace { at: mount, from: model::OffsetFrom::Fixture { use_id: use_id.clone(), mount } },
+        (Some(at), None, None) => model::OffsetPlace { at, from: model::OffsetFrom::Typed },
+        (None, None, None) => return Ok(Some(None)),
+        _ => return Err(bad(cmd, "`offset_place` takes either `at`, or `fixture` and `mount`")),
+    };
     mfg::check_offset_place(Some(&place)).map_err(|e| bad(cmd, format!("`offset_place.at`: {e}")))?;
     Ok(Some(Some(place)))
 }
@@ -1045,8 +1058,11 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The setup's fixtures must still hold the new stock.
     mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
-    let id = setup.id.clone();
-    manufacture(s).setups[i].stock = stock;
+    // The fixtures hold the new stock elsewhere, so zero is elsewhere on the machine.
+    let mut fitted = Setup { stock, ..setup.clone() };
+    super::manufacture_on_machine::settle(s, &mut fitted, None);
+    let id = fitted.id.clone();
+    manufacture(s).setups[i] = fitted;
     Ok(json!({ "setup": id }))
 }
 
@@ -1088,6 +1104,32 @@ fn command_kind(v: &Value) -> Value {
     v
 }
 
+/// The kind a new operation is given in a command, with what the form starts a new one with where
+/// the command leaves it out: a 3D Adaptive cuts only the stock left (`rest`: George's rule of
+/// 2026-12-06, for 3D only; a scripted one roughed stock that was already gone, 2026-12-23), and a
+/// Parallel or Steep and Shallow passes over holes not drilled yet. A saved file, and a command
+/// that changes an operation, read them off (Verify Vera, 2026-12-23).
+fn new_kind(v: &Value) -> Value {
+    let mut v = v.clone();
+    let strategy = match v.get("strategy") {
+        Some(Value::Object(_)) => v.get_mut("strategy"),
+        _ => Some(&mut v),
+    };
+    if let Some(Value::Object(o)) = strategy {
+        let on = match o.get("strategy").and_then(Value::as_str) {
+            Some("adaptive3d") => "rest",
+            Some("parallel3d" | "steep_shallow3d") => "cover_undrilled",
+            _ => return v,
+        };
+        o.entry(on).or_insert(Value::Bool(true));
+    }
+    v
+}
+
+fn read_compensation(cmd: &str, v: &Value) -> Result<Compensation> {
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`compensation` must be computer, wear, inverse_wear or control"))
+}
+
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
     serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
@@ -1122,7 +1164,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Contour3d { .. } => "Contour",
         S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
-        S::Probe(_) => "Probe",
+        S::Probe(p) if p.update == ProbeUpdate::WorkOffset => "Probe",
+        S::Probe(_) => "Probe Geometry",
         S::Scribe { .. } => "Scribe",
         S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
@@ -1162,6 +1205,7 @@ pub const OPERATION_TYPES: &[(&str, &str, &str)] = &[
     ("cam.operation.bore", "bore", "Bore"),
     ("cam.operation.trace", "trace", "Trace"),
     ("cam.operation.probe", "probe", "Probe"),
+    ("cam.operation.probe_geometry", "probe", "Probe Geometry"),
     ("cam.operation.engrave", "engrave", "Engrave"),
     ("cam.operation.adaptive3d", "adaptive3d", "3D Adaptive"),
     ("cam.operation.parallel", "parallel3d", "Parallel"),
@@ -1186,7 +1230,7 @@ fn typed_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Valu
         Some("positional") => {
             kind.get_mut("strategy").and_then(Value::as_object_mut).ok_or_else(|| bad(cmd, "`kind.strategy`: the 3+2 operation's settings"))?
         }
-        _ => return Err(bad(cmd, "`kind` must be three_axis or positional for this operation type")),
+        _ => return Err(bad(cmd, "`kind` must be three_axis or positional for this toolpath type")),
     };
     match strategy.get("strategy") {
         None => {
@@ -1194,6 +1238,10 @@ fn typed_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Valu
         }
         Some(t) if t == tag => {}
         Some(t) => return Err(bad(cmd, format!("`kind` is a {t} operation: use cam.operation.create or this type's own command"))),
+    }
+    // Probe Geometry measures a size: with nothing said it only checks it.
+    if cmd == "cam.operation.probe_geometry" {
+        strategy.entry("update").or_insert_with(|| json!({"set": "check_size", "tolerance": DEFAULT_SIZE_TOLERANCE}));
     }
     create_operation(cmd, s, &p)
 }
@@ -1209,7 +1257,7 @@ macro_rules! typed_operations {
                 .icon($icon)
                 .contract(&OP_CREATE)
                 .output(output_schema_for::<OperationId>)
-                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before? → operation: id"),
+                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; before? → operation: id"),
         )*];
     };
 }
@@ -1226,6 +1274,7 @@ typed_operations! {
     "cam.operation.bore", "Bore", "cam_bore", operation_bore;
     "cam.operation.trace", "Trace", "cam_trace", operation_trace;
     "cam.operation.probe", "Probe", "cam_probe", operation_probe;
+    "cam.operation.probe_geometry", "Probe Geometry", "cam_probe_geometry", operation_probe_geometry;
     "cam.operation.adaptive3d", "3D Adaptive", "cam_adaptive_3d", operation_adaptive3d;
     "cam.operation.parallel", "Parallel", "cam_parallel", operation_parallel;
     "cam.operation.steep_shallow", "Steep and Shallow", "cam_steep_shallow", operation_steep_shallow;
@@ -1238,9 +1287,9 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     let r: OperationCreateParams = crate::schema::read(cmd, p)?;
     let si = setup_index(cmd, s, &r.setup)?;
     if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
-        return Err(bad(cmd, "too many operations in this setup"));
+        return Err(bad(cmd, "too many toolpaths in this setup"));
     }
-    let kind = read_kind(cmd, &r.kind)?;
+    let kind = read_kind(cmd, &new_kind(&r.kind))?;
     // A Manual NC entry has no tool, speeds, feeds or coolant (plan "Manual NC"); `check_operation`
     // refuses any given to it by name.
     let manual = matches!(
@@ -1284,7 +1333,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
             Some(v) => read_coolant(cmd, v)?,
             None => coolant,
         },
-        compensation: Default::default(),
+        compensation: r.compensation.as_ref().map(|v| read_compensation(cmd, v)).transpose()?.unwrap_or_default(),
         kind,
         suppressed: false,
         edits: Vec::new(),
@@ -1297,8 +1346,9 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     };
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
-        let fields = super::manufacture_feeds::untyped_of_new(typed, r.preset.is_some(), &r.fill);
-        let shop = super::manufacture_feeds::Shop::kept(folder, true);
+        let mut fields = super::manufacture_feeds::untyped_of_new(typed, r.preset.is_some(), &r.fill);
+        let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
+        let shop = super::manufacture_feeds::Shop::to_fill(folder, look, &mut fields, typed, true);
         super::manufacture_feeds::fill(&mut op, &fields, r.coolant.is_some(), &shop, &s.doc.manufacture, &s.doc.manufacture.setups[si]);
     }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
@@ -1318,6 +1368,9 @@ fn find_operation(cmd: &str, s: &Session, id: &str) -> Result<(usize, usize)> {
 fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.update";
     let r: OperationUpdateParams = crate::schema::read(CMD, p)?;
+    if !r.also.is_empty() {
+        return suppress_several(s, p, &r);
+    }
     let (si, oi) = find_operation(CMD, s, &r.operation)?;
     let mut op = s.doc.manufacture.setups[si].operations[oi].clone();
     let before = op.clone();
@@ -1364,6 +1417,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = &r.coolant {
         op.coolant = read_coolant(CMD, v)?;
     }
+    if let Some(v) = &r.compensation {
+        op.compensation = read_compensation(CMD, v)?;
+    }
     if let Some(v) = r.suppressed {
         op.suppressed = v;
     }
@@ -1378,9 +1434,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if !r.clear_import_gaps.is_empty() {
         let imported =
-            op.imported.as_mut().ok_or_else(|| bad(CMD, "this operation was not rebuilt from an imported job, so it has no import gaps"))?;
+            op.imported.as_mut().ok_or_else(|| bad(CMD, "this toolpath was not rebuilt from an imported job, so it has no import gaps"))?;
         for gap in &r.clear_import_gaps {
-            let at = imported.gaps.iter().position(|g| g == gap).ok_or_else(|| bad(CMD, format!("the operation has no import gap {gap:?}")))?;
+            let at = imported.gaps.iter().position(|g| g == gap).ok_or_else(|| bad(CMD, format!("the toolpath has no import gap {gap:?}")))?;
             imported.gaps.remove(at);
         }
     }
@@ -1393,14 +1449,18 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
             kind: r.kind.is_some(),
             speeds: [r.spindle_rpm, r.cutting_feed, r.plunge_feed],
             folder: r.feeds_folder.as_deref(),
+            look: super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read),
             fill: &r.fill,
         },
         &s.doc.manufacture,
         &s.doc.manufacture.setups[si],
     );
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
-    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    // A Manual NC entry has no tool to check; `check_operation` refuses one given to it.
+    if !mfg::is_manual_nc(&op) {
+        let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
+        mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    }
     let id = op.id.clone();
     // Saving an operation again is the programmer's look at it after the setup turned or moved.
     let flagged = s.doc.manufacture.setups[si]
@@ -1416,14 +1476,52 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "operation": id }))
 }
 
+/// `also` of a command that acts on several operations at once, no more than a setup can hold.
+pub(super) fn check_also(cmd: &str, also: &[String]) -> Result<()> {
+    if also.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(cmd, "`also`: too many toolpaths"));
+    }
+    Ok(())
+}
+
+/// `cam.operation.update` with `also`: every one named suppressed, or not, in one step. Nothing
+/// else can be given: one operation's tool or cut is not another's.
+fn suppress_several(s: &mut Session, p: &Value, r: &OperationUpdateParams) -> Result<Value> {
+    const CMD: &str = "cam.operation.update";
+    let only = p.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "operation" | "also" | "suppressed")));
+    let (Some(suppressed), true) = (r.suppressed, only) else {
+        return Err(bad(CMD, "`also` goes with `suppressed` alone"));
+    };
+    check_also(CMD, &r.also)?;
+    let at = std::iter::once(&r.operation).chain(&r.also).map(|id| find_operation(CMD, s, id)).collect::<Result<Vec<_>>>()?;
+    if at.iter().all(|&(si, oi)| s.doc.manufacture.setups[si].operations[oi].suppressed == suppressed) {
+        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+    }
+    let m = manufacture(s);
+    for (si, oi) in at {
+        m.setups[si].operations[oi].suppressed = suppressed;
+    }
+    Ok(json!({ "operation": r.operation }))
+}
+
 fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.delete";
-    let r: OperationRef = crate::schema::read(CMD, p)?;
-    let (si, oi) = find_operation(CMD, s, &r.operation)?;
-    let setup = &mut manufacture(s).setups[si];
-    let gone = setup.operations.remove(oi);
-    setup.operation_checked(&gone.id);
-    Ok(json!({ "deleted": gone.id }))
+    let r: OperationDeleteParams = crate::schema::read(CMD, p)?;
+    check_also(CMD, &r.also)?;
+    // Every one is found before any goes, so a wrong id deletes nothing.
+    let mut going: Vec<&String> = std::iter::once(&r.operation).chain(&r.also).collect();
+    for id in &going {
+        find_operation(CMD, s, id)?;
+    }
+    going.sort();
+    going.dedup();
+    for id in going {
+        let (si, oi) = find_operation(CMD, s, id)?;
+        let setup = &mut manufacture(s).setups[si];
+        let gone = setup.operations.remove(oi);
+        setup.operation_checked(&gone.id);
+    }
+    Ok(json!({ "deleted": r.operation }))
 }
 
 fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1434,9 +1532,7 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => setup_index(CMD, s, id)?,
         None => si,
     };
-    if r.also.len() >= mfg::MAX_OPERATIONS {
-        return Err(bad(CMD, "`also`: too many operations"));
-    }
+    check_also(CMD, &r.also)?;
     let mut moving: Vec<&str> = std::iter::once(r.operation.as_str()).chain(r.also.iter().map(String::as_str)).collect();
     for id in &moving {
         find_operation(CMD, s, id)?;
@@ -1447,7 +1543,7 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
     moving.dedup();
     if let Some(b) = &r.before {
         if moving.contains(&b.as_str()) {
-            return Err(bad(CMD, "an operation can't move before itself"));
+            return Err(bad(CMD, "a toolpath can't move before itself"));
         }
         if !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == *b) {
             return Err(bad(CMD, format!("`before`: no operation {b:?} in that setup")));
@@ -1455,7 +1551,7 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let arriving = moving.iter().filter(|id| !s.doc.manufacture.setups[to].operations.iter().any(|o| o.id == **id)).count();
     if s.doc.manufacture.setups[to].operations.len() + arriving > mfg::MAX_OPERATIONS {
-        return Err(bad(CMD, "too many operations in that setup"));
+        return Err(bad(CMD, "too many toolpaths in that setup"));
     }
     // Each operation moved to another setup keeps cutting the same place on the part: its stored
     // heights and points follow the other setup's zero, or the move is refused (Bench Ben).
@@ -1558,7 +1654,7 @@ fn tool_remove(s: &mut Session, p: &Value) -> Result<Value> {
     let i = s.doc.manufacture.tools.iter().position(|t| t.id == r.tool).ok_or_else(|| bad(CMD, format!("no tool {:?}", r.tool)))?;
     let users = s.doc.manufacture.operations_using_tool(&r.tool);
     if !users.is_empty() {
-        return Err(bad(CMD, format!("operations still use this tool: {}", users.join(", "))));
+        return Err(bad(CMD, format!("toolpaths still use this tool: {}", users.join(", "))));
     }
     let gone = manufacture(s).tools.remove(i);
     Ok(json!({ "deleted": gone.id }))

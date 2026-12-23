@@ -354,6 +354,8 @@ fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_pas
         None,
         None,
         None,
+        None,
+        None,
         remaining,
         &FEEDS,
         Stop::NEVER,

@@ -97,8 +97,9 @@ fn render_within(bytes: &[u8], page: u32, side_px: u32, limit: Duration) -> Resu
     let owned = bytes.to_vec();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::Builder::new().name("print-render".to_owned()).stack_size(READ_STACK_BYTES).spawn(move || {
-        let _running = running;
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_unguarded(owned, page, side)));
+        // Its place is free before the answer is out, so the next page asked for never finds it taken.
+        drop(running);
         let _ = tx.send(drawn.unwrap_or_else(|_| Err("the print broke the drawing".to_owned())));
     });
     if let Err(e) = worker {

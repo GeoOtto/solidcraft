@@ -185,3 +185,36 @@ fn the_library_check_names_what_a_fixture_still_lacks() {
     v.datums[0] = datum("Fixed jaw", false);
     assert!(library_gaps(&v).is_empty(), "named, it counts as well");
 }
+
+#[test]
+fn a_click_past_a_round_faces_mouth_is_down_the_hole_and_one_on_a_boss_or_beside_it_is_not() {
+    let hole = HoleAxis { origin: [10.0, 0.0, 99.0], axis: [0.0, 0.0, -1.0] };
+    let down = [0.0, 0.1, -1.0];
+    // A counterbore 8 in radius from z 20 down to its floor at 14.
+    let walls = [[18.0, 0.0, 20.0], [18.0, 0.0, 14.0]];
+    assert!(went_down_hole(&hole, 8.0, &walls, [15.0, 0.0, 14.0], down));
+    // The face round its mouth, and the top of a round boss with the same wall.
+    assert!(!went_down_hole(&hole, 8.0, &walls, [19.0, 0.0, 20.0], down));
+    assert!(!went_down_hole(&hole, 8.0, &walls, [15.0, 0.0, 20.0], down));
+    // From the other side the boss's top is the hole's floor: seen from below it is down it.
+    assert!(went_down_hole(&hole, 8.0, &walls, [15.0, 0.0, 20.0], [0.0, 0.0, 1.0]));
+    assert!(!went_down_hole(&hole, 8.0, &[], [15.0, 0.0, 14.0], down) && !went_down_hole(&hole, f64::NAN, &walls, [15.0, 0.0, 14.0], down));
+}
+
+#[test]
+fn a_rounded_corner_does_not_go_all_the_way_round_and_a_hole_does() {
+    let axis = HoleAxis { origin: [10.0, 0.0, 0.0], axis: [0.0, 0.0, -2.0] };
+    // A hole's rims: each a circle that ends where it starts, or two halves.
+    let rims = [[[18.0, 0.0, 20.0], [18.0, 0.0, 20.0]], [[18.0, 0.0, 14.0], [2.0, 0.0, 14.0]], [[2.0, 0.0, 14.0], [18.0, 0.0, 14.0]]];
+    assert!(goes_round(&axis, &rims));
+    // Out through a sloping face: the rim's halves end at two heights, on two sides.
+    assert!(goes_round(&axis, &[[[18.0, 0.0, 20.0], [2.0, 0.0, 14.0]]]));
+    // A rounded corner stops at the plate's sides, along its axis.
+    assert!(!goes_round(&axis, &[rims[0], [[18.0, 0.0, 20.0], [18.0, 0.0, 0.0]]]));
+    assert!(!goes_round(&HoleAxis { axis: [0.0; 3], ..axis }, &rims));
+
+    let up = HoleAxis { origin: [10.0, 0.0, 7.0], axis: [0.0, 0.0, 1.0] };
+    assert!(same_round((&axis, 8.0), (&up, 8.0)));
+    assert!(!same_round((&axis, 8.0), (&up, 5.0)));
+    assert!(!same_round((&axis, 8.0), (&HoleAxis { origin: [11.0, 0.0, 7.0], ..up }, 8.0)));
+}

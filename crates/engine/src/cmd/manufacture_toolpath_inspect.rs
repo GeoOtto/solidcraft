@@ -41,7 +41,7 @@ const CLEARANCE_LIMIT: f64 = solidcraft_cam_part::EXACT_WITHIN;
 /// it goes (a cycle: from its R plane down to the hole's bottom).
 fn ends(t: &Toolpath, i: usize) -> Option<([f64; 3], [f64; 3])> {
     let m = t.moves.get(i)?;
-    let before = t.moves[..i].iter().rev().find(|p| !matches!(p.kind, MoveKind::Section { .. })).map_or(m.to, |p| p.to);
+    let before = t.moves[..i].iter().rev().find(|p| !p.kind.is_marker()).map_or(m.to, |p| p.to);
     Some(match &m.kind {
         MoveKind::Cycle { depth, retract, .. } => {
             let a = m.axis;
@@ -157,7 +157,7 @@ fn clearance_of(
     // The move alone, from where the tool was before it. A straight move that goes nowhere (the
     // toolpath's first, say) is the tool standing at its end: measured from a micron along its
     // axis, as the check skips a span of no length.
-    let before = t.moves[..i].iter().rev().find(|p| !matches!(p.kind, MoveKind::Section { .. })).map(|p| p.to);
+    let before = t.moves[..i].iter().rev().find(|p| !p.kind.is_marker()).map(|p| p.to);
     let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
     let before = match before {
         Some(b) if !(straight && b == m.to) => Some(b),
@@ -216,7 +216,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let r: InspectParams = crate::schema::read(CMD, p)?;
     let (si, oi) = s.doc.manufacture.find_operation(&r.operation).ok_or_else(|| bad(CMD, format!("no operation {:?}", r.operation)))?;
     let t = current_toolpath(s, &r.operation)
-        .ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
+        .ok_or_else(|| bad(CMD, "this toolpath is not generated or is out of date: generate it first (cam.operation.generate)"))?;
     let m = t.moves.get(r.index).ok_or_else(|| bad(CMD, format!("`move`: the toolpath has {} moves", t.moves.len())))?;
     let setup = &s.doc.manufacture.setups[si];
     let op = &setup.operations[oi];
@@ -231,8 +231,8 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         MoveKind::Section { .. } => "section",
         MoveKind::ProbeMove => "probe_move",
         MoveKind::Probe { .. } => "probe",
-        MoveKind::Manual { .. } => "manual",
         MoveKind::Compensation { .. } => "compensation",
+        MoveKind::Manual { .. } => "manual",
     };
     let ranges = solidcraft_cam_edit::pass_moves(&t);
     let pass = ranges.iter().position(|g| g.contains(&r.index));

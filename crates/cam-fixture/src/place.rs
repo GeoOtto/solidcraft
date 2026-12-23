@@ -19,7 +19,8 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, SetupFinding, SoftJawNote, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Opening, PartRole, QuarterTurn, Seat,
+    SetupFinding, SoftJawNote, Stock, StockAxis, StockJoint, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
@@ -166,6 +167,8 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         info[i] = (s.opening, Some(s.grip));
         parallels.extend(s.parallels.into_iter().map(|(min, max)| PlacedParallel { fixture: u.use_id().to_string(), min, max }));
         match holder {
+            // Joined to a place of its own on the stock, it holds it beside the others.
+            _ if u.joined.is_some() => {}
             None => holder = Some(u.use_id()),
             Some(first) => findings.push(SetupFinding::StockHeldTwice { fixture: u.use_id().to_string(), first: first.to_string() }),
         }
@@ -204,7 +207,18 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
                     progress = true;
                 }
                 Some(have) => {
-                    if !agree(&have, &want) {
+                    if agree(&have, &want) {
+                        continue;
+                    }
+                    if workholding[i].joined.is_some() {
+                        // The joint is what the person asked for: it stays, and is said.
+                        let spot = child_mount.inverse().then(&station.then(&have));
+                        findings.push(SetupFinding::JointOffStation {
+                            fixture: workholding[i].use_id().to_string(),
+                            on: parent_id.to_string(),
+                            by: (spot.shift - child.shift).len(),
+                        });
+                    } else {
                         return bad(format!("`{parent_id}` would be placed two different ways by what stands on it"));
                     }
                 }
@@ -525,7 +539,20 @@ fn by_stock(
     let inset = u.config.cut.map(|c| c.into).or(set.and_then(|s| s.grip_inset)).unwrap_or(0.0);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
-    let mx = (mx_lo + mx_hi) / 2.0;
+    // Its middle along the jaws: where it is joined to the stock, else the stock's own.
+    let mx = match &u.joined {
+        Some(j) => {
+            check_joint(id, j)?;
+            let half = seat.jaw_width.filter(|w| w.is_finite() && *w > 0.0).unwrap_or(0.0) / 2.0;
+            let mx = x_t.dot(v3(j.at)) + j.offset[0] - f64::from(j.point.end) * half;
+            let clear = (mx - half - mx_hi).max(mx_lo - mx - half);
+            if clear >= 0.0 {
+                findings.push(SetupFinding::JointMisses { fixture: id.to_string(), miss: JointMiss::PastEnd { by: clear } });
+            }
+            mx
+        }
+        None => (mx_lo + mx_hi) / 2.0,
+    };
     // Dovetail stock is held by its step, whatever grip or parallels were typed, and when the
     // tenon is shorter than the jaws: the step on the jaws' top, the tenon down between them. A
     // taller tenon stands on the jaws' floor. Else the stock's bottom `grip` below the jaws' top.
@@ -544,7 +571,25 @@ fn by_stock(
             (b.0[2], seat.jaw_height)
         }
         Some(h) => (b.0[2] + h - seat.jaw_height, h),
-        None => (b.0[2] - (seat.jaw_height - grip), grip),
+        // Joined in height too: the grip is what comes out of it. Parallels say the height
+        // themselves.
+        None => match u.joined.as_ref().filter(|j| !j.keep_grip && u.config.parallels.is_none()) {
+            Some(j) => {
+                let up = if j.point.floor { 0.0 } else { seat.jaw_height };
+                let oz = j.at[2] + j.offset[1] - up;
+                let grip = oz + seat.jaw_height - b.0[2];
+                let miss = if grip <= 0.0 {
+                    Some(JointMiss::Above { by: -grip })
+                } else if grip > seat.jaw_height + FRAME_TOL {
+                    Some(JointMiss::UnderFloor { by: grip - seat.jaw_height })
+                } else {
+                    None
+                };
+                findings.extend(miss.map(|miss| SetupFinding::JointMisses { fixture: id.to_string(), miss }));
+                (oz, grip)
+            }
+            None => (b.0[2] - (seat.jaw_height - grip), grip),
+        },
     };
     // A gripper or dovetail set's own seat is the bite it was made for (a gripper's lip is
     // shallow on purpose): the fixture's least grip is for its plain jaws.
@@ -621,6 +666,41 @@ fn by_stock(
         }
     }
     Ok(ByStock { fixture, moving, fixed_jaw, opening, grip, parallels })
+}
+
+/// A joint's numbers: a point and offsets that can be used, and an end the jaws have.
+fn check_joint(id: &str, j: &StockJoint) -> Result<(), PlaceError> {
+    if j.at.iter().chain(&j.offset).any(|v| !v.is_finite() || v.abs() > crate::MAX_LENGTH) {
+        return bad(format!("`{id}`: the place it is joined at must be lengths of at most {} mm", crate::MAX_LENGTH));
+    }
+    if !(-1..=1).contains(&j.point.end) {
+        return bad(format!("`{id}`: the point it is joined by is -1, 0 or 1 along the jaws"));
+    }
+    Ok(())
+}
+
+/// Every point of the jaws of fixture `use_id` it can be joined to the stock by, in the setup's WCS
+/// as it is placed: the jaws' top and floor, each at the middle and both ends.
+#[must_use]
+pub fn jaw_points(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Vec<(JawPoint, [f64; 3])> {
+    let found = || {
+        let u = workholding.iter().find(|u| u.use_id() == use_id)?;
+        let placed = placement.fixtures.iter().find(|f| f.id == use_id)?;
+        let set = placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
+        let seat = set.and_then(|s| s.seat).or(u.def.seat)?;
+        let at = rigid(&seat.frame, "seat").ok()?.then(&rigid(&placed.frame, "place").ok()?);
+        let half = seat.jaw_width.filter(|w| w.is_finite() && *w > 0.0).map(|w| w / 2.0);
+        let ends: &[i8] = if half.is_some() { &[0, -1, 1] } else { &[0] };
+        let mut out = Vec::new();
+        for floor in [false, true] {
+            for &end in ends {
+                let p = at.shift + at.x * (f64::from(end) * half.unwrap_or(0.0)) + at.z * if floor { 0.0 } else { seat.jaw_height };
+                out.push((JawPoint { end, floor }, [p.x, p.y, p.z]));
+            }
+        }
+        Some(out)
+    };
+    found().unwrap_or_default()
 }
 
 /// A typed opening on slide `sl`: a length from 0 up, or on a centering vise from below 0 (the
@@ -797,7 +877,7 @@ pub fn joints(workholding: &[FixtureUse], placement: &Placement) -> Vec<Joint> {
 }
 
 /// The least and most of `dir · p` over the box (`dir` a unit vector).
-fn extent(b: &StockBox, dir: Vec3) -> (f64, f64) {
+pub(crate) fn extent(b: &StockBox, dir: Vec3) -> (f64, f64) {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for i in 0..8 {
@@ -889,6 +969,31 @@ pub fn mount_place(workholding: &[FixtureUse], placement: &Placement, use_id: &s
     Some(frame_of(&m.then(&rigid(&f.frame, "fixture").ok()?)))
 }
 
+/// The fixture `use_id` stands on in the end: the riser under the plate under the vise, the one on
+/// the machine's table. Itself when it stands on nothing; `None` when it is not in the workholding
+/// or what it stands on goes round in a circle.
+#[must_use]
+pub fn bottom_of<'a>(workholding: &'a [FixtureUse], use_id: &str) -> Option<&'a FixtureUse> {
+    let find = |id: &str| workholding.iter().find(|u| u.use_id() == id);
+    let mut u = find(use_id)?;
+    for _ in 0..workholding.len() {
+        match &u.config.on {
+            Some(on) => u = find(&on.fixture)?,
+            None => return Some(u),
+        }
+    }
+    None
+}
+
+/// The machine X, Y and Z of the WCS origin when `use_id`'s mount stands at `mount` in machine
+/// coordinates (every rotary at zero). The WCS axes run with the machine's there, so only the
+/// place is worked out, never a turn. `None` when that fixture is not placed.
+#[must_use]
+pub fn offset_on_machine(workholding: &[FixtureUse], placement: &Placement, use_id: &str, mount: [f64; 3]) -> Option<[f64; 3]> {
+    let at = mount_place(workholding, placement, use_id)?.origin;
+    Some([mount[0] - at[0], mount[1] - at[1], mount[2] - at[2]])
+}
+
 /// The workholding with the stock moved into `holder` (a fixture with a seat standing idle on the
 /// table, by use id), the table left as it stood: the fixture that held the stock stands idle
 /// just where it was, and every fixture standing on the table keeps its place against the
@@ -925,8 +1030,10 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
         }
         if id == holder {
             u.idle = false;
-        } else if old.as_ref() == Some(&id) && u.at.is_none() {
-            u.idle = true;
+        } else if old.as_ref() == Some(&id) {
+            // It holds nothing now, so nothing joins it to the stock.
+            u.joined = None;
+            u.idle = u.at.is_none() || u.idle;
         }
     }
     // The table keeps its direction under the machine: of the new holder's four turns, the one that
@@ -995,6 +1102,6 @@ fn agree(a: &Rigid3, b: &Rigid3) -> bool {
 
 /// A length in a finding's words, in inches (the shop works in inches; the finding carries text,
 /// not numbers, so it is said once in the shop's unit), e.g. `0.0800"`.
-fn inch(mm: f64) -> String {
+pub(crate) fn inch(mm: f64) -> String {
     format!("{:.4}\"", mm / 25.4)
 }

@@ -12,15 +12,22 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod answers;
 pub mod built;
 pub mod edit;
+pub mod holding;
+pub mod number;
 pub mod place;
+pub mod saved;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use place::{Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, hold_stock_in, joints, mount_place, place, stock_bounds};
+pub use place::{
+    Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, bottom_of, hold_stock_in, jaw_points, joints, mount_place,
+    offset_on_machine, place, stock_bounds,
+};
 
 /// The largest fixture library file read, in bytes.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -346,7 +353,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if let Some(m) = &j.model {
             if !model_path_is_valid(&m.path) {
-                return Err(format!("jaw set `{}`: its model's path must be relative to the library folder, with `/` between names and no `..`", j.name));
+                return Err(format!(
+                    "jaw set `{}`: its model's path must be relative to the library folder, with `/` between names and no `..`",
+                    j.name
+                ));
             }
             if !is_sha256(&m.sha256) {
                 return Err(format!("jaw set `{}`: its model's sha256 must be 64 lower-case hex digits", j.name));

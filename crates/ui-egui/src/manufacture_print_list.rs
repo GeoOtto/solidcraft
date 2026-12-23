@@ -264,6 +264,7 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
             }
         });
     }
+    read_units(ui, print, plane, busy, &mut out.ask);
     zero(ui, print, plane, busy, &len, &mut out.ask);
     let rows: Vec<&Value> = print["rows"].as_array().into_iter().flatten().collect();
     #[cfg(not(target_arch = "wasm32"))]
@@ -363,6 +364,38 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
             _ => {}
         }
     });
+}
+
+/// The unit the print was read in, why when the print doesn't say, and the press that reads it in
+/// the other one. A scan is read off its picture, with its own file: the line alone.
+fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mut Option<Ask>) {
+    let metric = match print["units"].as_str() {
+        Some("mm") => true,
+        Some("in") => false,
+        _ => return,
+    };
+    let text = match (metric, print["units_from"].as_str()) {
+        (true, Some("model")) => tr!("ui.print_rows.units_model"),
+        (false, Some("default")) => tr!("ui.print_rows.units_default"),
+        (true, _) => tr!("ui.print_rows.units_mm"),
+        (false, _) => tr!("ui.print_rows.units_in"),
+    };
+    let scan = print["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["scan"] == true));
+    // The line and its press one under the other, as the zero's are: beside each other a long line
+    // pushes the press out of a narrow panel.
+    ui_kit::text(ui, text, ui_kit::Text::Note("print_rows_units"));
+    if !scan {
+        let (label, units) = if metric { (tr!("ui.print_rows.read_in_in"), "in") } else { (tr!("ui.print_rows.read_in_mm"), "mm") };
+        if tip(ui_kit::icon_label_action(ui, label, Some("refresh"), !busy, false), tr!("ui.print_rows.read_in_tip")).clicked() {
+            *ask = Some(Ask::ReadIn { plane, units });
+        }
+    }
+    let kept = print["rows"].as_array().into_iter().flatten().filter(|r| r["state"] == "accepted" && r["read_in"].is_string()).count();
+    if kept > 0 {
+        let count = kept.to_string();
+        let text = if metric { tr!("ui.print_rows.units_kept_in", count = &count) } else { tr!("ui.print_rows.units_kept_mm", count = &count) };
+        ui_kit::text(ui, &text, ui_kit::Text::Error("print_rows_units_kept"));
+    }
 }
 
 /// Where the print's dimensions are measured from, when that is not the model's origin, and the

@@ -859,6 +859,12 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     assert!(done.answer.is_ok() && done.stopped.is_empty());
     assert!(out_of_date_operations(&s).is_empty());
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
+    // The depth of the passes follows the flutes (George, 2026-12-23): a tool with shorter ones is
+    // another toolpath.
+    let mut shorter = end_mill("T1");
+    shorter["flute_length"] = json!(shorter["flute_length"].as_f64().unwrap() / 2.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [shorter]}));
+    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
     assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
     let _ = never;
 }
@@ -1514,9 +1520,10 @@ fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
     let op = add_op(&mut s, &setup, engrave);
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let stats = &g["generated"][0]["stats"];
-    // An "I" is cut at 0.2 deep below the face at 20, from the retract plane 2 above it.
+    // An "I" is cut at 0.2 deep below the face at 20. The stock left stands 1 over that face, and
+    // the heights are lifted over it: the retract .2 in (26.08), the clearance .2 in more.
     assert!((stats["z_min"].as_f64().unwrap() - 19.8).abs() < 1e-9, "{stats}");
-    assert!((stats["z_max"].as_f64().unwrap() - 22.0).abs() < 1e-9, "{stats}");
+    assert!((stats["z_max"].as_f64().unwrap() - (21.0 + 2.0 * 5.08)).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.2);
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.paths.iter().any(|p| !p.rapid)));
 }
@@ -1884,6 +1891,16 @@ fn the_rest_roughing_after_an_operation_depends_on_it_and_is_made_with_it() {
     assert_eq!(ops.first().copied(), Some(first.as_str()));
     assert!(ops.contains(&rest.as_str()), "{made}");
     run(&mut s, "cam.toolpath", json!({"operation": rest}));
+    // Several asked for together are made in the program's order, each once, whatever order they
+    // were picked in; a failure among them is listed, and a wrong id makes nothing.
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": rest, "also": [first, rest], "dependents": true}));
+    let ops: Vec<&str> = made["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
+    let expected: Vec<&str> = [first.as_str(), rest.as_str()].into_iter().chain(later.as_deref()).collect();
+    assert_eq!(ops, expected);
+    let e = s.execute("cam.operation.generate", &json!({"operation": first, "also": ["nope"]})).unwrap_err().to_string();
+    assert!(e.contains("nope"), "{e}");
+    let e = s.execute("cam.operation.generate", &json!({"setup": setup, "also": [first]})).unwrap_err().to_string();
+    assert!(e.contains("not `setup`"), "{e}");
 }
 
 #[test]
@@ -1907,6 +1924,19 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     assert_eq!(waves(mfg, &backwards), [vec![0, 3, 4], vec![2], vec![1]]);
     assert_eq!(waves(mfg, std::slice::from_ref(&later)), [vec![0]]);
     assert!(waves(mfg, &[]).is_empty());
+    // One asked for first is made before the others, after what it reads; every one is still made
+    // once, and one that isn't asked for changes nothing.
+    let first = waves_first(mfg, &ops, Some(&ops[4]));
+    assert_eq!(first[0], [4]);
+    let last = waves_first(mfg, &ops, Some(&ops[3]));
+    let place = |w: &[Vec<usize>], i: usize| w.iter().position(|v| v.contains(&i)).unwrap();
+    assert!(place(&last, 2) < place(&last, 3), "after what it reads: {last:?}");
+    for w in [&first, &last] {
+        let mut all: Vec<usize> = w.iter().flatten().copied().collect();
+        all.sort_unstable();
+        assert_eq!(all, [0, 1, 2, 3, 4], "{w:?}");
+    }
+    assert_eq!(waves_first(mfg, &ops, Some("gone")), waves(mfg, &ops));
     // A bore waits for the operations before it in its setup, inside or round a boss: it comes down
     // from the stock they leave over it.
     let (mut s, setup) = plate();
@@ -2656,7 +2686,7 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
     // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
     // the floor, then backs off by it.
-    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 0.011, "{low}");
+    assert!((17.8 - 1e-6..17.8 + 0.011).contains(&low), "{low}");
 }
 
 #[test]
@@ -3095,10 +3125,18 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         (moves_of(s, &op), findings)
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
-    // Both notes, and in red that nothing drills the hole here.
+    // Both notes, that the retract went over the raw stock 1 mm over the hole, and in red that
+    // nothing drills the hole here.
     let said = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("how many teeth it has") || text.contains("cutting edge feeds"));
     let closed = |f: &&Finding| matches!(f.kind, FindingKind::HoleNotOpen { .. });
-    assert!(findings.len() == 3 && findings.iter().filter(said).count() == 2 && findings.iter().filter(closed).count() == 1, "{findings:?}");
+    // And the retract lifted .2 in over the stock left, whose top is at 21.
+    let lifted = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, lengths } if text.starts_with("Retract raised to") && (lengths[0] - 26.08).abs() < 1e-9);
+    assert_eq!(
+        [findings.iter().filter(said).count(), findings.iter().filter(closed).count(), findings.iter().filter(lifted).count()],
+        [2, 1, 1],
+        "{findings:?}"
+    );
+    assert_eq!(findings.len(), 4, "{findings:?}");
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
@@ -3304,12 +3342,21 @@ fn plate_from_step(uncertainty: f64) -> solidcraft_doc::ModelBody {
     let b = solidcraft_kernel::fillet(&b, &[Vec3::new(-47.0, 25.5, 8.0), Vec3::new(-47.0, -25.5, 8.0)], 20.0).unwrap();
     let hole = solidcraft_kernel::cylinder(Vec3::new(-27.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 9.5, 18.0).unwrap();
     let b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
-    let text = solidcraft_kernel::step_export(&[&b], "look-alike").unwrap();
+    through_step(&b, uncertainty)
+}
+
+/// `b` as a STEP file whose stated uncertainty is `uncertainty` mm.
+fn step_stating(b: &solidcraft_kernel::Body, uncertainty: f64) -> String {
+    let text = solidcraft_kernel::step_export(&[b], "look-alike").unwrap();
     let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
     let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
     let end = start + line[start..].find(')').unwrap();
-    let text = text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]));
-    let read = solidcraft_kernel::step_import(&text).unwrap();
+    text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]))
+}
+
+/// `b` read back from a STEP whose stated uncertainty is `uncertainty` mm.
+fn through_step(b: &solidcraft_kernel::Body, uncertainty: f64) -> solidcraft_doc::ModelBody {
+    let read = solidcraft_kernel::step_import(&step_stating(b, uncertainty)).unwrap();
     solidcraft_doc::ModelBody::new("Part".into(), read.bodies[0].body.clone(), 0)
 }
 
@@ -3323,8 +3370,11 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
     let part = plate_from_step(0.01);
     assert!((part.body.tolerance() - 0.01).abs() < 1e-12, "{}", part.body.tolerance());
-    // The cause, as the kernel stands: refused 0.001 up, read 0.02 up.
-    assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("does not close"));
+    // The cause, as the kernel stands: refused 0.001 up, read 0.02 up. `section_clear` reads the
+    // lower one too, its curves' ends joined a little further apart.
+    let refused = resolve::section_regions(&Solidcore, &part.body, &frame.plane_at(0.001).unwrap());
+    assert!(refused.unwrap_err().to_string().contains("does not close"));
+    assert!(section_clear(&frame, &part, &[0.001]).is_ok());
     assert!(section_clear(&frame, &part, &[0.02]).is_ok());
     let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
     assert_eq!(p.len(), 1, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
@@ -3340,6 +3390,259 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let up = OPEN_PROBE.max(section_clearance(&part));
     assert!((up - 0.02).abs() < 1e-12);
     assert!(section_clear(&frame, &part, &[up]).is_ok());
+}
+
+#[test]
+fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    // George's bar, 2026-12-23: one slab of a part refused at every height left the whole part
+    // out of what a contour keeps off. A 40 x 30 x 10 block, a step 20 wide and 0.015 mm high on
+    // it and a boss 10 wide and 5 high on that; every height of the step is refused here, as one of
+    // George's was (a part this simple reads: its STEP comes in no looser than a quarter of its
+    // shortest edge).
+    let block = |x: f64, lo: f64, hi: f64| solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, lo), Vec3::new(x, 30.0, hi)).unwrap();
+    let join = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let stepped = join(&block(40.0, 0.0, 10.0), &block(20.0, 5.0, 10.015));
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, 15.0), Vec2::new(x + 0.1, 15.0), Vec2::new(x + 0.1, 15.1), Vec2::new(x, 15.1)]),
+        holes: vec![],
+    };
+    for (body, boss) in [(join(&stepped, &block(10.0, 5.0, 15.0)), true), (stepped, false)] {
+        let part = through_step(&body, 0.01);
+        let section = |heights: &[f64]| match heights.iter().any(|z| *z > 10.0 && *z < 10.015) {
+            true => Err("refused".to_string()),
+            false => section_clear(&frame, &part, heights),
+        };
+        let p = prisms_read(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY, section).unwrap();
+        let ends: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+        assert_eq!(p.len(), if boss { 3 } else { 2 }, "{ends:?}");
+        let step = &p[1];
+        assert!((step.bottom - 10.0).abs() < 1e-9 && (step.top - 10.015).abs() < 1e-9, "{ends:?}");
+        let holds = |x: f64| step.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x), r, 1e-9) != Some(false));
+        // All of the step, under the boss and beside it, and none of the block's lower top.
+        assert!(holds(5.0) && holds(15.0) && holds(19.5), "{:?}", step.regions);
+        assert!(!holds(21.0) && !holds(30.0), "{:?}", step.regions);
+    }
+}
+
+#[test]
+fn a_slab_hard_to_read_beside_flat_faces_is_the_part_in_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    // George's bar, 2026-12-23: one slab of a part refused at every height left the whole part
+    // out of what a contour keeps off. A 40 x 30 x 10 block, a step 20 wide and 0.015 mm high on
+    // it and a boss 10 wide and 5 high on that, from a STEP 0.01 mm loose: every height of the
+    // step lies within 0.01 mm of a flat face, where the kernel reads a section or refuses it.
+    // Either way the slab is the step, and the block's top under it is not taken for part.
+    let block = |x: f64, lo: f64, hi: f64| solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, lo), Vec3::new(x, 30.0, hi)).unwrap();
+    let join = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let stepped = join(&block(40.0, 0.0, 10.0), &block(20.0, 5.0, 10.015));
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, 15.0), Vec2::new(x + 0.1, 15.0), Vec2::new(x + 0.1, 15.1), Vec2::new(x, 15.1)]),
+        holes: vec![],
+    };
+    for (body, boss) in [(join(&stepped, &block(10.0, 5.0, 15.0)), true), (stepped, false)] {
+        let part = through_step(&body, 0.01);
+        let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
+        let ends: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+        assert_eq!(p.len(), if boss { 3 } else { 2 }, "{ends:?}");
+        let step = &p[1];
+        assert!((step.bottom - 10.0).abs() < 1e-9 && (step.top - 10.015).abs() < 1e-9, "{ends:?}");
+        let holds = |x: f64| step.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x), r, 1e-9) != Some(false));
+        // All of the step, under the boss and beside it, and none of the block's lower top.
+        assert!(holds(5.0) && holds(15.0) && holds(19.5), "{:?}", step.regions);
+        assert!(!holds(21.0) && !holds(30.0), "{:?}", step.regions);
+    }
+}
+
+/// George's Bottom Step (2026-12-23): one height that couldn't be read lost the whole open contour.
+/// A step 20 wide at Z 10 beside a wall to Z 30, with another body standing on its far end.
+#[test]
+fn an_open_contour_takes_its_side_from_what_can_be_read() {
+    let mut s = Session::default();
+    for (name, at, size, how) in [
+        ("Part", [0.0, 0.0, 0.0], [40.0, 60.0, 10.0], "new"),
+        ("Part", [20.0, 0.0, 10.0], [20.0, 60.0, 20.0], "join"),
+        ("Clip", [0.0, 50.0, 10.0], [20.0, 10.0, 5.0], "new"),
+    ] {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": how, "body_name": name});
+        if how == "join" {
+            p["targets"] = json!([name]);
+        }
+        run(&mut s, "solid.box", p);
+    }
+    let st = s.world_state().unwrap();
+    let part = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(part);
+    let edge = |x: f64| {
+        let on = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 10.0).abs() < 1e-6 && (p.x - x).abs() < 1e-6);
+        let at = part.body.edge_faces_and_points().iter().position(|(_, pts)| on(pts)).unwrap();
+        format_geometry_ref("Part", &names[at])
+    };
+    let frame = Frame { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+    let bodies = ["Part".to_string(), "Clip".to_string()];
+    // The heights of one body that aren't read: over the step, under it, both or none.
+    let chains = |x: f64, body: &str, over: bool, under: bool| {
+        let read = |b: &ModelBody, heights: &[f64]| match b.name == body && ((over && heights[0] > 10.0) || (under && heights[0] < 10.0)) {
+            true => Err("refused".to_string()),
+            false => section_clear(&frame, b, heights),
+        };
+        edge_chains_read(&st, &bodies, &frame, &[edge(x)], Side::Outside, None, &read).unwrap()
+    };
+    let side = |c: &EdgeChains| c.chains.first().map(|o| o.outside_area);
+    // The step's outer edge: the metal is under it, so only the section under it tells.
+    let whole = side(&chains(0.0, "", false, false));
+    assert!(whole.is_some());
+    let one = chains(0.0, "Part", true, false);
+    assert_eq!((side(&one), one.left_out.len(), one.notes.len()), (whole, 0, 1));
+    let none = chains(0.0, "Part", false, true);
+    assert_eq!((side(&none), none.left_out.len()), (None, 1), "{:?}", none.left_out);
+    // The wall's foot: the section over it tells, the floor under it doesn't.
+    let whole = side(&chains(20.0, "", false, false));
+    assert!(whole.is_some());
+    let one = chains(20.0, "Part", false, true);
+    assert_eq!((side(&one), one.left_out.len(), one.notes.len()), (whole, 0, 1));
+    assert_eq!(chains(20.0, "Part", true, false).left_out.len(), 1);
+    // Neither read, the edge is left out in red; another body not read loses nothing.
+    assert_eq!(chains(20.0, "Part", true, true).left_out.len(), 1);
+    for x in [0.0, 20.0] {
+        let other = chains(x, "Clip", true, true);
+        assert_eq!((side(&other), other.left_out.len()), (side(&chains(x, "", false, false)), 0), "{:?}", other.left_out);
+    }
+}
+
+/// A weldment of six bodies in one setup, a hair into or short of one another as a STEP's welded
+/// parts are: a base, two walls, a cross bar over them, a round pin through the bar and an arm.
+fn weldment() -> (Session, String) {
+    let mut s = Session::default();
+    let block = |s: &mut Session, name: &str, at: [f64; 3], size: [f64; 3]| {
+        run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": "new", "body_name": name}));
+    };
+    block(&mut s, "Base", [0.0, 0.0, 0.0], [120.0, 60.0, 12.0]);
+    block(&mut s, "Left", [0.0, 0.0, 12.0], [12.0, 60.0, 30.0]);
+    block(&mut s, "Right", [108.000004, -0.000003, 11.998], [12.0, 60.000006, 30.002]);
+    block(&mut s, "Bar", [11.996, 20.0, 30.0], [96.007, 20.0, 12.000002]);
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 6, "height": 40, "base": [60, 10, 36], "axis": [0, 1, 0], "operation": "new", "body_name": "Pin"}),
+    );
+    block(&mut s, "Arm", [120.000002, 20.000004, 12.0], [50.0, 19.99999, 29.999]);
+    let all = ["Base", "Left", "Right", "Bar", "Pin", "Arm"];
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": all, "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+#[test]
+fn every_level_edge_of_a_weldment_of_touching_bodies_gives_a_contour() {
+    // George's weldment (2026-12-23): six touching bodies in one setup, where one refused join lost
+    // the whole contour: 8 of 62 edges made a path as a whole outline. Every edge gives a path
+    // round its whole outline, and as the picked edge alone where any of it is free of the others.
+    let (mut s, setup) = weldment();
+    let mut lost: Vec<String> = Vec::new();
+    let mut made = 0;
+    for (name, top) in [("Base", 12.0), ("Left", 42.0), ("Right", 42.0), ("Bar", 42.0), ("Arm", 42.0)] {
+        // The bar's two ends stand in the walls and the arm's end against one: another body along
+        // all of those three edges.
+        let covered = |pts: &[solidcraft_kernel_api::Vec3]| {
+            let end = |x: f64| pts.iter().all(|p| (p.x - x).abs() < 0.01);
+            (name == "Bar" && (end(12.0) || end(108.0))) || (name == "Arm" && end(120.0))
+        };
+        let edges: Vec<(String, bool)> = {
+            let st = s.world_state().unwrap();
+            let b = st.body(name).unwrap();
+            let names = solidcraft_doc::naming::edge_names(b);
+            let level = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - top).abs() < 0.01);
+            let all = b.body.edge_faces_and_points();
+            all.iter().zip(&names).filter(|((_, pts), _)| level(pts)).map(|((_, pts), n)| (format_geometry_ref(name, n), covered(pts))).collect()
+        };
+        assert_eq!(edges.len(), 4, "{name}: {edges:?}");
+        for (edge, covered) in edges {
+            for open in [false, true] {
+                let p = passes(top, top - 4.0);
+                let kind =
+                    json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside", "open_chain": open});
+                let op = add_op(&mut s, &setup, kind);
+                run(&mut s, "cam.operation.generate", json!({"operation": op}));
+                let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+                let t: Toolpath = serde_json::from_value(t["toolpath"].clone()).unwrap();
+                let cut = cut_length(&t.moves) > 0.0;
+                // Nothing is there to cut on a covered edge alone, and that is said in red.
+                let said = |f: &Finding| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } if why.contains("metal on both sides"));
+                let right = if covered && open { !cut && t.findings.iter().any(said) } else { cut };
+                made += usize::from(cut);
+                if !right {
+                    lost.push(format!("{edge} open {open}, cut {cut}: {:?}", t.findings));
+                }
+                run(&mut s, "cam.operation.delete", json!({"operation": op}));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} made, {} wrong:\n{}", made, lost.len(), lost.join("\n"));
+    assert_eq!(made, 37);
+
+    // The wall's inner edge, with the bar standing against its middle third (Y 20 to 40): cut on
+    // both sides of the bar and not through it.
+    let edge = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Left").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let inner =
+            |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 42.0).abs() < 0.01 && (p.x - 12.0).abs() < 0.01);
+        let all = b.body.edge_faces_and_points();
+        let at = all.iter().position(|(_, pts)| inner(pts)).unwrap();
+        format_geometry_ref("Left", &names[at])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(42.0, 38.0), "side": "outside", "open_chain": true});
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    // Its own radius (5) off the bar's sides, and lifted over it between the two.
+    let moves = moves_of(&mut s, &op);
+    let low: Vec<[f64; 3]> = moves.iter().map(|m| m.to).filter(|p| p[2] < 41.9).collect();
+    let (before, after) = (|p: &[f64; 3]| p[1] < 15.02, |p: &[f64; 3]| p[1] > 44.98);
+    assert!(low.iter().any(before) && low.iter().any(after), "{low:?}");
+    assert!(low.iter().all(|p| before(p) || after(p)), "in the bar: {low:?}");
+    let through = |w: &[Move]| w.iter().all(|m| m.to[2] < 41.9) && before(&w[0].to) != before(&w[1].to);
+    assert!(!moves.windows(2).any(through), "across the bar without a lift: {low:?}");
+}
+
+#[test]
+fn a_walls_foot_on_its_base_with_a_rib_against_part_of_it_is_cut_beside_the_rib() {
+    // The base lies under all of the foot's free side (Verify Vera, 2026-12-23): that is the floor
+    // the tool runs on, not metal in its way.
+    let (mut s, setup) = weldment();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 10, "corner": [12, 20, 12], "operation": "new", "body_name": "Rib"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Base", "Left", "Right", "Bar", "Pin", "Arm", "Rib"]}));
+    // The right wall's foot stands .002 mm under the base's top beside it (at Z 11.998).
+    let edge_of = |s: &Session, wall: &str, x: f64| {
+        let st = s.world_state().unwrap();
+        let b = st.body(wall).unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let foot = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 12.0).abs() < 0.01 && (p.x - x).abs() < 0.01);
+        let at = b.body.edge_faces_and_points().iter().position(|(_, pts)| foot(pts)).unwrap();
+        format_geometry_ref(wall, &names[at])
+    };
+    let contour = |edge: String| json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(16.0, 12.0), "side": "outside", "open_chain": true});
+    let kind = contour(edge_of(&s, "Left", 12.0));
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let low = cuts_at(&mut s, &op, 12.0);
+    assert!(low.iter().any(|p| p[1] < 15.02) && low.iter().any(|p| p[1] > 44.98), "{low:?}");
+    assert!(low.iter().all(|p| (p[0] - 17.0).abs() < 0.02 && (p[1] < 15.02 || p[1] > 44.98)), "{low:?}");
+
+    let kind = contour(edge_of(&s, "Right", 108.0));
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let low = cuts_at(&mut s, &op, 12.0);
+    assert!(low.iter().any(|p| p[1] < 1.0) && low.iter().any(|p| p[1] > 59.0), "{low:?}");
+    assert!(low.iter().all(|p| (p[0] - 103.0).abs() < 0.02), "{low:?}");
 }
 
 #[test]
@@ -3373,7 +3676,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
 }
 
 #[test]
-fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow() {
+fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow() {
     let (mut s, setup) = plate();
     run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
     let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
@@ -3396,21 +3699,46 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     assert_eq!(moves[0].kind, MoveKind::Rapid);
     let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).expect("a cycle");
     assert!((cycle.to[0] - 68.08).abs() < 1e-9 && (cycle.to[1] - 20.0).abs() < 1e-9 && (cycle.to[2] - 13.0).abs() < 1e-9, "{cycle:?}");
-    // The 20 mm pocket in X is under 6 + 2 x 10.16 = 26.32: left out, named on the toolpath.
+    // The 20 mm pocket in X has room across for the 6 mm ball, but it is 5 mm deep and the tip goes
+    // 3 + 1 + 3 = 7 down: left out, named on the toolpath.
     let walls = vec![
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
     ];
-    let op = probe_op(&mut s, "pocket_x", walls);
+    let op = probe_op(&mut s, "pocket_x", walls.clone());
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]
+            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
         ),
         "{findings:?}"
     );
+    // A 2 mm ball's tip goes 1 + 1 + 1 = 3 down. Probe Geometry with no update given only checks
+    // the size (George, 2026-12-22), to 0.127 mm (.005 in).
+    let mut small = probe_tool("P2");
+    small["diameter"] = json!(2.0);
+    small["corner_radius"] = json!(1.0);
+    small["number"] = json!(25);
+    small["length_offset"] = json!(25);
+    small["diameter_offset"] = json!(25);
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    let made = run(
+        &mut s,
+        "cam.operation.probe_geometry",
+        json!({"setup": setup, "tool": "P2", "kind": {"probe": "pocket_x", "target": walls},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    );
+    let op = made["operation"].as_str().unwrap().to_string();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]));
+    let moves = moves_of(&mut s, &op);
+    let update = moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Probe { update, .. } => Some(update.clone()),
+        _ => None,
+    });
+    assert_eq!(update, Some(solidcraft_doc::manufacture::model::ProbeUpdate::CheckSize { tolerance: 0.127 }));
 }
 
 #[test]
@@ -4444,6 +4772,42 @@ fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
     }
 }
 
+/// A 118 degree drill leaves a cone .126 in deep at the foot of a blind .42 hole. A .37 thread mill
+/// sent down to .03 above the drill's tip runs into it, which is red; stopped above the cone it is
+/// clear (Verify Vera).
+#[test]
+fn a_thread_mill_sent_into_the_cone_a_drill_leaves_is_red() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.21, "height": 0.6, "base": [1.013 * IN, 1.021 * IN, 0.4 * IN], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut threader = tool_of("threader", 2, "thread_mill", 0.37 * IN);
+    threader["thread_pitch"] = json!(IN / 32.0);
+    threader["profile_angle"] = json!(60.0_f64.to_radians());
+    let mut drill = tool_of("drill", 1, "drill", 0.42 * IN);
+    drill["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [drill, threader]}));
+    let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"].as_str().unwrap().to_string();
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+    // Its tip stops at the hole's flat floor, .4 up.
+    add_op_with(&mut s, &setup, "drill", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    for (bottom, into) in [(0.56, false), (0.43, true)] {
+        let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": 0.5 * IN,
+            "bottom": bottom * IN});
+        let op = add_op_with(&mut s, &setup, "threader", thread);
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let red = found.iter().any(|f| matches!(f.kind, FindingKind::HoleNotOpen { .. }));
+        assert_eq!(red, into, "threaded down to {bottom}: {found:?}");
+    }
+}
+
 /// Material an earlier operation left standing (Bill, 2026-12-22, rows 18 and 215: R under posts
 /// a pocket pass had left): a 1 in deep plate with a 2 x 1.4 in pocket 0.354 deep, its wall cut
 /// by one pass round. The hole in the middle still has the whole post over it, the one beside
@@ -4616,6 +4980,109 @@ fn a_chamfer_of_one_picked_edge_cuts_only_that_edge() {
     assert!(lo.abs() < 1e-6 && (hi - l).abs() < 1e-6, "from end to end of the edge: {lo} {hi}");
     let round = cut(false);
     assert!(round.iter().any(|p| p[1] > w), "the whole loop: {round:?}");
+}
+
+/// A 3.25 x 1.00 x .50 in block with two .400 holes through it, each under a .600 countersink
+/// opening in the top face, and with `pad` a pad standing that far from the front edge and that high (in).
+/// Read back from a STEP that states `uncertainty` mm.
+fn countersunk_block(uncertainty: f64, pad: Option<(f64, f64)>) -> (Session, String) {
+    let mut s = Session::default();
+    let new = |l: f64, w: f64, h: f64, at: [f64; 3]| json!({"length": l * INCH, "width": w * INCH, "height": h * INCH, "corner": at.map(|v| v * INCH)});
+    let mut block = new(3.25, 1.0, 0.5, [0.0; 3]);
+    block["operation"] = json!("new");
+    block["body_name"] = json!("Part");
+    run(&mut s, "solid.box", block);
+    if let Some((from_edge, height)) = pad {
+        let mut pad = new(1.0, 0.2, height, [1.125, from_edge, 0.5]);
+        pad["operation"] = json!("join");
+        pad["targets"] = json!(["Part"]);
+        run(&mut s, "solid.box", pad);
+    }
+    for x in [0.5, 2.75] {
+        let hole = json!({"radius": 0.2 * INCH, "height": 0.6 * INCH, "base": [x * INCH, 0.5 * INCH, -0.05 * INCH], "axis": [0, 0, 1],
+            "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cylinder", hole);
+        let mouth = json!({"radius": 0.3 * INCH, "top_radius": 0.2 * INCH, "height": 0.1 * INCH, "base": [x * INCH, 0.5 * INCH, 0.5 * INCH],
+            "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cone", mouth);
+    }
+    let text = {
+        let st = s.world_state().unwrap();
+        solidcraft_kernel::step_export(&[&st.body("Part").unwrap().body], "look-alike").unwrap()
+    };
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let from = text.find(key).unwrap() + key.len();
+    let to = from + text[from..].find(')').unwrap();
+    let dir = tempfile::Builder::new().prefix("solidcraft-countersunk-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let path = dir.path().join("Part.step");
+    std::fs::write(&path, format!("{}{uncertainty:E}{}", &text[..from], &text[to..])).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    if name != "Part" {
+        run(&mut s, "body.rename", json!({"body": name, "name": "Part"}));
+    }
+    let setup = inch_setup(&mut s);
+    let mut mill = end_mill("CM1");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["diameter"] = json!(0.25 * INCH);
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    (s, setup)
+}
+
+/// George's comparison part 4 (2026-12-23): a .010 chamfer, its tip .040 past, all round the top
+/// edge of a part with countersunk holes in that face made no moves at all. The countersinks'
+/// boxes reach over the top by the STEP's tolerance, and the section read there is the whole face.
+#[test]
+fn a_chamfer_round_a_top_face_with_countersunk_holes_is_cut() {
+    for uncertainty in [0.001, 0.01, 0.02, 0.05] {
+        let (mut s, setup) = countersunk_block(uncertainty, None);
+        let top = 0.5 * INCH;
+        let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.01 * INCH, "tip_offset": 0.04 * INCH});
+        let op = add_op_with(&mut s, &setup, "CM1", kind);
+        let notes = findings_of(&mut s, &op);
+        assert!(!notes.iter().any(|(k, _)| k == "part_blocked"), "stated {uncertainty}: {notes:?}");
+        // The tip runs .040 out from the walls, all the way round: past all four corners.
+        let cuts = cuts_at(&mut s, &op, top - 0.05 * INCH);
+        for (axis, at) in [(0, -0.04), (0, 3.29), (1, -0.04), (1, 1.04)] {
+            let side = cuts.iter().filter(|p| (p[axis] - at * INCH).abs() < 1e-6).count();
+            assert!(side >= 2, "stated {uncertainty}: the side at {at}: {cuts:?}");
+        }
+    }
+}
+
+/// A real pad on that face still counts. At the top of a .050 high pad the .250 mill is .060 past
+/// the edge (.010 wide, 45 degrees up): it clears a pad .100 in, and is kept off one .040 in.
+#[test]
+fn a_pad_within_reach_of_a_chamfered_edge_keeps_the_tool_off() {
+    for (from_edge, meets) in [(0.1, false), (0.04, true)] {
+        let (mut s, setup) = countersunk_block(0.01, Some((from_edge, 0.05)));
+        let top = 0.5 * INCH;
+        let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.01 * INCH, "tip_offset": 0.04 * INCH});
+        let op = add_op_with(&mut s, &setup, "CM1", kind);
+        let notes = findings_of(&mut s, &op);
+        assert_eq!(notes.iter().any(|(k, _)| k == "part_blocked"), meets, "a pad {from_edge} in: {notes:?}");
+        let beside = cuts_at(&mut s, &op, top - 0.05 * INCH);
+        assert!(!beside.is_empty(), "the rest of the edge is cut");
+    }
+}
+
+/// However loose a tolerance the STEP states (.5 mm here), a .030 high step .020 in from the edge,
+/// within the mill's reach, still blocks it (Verify Vera). The import holds the body's own tolerance
+/// to about .19 mm here.
+#[test]
+fn a_very_loose_step_does_not_hide_a_step_beside_a_chamfered_edge() {
+    let (mut s, setup) = countersunk_block(0.5, Some((0.02, 0.03)));
+    let top = 0.5 * INCH;
+    let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
+    let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.01 * INCH, "tip_offset": 0.04 * INCH});
+    let op = add_op_with(&mut s, &setup, "CM1", kind);
+    let notes = findings_of(&mut s, &op);
+    assert!(notes.iter().any(|(k, _)| k == "part_blocked"), "{notes:?}");
 }
 
 /// With Open chain on (Verify Vera, 2026-12-23): a whole hole rim is chamfered from inside the
@@ -4927,6 +5394,275 @@ fn time_drilling_a_plate_of_split_holes() {
     }
 }
 
+/// A height the kernel refuses is closed in on from the ones that read, and a stretch still
+/// unread is handed back: George's comparison part 8 (2026-12-23) has a fillet no section reads
+/// in the lowest .011 in of, and the cutter went .0036 in into it there.
+#[test]
+fn a_height_that_does_not_read_is_closed_in_on() {
+    const IN: f64 = 25.4;
+    let at: Vec<f64> = [0.0, 0.01, 0.02, 0.04].iter().map(|h| h * IN).collect();
+    let from = |low: f64, high: f64| move |z: f64| if z > low * IN && z < high * IN { Err("refused".to_string()) } else { Ok(()) };
+    // The lowest reads are refused: the first good one comes down to .0002 in over them.
+    let (good, gaps) = super::read_close(&at, from(-1.0, 0.0108)).expect("reads");
+    assert!((0.0108..=0.0110).contains(&(good[0].0 / IN)), "{good:?}");
+    assert!(good.windows(2).all(|w| w[0].0 < w[1].0), "{good:?}");
+    assert_eq!(gaps.len(), 1);
+    assert!(gaps[0].0.abs() < 1e-12 && gaps[0].1 == good[0].0, "{gaps:?}");
+    // One height alone is read right beside, on both sides, with nothing to say.
+    let (good, gaps) = super::read_close(&at, from(0.0098, 0.0102)).expect("reads");
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(good.iter().any(|(z, ())| (0.0096..=0.0098).contains(&(z / IN))), "{good:?}");
+    assert!(good.iter().any(|(z, ())| (0.0102..=0.0104).contains(&(z / IN))), "{good:?}");
+    // The highest refused.
+    let (good, gaps) = super::read_close(&at, from(0.03, 1.0)).expect("reads");
+    assert!((0.0298..=0.03).contains(&(good[good.len() - 1].0 / IN)), "{good:?}");
+    assert_eq!(gaps.len(), 1);
+    // None reads: the refusal itself.
+    assert_eq!(super::read_close(&at, from(-1.0, 1.0)).map(|_| ()), Err("refused".to_string()));
+}
+
+/// Comparison part 8's fillet (George, 2026-12-23), in mm: its floor's height, the fillet's
+/// radius, how far it reaches out from the middle at the floor, and the side walls' distance.
+const RING: (f64, f64, f64, f64) = (0.236 * 25.4, 0.0787 * 25.4, 0.3937 * 25.4, 0.3538 * 25.4);
+
+/// A boss on a 1 in round base with a ring fillet between them, both cut by two flat side walls.
+/// The fillet's edge on each wall climbs from the floor to .0108 in over it.
+fn ring_fillet_cut_by_walls() -> Body {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    const IN: f64 = 25.4;
+    let (floor, r, major, wall) = RING;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let base = solidcraft_kernel::cylinder(zero, up, 0.5 * IN, floor).unwrap();
+    let boss = solidcraft_kernel::cylinder(zero, up, major - r, IN).unwrap();
+    let b = solidcraft_kernel::boolean(&base, &boss, BoolOp::Union).unwrap().unwrap();
+    let b = solidcraft_kernel::fillet(&b, &[Vec3::new(major - r, 0.0, floor)], r).unwrap();
+    let between = solidcraft_kernel::box_solid(Vec3::new(-IN, -wall, -1.0), Vec3::new(IN, wall, 2.0 * IN)).unwrap();
+    solidcraft_kernel::boolean(&b, &between, BoolOp::Intersect).unwrap().unwrap()
+}
+
+/// How far the ring fillet reaches from the middle, `h` mm up from its floor.
+fn ring_reach(h: f64) -> f64 {
+    let (_, r, major, _) = RING;
+    major - (r * r - (r - h).max(0.0) * (r - h).max(0.0)).sqrt()
+}
+
+/// A section crossing the fillet's edge on a side wall did not close, so the cutter was not kept
+/// off the lowest of the fillet. Read as modelled, and from STEP files stating .001 and .01 mm.
+#[test]
+fn a_fillet_cut_by_side_walls_is_read_down_to_its_floor() {
+    use solidcraft_math::prelude::*;
+    const IN: f64 = 25.4;
+    let floor = RING.0;
+    let native = ring_fillet_cut_by_walls();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let modelled = solidcraft_doc::ModelBody::new("Part".into(), native.clone(), 0);
+    // The cause, as the kernel stands: refused .004 in up, where the plane crosses that edge.
+    let plain = resolve::section_regions(&Solidcore, &native, &frame.plane_at(floor + 0.00402 * IN).unwrap());
+    assert!(plain.unwrap_err().to_string().contains("does not close"));
+    for (what, part) in [("modelled", modelled), (".001 mm STEP", through_step(&native, 0.001)), (".01 mm STEP", through_step(&native, 0.01))] {
+        let (sections, unread) = standing_over(&frame, &part, floor, 0.03 * IN).unwrap();
+        let mut low = f64::INFINITY;
+        for s in sections.iter().filter(|s| s.bottom < floor + 0.03 * IN) {
+            low = low.min(s.bottom - floor);
+            let far = s.regions.iter().flat_map(|r| &r.outer.segs).map(|g| g.start().length().max(g.mid().length())).fold(0.0, f64::max);
+            assert!((far - ring_reach(s.bottom - floor)).abs() < 0.0002 * IN, "{what}: {far} at {}", s.bottom - floor);
+        }
+        assert!(low < 0.0009 * IN, "{what}: the lowest read is {} in up", low / IN);
+        assert!(unread.is_empty(), "{what}: {unread:?}");
+    }
+}
+
+/// The same part cut: a .500 end mill with a .030 corner round one side's floor. The pass ends
+/// where it meets the boss, and there it went .0036 in into the fillet.
+#[test]
+fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
+    const IN: f64 = 25.4;
+    let (floor, _, _, wall) = RING;
+    let path = std::env::temp_dir().join(format!("solidcraft-ring-fillet-{}.step", std::process::id()));
+    std::fs::write(&path, step_stating(&ring_fillet_cut_by_walls(), 0.01)).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_file(&path);
+    let (name, edge) = {
+        let st = s.world_state().unwrap();
+        let part = &st.bodies[0];
+        let names = solidcraft_doc::naming::edge_names(part);
+        let on = |p: &Vec3| p.x > 0.0 && (p.z - floor).abs() < 1e-3 && (p.x.hypot(p.y) - 0.5 * IN).abs() < 1e-3;
+        let i = part.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the floor's outside edge");
+        (part.name.clone(), format_geometry_ref(&part.name, &names[i]))
+    };
+    let (r, corner) = (0.25 * IN, 0.03 * IN);
+    let mut mill = end_mill("T2");
+    for (k, v) in [("diameter", 2.0 * r), ("corner_radius", corner), ("shaft_diameter", 2.0 * r), ("flute_length", 1.25 * IN)] {
+        mill[k] = json!(v);
+    }
+    for (k, v) in [("shoulder_length", 1.4), ("body_length", 1.6), ("overall_length", 3.0)] {
+        mill[k] = json!(v * IN);
+    }
+    mill["kind"] = json!("bull_nose_end_mill");
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": [name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut passes = passes(IN, floor);
+    passes["stepdown"] = json!(2.0 * IN);
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes, "side": "outside"});
+    let op = add_op_with(&mut s, &setup, "T2", kind);
+    let found = findings_of(&mut s, &op);
+    assert!(!found.iter().any(|(k, _)| k == "part_not_kept"), "{found:?}");
+    let moves = moves_of(&mut s, &op);
+    // How deep the corner is into the boss, tried up its height at points along every cut.
+    let mut deepest = f64::NEG_INFINITY;
+    let mut at = [0.0; 3];
+    for pair in moves.windows(2) {
+        let (from, m) = (pair[0].to, &pair[1]);
+        let cut = matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
+        if !cut || (from[2] - floor).abs() > 1e-6 || (m.to[2] - floor).abs() > 1e-6 {
+            continue;
+        }
+        for k in 0..=200 {
+            let t = f64::from(k) / 200.0;
+            let [x, y] = match &m.kind {
+                MoveKind::Arc { center, normal, ccw } => {
+                    let (dx, dy) = (from[0] - center[0], from[1] - center[1]);
+                    let start = dy.atan2(dx);
+                    let end = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                    let left = *ccw == (normal[2] > 0.0);
+                    let turn = if left { (end - start).rem_euclid(std::f64::consts::TAU) } else { -(start - end).rem_euclid(std::f64::consts::TAU) };
+                    let a = start + turn * t;
+                    [center[0] + dx.hypot(dy) * a.cos(), center[1] + dx.hypot(dy) * a.sin()]
+                }
+                _ => [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t],
+            };
+            for j in 0..=60 {
+                let h = corner * f64::from(j) / 60.0;
+                let cutter = r - corner + (corner * corner - (corner - h) * (corner - h)).sqrt();
+                // The boss there: a disc of the fillet's reach between the walls.
+                let reach = ring_reach(h);
+                let off = if y.abs() <= wall * x.hypot(y) / reach || reach <= wall {
+                    x.hypot(y) - reach
+                } else {
+                    let half = (reach * reach - wall * wall).sqrt();
+                    (x.abs() - half).max(0.0).hypot(y.abs() - wall)
+                };
+                if cutter - off > deepest {
+                    deepest = cutter - off;
+                    at = [x, y, h];
+                }
+            }
+        }
+    }
+    assert!(deepest > -0.01 * IN, "the pass runs up to the boss: {} in at {at:?}", deepest / IN);
+    // A touch of .0004 in is let through by design (`PART_TOUCH`).
+    assert!(deepest < 0.0006 * IN, "{} in into the fillet at {at:?}", deepest / IN);
+}
+
+/// The view asks for the current and the out-of-date toolpaths on every repaint. A toolpath that is
+/// out of date, or was made for an open form's older values, has its operation's key worked out once
+/// per revision of the design: each key reads the vises' model files (2026-12-23: the window stood
+/// still while a form was open).
+#[test]
+fn toolpaths_out_of_date_have_their_key_worked_out_once_per_revision_not_every_repaint() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    // Two values typed in an open form, each made and kept, and then a saved change.
+    for feed in [1100.0, 1150.0] {
+        let mut draft = saved.clone();
+        draft.cutting_feed = feed;
+        assert!(begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    let worked_out = || KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    let before = worked_out();
+    for _ in 0..20 {
+        assert!(shown_toolpaths(&s).is_empty());
+        assert_eq!(out_of_date_toolpaths(&s).len(), 1);
+    }
+    assert_eq!(worked_out() - before, 1, "one operation, one revision");
+    // A new revision is looked at afresh: back to the first value, its toolpath is current again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": saved.cutting_feed}));
+    assert_eq!(shown_toolpaths(&s).len(), 1);
+    assert!(out_of_date_toolpaths(&s).is_empty());
+    // So is another fixture library folder.
+    let before = worked_out();
+    s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
+    let _ = (shown_toolpaths(&s), shown_toolpaths(&s));
+    assert_eq!(worked_out() - before, 1);
+}
+
+/// Low on memory, only what is quick to do without goes: an open form's older tries. The design's
+/// toolpaths and the form's newest stay, and are taken again, not made again.
+#[test]
+fn letting_go_of_what_is_kept_leaves_every_toolpath_in_use() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = |feed: f64| Operation { id: NEW_OPERATION.into(), cutting_feed: feed, ..saved.clone() };
+    for feed in [1100.0, 1150.0] {
+        assert!(begin_generate_draft(&s, &setup, &draft(feed)).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_some());
+    let_go_of_kept(Some(s.uid), true);
+    assert_eq!(shown_toolpaths(&s).len(), 1, "the design's own");
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_none(), "an older try");
+    assert!(shown_draft(&s, &setup, &draft(1150.0)).is_some(), "the form's newest");
+}
+
+/// Short of memory, a design's newest in-process stock stays: every value typed in a form reads it
+/// again, and cutting it again would take more memory than keeping it. Nearly out, it goes too.
+#[test]
+fn low_on_memory_the_newest_stock_stays_until_there_is_nearly_none_left() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let mut shallow = boss_rough(false);
+    shallow["passes"]["bottom"] = json!(14.0);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": shallow}));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let kept = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(|e| Arc::as_ptr(&e.ends) as usize).collect::<Vec<_>>();
+    let two = kept(&s);
+    assert_eq!(two.len(), 2);
+    let_go_of_kept(Some(s.uid), false);
+    assert_eq!(kept(&s), two[1..], "the newest stays");
+    // The next value tried is made on it: kept, nothing simulated.
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "cutting_feed": 900.0}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": rest}))["generated"][0]["reused"], json!(false));
+    assert_eq!(kept(&s), two[1..]);
+    let_go_of_kept(Some(s.uid), true);
+    assert!(kept(&s).is_empty(), "nearly out of memory, none");
+}
+
+/// A new operation's form cancelled over other operations finds none it was saved as without
+/// working out a single key: each reads the vises' model files, on the window's thread.
+#[test]
+fn a_form_closed_without_saving_works_out_no_key() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let ops: Vec<String> = (0..3).map(|_| add_op(&mut s, &setup, kind.clone())).collect();
+    let saved = s.doc.manufacture.find_operation(&ops[2]).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = Operation { id: NEW_OPERATION.into(), name: String::new(), cutting_feed: saved.cutting_feed + 100.0, ..saved.clone() };
+    let before = KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    assert_eq!(saved_as(&s, &setup, &draft), None);
+    assert_eq!(saved_as(&s, &setup, &Operation { cutting_feed: 1.0, ..saved.clone() }), None, "an edited one, cancelled");
+    assert_eq!(KEYS_WORKED_OUT.with(std::cell::Cell::get), before);
+    // Saved as it stood: the newest that is the same.
+    let same = Operation { cutting_feed: saved.cutting_feed, ..draft };
+    assert_eq!(saved_as(&s, &setup, &same), Some(ops[2].clone()));
+}
+
 /// The part a STEP file gives whose round holes were drawn free-form (SurfCAM row 184,
 /// 2026-12-23), made up in inches: a 4 x 3 x 1 plate, top at Z0. At (1, 1) a .40625 hole through
 /// under a .625 x .375 deep counterbore, each wall four cubic quarter arcs, up to .0000852 out of
@@ -4958,12 +5694,12 @@ fn plate_with_free_form_holes() -> (Session, String) {
         run(&mut s, "sketch.finish", json!({}));
         run(&mut s, "solid.extrude", json!({"distance": depth * i, "direction": "negative", "operation": "cut"}));
     }
-    through_step(&s)
+    opened_from_step(&s)
 }
 
 /// The body "Part" of `s` written to a STEP file and opened again in a design of its own, with a
 /// tool and a setup whose zero is the design's.
-fn through_step(s: &Session) -> (Session, String) {
+fn opened_from_step(s: &Session) -> (Session, String) {
     let text = solidcraft_kernel::step_export(&[&s.world_state().unwrap().body("Part").unwrap().body], "Part").unwrap();
     let folder = tempfile::tempdir().unwrap();
     let step = folder.path().join("Part.step");
@@ -5020,7 +5756,7 @@ fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
     line(&mut s, back[1], at(-half));
     run(&mut s, "sketch.finish", json!({}));
     run(&mut s, "solid.extrude", json!({"distance": i, "direction": "negative", "operation": "cut"}));
-    let (mut s, setup) = through_step(&s);
+    let (mut s, setup) = opened_from_step(&s);
 
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap().clone();
