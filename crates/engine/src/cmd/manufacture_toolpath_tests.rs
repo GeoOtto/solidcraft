@@ -642,7 +642,11 @@ fn left_out(found: &[Finding]) -> Vec<String> {
 fn block_with_openings(openings: &[([f64; 2], f64, f64, f64)]) -> (Session, String) {
     let mut s = Session::default();
     let inch = 25.4;
-    run(&mut s, "solid.box", json!({"length": 3.0 * inch, "width": 2.0 * inch, "height": inch, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 3.0 * inch, "width": 2.0 * inch, "height": inch, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
     for (corner, side, from, to) in openings {
         run(
             &mut s,
@@ -652,7 +656,8 @@ fn block_with_openings(openings: &[([f64; 2], f64, f64, f64)]) -> (Session, Stri
         );
     }
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
-    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 0.0, "bottom": 0.0}}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 0.0, "bottom": 0.0}}));
     let setup = setup["setup"].as_str().unwrap().to_string();
     (s, setup)
 }
@@ -671,13 +676,13 @@ fn cut_inside(s: &mut Session, setup: &str, strategy: (&str, bool), picks: &[&st
     if found.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
         return (found, None);
     }
-    let reach = moves_of(s, &op)
-        .iter()
-        .filter(|m| m.to[2] < heights.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }))
-        .fold(None, |r: Option<[f64; 4]>, m| {
+    let reach = moves_of(s, &op).iter().filter(|m| m.to[2] < heights.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).fold(
+        None,
+        |r: Option<[f64; 4]>, m| {
             let [x, y] = [m.to[0], m.to[1]];
             Some(r.map_or([x, x, y, y], |r| [r[0].min(x), r[1].max(x), r[2].min(y), r[3].max(y)]))
-        });
+        },
+    );
     (found, reach)
 }
 
@@ -718,7 +723,8 @@ fn a_blind_pockets_edges_clear_its_floor() {
                 assert!((got - want).abs() < 0.02, "{strategy:?} {pick}: {reach:?}");
             }
             let (found, reach) = cut_inside(&mut s, &setup, strategy, &[pick], (20.0, 13.0));
-            assert!(left_out(&found).iter().any(|w| w.contains("bottom is below the floor")), "{strategy:?} {pick}: {found:?}");
+            let said = |f: &Finding| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } | FindingKind::NotMade { why, .. } if why.contains("bottom is below the floor"));
+            assert!(found.iter().any(said), "{strategy:?} {pick}: {found:?}");
             assert_eq!(reach, None, "{strategy:?} {pick}");
         }
     }

@@ -1965,12 +1965,15 @@ fn geometry(
     let mut g = Geometry::default();
     // The readers name the pick by its stored reference; the shop reads "this pick" (the view
     // shows which).
-    let mut leave_out = |reference: &str, why: String| {
+    let said = |reference: &str, why: &str| {
         let why = why.replace(&format!("`{reference}`"), "this pick");
-        let why = match why.strip_prefix("this pick") {
+        match why.strip_prefix("this pick") {
             Some(rest) => format!("This pick{rest}"),
             None => why,
-        };
+        }
+    };
+    let mut leave_out = |reference: &str, why: String| {
+        let why = said(reference, &why);
         left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
     };
     match strategy {
@@ -1978,6 +1981,7 @@ fn geometry(
         Strategy::Pocket2d { faces, passes, .. } | Strategy::Adaptive2d { faces, passes, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
             let depth = passes.bottom + passes.axial_stock_to_leave;
+            let mut edges_left: Vec<String> = Vec::new();
             for reference in faces {
                 if names_edge(st, bodies, reference) {
                     match cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) {
@@ -1991,7 +1995,10 @@ fn geometry(
                             g.regions.extend(read.regions);
                             used.push(read.body);
                         }
-                        Err(why) => leave_out(reference, why),
+                        Err(why) => {
+                            edges_left.push(said(reference, &why));
+                            leave_out(reference, why);
+                        }
                     }
                     continue;
                 }
@@ -2018,6 +2025,11 @@ fn geometry(
                     }
                     Err(why) => leave_out(reference, why),
                 }
+            }
+            // With nothing picked, From outside clears the stock round the part: not what a loop
+            // that could not be cleared asked for.
+            if from_outside && edges_left.len() == faces.len() && !edges_left.is_empty() {
+                return Err(edges_left.swap_remove(0));
             }
             // A floor opening in another picked one is cleared with it: every pick goes to the one
             // bottom.
