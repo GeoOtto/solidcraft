@@ -2374,7 +2374,12 @@ fn an_edge_of_an_opening_clears_everything_inside_it() {
     for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         // Pointing at one side lights all four.
-        app.viewport.hover = Some(crate::viewport::Hit::Edge { body: "Part".into(), index: window[0], point: Vec3::new(0.0, 0.0, 0.0) });
+        app.viewport.hover = Some(crate::viewport::Hit::Edge {
+            body: "Part".into(),
+            index: window[0],
+            mid: Vec3::new(0.0, 0.0, 0.0),
+            point: Vec3::new(0.0, 0.0, 0.0),
+        });
         preview_hover(&app, &mut form, false);
         assert_eq!(form.hover_pick.1.len(), 4);
         click(&mut app, window[0]);

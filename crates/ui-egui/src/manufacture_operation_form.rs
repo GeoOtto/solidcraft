@@ -2689,7 +2689,7 @@ fn opening_loop(at: &Level, body: &str, edge: usize) -> Option<Vec<usize>> {
     if !edge_is_level(at.state, at.session, at.setup, at.plane, body, edge) {
         return None;
     }
-    let round = edge_loop(at.state, at.session, at.setup, at.plane, body, edge);
+    let round = solidcraft_engine::cmd::manufacture_plane::edge_loop(at.state, at.session, at.setup, at.plane, body, edge);
     if round.len() > 1 {
         return Some(round);
     }
