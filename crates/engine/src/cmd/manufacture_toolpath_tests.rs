@@ -539,6 +539,26 @@ fn one_bottom_edge_of_a_plate_cuts_only_that_side() {
     assert!(ends.0 <= 1e-6 && ends.0 >= -past - 1e-6 && ends.1 >= 6.0 * INCH - 1e-6 && ends.1 <= 6.0 * INCH + past + 1e-6, "{ends:?}");
 }
 
+/// Either edge of a bevel along the front of a 6 x 4 x .5 in plate, picked alone, is cut alone at its
+/// own height: the lower one off the front wall, the upper one off the flat top's edge .1 in back.
+#[test]
+fn one_edge_of_a_bevel_cuts_only_along_the_bevel() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 6.0 * INCH, "width": 4.0 * INCH, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[3.0 * INCH, 0, 0.5 * INCH]], "distance": 0.1 * INCH, "body": "Part"}));
+    let setup = inch_setup(&mut s);
+    for (y, z) in [(0.0, 0.4), (0.1, 0.5)] {
+        let edge = edge_where(&s, |p| (p.z - z * INCH).abs() < 1e-6 && (p.y - y * INCH).abs() < 1e-6);
+        let op = open_contour(&mut s, &setup, &[edge], 0.6, z);
+        let notes = findings_of(&mut s, &op);
+        assert!(!notes.iter().any(|(k, _)| k == "pick_left_out"), "{z}: {notes:?}");
+        let c = cuts_at(&mut s, &op, z * INCH);
+        assert!(!c.is_empty() && c.iter().all(|p| p[1] <= y * INCH - 5.0 + 1e-6), "{z}: only in front of the edge: {c:?}");
+        let (lo, hi) = c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+        assert!(lo <= 1e-6 && hi >= 6.0 * INCH - 1e-6, "{z}: the whole edge: {lo} {hi}");
+    }
+}
+
 /// A 2 x 1.5 x .5 in block, its corners rounded .375 and its
 /// top edges rounded .125. Two of the arcs where the flat top runs into the radius are picked: the
 /// metal is the same on both sides right beside them, so which way the radius falls away is read
