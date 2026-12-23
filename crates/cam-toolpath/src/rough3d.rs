@@ -1045,6 +1045,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         };
         let mut left_at = None;
         let mut unsafe_at = None;
+        // Where a piece was too tight to get into.
+        let mut tight: Option<[f64; 2]> = None;
         // The same for every outline tried: worked out once, when first wanted.
         let mut beside: Option<Option<Beside>> = None;
         for (k, &slack) in slacks.iter().enumerate() {
@@ -1107,8 +1109,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                     Ok(Some((zone, air, left))) => (zone, Some(air), Some(left)),
                     // Nothing, or only slivers, to cut: done, but the seed stays the level below's
                     // (a sliver left here is still there for the next step-up level to see).
+                    // One a finer outline found too tight to get into is still named: this outline
+                    // only shrank it to a sliver.
                     Ok(None) => {
                         out.done = true;
+                        out.missed = tight.map(|p| [p[0], p[1], z]);
                         break;
                     }
                     // A refused boolean: the coarser outline.
@@ -1169,6 +1174,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
                 Err(e @ ToolpathError::Parameter { .. }) => return Err(e.into()),
+                // Too tight to get into: named there, not where the level's outline happens to start.
+                Err(ToolpathError::NoEntry { x, y, .. }) => {
+                    tight = Some([x, y]);
+                    sums.lap(&mut t, "no room for the entry: coarser outline tried");
+                }
                 // A kernel refusal or a piece too small: try a coarser outline.
                 Err(_) => sums.lap(&mut t, "clearing refused: coarser outline tried"),
             }
@@ -1179,11 +1189,11 @@ impl<K: Regions + Sync> Job<'_, K> {
         // one up starts from the same cleared area.
         if !out.done && seed.is_some() {
             out.done = true;
-            out.missed = unsafe_at.or(left_at.map(|p| [p[0], p[1], z]));
+            out.missed = unsafe_at.or(tight.or(left_at).map(|p| [p[0], p[1], z]));
         } else if !out.done {
             if let Some(p) = unsafe_at {
                 out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
-            } else if let Some(p) = left_at {
+            } else if let Some(p) = tight.or(left_at) {
                 out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
             }
         }
