@@ -3835,17 +3835,17 @@ fn a_chamfer_of_one_picked_edge_cuts_only_that_edge() {
 }
 
 /// A 3.25 x 1.00 x .50 in block with two .400 holes through it, each under a .600 countersink
-/// opening in the top face, and with `pad` a .050 high pad standing that far (in) from the front
-/// edge. Read back from a STEP that states `uncertainty` mm.
-fn countersunk_block(uncertainty: f64, pad: Option<f64>) -> (Session, String) {
+/// opening in the top face, and with `pad` a pad standing that far from the front edge and that high (in).
+/// Read back from a STEP that states `uncertainty` mm.
+fn countersunk_block(uncertainty: f64, pad: Option<(f64, f64)>) -> (Session, String) {
     let mut s = Session::default();
     let new = |l: f64, w: f64, h: f64, at: [f64; 3]| json!({"length": l * INCH, "width": w * INCH, "height": h * INCH, "corner": at.map(|v| v * INCH)});
     let mut block = new(3.25, 1.0, 0.5, [0.0; 3]);
     block["operation"] = json!("new");
     block["body_name"] = json!("Part");
     run(&mut s, "solid.box", block);
-    if let Some(from_edge) = pad {
-        let mut pad = new(1.0, 0.2, 0.05, [1.125, from_edge, 0.5]);
+    if let Some((from_edge, height)) = pad {
+        let mut pad = new(1.0, 0.2, height, [1.125, from_edge, 0.5]);
         pad["operation"] = json!("join");
         pad["targets"] = json!(["Part"]);
         run(&mut s, "solid.box", pad);
@@ -3889,7 +3889,7 @@ fn countersunk_block(uncertainty: f64, pad: Option<f64>) -> (Session, String) {
 /// boxes reach over the top by the STEP's tolerance, and the section read there is the whole face.
 #[test]
 fn a_chamfer_round_a_top_face_with_countersunk_holes_is_cut() {
-    for uncertainty in [0.001, 0.01, 0.02] {
+    for uncertainty in [0.001, 0.01, 0.02, 0.05] {
         let (mut s, setup) = countersunk_block(uncertainty, None);
         let top = 0.5 * INCH;
         let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
@@ -3911,7 +3911,7 @@ fn a_chamfer_round_a_top_face_with_countersunk_holes_is_cut() {
 #[test]
 fn a_pad_within_reach_of_a_chamfered_edge_keeps_the_tool_off() {
     for (from_edge, meets) in [(0.1, false), (0.04, true)] {
-        let (mut s, setup) = countersunk_block(0.01, Some(from_edge));
+        let (mut s, setup) = countersunk_block(0.01, Some((from_edge, 0.05)));
         let top = 0.5 * INCH;
         let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
         let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.01 * INCH, "tip_offset": 0.04 * INCH});
@@ -3921,6 +3921,20 @@ fn a_pad_within_reach_of_a_chamfered_edge_keeps_the_tool_off() {
         let beside = cuts_at(&mut s, &op, top - 0.05 * INCH);
         assert!(!beside.is_empty(), "the rest of the edge is cut");
     }
+}
+
+/// However loose a tolerance the STEP states (.5 mm here), a .030 high step .020 in from the edge,
+/// within the mill's reach, still blocks it (Verify Vera). The import holds the body's own tolerance
+/// to about .19 mm here.
+#[test]
+fn a_very_loose_step_does_not_hide_a_step_beside_a_chamfered_edge() {
+    let (mut s, setup) = countersunk_block(0.5, Some((0.02, 0.03)));
+    let top = 0.5 * INCH;
+    let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
+    let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.01 * INCH, "tip_offset": 0.04 * INCH});
+    let op = add_op_with(&mut s, &setup, "CM1", kind);
+    let notes = findings_of(&mut s, &op);
+    assert!(notes.iter().any(|(k, _)| k == "part_blocked"), "{notes:?}");
 }
 
 /// With Open chain on (Verify Vera, 2026-12-23): a whole hole rim is chamfered from inside the
