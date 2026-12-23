@@ -148,6 +148,7 @@ pub fn chamfer_around<K: Regions>(
     let (depth, offset) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
     let mut findings = Vec::new();
     let paths = centre_paths(kernel, regions, openings, chains, offset, top, &mut findings, stop)?;
+    end_round_notes(chains, past_end(width + offset, offset), top, &mut findings);
     let z = top - depth;
     let fence = match keep {
         Some(k) => k.at(kernel, z)?,
@@ -171,6 +172,32 @@ pub fn chamfer_around<K: Regions>(
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
     Ok((path.finish(clearance), findings))
+}
+
+/// An orange note at each end of `chains` where the edge goes on smoothly: the tool's round cuts
+/// `past` it, since the tool can't stop there without that (Verify Vera, 2026-12-23).
+fn end_round_notes(chains: &[OpenChain], past: f64, top: f64, findings: &mut Vec<Finding>) {
+    if !(past.is_finite() && past > REACH_SLACK) {
+        return;
+    }
+    for p in chains.iter().flat_map(open_chain::smooth_ends).flatten() {
+        let text = "The picked edge goes on smoothly past this end, so the tool's round also cuts {} of what comes next. Pick that edge too, or check that it can stay";
+        findings.push(Finding { at: [p.x, p.y, top], kind: FindingKind::note(text, &[past]) });
+    }
+}
+
+/// A flat, bull or ball end mill's radius `up` from its tip.
+fn radius_at(radius: f64, corner: f64, up: f64) -> f64 {
+    let c = corner.min(radius);
+    let h = (c - up).max(0.0).min(c);
+    radius - c + (c * c - h * h).max(0.0).sqrt()
+}
+
+/// How far along the edge a tool cuts past the point it stops beside: its axis `offset` from the
+/// edge and its radius `radius` at the top face.
+fn past_end(radius: f64, offset: f64) -> f64 {
+    let offset = offset.max(0.0);
+    (radius * radius - offset * offset).max(0.0).sqrt()
 }
 
 /// One path of the tool's centre at one step.
@@ -491,6 +518,8 @@ pub fn chamfer_stepped<K: Regions>(
         }
         ends = next_ends;
     }
+    let past = steps.iter().map(|s| past_end(radius_at(radius, tool.corner_radius, s.depth), s.offset)).fold(0.0, f64::max);
+    end_round_notes(chains, past, top, &mut findings);
     // A narrow spot is named once, as the deepest step (the widest offset) found it.
     findings.append(&mut narrow);
     for (fixture, length, p) in blocked {

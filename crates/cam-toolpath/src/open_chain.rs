@@ -108,6 +108,23 @@ fn beside<K: Regions>(kernel: &K, oc: &OpenChain, d: f64, stop: Stop) -> Result<
     if segs.is_empty() { Err(ToolpathError::NoGeometry) } else { Ok(segs) }
 }
 
+/// The ends of `oc` where the outline goes on smoothly past the picked edges (inside one of its
+/// segments, or into the next with no corner), start first: a tool stopping there leaves its own
+/// round past the end.
+pub fn smooth_ends(oc: &OpenChain) -> [Option<Vec2>; 2] {
+    let (Some(first), Some(last)) = (oc.chain.first(), oc.chain.last()) else { return [None; 2] };
+    let same = |a: Vec2, b: Vec2| match (a.normalized(), b.normalized()) {
+        (Some(a), Some(b)) => a.dot(b) > 0.0 && a.cross(b).abs() < 1e-3,
+        _ => false,
+    };
+    let meets = |a: Vec2, b: Vec2| a.dist(b) < 1e-6;
+    let segs = || oc.area.loops().flat_map(|l| l.segs.iter());
+    let (s, e) = (first.start(), last.end());
+    let start = segs().find(|g| meets(g.end(), s)).is_none_or(|g| same(g.end_tangent(), first.start_tangent()));
+    let end = segs().find(|g| meets(g.start(), e)).is_none_or(|g| same(last.end_tangent(), g.start_tangent()));
+    [start.then_some(s), end.then_some(e)]
+}
+
 /// The path of a chamfer tool's centre along `oc`, `d` off it toward the air (negative: over the
 /// part), in the climb direction: no run-out, since the tool cuts the edge right beside its
 /// centre, so the first and last points finish the edge's ends.

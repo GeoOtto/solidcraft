@@ -3350,7 +3350,33 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 /// has got.
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
-    Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+    Ok((with_findings_now(s, op_id, toolpath), stats, reused))
+}
+
+/// `toolpath` with the findings asked afresh every time one is handed out, which are never kept
+/// with it: a moved zero, a casting stock's change that no longer works, an original that is
+/// also on.
+fn with_findings_now(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    with_original_finding(s, op_id, with_stock_findings(s, op_id, with_zero_finding(s, op_id, toolpath)))
+}
+
+/// `toolpath` with a [`FindingKind::StockChangeBroken`] for each change of its setup's casting
+/// stock that no longer works. No toolpath's key notices: the copy may have the same shape as
+/// before the change was made.
+fn with_stock_findings(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let broken = mfg
+        .find_operation(op_id)
+        .and_then(|(si, _)| mfg.setups.get(si))
+        .map(|setup| super::manufacture_casting::broken_changes(s, setup))
+        .unwrap_or_default();
+    if broken.is_empty() {
+        return toolpath;
+    }
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    let mut held = (*toolpath).clone();
+    held.findings.extend(broken.into_iter().map(|(setup, change)| Finding { at, kind: FindingKind::StockChangeBroken { setup, change } }));
+    Arc::new(held)
 }
 
 /// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
@@ -4098,7 +4124,7 @@ pub(crate) fn asked_chamfer(
         OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return None,
     };
-    let Strategy::Chamfer2d { width, profile, .. } = strategy else { return None };
+    let Strategy::Chamfer2d { width, profile, past_model, tip_offset, cusp, .. } = strategy else { return None };
     Some((|| {
         let frame = Frame::of_operation(&setup.wcs, op)?;
         let (g, _, _) = geometry(st, setup, &frame, strategy, tool)?;
@@ -4109,7 +4135,7 @@ pub(crate) fn asked_chamfer(
         let pointed = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
         let one = |region: &Region2, opening: bool, z: f64, modelled: f64| -> std::result::Result<EdgeChamfer, String> {
             let z = if z.is_finite() { z } else { top };
-            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, if modelled.is_finite() { modelled } else { 0.0 }, *past_model);
             let (regions, openings) = if opening { (&[][..], std::slice::from_ref(region)) } else { (std::slice::from_ref(region), &[][..]) };
             match (profile.is_chamfer(), pointed) {
                 (true, Some(half)) => EdgeChamfer::new(regions, openings, z, whole, whole / half.tan()),
@@ -4132,13 +4158,24 @@ pub(crate) fn asked_chamfer(
         // the loop is still a gouge.
         for (i, oc) in g.open_chains.iter().enumerate() {
             let (z, modelled) = g.chain_levels.get(i).copied().unwrap_or((top, 0.0));
-            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, if modelled.is_finite() { modelled } else { 0.0 }, *past_model);
             let (down, round) = match (profile.is_chamfer(), pointed) {
                 (true, Some(half)) => (whole / half.tan(), false),
                 (true, None) => (whole, false),
                 (false, _) => (whole, true),
             };
-            let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round).map_err(|e| e.to_string())?;
+            // The tool as the strategy runs it, for its round where a run stops part way along a
+            // smooth edge.
+            use solidcraft_cam_toolpath::chamfer;
+            let radius = tool.diameter / 2.0;
+            let half_angle = tool.tip_angle.filter(|_| profile.is_chamfer()).map(|a| a / 2.0);
+            let passes = match half_angle {
+                Some(half) => chamfer::chamfer_geometry(whole, *tip_offset, half, radius).map(|(depth, offset)| vec![(offset, depth)]),
+                None => chamfer::edge_steps(*profile, whole, *cusp, radius, tool.corner_radius)
+                    .map(|(steps, _)| steps.iter().map(|s| (s.offset, s.depth)).collect()),
+            };
+            let run_tool = passes.ok().map(|passes| solidcraft_cam_sim::RunTool { radius, corner: tool.corner_radius.min(radius), half_angle, passes });
+            let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round, run_tool.as_ref()).map_err(|e| e.to_string())?;
             all = Some(match all {
                 Some(a) => a.join(c).map_err(|e| e.to_string())?,
                 None => c,
@@ -4879,9 +4916,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let (t, stats) =
         cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
-    // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
-    // never kept with the toolpath, so they are added here as in `toolpath_of`.
-    let t = with_original_finding(s, &r.operation, with_zero_finding(s, &r.operation, t));
+    let t = with_findings_now(s, &r.operation, t);
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")
