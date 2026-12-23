@@ -1328,6 +1328,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
         fixtures_ignored: r.fixtures_ignored,
         speed_up_light_cuts: r.speed_up_light_cuts.unwrap_or(true),
+        both_ways: r.both_ways.unwrap_or(false),
     };
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
@@ -1412,6 +1413,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = r.speed_up_light_cuts {
         op.speed_up_light_cuts = v;
+    }
+    if let Some(v) = r.both_ways {
+        op.both_ways = v;
     }
     if !r.clear_import_gaps.is_empty() {
         let imported =

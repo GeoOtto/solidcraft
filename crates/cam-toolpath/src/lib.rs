@@ -172,6 +172,10 @@ pub struct Feeds {
     /// The most a light adaptive cut is sped up, as a multiple of the cutting feed:
     /// [`adaptive::FEED_UP_MAX`], or 1 with the operation's speed-up off.
     pub light_cuts: f64,
+    /// Adaptive cuts its open passes climb and conventional in turn instead of going back to climb
+    /// every one (George, 2026-12-23: "sometimes i will run them both ways"). A pass along a wall
+    /// still climbs.
+    pub both_ways: bool,
 }
 
 /// The feed height when an operation sets none (mm above the top): 0.2 in.
@@ -198,6 +202,7 @@ impl Feeds {
                 coolant: op.coolant,
                 feed_plane: None,
                 light_cuts: 1.0,
+                both_ways: false,
             },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
@@ -209,12 +214,14 @@ impl Feeds {
                     coolant: p.coolant,
                     feed_plane: None,
                     light_cuts: 1.0,
+                    both_ways: false,
                 }
             }
         };
         if op.speed_up_light_cuts {
             feeds.light_cuts = adaptive::FEED_UP_MAX;
         }
+        feeds.both_ways = op.both_ways;
         for (name, v) in
             [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
         {

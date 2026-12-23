@@ -75,6 +75,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         feeds_filled: Vec::new(),
         imported: None,
         speed_up_light_cuts: true,
+        both_ways: false,
     }
 }
 

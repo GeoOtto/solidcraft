@@ -1981,7 +1981,7 @@ mod tests {
         let tool = flat_tool(10.0);
         let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
         let feeds =
-            Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+            Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 , both_ways: false};
         let s = Rough3d {
             top: 20.0,
             bottom: 8.0,

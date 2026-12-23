@@ -537,6 +537,7 @@ fn probe_op(p: Probe) -> Operation {
         feeds_filled: Vec::new(),
         imported: None,
         speed_up_light_cuts: true,
+        both_ways: false,
     }
 }
 

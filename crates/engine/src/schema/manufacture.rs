@@ -346,6 +346,10 @@ pub struct OperationCreateParams {
     /// feed. Left out: on. `false`: nothing cuts faster than the cutting feed.
     #[serde(default)]
     pub speed_up_light_cuts: Option<bool>,
+    /// 2D and 3D Adaptive: `true` cuts the open passes climb and conventional in turn, so the tool
+    /// goes back less; a pass along a wall still climbs. Left out: off.
+    #[serde(default)]
+    pub both_ways: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
@@ -417,6 +421,10 @@ pub struct OperationUpdateParams {
     /// cutting feed. Left out: kept.
     #[serde(default)]
     pub speed_up_light_cuts: Option<bool>,
+    /// 2D and 3D Adaptive: whether the open passes are cut climb and conventional in turn. Left out:
+    /// kept.
+    #[serde(default)]
+    pub both_ways: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]

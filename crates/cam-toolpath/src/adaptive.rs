@@ -2323,6 +2323,46 @@ fn round_the_island<K: Regions>(
     Ok(None)
 }
 
+/// `chain` cut the other way round, conventional, where cutting both ways that saves the way back:
+/// the tool, at `here`, is nearer its end than its start, and that end lies a step from floor cut
+/// `before` it, as its start does. `None` cuts it as it is: a pass that runs along a wall for
+/// more than the step to the next one always climbs, as does a closed one.
+fn turned_back<K: Regions>(
+    kernel: &K,
+    region: &Region2,
+    before: &[Region2],
+    chain: &Chain,
+    here: Option<Vec2>,
+    ae: f64,
+) -> Result<Option<Chain>, ToolpathError> {
+    let (Some(here), Some(start), Some(end)) = (here, chain.segs.first().map(|s| s.start()), chain.segs.last().map(|s| s.end())) else {
+        return Ok(None);
+    };
+    if chain.closed || here.dist(end) >= here.dist(start) {
+        return Ok(None);
+    }
+    let mut cut_there = false;
+    for floor in before {
+        let edge = || std::iter::once(&floor.outer).chain(&floor.holes).flat_map(|l| &l.segs);
+        cut_there |=
+            kernel.region_place(floor, end).map_err(ToolpathError::kernel)? != RegionPlace::Outside || edge().any(|s| s.distance_to(end) <= 1.5 * ae);
+    }
+    if !cut_there {
+        return Ok(None);
+    }
+    let walls = || std::iter::once(&region.outer).chain(&region.holes).flat_map(|l| &l.segs);
+    let on_wall = |s: &Seg2| [s.start(), s.mid(), s.end()].iter().all(|p| walls().any(|w| w.distance_to(*p) <= 1e-6));
+    let (mut run, mut longest) = (0.0, 0.0f64);
+    for s in &chain.segs {
+        run = if on_wall(s) { run + s.length() } else { 0.0 };
+        longest = longest.max(run);
+    }
+    if longest > 1.5 * ae {
+        return Ok(None);
+    }
+    Ok(Some(Chain { segs: chain.segs.iter().rev().map(|s| s.reversed()).collect(), closed: false }))
+}
+
 /// `slowed` (as [`slow_stretches`] gives it) with its stretches faster than a light cut kept so
 /// only while the tool's centre is on floor `swept` before. The engagement is measured with each
 /// front after the whole one before it; the passes run in another order where that saves lifts
@@ -2434,7 +2474,9 @@ fn lead_moves<K: Regions>(
 /// Fusion": a lead arc out of every pass and into the next, straight only where none fits).
 const LEAD_RADII: [f64; 4] = [TAPER, 1.0, 0.5, 0.25];
 
-/// [`taper_arcs`] at the largest of [`LEAD_RADII`] (times the tool radius `r`) that fits.
+/// [`taper_arcs`] at the largest of [`LEAD_RADII`] (times the tool radius `r`) that fits. Where
+/// either pass runs `back` (the one ended, the one next), conventional, the floor it leaves is on
+/// its right: each arc is then its own, turned to its pass's floor and never to its stock.
 #[allow(clippy::too_many_arguments)]
 fn lead_arcs<K: Regions>(
     kernel: &K,
@@ -2445,7 +2487,18 @@ fn lead_arcs<K: Regions>(
     start: Vec2,
     t1: Vec2,
     r: f64,
+    back: [bool; 2],
 ) -> Result<Option<(Vec<Seg2>, Seg2)>, ToolpathError> {
+    if back != [false; 2] {
+        for k in LEAD_RADII {
+            if let Some(out) = ease_arc(kernel, region, air, end, t, k * r, true, floor_side(back[0]))?
+                && let Some(into) = ease_arc(kernel, region, air, start, t1, k * r, false, floor_side(back[1]))?
+            {
+                return Ok(Some((vec![out], into)));
+            }
+        }
+        return Ok(None);
+    }
     for k in LEAD_RADII {
         if let Some(arcs) = taper_arcs(kernel, region, air, end, t, start, t1, k * r)? {
             return Ok(Some(arcs));
@@ -2454,10 +2507,24 @@ fn lead_arcs<K: Regions>(
     Ok(None)
 }
 
+/// Which way an arc turns to the floor a pass has cut, the likelier first (1: left). A blended
+/// pass that climbs can have it on its right; one cut `back` always does.
+fn floor_side(back: bool) -> &'static [f64] {
+    if back { &[-1.0] } else { &[1.0, -1.0] }
+}
+
 /// [`ease_arc`] out of the cut at the largest of [`LEAD_RADII`] that fits.
-fn ease_arc_any<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at: Vec2, t: Vec2, r: f64) -> Result<Option<Seg2>, ToolpathError> {
+fn ease_arc_any<K: Regions>(
+    kernel: &K,
+    region: &[Region2],
+    air: &[Region2],
+    at: Vec2,
+    t: Vec2,
+    r: f64,
+    back: bool,
+) -> Result<Option<Seg2>, ToolpathError> {
     for k in LEAD_RADII {
-        if let Some(a) = ease_arc(kernel, region, air, at, t, k * r, true)? {
+        if let Some(a) = ease_arc(kernel, region, air, at, t, k * r, true, floor_side(back))? {
             return Ok(Some(a));
         }
     }
@@ -2465,7 +2532,9 @@ fn ease_arc_any<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], at:
 }
 
 /// One easing arc: out of the cut from `at` travelling `t` (`out`), or into the cut ending at
-/// `at` travelling `t`, a quarter turn of radius `rho` toward whichever side lies in `region`.
+/// `at` travelling `t`, a quarter turn of radius `rho` toward the first of the `turns` that lies in
+/// `region`.
+#[allow(clippy::too_many_arguments)]
 fn ease_arc<K: Regions>(
     kernel: &K,
     region: &[Region2],
@@ -2474,12 +2543,13 @@ fn ease_arc<K: Regions>(
     t: Vec2,
     rho: f64,
     out: bool,
+    turns: &[f64],
 ) -> Result<Option<Seg2>, ToolpathError> {
     let Some(t) = t.normalized() else { return Ok(None) };
     if !(rho > 0.0) {
         return Ok(None);
     }
-    for turn in [1.0, -1.0] {
+    for &turn in turns {
         let c = at + Vec2::new(-t.y, t.x) * (turn * rho);
         let a = (at - c).y.atan2((at - c).x);
         let arc = if out {
@@ -3915,6 +3985,7 @@ fn cut_worked<K: Regions>(
             // Where the last chain ended at this level, and its direction there.
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
+            let mut last_back = false;
             if let Some((steps, areas)) = orders.get(pi) {
                 for step in steps {
                     let (k, c) = (step.k, step.c);
@@ -3922,11 +3993,21 @@ fn cut_worked<K: Regions>(
                         continue;
                     };
                     let Some(chain) = front.chains.get(c) else { continue };
+                    let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
+                    let back = if feeds.both_ways && !piece.blended { turned_back(kernel, &piece.region, before, chain, here, ae)? } else { None };
+                    let backs = [last_back, back.is_some()];
+                    last_back = back.is_some();
+                    let slow = slow_of(pi, k, c);
+                    let slow_back = back.as_ref().map(|b| {
+                        let total: f64 = b.segs.iter().map(|s| s.length()).sum();
+                        slow.iter().rev().map(|&(from, to, f)| ((total - to).max(0.0), (total - from).max(0.0), f)).collect::<Vec<_>>()
+                    });
+                    let (chain, slow) = (back.as_ref().unwrap_or(chain), slow_back.as_ref().unwrap_or(slow));
                     // A blended band's easing arcs and routed links' end legs keep to its front's
                     // region, wider than where its links may run.
                     let arcs_in: &[Region2] = if front.links.is_some() { &front.region } else { cleared };
                     stop.check()?;
-                    let slowed = &clear_on_swept(kernel, before, &chain.segs, slow_of(pi, k, c), feeds.light_cuts)?;
+                    let slowed = &clear_on_swept(kernel, before, &chain.segs, slow, feeds.light_cuts)?;
                     // The pass without its short runs along the wall: see [`off_the_wall`].
                     let short = if piece.ring.is_empty() || chain.closed { None } else { off_the_wall(&piece.region, &chain.segs, WALL_RUN * ae) };
                     let ended: &[Seg2] = short.as_ref().map_or(&chain.segs, |s| s.ended.as_slice());
@@ -3959,7 +4040,8 @@ fn cut_worked<K: Regions>(
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(first) = sh.both.first()
-                        && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, first.start(), first.start_tangent(), cutter.radius)?
+                        && let Some((out_arcs, in_arc)) =
+                            lead_arcs(kernel, arcs_in, air, e, t, first.start(), first.start_tangent(), cutter.radius, backs)?
                         && let Some(end) = out_arcs.last().map(|a| a.end())
                         && link_inside(kernel, cleared, end, in_arc.start())?
                     {
@@ -3983,7 +4065,7 @@ fn cut_worked<K: Regions>(
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
-                        && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, q, t1, cutter.radius)?
+                        && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, q, t1, cutter.radius, backs)?
                     {
                         lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &out_arcs, z, split)?;
                         start_arc = Some(in_arc);
@@ -4041,7 +4123,7 @@ fn cut_worked<K: Regions>(
                             && down
                             && let (Some(h), Some((e, t))) = (here0, prev_end)
                             && h.dist(e) <= TOL
-                            && let Some(a) = ease_arc_any(kernel, arcs_in, air, e, t, cutter.radius)?
+                            && let Some(a) = ease_arc_any(kernel, arcs_in, air, e, t, cutter.radius, backs[0])?
                         {
                             lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &[a], z, split)?;
                         }
