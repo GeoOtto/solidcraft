@@ -458,13 +458,8 @@ mod tests {
             self.here(NcMotionKind::ToolChange { tool, by_hand: false })
         }
         fn time(&self, m: &Machine, o: &TimeOptions) -> NcTime {
-            program_time(
-                &NcReadBack { motions: self.motions.clone(), findings: Vec::new(), sections: self.sections.clone() },
-                m,
-                o,
-                &|| false,
-            )
-            .unwrap()
+            program_time(&NcReadBack { motions: self.motions.clone(), findings: Vec::new(), sections: self.sections.clone() }, m, o, &|| false)
+                .unwrap()
         }
     }
 
