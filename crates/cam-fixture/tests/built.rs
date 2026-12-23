@@ -191,7 +191,16 @@ fn a_joint_point_is_known_by_its_place_and_one_that_is_gone_leaves_the_piece_whe
 #[test]
 fn a_damaged_or_endless_recipe_is_refused_by_name() {
     let piece = |id: &str, of: PieceOf, on: Option<Mount>| Piece { id: id.into(), of, config: config(None, on), joint: None };
-    let made = |id: &str, pieces| BuiltFixture { format: FORMAT.into(), version: VERSION, id: id.into(), name: id.into(), proshop: None, pieces };
+    let made = |id: &str, pieces| BuiltFixture {
+        format: FORMAT.into(),
+        version: VERSION,
+        id: id.into(),
+        name: id.into(),
+        proshop: None,
+        number: None,
+        asked: None,
+        pieces,
+    };
     let ring = [made("a", vec![piece("p", PieceOf::Built("b".into()), None)]), made("b", vec![piece("p", PieceOf::Built("a".into()), None)])];
     assert!(expand("a", &ring, &library(), "fx").unwrap_err().contains("inside itself"));
     // Each one holds the next twice: it would come to thousands.
@@ -225,8 +234,18 @@ fn pieces_the_library_lacks_count_too_so_a_nested_recipe_ends() {
     let nested: Vec<BuiltFixture> = (0..8)
         .map(|k| {
             let of = || if k == 7 { PieceOf::Fixture("gone".into()) } else { PieceOf::Built(format!("k{}", k + 1)) };
-            let pieces = (0..5).map(|n| piece(&format!("p{n}"), of(), (n > 0).then(|| Mount { at: Some(at([0.0; 3])), ..on("p0", 1).unwrap() }))).collect();
-            BuiltFixture { format: FORMAT.into(), version: VERSION, id: format!("k{k}"), name: "K".into(), proshop: None, pieces }
+            let pieces =
+                (0..5).map(|n| piece(&format!("p{n}"), of(), (n > 0).then(|| Mount { at: Some(at([0.0; 3])), ..on("p0", 1).unwrap() }))).collect();
+            BuiltFixture {
+                format: FORMAT.into(),
+                version: VERSION,
+                id: format!("k{k}"),
+                name: "K".into(),
+                proshop: None,
+                number: None,
+                asked: None,
+                pieces,
+            }
         })
         .collect();
     assert!(expand("k0", &nested, &library(), "fx").unwrap_err().contains("more than"));

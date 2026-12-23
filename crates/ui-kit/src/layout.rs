@@ -29,13 +29,6 @@ pub fn with_label_icons<R>(ui: &mut Ui, icons: fn(&str) -> Option<&'static str>,
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_ICONS, LabelIcons(icons))), add).inner
 }
 
-/// Within `add`, every labelled row stacks: its label is a small line over a control the full
-/// width of the row, so two or more rows fit side by side in a narrow panel. Handles, label
-/// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
-pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
-}
-
 /// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
 const STEADY_ROWS: &str = "sc_steady_rows";
 
@@ -62,6 +55,13 @@ fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
         *count - 1
     });
     Some(row.with(before))
+}
+
+/// Within `add`, every labelled row stacks: its label is a small line over a control the full
+/// width of the row, so two or more rows fit side by side in a narrow panel. Handles, label
+/// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
+pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
 }
 
 /// Whether rows here are inside [`with_label_icons`].
@@ -344,13 +344,23 @@ pub enum StatusTone {
 /// Full-width, wrapping status or refusal text. Place directly in the form, outside a `row`:
 /// rows clip their controls to one line. Tokens: `font_label, text_dim, warning, error`.
 pub fn status_line(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Wrap)
+}
+
+/// [`status_line`] on one line, for a strip of a fixed height: cut short where it does not fit,
+/// with the whole of it on hover. Tokens: `font_label, text_dim, warning, error`.
+pub fn status_line_short(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Truncate)
+}
+
+fn status(ui: &mut Ui, text: &str, tone: StatusTone, wrap: egui::TextWrapMode) -> Response {
     let t = Tokens::get();
     let ink = match tone {
         StatusTone::Dim => t.text_dim,
         StatusTone::Warning => t.warning,
         StatusTone::Error => t.error,
     };
-    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap());
+    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap_mode(wrap));
     solidcraft_ui_registry::publish_rect(&format!("dialog:status:{text}"), response.rect);
     response
 }
@@ -1300,8 +1310,12 @@ pub fn divider(ui: &mut Ui, key: &str) {
 /// Give a compound row's subfield its accessible name without allocating layout space.
 /// Name a subfield without allocating another row. Tokens: `none`.
 pub fn named_control<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().id_salt(label).ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add)
-        .inner
+    // As a row's control: a line that comes and goes above it leaves the cursor in it.
+    let known_by = match steady_row_id(ui, label) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(label),
+    };
+    ui.scope_builder(known_by.ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add).inner
 }
 
 /// Publish geometry without replacing native accessibility. Tokens: `none`.

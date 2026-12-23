@@ -133,6 +133,7 @@ pub(crate) enum Field {
     BlendExtension,
     Tolerance,
     CutDirection,
+    CoverUndrilled,
     CapHoles,
     CapWidth,
     Spiral,
@@ -189,6 +190,7 @@ impl Field {
         F::BlendExtension,
         F::Tolerance,
         F::CutDirection,
+        F::CoverUndrilled,
         F::CapHoles,
         F::CapWidth,
         F::Spiral,
@@ -243,6 +245,7 @@ impl Field {
             F::BlendExtension => "blend_extension",
             F::Tolerance => "tolerance",
             F::CutDirection => "cut_direction",
+            F::CoverUndrilled => "cover_undrilled",
             F::CapHoles => "cap_holes",
             F::CapWidth => "cap_width",
             F::Spiral => "spiral",
@@ -296,6 +299,7 @@ impl Field {
             F::BlendBand => tr!("ui.cam_op_blend_band"),
             F::BlendExtension => tr!("ui.cam_op_blend_extension"),
             F::Tolerance => tr!("ui.cam_op_tolerance"),
+            F::CoverUndrilled => tr!("ui.cam_op_cover_undrilled"),
             F::CapHoles => tr!("ui.cam_op_cap_holes"),
             F::CapWidth => tr!("ui.cam_op_cap_width"),
             F::Spiral => tr!("ui.cam_op_spiral"),
@@ -344,6 +348,7 @@ impl Field {
             | F::RigidTap
             | F::SpringPass
             | F::Ramp
+            | F::CoverUndrilled
             | F::CapHoles
             | F::Spiral
             | F::SharpCorners => Measure::Tick,
@@ -395,7 +400,7 @@ impl Field {
             F::BlendExtension => s == S::Blend,
             F::Tolerance => s.is_3d(),
             F::CutDirection => s.is_3d() && s != S::Adaptive3d,
-            F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow),
+            F::CoverUndrilled | F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow),
             F::Spiral => matches!(s, S::SteepShallow | S::Contour3d),
             F::ProbeClearance | F::Overtravel => s == S::Probe,
             F::LetterHeight | F::EngraveDepth | F::EngraveClearance | F::SharpCorners => s == S::Engrave,
@@ -451,6 +456,7 @@ impl Field {
             F::RigidTap => &mut f.rigid,
             F::SpringPass => &mut f.spring_pass,
             F::Ramp => &mut f.ramp,
+            F::CoverUndrilled => &mut f.cover_undrilled,
             F::CapHoles => &mut f.cap_holes,
             F::Spiral => &mut f.spiral,
             F::SharpCorners => &mut f.sharp_corners,

@@ -385,9 +385,23 @@ pub struct BuiltFixtureSaveParams {
     /// The replaced one's hash, as `cam.fixtures.built` listed it.
     #[serde(default)]
     pub was: Option<String>,
-    /// Its record page in ProShop (`https://`).
+    /// Its record page in ProShop (`https://`). Left out, a replaced one keeps its own.
     #[serde(default)]
     pub proshop: Option<String>,
+    /// Ask ProShop for its fixture number: it answers later, and `cam.fixtures.built.numbers`
+    /// reads the answer.
+    #[serde(default)]
+    pub number: Option<BuiltFixtureNumber>,
+}
+
+/// The ProShop fixture number a built fixture is to have.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum BuiltFixtureNumber {
+    /// The next one, on a new record.
+    New,
+    /// The number of a fixture ProShop already has.
+    Existing { fixture_number: String },
 }
 
 /// Bring a built fixture's pieces out of the library.
@@ -420,6 +434,21 @@ pub struct BuiltFixtureSaved {
     pub fixture: Value,
     pub sha256: String,
     pub replaced: bool,
+    /// ProShop was asked for its number with this save.
+    pub asked: bool,
+    /// Why ProShop could not be asked; the fixture itself is saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_problem: Option<String>,
+}
+
+/// What ProShop has answered so far.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BuiltFixtureNumbers {
+    /// One per fixture that has a number or asked for one: `id`, `name`, its `number` with
+    /// `proshop`, whether it `waits` for an answer, and the `problem` ProShop answered.
+    pub fixtures: Vec<Value>,
+    /// Answer files that don't read.
+    pub problems: Vec<String>,
 }
 
 /// A built fixture's pieces.

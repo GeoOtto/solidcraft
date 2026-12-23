@@ -34,6 +34,9 @@ fn georges_list_of_twenty_three_folds_to_a_few_lines_the_worst_first() {
         at: Vec3::new(0.0, 0.0, 0.0),
         kind: FindingKind::FixtureUnchecked { fixture: "vise".into(), reason: "no model".into() },
     });
+    assert_eq!(finding_counts(&found), Counts { red: 1, other: 15 });
+    let not_made = ShownFinding { at: Vec3::new(0.0, 0.0, 0.0), kind: FindingKind::NotMade { why: "nothing to cut".into(), lengths: Vec::new() } };
+    assert_eq!(finding_lines(&[not_made], "in")[0].at, None, "a toolpath that was not made has no place to show");
     let groups = fold(finding_lines(&found, "in"));
     assert_eq!(groups.iter().map(|g| g.lines.len()).collect::<Vec<_>>(), [1, 13, 2], "{groups:?}");
     assert!(groups[0].lines[0].red && groups[0].lines[0].at.is_none(), "the real problem first, with no place to show: {groups:?}");
@@ -60,11 +63,11 @@ fn lines_fold_only_when_they_say_the_same() {
 #[test]
 fn the_panels_line_counts_problems_in_red_and_warnings_apart() {
     crate::i18n::install();
-    let (r, w) = (Line::words("a", true), Line::words("b", false));
-    assert_eq!(summary(&[]), None);
-    assert_eq!(summary(&[w.clone(), w.clone()]), Some((tr!("ui.cam.findings_count", count = "2").to_string(), false)));
-    assert_eq!(summary(std::slice::from_ref(&r)), Some((tr!("ui.cam.warnings.problems", count = "1").to_string(), true)));
-    assert_eq!(summary(&[r, w]), Some((tr!("ui.cam.warnings.problems_and_warnings", problems = "1", warnings = "1").to_string(), true)));
+    let of = |red, other| summary(Counts { red, other });
+    assert_eq!(of(0, 0), None);
+    assert_eq!(of(0, 2), Some((tr!("ui.cam.findings_count", count = "2").to_string(), false)));
+    assert_eq!(of(1, 0), Some((tr!("ui.cam.warnings.problems", count = "1").to_string(), true)));
+    assert_eq!(of(1, 1), Some((tr!("ui.cam.warnings.problems_and_warnings", problems = "1", warnings = "1").to_string(), true)));
 }
 
 #[test]

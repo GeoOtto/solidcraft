@@ -22,7 +22,7 @@ macro_rules! design_preferences {
             /// doesn't know).
             default_projection: Projection = Projection::Third, PAGE_DESIGN;
             /// Units of new designs.
-            default_units: String = "mm".into(), PAGE_DESIGN;
+            default_units: String = crate::fork_options::OPEN_IN_UNITS.unwrap_or("mm").into(), PAGE_DESIGN;
             /// The folder Save and Save As open in for a design that has never been saved (#5522). Empty:
             /// the folder last used, as before. The desktop app reads it; the web app has no folders.
             designs_folder: String = String::new(), PAGE_DESIGN;

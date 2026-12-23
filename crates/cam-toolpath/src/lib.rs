@@ -63,6 +63,7 @@ pub mod thread;
 pub mod trace;
 mod trim;
 pub mod uncut;
+mod weld;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -337,12 +338,22 @@ pub fn generate_with<K: Regions>(
     fixtures: Option<&dyn fixtures::Fixtures>,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
+    // Outlines from another CAD's file may not quite close: they are closed before anything reads
+    // them (George's bar, 2026-12-23).
+    let closed = weld::geometry(geometry);
+    let geometry = closed.as_ref().unwrap_or(geometry);
     let made = made(kernel, setup, op, tool, geometry, remaining, fixtures, stop);
     // The stop also ends a boolean part way, which then answers as one that failed.
     stop.check()?;
     match made {
         Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
-        Err(e) => Ok(not_made(op, tool, geometry, &e)),
+        Err(e) => {
+            // The kernel's own words are for whoever mends it, never for the panel.
+            if let ToolpathError::Kernel(why) = &e {
+                log::warn!("{}: no toolpath made: {why}", op.name);
+            }
+            Ok(not_made(op, tool, geometry, &e))
+        }
         Ok(t) => Ok(t),
     }
 }
@@ -391,7 +402,7 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
             note(format!("No toolpath made: tool {number} has a {degrees}° profile; the default thread depth is for 60°, so give the depth"), &[])
         }
         ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
-        ToolpathError::Kernel(why) => note(format!("No toolpath made: a step of the geometry could not be worked out ({why})"), &[]),
+        ToolpathError::Kernel(_) => note("No toolpath made: the tool's path along the picked shape could not be worked out".into(), &[]),
         ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
         ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the operations before could not be read ({why})"), &[]),
         ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
@@ -576,9 +587,9 @@ fn made<K: Regions>(
         Strategy::Contour2d { side: Side::Inside | Side::Outside, .. } | Strategy::Chamfer2d { .. } => &geometry.own_part,
         _ => &[],
     };
-    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock };
-    let alone = other_parts.is_empty() && own.is_empty();
-    let fixtures: Option<&dyn fixtures::Fixtures> = if alone { workholding } else { Some(&surroundings) };
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, not_kept: Default::default() };
+    let alone = workholding.is_none() && other_parts.is_empty() && own.is_empty();
+    let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
     let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
         Strategy::Face { passes, ends } => {
@@ -835,7 +846,16 @@ fn made<K: Regions>(
                 let outermost =
                     passes.radial_stock_to_leave + f64::from(*finish_passes) * finish_stepover + f64::from(stepovers - 1) * passes.stepover;
                 let z = passes.bottom + passes.axial_stock_to_leave;
-                findings.extend(contour::stock_past_outermost(kernel, regions, cutter, *side, outline, outermost, passes.stepover, z, stop)?);
+                // Only a note about the stock: one that can't be worked out loses no toolpath.
+                match contour::stock_past_outermost(kernel, regions, cutter, *side, outline, outermost, passes.stepover, z, stop) {
+                    Ok(left) => findings.extend(left),
+                    Err(ToolpathError::Kernel(why)) => {
+                        log::warn!("{}: stock past the roughing passes not checked: {why}", op.name);
+                        let at = moves.last().map_or([0.0, 0.0, z], |m| m.to);
+                        findings.push(Finding { at, kind: FindingKind::note(STOCK_PAST_UNCHECKED_NOTE, &[]) });
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             moves
         }
@@ -1389,6 +1409,7 @@ fn made<K: Regions>(
         let at =
             moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
+        fixture_findings.extend(surroundings.not_kept_findings(at));
         if !keeps_out {
             fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
         } else if workholding.is_some() && !fixtures::Column::of(tool).holder && !moves.is_empty() {
@@ -1790,16 +1811,18 @@ fn opened_ends<K: Regions>(
             let far = n * (beyond + reach);
             let (ia, ib) = (a + t * HAIR, b - t * HAIR);
             let probe = polygon(vec![ia + n * HAIR, ia + far, ib + far, ib + n * HAIR]);
-            let mut blocked = false;
-            for o in part {
-                let met = kernel
-                    .region_boolean(std::slice::from_ref(&probe), &o.regions, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
-                    .map_err(ToolpathError::kernel)?;
-                if !met.is_empty() {
-                    blocked = true;
-                    break;
-                }
-            }
+            // One region at a time, as a prism's may overlap one another, which the kernel refuses; one
+            // it can't read counts as in the way, the safe side.
+            let blocked = part.iter().flat_map(|o| &o.regions).any(|r| {
+                kernel
+                    .region_boolean(
+                        std::slice::from_ref(&probe),
+                        std::slice::from_ref(r),
+                        solidcraft_kernel_api::BoolOp::Intersect,
+                        offset::BOOLEAN_TOLERANCE,
+                    )
+                    .map_or(true, |met| !met.is_empty())
+            });
             let mid = a + (b - a) * 0.5;
             if blocked {
                 out.notes.push(Finding {
@@ -1917,6 +1940,9 @@ fn chamfer_levels(g: &Geometry, top: f64) -> Vec<ChamferLevel> {
 
 /// Two chamfer picks closer in height than this (mm) are cut as one level.
 const LEVEL_TOL: f64 = 1e-6;
+
+/// Said when a contour's roughing passes can't be held against the stock's outline.
+pub const STOCK_PAST_UNCHECKED_NOTE: &str = "Stock past the roughing passes was not checked: look for any left standing outside them";
 
 /// The note on a 2D adaptive whose optimal load is more than its passes take
 /// ([`adaptive::most_load`]): its lengths are the load asked for and the load it was cut at.

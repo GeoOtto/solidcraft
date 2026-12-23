@@ -2172,6 +2172,7 @@ mod tests {
             shallow_angle: None,
             edge_band: 0.0,
             cap_openings: None,
+            cover_undrilled: false,
             spiral: false,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
@@ -2200,6 +2201,7 @@ mod tests {
                 shallow_angle,
                 edge_band: 0.0,
                 cap_openings: None,
+                cover_undrilled: false,
                 spiral: false,
             },
             other => other,
@@ -2223,6 +2225,7 @@ mod tests {
                 shallow_angle: None,
                 edge_band: band,
                 cap_openings: None,
+                cover_undrilled: false,
                 spiral: false,
             },
             other => other,

@@ -29,7 +29,7 @@ const MAX_UP: usize = 3;
 /// Longest part number, revision or folder taken.
 const MAX_TEXT: usize = 1024;
 /// Where the shop keeps the customers' part folders, until Preferences names another (Preview only).
-const CUSTOMERS_FOLDER: &str = r"K:\Current Projects";
+pub(crate) const CUSTOMERS_FOLDER: &str = r"K:\Current Projects";
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Find Approved Print", crate::checked!("print.find", find))
     .icon("zoom")

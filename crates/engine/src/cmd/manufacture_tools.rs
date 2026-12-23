@@ -67,14 +67,14 @@ fn said_format(path: &Path) -> Option<String> {
     Some(word.to_string())
 }
 
-/// Whether a `*.json` in the library folder is one of its libraries: what the file says it is,
-/// else its name. A damaged library is still one, so it is listed and its fault is shown.
+/// Whether a `*.json` in the library folder is one of its libraries: never the shop's other files
+/// (the export's record says a library's own format), else what the file says it is. A damaged
+/// library is still one, so it is listed and its fault is shown.
 fn is_library(dir: &Path, name: &str) -> bool {
-    match said_format(&dir.join(format!("{name}.json"))) {
-        Some(f) if f.starts_with(library::FAMILY.prefix) => true,
-        Some(f) if f.starts_with("solidcraft-") => false,
-        _ => !NOT_LIBRARIES.iter().any(|other| name.eq_ignore_ascii_case(other)),
+    if NOT_LIBRARIES.iter().any(|other| name.eq_ignore_ascii_case(other)) {
+        return false;
     }
+    said_format(&dir.join(format!("{name}.json"))).is_none_or(|f| f.starts_with(library::FAMILY.prefix) || !f.starts_with("solidcraft-"))
 }
 
 /// The library names in a folder: each `*.json` whose name passes the library name check.

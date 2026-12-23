@@ -5,6 +5,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use solidcraft_cam_sheet::features::PrintUnits;
+use solidcraft_doc::manufacture_print::UnitsFrom;
 
 /// `print.features`: the callouts a print gave (as `solidcraft-cli print-callouts` reads them),
 /// matched to the model as `print.match` does, written as the numbered feature list.
@@ -211,6 +213,14 @@ pub struct PrintListed {
     /// the same file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// The units it was read in, `in` or `mm`, and how they were told: `given`, `bracketed`,
+    /// `note`, `model` or `default` (as `print.match`). Absent on a print read before they were kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub units: Option<PrintUnits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub units_from: Option<UnitsFrom>,
     pub rows: Vec<PrintRowListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
@@ -264,6 +274,11 @@ pub struct PrintRowListed {
     pub number: u32,
     /// The callout as printed.
     pub text: String,
+    /// The unit it was read in, `in` or `mm`, when not the print's: accepted or left off before
+    /// the print was read again in the other unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub read_in: Option<PrintUnits>,
     /// `waiting` (a note on the model), `accepted`, `left_off` (a person's choice) or
     /// `not_on_model` (with `why`).
     pub state: String,

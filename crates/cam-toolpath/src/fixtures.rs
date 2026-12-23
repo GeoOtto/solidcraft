@@ -24,6 +24,7 @@
 //! holds the program for its own check.
 
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 use cad_values::Region2;
 use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool, ToolKind};
@@ -91,6 +92,12 @@ pub trait Fixtures {
     /// The radial stock the operation leaves, left on the other part bodies too (mm).
     fn part_stock(&self) -> f64 {
         0.0
+    }
+    /// Told that the cut was not kept off `name`, whose outline the kernel could not work with.
+    /// Whether it will be said to the user: where it won't, the operation is refused instead.
+    fn not_kept(&self, name: &str) -> bool {
+        let _ = name;
+        false
     }
 }
 
@@ -167,6 +174,28 @@ pub(crate) struct Surroundings<'a> {
     pub parts: &'a [Obstacle],
     pub own: &'a [OwnSection],
     pub stock: f64,
+    /// What the cut was not kept off after all ([`Fixtures::not_kept`]).
+    pub not_kept: Mutex<BTreeSet<String>>,
+}
+
+impl Surroundings<'_> {
+    /// A red finding for each body and fixture the cut was not kept off.
+    pub fn not_kept_findings(&self, at: [f64; 3]) -> Vec<Finding> {
+        let lost = self.not_kept.lock().map(|l| l.clone()).unwrap_or_default();
+        let part = |n: &str| self.parts.iter().any(|o| o.name == n) || self.own.iter().any(|o| o.name == n);
+        let said = |name: String| {
+            let kind = if part(&name) {
+                let why =
+                    format!("The outline of {name} could not be worked out here, so the tool was not kept out of it: check this toolpath beside it");
+                FindingKind::PartNotKept { body: name, why }
+            } else {
+                let reason = "its outline could not be worked out here, so the tool was not kept out of it".to_string();
+                FindingKind::FixtureUnchecked { fixture: name, reason }
+            };
+            Finding { at, kind }
+        };
+        lost.into_iter().map(said).collect()
+    }
 }
 
 impl Fixtures for Surroundings<'_> {
@@ -200,6 +229,56 @@ impl Fixtures for Surroundings<'_> {
     fn part_stock(&self) -> f64 {
         if self.stock.is_finite() { self.stock.max(0.0) } else { 0.0 }
     }
+    fn not_kept(&self, name: &str) -> bool {
+        self.not_kept.lock().map(|mut l| l.insert(name.to_string())).is_ok()
+    }
+}
+
+/// `new` joined to the first of `sets` the kernel joins it to, or a set of its own: material kept
+/// off in several overlapping pieces is kept off all the same. A join the kernel refuses (faces of
+/// touching bodies a hair apart: George's bar, 2026-12-23) used to lose the whole toolpath. Once
+/// [`JOINS_REFUSED`] sets stand apart no more joins are tried.
+fn join_or_keep<K: Regions>(kernel: &K, sets: &mut Vec<Vec<Region2>>, new: Vec<Region2>) {
+    if new.is_empty() {
+        return;
+    }
+    if sets.len() <= JOINS_REFUSED
+        && let Some(last) = sets.last_mut()
+        && let Ok(both) = kernel.region_boolean(last, &new, BoolOp::Union, BOOLEAN_TOLERANCE)
+    {
+        *last = both;
+        return;
+    }
+    sets.push(new);
+}
+
+/// How many refused joins are met before the rest is kept apart without trying: a refusal is slow.
+const JOINS_REFUSED: usize = 4;
+
+/// `regions` (overlapping or not) grown by `by`: together, else one at a time. The second is whether
+/// one could not be grown at all, and is missing.
+fn grown_apart<K: Regions>(kernel: &K, sets: Vec<Vec<Region2>>, by: f64) -> Result<(Vec<Vec<Region2>>, bool), ToolpathError> {
+    let (mut out, mut lost) = (Vec::new(), false);
+    for set in sets {
+        match offset_regions(kernel, &set, by) {
+            Ok(grown) => out.push(grown),
+            Err(ToolpathError::Kernel(_)) => {
+                for r in &set {
+                    match offset_regions(kernel, std::slice::from_ref(r), by) {
+                        Ok(grown) => out.push(grown),
+                        Err(ToolpathError::Kernel(why)) => {
+                            log::warn!("an outline to keep off could not be grown by {by:.6} mm: {why}");
+                            lost = true;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    out.retain(|g| !g.is_empty());
+    Ok((out, lost))
 }
 
 /// The height every link and rapid must stay at or above: over the tallest fixture by the axial
@@ -404,7 +483,8 @@ impl<'a> KeepOut<'a> {
     }
 
     /// `K(z)` per fixture: where the tool centre must not be at depth `z` (or on the way down to
-    /// it), each fixture's region grown by the radius of every tool band that meets it.
+    /// it), each fixture's region grown by the radius of every tool band that meets it. One whose
+    /// pieces the kernel can't join comes as several entries of its name.
     ///
     /// # Errors
     /// A section the fixtures refuse ([`ToolpathError::Fixtures`]), or a kernel refusal.
@@ -421,17 +501,7 @@ impl<'a> KeepOut<'a> {
             }
             let found = self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)?;
             for (name, region) in found {
-                let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
-                if grown.is_empty() {
-                    continue;
-                }
-                match out.iter_mut().find(|(n, _)| *n == name) {
-                    Some((_, k)) => {
-                        let both = kernel.region_boolean(k, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-                        *k = both;
-                    }
-                    None => out.push((name, grown)),
-                }
+                self.add_grown(kernel, &name, vec![vec![region]], band.radius + self.margin, &mut out)?;
             }
         }
         self.parts_at(kernel, z, &mut out)?;
@@ -439,12 +509,35 @@ impl<'a> KeepOut<'a> {
         Ok(out)
     }
 
+    /// `sets` of `name`'s material grown by `by` and added to `out`.
+    fn add_grown<K: Regions>(
+        &self,
+        kernel: &K,
+        name: &str,
+        sets: Vec<Vec<Region2>>,
+        by: f64,
+        out: &mut Vec<(String, Vec<Region2>)>,
+    ) -> Result<(), ToolpathError> {
+        let (grown, lost) = grown_apart(kernel, sets, by)?;
+        if lost && !self.fixtures.not_kept(name) {
+            return Err(ToolpathError::Kernel(format!("the outline of {name} could not be grown")));
+        }
+        let (mut same, others): (Vec<_>, Vec<_>) = std::mem::take(out).into_iter().partition(|(n, _)| n == name);
+        *out = others;
+        let mut sets: Vec<Vec<Region2>> = same.drain(..).map(|(_, k)| k).collect();
+        for g in grown {
+            join_or_keep(kernel, &mut sets, g);
+        }
+        out.extend(sets.into_iter().map(|k| (name.to_string(), k)));
+        Ok(())
+    }
+
     /// The picked part body's own share of `K(z)`, added to `out`: at each height it was read,
     /// its material grown by the tool's radius at that height over the tip, a touch not counted,
     /// so a bull nose still runs in the fillet it is there to cut.
     fn own_at<K: Regions>(&self, kernel: &K, z: f64, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
         // The material by how far it is grown, so alike radii are grown once.
-        let mut by_radius: Vec<(&str, f64, Vec<Region2>)> = Vec::new();
+        let mut by_radius: Vec<(&str, f64, Vec<Vec<Region2>>)> = Vec::new();
         // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
         let past = self.fixtures.past_own_part();
         // The edges a chamfer's cut is at: the lowest at or over its tip.
@@ -466,23 +559,14 @@ impl<'a> KeepOut<'a> {
             }
             match by_radius.iter_mut().find(|(n, g, _)| *n == s.name && (*g - by).abs() < 1e-9) {
                 Some((_, _, all)) => {
-                    let new: Vec<Region2> = s.regions.iter().filter(|r| !all.contains(r)).cloned().collect();
-                    if !new.is_empty() {
-                        *all = kernel.region_boolean(all, &new, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-                    }
+                    let new: Vec<Region2> = s.regions.iter().filter(|r| !all.iter().any(|a| a.contains(r))).cloned().collect();
+                    join_or_keep(kernel, all, new);
                 }
-                None => by_radius.push((&s.name, by, s.regions.clone())),
+                None => by_radius.push((&s.name, by, vec![s.regions.clone()])),
             }
         }
         for (name, by, regions) in by_radius {
-            let grown = offset_regions(kernel, &regions, by)?;
-            if grown.is_empty() {
-                continue;
-            }
-            match out.iter_mut().find(|(n, _)| n == name) {
-                Some((_, k)) => *k = kernel.region_boolean(k, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?,
-                None => out.push((name.to_string(), grown)),
-            }
+            self.add_grown(kernel, name, regions, by, out)?;
         }
         Ok(())
     }
@@ -492,7 +576,6 @@ impl<'a> KeepOut<'a> {
     /// stock.
     fn parts_at<K: Regions>(&self, kernel: &K, z: f64, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
         let parts = self.fixtures.parts();
-        let union = |a: &[Region2], b: &[Region2]| kernel.region_boolean(a, b, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
         let mut names: Vec<&str> = Vec::new();
         for o in parts {
             if !names.contains(&o.name.as_str()) {
@@ -500,27 +583,18 @@ impl<'a> KeepOut<'a> {
             }
         }
         for name in names {
-            let mut kept: Vec<Region2> = Vec::new();
             for band in &self.part_column.bands {
                 let (low, high) = (z + band.low + PART_TOUCH, self.retract.max(z) + band.high - PART_TOUCH);
-                let mut standing: Vec<Region2> = Vec::new();
-                for o in parts.iter().filter(|o| o.name == name && o.top > low && o.bottom < high) {
-                    // A prism's regions may overlap one another, and stacked prisms are often alike.
-                    for r in &o.regions {
-                        if !standing.contains(r) {
-                            standing = if standing.is_empty() { vec![r.clone()] } else { union(&standing, std::slice::from_ref(r))? };
-                        }
+                // A prism's regions may overlap one another, and stacked prisms are often alike.
+                let mut seen: Vec<&Region2> = Vec::new();
+                let mut standing: Vec<Vec<Region2>> = Vec::new();
+                for r in parts.iter().filter(|o| o.name == name && o.top > low && o.bottom < high).flat_map(|o| &o.regions) {
+                    if !seen.contains(&r) {
+                        seen.push(r);
+                        join_or_keep(kernel, &mut standing, vec![r.clone()]);
                     }
                 }
-                let grown = offset_regions(kernel, &standing, band.radius + self.fixtures.part_stock() - PART_TOUCH)?;
-                kept = match (kept.is_empty(), grown.is_empty()) {
-                    (_, true) => kept,
-                    (true, false) => grown,
-                    (false, false) => union(&kept, &grown)?,
-                };
-            }
-            if !kept.is_empty() {
-                out.push((name.to_string(), kept));
+                self.add_grown(kernel, name, standing, band.radius + self.fixtures.part_stock() - PART_TOUCH, out)?;
             }
         }
         Ok(())

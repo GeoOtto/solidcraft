@@ -912,38 +912,13 @@ fn list_row_with_detail_wraps_narrow_and_stays_single_line_when_wide() {
     );
 }
 
-/// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
-/// side by side; outside it nothing changes.
-#[test]
-fn labels_above_give_the_control_the_rows_whole_width() {
-    let ctx = context();
-    let control = |above: bool| {
-        let (mut width, mut top) = (0.0, 0.0);
-        raw_frame(&ctx, egui::RawInput::default(), |ui| {
-            scope(ui, |ui| {
-                ui.set_width(150.0);
-                let start = ui.next_widget_position().y;
-                let mut add = |ui: &mut egui::Ui| {
-                    row(ui, "Spindle (rpm)", |ui| {
-                        (width, top) = (ui.max_rect().width(), ui.max_rect().top() - start);
-                    })
-                };
-                if above { with_labels_above(ui, add) } else { add(ui) }
-            })
-        });
-        (width, top)
-    };
-    let (beside, over) = (control(false), control(true));
-    assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
-    assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
-}
-
 /// A box keeps the cursor and what is typed while lines come and go above it, also when another
 /// row has its label.
 #[test]
 fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
     let ctx = crate::test_support::context();
     let mut typed = [String::from("a"), String::from("b"), String::from("c")];
+    let mut name = String::from("OP10");
     let mut frame = |lines: usize, events: Vec<egui::Event>| {
         let mut ids = Vec::new();
         crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
@@ -955,6 +930,8 @@ fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
                 for (label, value) in ["Stepover", "Stock", "Stock"].into_iter().zip(typed.iter_mut()) {
                     ids.push(row(ui, label, |ui| ui.add(egui::TextEdit::singleline(value)).id));
                 }
+                // A box with no label beside it, as a form's name.
+                ids.push(named_control(ui, "Name", |ui| ui.add(egui::TextEdit::singleline(&mut name)).id));
             });
         });
         (ids, typed.clone())
@@ -1064,4 +1041,47 @@ fn a_right_click_on_a_rows_name_or_box_opens_its_menu() {
             assert_eq!(picked.as_deref(), Some("mine"), "name over the box {above}, on the name {on_name}");
         }
     }
+}
+
+/// A long line in a strip of one row stays on that row.
+#[test]
+fn a_short_status_line_takes_one_row() {
+    let ctx = context();
+    let height = |line: fn(&mut egui::Ui, &str, StatusTone) -> egui::Response| {
+        let mut tall = 0.0;
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                tall = line(ui, "Nothing on the riser holds the stock yet. Its place is a guess.", StatusTone::Warning).rect.height();
+            })
+        });
+        tall
+    };
+    assert!(height(status_line) > height(status_line_short) * 1.8);
+}
+
+/// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
+/// side by side; outside it nothing changes.
+#[test]
+fn labels_above_give_the_control_the_rows_whole_width() {
+    let ctx = context();
+    let control = |above: bool| {
+        let (mut width, mut top) = (0.0, 0.0);
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                let start = ui.next_widget_position().y;
+                let mut add = |ui: &mut egui::Ui| {
+                    row(ui, "Spindle (rpm)", |ui| {
+                        (width, top) = (ui.max_rect().width(), ui.max_rect().top() - start);
+                    })
+                };
+                if above { with_labels_above(ui, add) } else { add(ui) }
+            })
+        });
+        (width, top)
+    };
+    let (beside, over) = (control(false), control(true));
+    assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
+    assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
 }

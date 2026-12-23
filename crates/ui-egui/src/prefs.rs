@@ -1598,8 +1598,8 @@ pub fn dimension_colour(p: &Prefs, driven: bool) -> egui::Color32 {
     }
 }
 
-/// The colour Manufacture draws the in-process stock in: the user's colour when set, else the
-/// theme's yellow for the view (`cam_stock`).
+/// The colour Manufacture draws the stock in, in the setup form and in process: the user's colour
+/// when set, else the theme's yellow for the view (`cam_stock`).
 pub fn cam_stock_colour(p: &Prefs) -> egui::Color32 {
     match p.cam_stock_colour {
         Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
@@ -4957,6 +4957,12 @@ pub fn migrate(mut p: Prefs) -> Prefs {
         p.escape_twice_finishes_sketch = false;
         p.escape_twice_migrated = true;
     }
+    // The shop's build shows the selection's size by default: on once for preferences saved while
+    // it was off by default. Turned off from then on, it stays.
+    if !p.quick_measure_migrated {
+        p.quick_measure |= crate::fork_options::QUICK_MEASURE;
+        p.quick_measure_migrated = true;
+    }
     let valid_resource = |(kind, id): &(String, String)| !kind.is_empty() && kind.len() <= 64 && !id.is_empty() && id.len() <= 4096;
     p.render_library_favorites = p.render_library_favorites.into_iter().filter(valid_resource).take(256).collect();
     p.render_library_recent = p.render_library_recent.into_iter().filter(valid_resource).take(32).collect();
@@ -5187,6 +5193,7 @@ pub fn lenient(saved: &serde_json::Value) -> Prefs {
         o.insert("agent_chat_turn_limit_migrated".into(), serde_json::Value::Bool(false));
         o.insert("navigator_texture_migrated".into(), serde_json::Value::Bool(false));
         o.insert("escape_twice_migrated".into(), serde_json::Value::Bool(false));
+        o.insert("quick_measure_migrated".into(), serde_json::Value::Bool(false));
         for (k, v) in src.iter().take(1000) {
             // Keys this version doesn't have are ignored anyway.
             if !o.contains_key(k) && !LEGACY_PANEL_FIELDS.contains(&k.as_str()) {
@@ -7084,6 +7091,8 @@ mod tests {
     fn preferred_units_update_only_a_blank_unsaved_design() {
         for design in ["new", "saved", "content"] {
             let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+            // The shop's build starts in inches already.
+            app.preferences.default_units = "mm".into();
             match design {
                 "saved" => app.session.path = Some("empty.solidcraft".into()),
                 "content" => {
@@ -7106,7 +7115,7 @@ mod tests {
                 super::control(&mut app, &serde_json::json!({"button": "cancel"})).unwrap();
                 assert_eq!(app.session.doc.units, "in");
                 super::defaults(&mut app, super::PAGE_DESIGN);
-                assert_eq!(app.session.doc.units, "mm");
+                assert_eq!(app.session.doc.units, super::Prefs::default().default_units);
                 assert!(!app.session.is_dirty());
                 assert!(app.session.undo.is_empty());
             }
@@ -15680,6 +15689,23 @@ mod tests {
             lenient(&json!({"navigator_texture": "themed", "navigator_texture_migrated": true, "msaa": "lots"})).navigator_texture,
             NavigatorTexture::Themed
         );
+    }
+
+    /// The shop's build turns the selection's size on once for preferences saved before it was the
+    /// default; SolidCraft's own leaves them alone.
+    #[test]
+    fn the_selections_size_is_on_once_in_the_shop_build_for_older_preferences() {
+        let shop = crate::fork_options::SHOP_BUILD;
+        assert_eq!(Prefs::default().quick_measure, shop);
+        assert_eq!(lenient(&json!({"quick_measure": false})).quick_measure, shop);
+        assert_eq!(lenient(&json!({"quick_measure": false, "msaa": "lots"})).quick_measure, shop, "the read that drops a bad value");
+        assert!(lenient(&json!({"quick_measure": true})).quick_measure);
+        // Turned off since, it stays off across a save and a restart.
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        control(&mut app, &json!({"quick_measure": false})).unwrap();
+        let mut restored = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        restored.load_prefs(&app.prefs());
+        assert!(!restored.preferences.quick_measure);
     }
 
     #[test]

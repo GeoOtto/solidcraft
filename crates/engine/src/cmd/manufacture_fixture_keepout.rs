@@ -19,7 +19,7 @@ use std::path::Path;
 
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, Setup, SetupFinding};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, FixtureUse, Operation, Setup, SetupFinding};
 use solidcraft_kernel::Body;
 use solidcraft_math::Vec3;
 
@@ -95,7 +95,7 @@ pub fn wcs_to_work_plane(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Option<[[f64;
 /// No change.
 pub const SAME_FRAME: [[f64; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
-fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]), String> {
+pub(crate) fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]), String> {
     let moved = solidcraft_kernel::transform_matrix(body, *to_frame).map_err(|e| e.to_string())?;
     let b = moved.exact_bounds().map_err(|e| e.to_string())?;
     Ok(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
@@ -287,8 +287,8 @@ const MODEL_HASH_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A key for everything [`fixture_keepout`] reads apart from the design's bodies: the setup's
 /// workholding, fixture body names and zero (WCS), the stock box the library fixtures are placed
-/// on, the operation's frame, the library file as it is now, and each model file's content (its
-/// size and time past [`MODEL_HASH_BYTES`]). A design body's change is the caller's (the toolpath
+/// on, the operation's frame, the library file as it is now, and the content of each model file, a
+/// fitted jaw set's own included (its size and time past [`MODEL_HASH_BYTES`]). A design body's change is the caller's (the toolpath
 /// key covers the design). It changes whenever the answer could (and sometimes when it would
 /// not): an edited or removed library entry, a model swapped on disk, a folder set or cleared. A
 /// toolpath made under another key is out of date.
@@ -306,21 +306,36 @@ pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Opti
         let library =
             crate::slicer_icon::read_capped(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64);
         text.extend(sha256_hex(&library.unwrap_or_default()).as_bytes());
+        // A fitted jaw set can have a file of its own (Verify Vera, 2026-12-23). Which set is fitted
+        // is the placement's to say; when it can't, every set the fixture has counts.
+        let own_file = |u: &FixtureUse| u.def.jaw_sets.iter().any(|j| j.model.is_some());
+        let placed = setup.workholding.iter().any(own_file).then(|| solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok());
+        let placed = placed.flatten();
         for u in &setup.workholding {
-            // A model file up to MODEL_HASH_BYTES is keyed on what it holds (a copy tool can keep
-            // the time: Verify Vera, 2026-12-19); a bigger one on its size and time.
-            let path = folder.join(&u.def.model.path);
-            let meta = if solidcraft_cam_fixture::model_path_is_valid(&u.def.model.path) { std::fs::metadata(&path).ok() } else { None };
-            let stamp = match meta {
-                Some(m) if m.len() <= MODEL_HASH_BYTES => crate::slicer_icon::read_capped(&path, MODEL_HASH_BYTES)
-                    .map_or_else(|| format!("{:?}", (m.len(), m.modified().ok())), |b| sha256_hex(&b)),
-                Some(m) => format!("{:?}", (m.len(), m.modified().ok())),
-                None => "None".to_string(),
-            };
-            text.extend(stamp.as_bytes());
+            text.extend(model_stamp(folder, &u.def.model.path).as_bytes());
+            for m in u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref()) {
+                let fitted = |p: &solidcraft_cam_fixture::Placement| p.bodies.iter().any(|b| b.fixture == u.use_id() && b.model.as_ref() == Some(m));
+                if placed.as_ref().is_none_or(fitted) {
+                    text.extend(model_stamp(folder, &m.path).as_bytes());
+                }
+            }
         }
     }
     sha256_hex(&text)
+}
+
+/// What a model file holds, for the key: its hash up to [`MODEL_HASH_BYTES`] (a copy tool can keep
+/// the time: Verify Vera, 2026-12-19); a bigger one its size and time.
+fn model_stamp(folder: &Path, model: &str) -> String {
+    let path = folder.join(model);
+    let meta = if solidcraft_cam_fixture::model_path_is_valid(model) { std::fs::metadata(&path).ok() } else { None };
+    match meta {
+        Some(m) if m.len() <= MODEL_HASH_BYTES => {
+            crate::slicer_icon::read_capped(&path, MODEL_HASH_BYTES).map_or_else(|| format!("{:?}", (m.len(), m.modified().ok())), |b| sha256_hex(&b))
+        }
+        Some(m) => format!("{:?}", (m.len(), m.modified().ok())),
+        None => "None".to_string(),
+    }
 }
 
 #[cfg(test)]

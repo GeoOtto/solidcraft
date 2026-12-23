@@ -9,6 +9,7 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
+use solidcraft_cam_toolpath::probe::Obstacle;
 use solidcraft_cam_toolpath::uncut::uncut;
 use solidcraft_cam_toolpath::{
     Cutter, Feeds, Geometry, Hole, Loop2, MIN_ARC_CHORD, Region2, Seg2, Stop, ThreadHole, ToolpathError, Vec2, adaptive, chamfer, contour,
@@ -1386,6 +1387,95 @@ fn a_narrow_slot_is_cut_in_circles_walking_up_it() {
     assert!(first.is_some_and(|i| piece.fronts[i..].iter().all(|f| f.chains.iter().all(|c| c.closed))));
 }
 
+/// A slot open at both ends is cut in passes from both walls that meet in the middle, one side
+/// ahead of the other, so the tool also meets stock the other side has not taken yet. The feed
+/// was set as if it were gone: .667 in bitten at full feed for a .15 in load (George's Preview,
+/// 2026-12-23). The stock is followed here in small squares, so the check owes nothing to the
+/// strategy's own measure.
+#[test]
+fn passes_meeting_in_an_open_slot_are_slowed_for_the_stock_the_other_side_left() {
+    let (r, ae, w, l) = (9.525, 3.81, 101.6, 152.4);
+    let out = 3.5 * r;
+    let end = 0.6 * w;
+    let floor = Loop2 {
+        segs: vec![
+            Seg2::Line { a: v(-out, 0.0), b: v(l + out, 0.0) },
+            Seg2::Line { a: v(l + out, 0.0), b: v(l + out, end) },
+            Seg2::Line { a: v(l + out, end), b: v(-out, w) },
+            Seg2::Line { a: v(-out, w), b: v(-out, 0.0) },
+        ],
+    };
+    let centres = offset_regions(&K, &[region(floor, vec![])], -(r + 0.254)).unwrap();
+    let edge = r + 0.01;
+    let air = [region(rect(-200.0, -200.0, -edge, 200.0), vec![]), region(rect(l + edge, -200.0, l + 200.0, 200.0), vec![])];
+    let stock = [region(rect(0.0, -25.0, l, w + 25.0), vec![])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 2.5, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&centres),
+        Some(&stock),
+        Cutter { radius: r, centre_cutting: None },
+        -6.35,
+        ae,
+        &feeds(),
+        &entry,
+        adaptive::FrontStyle::default(),
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+
+    let px = 0.25;
+    let (nx, ny) = ((l / px) as usize, ((w + 50.0) / px) as usize);
+    let mut left = vec![true; nx * ny];
+    // What the tool takes at `at`, mm2.
+    let mut take = |at: Vec2| {
+        let span = |c: f64, n: usize| (((c - r) / px).floor().max(0.0) as usize)..(((c + r) / px).ceil().clamp(0.0, n as f64) as usize);
+        let mut squares = 0;
+        for j in span(at.y + 25.0, ny) {
+            for i in span(at.x, nx) {
+                let square = v((i as f64 + 0.5) * px, (j as f64 + 0.5) * px - 25.0);
+                if left[j * nx + i] && square.dist(at) <= r {
+                    left[j * nx + i] = false;
+                    squares += 1;
+                }
+            }
+        }
+        squares as f64 * px * px
+    };
+    let full = feeds().cutting;
+    let (mut from, mut widest) = ([0.0; 3], 0.0_f64);
+    for m in &moves {
+        if m.to[2] < -6.0 {
+            let count = (move_length(from, m) / 0.8).ceil().max(1.0) as usize;
+            let step = move_length(from, m) / count as f64;
+            for k in 1..=count {
+                let f = k as f64 / count as f64;
+                let at = match m.kind {
+                    MoveKind::Arc { center, ccw, .. } => {
+                        let c = v(center[0], center[1]);
+                        let (a, b) = (v(from[0], from[1]) - c, v(m.to[0], m.to[1]) - c);
+                        let turn = (b.y.atan2(b.x) - a.y.atan2(a.x)).rem_euclid(TAU);
+                        let turn = if ccw { turn } else { turn - TAU };
+                        let (sin, cos) = (a.y.atan2(a.x) + f * turn).sin_cos();
+                        c + v(cos, sin) * a.length()
+                    }
+                    _ => v(from[0] + (m.to[0] - from[0]) * f, from[1] + (m.to[1] - from[1]) * f),
+                };
+                let bite = take(at) / step.max(px);
+                if m.feed > 0.97 * full {
+                    widest = widest.max(bite);
+                }
+            }
+        }
+        from = m.to;
+    }
+    // The first touch of the stock's end faces is up to twice the load, for half a millimetre.
+    assert!(widest < 2.5 * ae, "{widest:.2} mm bitten at the full feed for a load of {ae} mm");
+}
+
 /// A level entered from the air beside the stock round a square boss, in blended passes: no
 /// pass takes more than the asked load (the corners of the stock and of the boss included), the
 /// tool stays down but for a few lifts, and every cut stays on the tool-centre floor (Ben on the
@@ -1434,6 +1524,52 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
         }
     }
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
+}
+
+/// Levels with the same area, stock and air share the passes worked out for the first of them, and
+/// each still gives the moves and notes it gives on its own, at its own height; another area gets
+/// its own passes.
+#[test]
+fn adaptive_levels_that_share_their_passes_cut_as_each_does_alone() {
+    let r = 5.0;
+    let entry =
+        |from: f64| adaptive::Entry { from, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let block = |w: f64| {
+        let tc = vec![region(rect(-3.0 * r, r, w + 3.0 * r, 40.0 + 1.5 * r), vec![])];
+        let beside = [region(rect(-r - 0.01, 0.0, w + r + 0.01, 40.0 + r + 0.01), vec![])];
+        let air = K.region_boolean(&tc, &beside, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+        (tc, vec![region(rect(0.0, 0.0, w, 40.0), vec![])], air)
+    };
+    let kept = adaptive::Kept::default();
+    let cut = |w: f64, from: f64, z: f64, kept: &adaptive::Kept| {
+        let (tc, material, air) = block(w);
+        let area = adaptive::Area::ToolCentre(&tc);
+        let cutter = Cutter { radius: r, centre_cutting: None };
+        let style = adaptive::FrontStyle::default();
+        adaptive::clear_level_kept(
+            &K,
+            area,
+            Some(&material),
+            cutter,
+            z,
+            3.0,
+            &feeds(),
+            &entry(from),
+            style,
+            Stop::NEVER,
+            &|_| {},
+            None,
+            Some(&air),
+            kept,
+        )
+        .unwrap()
+    };
+    for (w, from, z) in [(60.0, 0.0, -2.0), (60.0, -2.0, -4.0), (45.0, -4.0, -6.0), (60.0, -6.0, -8.0)] {
+        let alone = cut(w, from, z, &adaptive::Kept::default());
+        let shared = cut(w, from, z, &kept);
+        assert_eq!(shared, alone, "{w} wide at {z}");
+        assert!(shared.0.iter().filter(|m| m.kind != MoveKind::Rapid).any(|m| m.to[2] == z) && !shared.0.iter().any(|m| m.to[2] < z));
+    }
 }
 
 /// Verify Vera (2026-12-22, links at link feed): a link (round an island along its wall, or
@@ -6511,6 +6647,47 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     }
 }
 
+/// A kernel that refuses every boolean.
+fn no_booleans() -> Refusing {
+    Refusing { asked: 0.into(), after: 0, of: usize::MAX }
+}
+
+#[test]
+fn bodies_whose_outlines_the_kernel_cannot_join_are_kept_off_all_the_same() {
+    // George's bar (2026-12-23): six touching bodies in one setup, whose slabs the kernel would not
+    // join, lost him the whole contour. Here a corner body stands as overlapping pieces and the
+    // kernel joins none of them: the contour is cut, and keeps off every piece.
+    let (a, b) = ([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]);
+    let mut corner = other_part("Corner", a, b);
+    corner.regions = vec![region(rect(80.0, 40.0, 100.0, 65.0), vec![]), region(rect(95.0, 40.0, 115.0, 65.0), vec![])];
+    let lower = Obstacle { regions: vec![region(rect(80.0, 45.0, 115.0, 60.0), vec![])], bottom: -30.0, top: -2.0, ..corner.clone() };
+    let geo = Geometry {
+        regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])],
+        other_parts: vec![corner, lower],
+        ..Default::default()
+    };
+    let r = tool().diameter / 2.0;
+    let tp = generate(&no_booleans(), &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), &geo).unwrap();
+    let near = nearest_below(&tp, a, b);
+    assert!((r - 0.02..r + 0.5).contains(&near), "{near} from the corner body");
+    let far = tp.moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9 && m.to[0] < 0.0).count();
+    assert!(far > 0, "the far side is cut");
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Corner")), "{:?}", tp.findings);
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartNotKept { .. })), "{:?}", tp.findings);
+}
+
+#[test]
+fn a_body_whose_outline_cannot_be_grown_is_named_in_red_and_the_contour_is_cut() {
+    // An outline that crosses itself, and no booleans: nothing says where the tool must not go.
+    let tie = poly(&[(80.0, 40.0), (115.0, 65.0), (115.0, 40.0), (80.0, 65.0)]);
+    let other = Obstacle { regions: vec![region(tie, vec![])], ..other_part("Tie", [80.0, 40.0, -20.0], [115.0, 65.0, 0.0]) };
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], other_parts: vec![other], ..Default::default() };
+    let tp = generate(&no_booleans(), &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), &geo).unwrap();
+    assert!(tp.moves.iter().any(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9), "nothing cut");
+    let named: Vec<&Finding> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == "Tie")).collect();
+    assert!(named.len() == 1 && named[0].kind.holds_post(), "{:?}", tp.findings);
+}
+
 #[test]
 fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
     // Verify Vera (2026-12-22): a pocket's walls cut with Bore were left out whole when another
@@ -8086,4 +8263,35 @@ fn a_post_left_standing_is_named_at_its_spot() {
     let after = adaptive::findings(&K, &floor, &plan, 5.0, 8.0, -3.0, Stop::NEVER).unwrap();
     assert!(after.iter().any(|f| f.kind == FindingKind::Unreached && f.at == [20.0, 10.0, -3.0]), "{after:?}");
     assert!(after.iter().any(|f| f.at == [30.0, 12.0, -3.0] && f.kind == FindingKind::note(adaptive::POST_UNMEASURED_NOTE, &[])), "{after:?}");
+}
+
+#[test]
+fn an_open_contour_runs_out_past_pieces_that_overlap() {
+    // The run-outs are held off the part's prisms, whose pieces may overlap (a face's box over the
+    // section beside it): the booleans refuse those, and the whole open contour was lost with them
+    // (George's bar, 2026-12-23). One body stands in the way of the right end, in two pieces.
+    use solidcraft_cam_toolpath::open_chain::OpenChain;
+    let block = region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
+    let chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(100.0, 0.0) }];
+    let mut post = other_part("Post", [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    post.regions = vec![region(rect(104.0, -30.0, 120.0, 20.0), vec![]), region(rect(110.0, -30.0, 130.0, 20.0), vec![])];
+    let make = |obstacles: Vec<Obstacle>| {
+        let geo = Geometry {
+            open_chains: vec![OpenChain { area: block.clone(), chain: chain.clone(), outside_area: true, on: false }],
+            obstacles,
+            ..Default::default()
+        };
+        let mut s = contour_outside(passes(0.0, -5.0, 5.0, 4.0));
+        if let Strategy::Contour2d { open_chain, .. } = &mut s {
+            *open_chain = true;
+        }
+        generate(&no_booleans(), &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let r = tool().diameter / 2.0;
+    let cuts =
+        |t: &Toolpath| t.moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9).map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!(cuts(&make(Vec::new())) > 100.0 + r, "nothing in the way");
+    let held = make(vec![post]);
+    let near = nearest_below(&held, [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    assert!(near.is_finite() && near >= 4.0 - 0.02, "{near} from the post");
 }

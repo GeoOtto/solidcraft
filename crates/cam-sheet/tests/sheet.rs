@@ -377,6 +377,7 @@ fn machine() -> Machine {
         tool_library: None,
         tool_setter: None,
         timing: Default::default(),
+        table: None,
     }
 }
 

@@ -10,8 +10,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d,
-    Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside,
+    Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -84,6 +84,12 @@ fn square(h: f64) -> Region2 {
     }
 }
 
+/// A rectangle `x` and `y` either side of zero.
+fn sides(x: f64, y: f64) -> Region2 {
+    let c = [[-x, -y], [x, -y], [x, y], [-x, y]].map(|p| Vec2::new(p[0], p[1]));
+    Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: vec![] }
+}
+
 fn feeds() -> Feeds {
     Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 }
 }
@@ -113,6 +119,39 @@ fn levels_step_down_from_the_top_and_end_on_the_bottom() {
     for (t, b, s) in [(1.0, 2.0, 1.0), (2.0, 1.0, 0.0), (f64::NAN, 1.0, 1.0), (1e12, 0.0, 1e-6)] {
         assert!(levels(t, b, s).is_err(), "{t} {b} {s} should be refused");
     }
+}
+
+/// A long part with a big cutter is ordinary work: cut, off the part, with nothing refused and
+/// nothing said of the size (George, 2026-12-23: 2 in face mill, .004 in tolerance, "Nothing was
+/// cut: the cell size (too fine for the area)").
+#[test]
+fn a_long_part_is_roughed_with_a_big_cutter() {
+    const IN: f64 = 25.4;
+    let (long, wide) = (34.0 * IN, 2.0 * IN);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -10.0), Vec3::new(long, wide, 0.0)));
+    let rib = ok(solidcraft_kernel::box_solid(Vec3::new(8.0 * IN, 0.75 * IN, 0.0), Vec3::new(long, 1.25 * IN, 12.0)));
+    let part = Part3d::read(&[plate.record(), rib.record()], &Frame::IDENTITY).unwrap();
+    let facets = facets_of(&[&plate, &rib], 0.0125);
+    let tool = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.06 * IN, ..flat_tool(2.0 * IN) };
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    // Room round the part for the tool.
+    let past = 2.1 * IN;
+    let (a, b, c, d) = (v(-past, -past), v(long + past, -past), v(long + past, wide + past), v(-past, wide + past));
+    let blank = Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    };
+    let s = Rough3d { top: 12.0, bottom: 0.0, stepdown: 12.0, ae: 0.8 * IN, tolerance: 0.1016, ..settings() };
+    let got = rough(&K, &facets, &stack, Cutter::of(&tool).unwrap(), &[blank], &s, &feeds(), None, Stop::NEVER).unwrap();
+    verify(&part, &stack, None, &got.moves, None, s.tolerance, Stop::NEVER).unwrap();
+    let cut = |x: f64| {
+        got.moves
+            .windows(2)
+            .any(|w| w[1].kind != MoveKind::Rapid && w[1].to[2] < 1e-6 && w[0].to[0].min(w[1].to[0]) <= x && x <= w[0].to[0].max(w[1].to[0]))
+    };
+    assert!((1..34).all(|x| cut(f64::from(x) * IN)), "cut from end to end");
+    assert!(!got.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == COARSE_NOTE)), "{:?}", got.findings);
 }
 
 #[test]
@@ -1623,6 +1662,64 @@ fn rest_roughing_round_a_part_in_a_round_bar_ends() {
         for z in [12.0, 8.0, 4.0] {
             assert!(length(&cuts_at(&got.moves, z)) > 60.0, "the level at {z} goes round the stem");
         }
+    }
+}
+
+/// A part in a box stock whose top was faced first: with rest on and stock to leave, its deep level
+/// comes in from outside the stock and goes round it as with rest off. It was let down in one corner
+/// on a helix and cleared in short arcs, 1,309 in for 232 (George's part 6, 2026-12-23).
+#[test]
+fn a_faced_stock_is_roughed_from_outside_with_rest_as_without() {
+    struct Faced {
+        skin: f64,
+    }
+    impl Remaining for Faced {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            // As the stock reader gives it: up to its skin past the true edge.
+            Ok(if low > 0.0 { vec![] } else { vec![sides(30.0 + self.skin, 18.0 + self.skin)] })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.0)
+        }
+        fn wall_skin(&self) -> f64 {
+            self.skin
+        }
+        fn floor_skin(&self) -> f64 {
+            self.skin
+        }
+        fn section_spread(&self, tol: f64) -> f64 {
+            std::f64::consts::SQRT_2 * tol
+        }
+    }
+    let body = ok(solidcraft_kernel::box_solid(Vec3::new(-26.0, -14.0, -20.0), Vec3::new(26.0, 14.0, 0.0)));
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(12.7);
+    let cutter = Cutter::of(&tool).unwrap();
+    let s = Rough3d {
+        top: 0.0,
+        bottom: -15.0,
+        stepdown: 20.0,
+        ae: 1.0,
+        tolerance: 0.1,
+        style: FrontStyle::Sharp,
+        retract_height: 5.0,
+        clearance_height: 15.0,
+        ..settings()
+    };
+    for (leave, skin) in [(0.0, 0.1), (0.508, 0.1), (0.508, 0.45), (0.508, 0.8)] {
+        let stack = Stack::of(&tool, leave).unwrap();
+        let stock = Faced { skin };
+        let area = sides(30.0 + cutter.radius + s.tolerance, 18.0 + cutter.radius + s.tolerance);
+        let run = |rest: Option<&dyn Remaining>| {
+            let outside = Outside { stock: &stock, fixtures: None, past_boundary: true };
+            rough_outside(&K, &part, &stack, cutter, std::slice::from_ref(&area), &s, &feeds(), rest, Stop::NEVER, None, None, Some(outside)).unwrap()
+        };
+        let feed = |r: &solidcraft_cam_toolpath::rough3d::Roughed| {
+            let cuts = r.moves.windows(2).filter(|w| w[1].kind != MoveKind::Rapid && !w[1].kind.is_marker());
+            cuts.map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1])).sum::<f64>()
+        };
+        let (off, on) = (feed(&run(None)), feed(&run(Some(&stock))));
+        assert!(on < 1.1 * off, "{leave} to leave, skin {skin}: {on:.0} mm with rest, {off:.0} without");
     }
 }
 

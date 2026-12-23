@@ -276,6 +276,9 @@ pub enum FindingKind {
     /// `cell` mm, coarser than the tolerance: a smaller difference across may not show. Shown red;
     /// it still posts.
     ImportCompareCoarse { cell: f64 },
+    /// Stock no operation before has cut (`over` mm of it) stands over this one's top, so its first
+    /// pass takes that and its own depth in one bite, `depth` mm. Shown red; it still posts.
+    DeepFirstCut { over: f64, depth: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -333,6 +336,7 @@ impl FindingKind {
             | Self::DeeperThanFlutes { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
+            | Self::DeepFirstCut { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

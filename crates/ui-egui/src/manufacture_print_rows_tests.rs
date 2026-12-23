@@ -499,12 +499,18 @@ fn sizes_outside_the_limits_are_kept_apart_and_a_repeated_size_shows_once() {
 /// A drilled block with its two-callout print read onto it, the list open and its PDF known.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_print_on_a_block(folder: &std::path::Path) -> (crate::scenario::Harness, u64, String) {
+    read_lines_on_a_block(folder, &[(300.0, 500.0, "1.575"), (600.0, 300.0, "2.362")])
+}
+
+/// The same block, 60 x 40 x 20 mm, with a print of these lines.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_lines_on_a_block(folder: &std::path::Path, lines: &[(f32, f32, &str)]) -> (crate::scenario::Harness, u64, String) {
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
     std::fs::create_dir_all(folder).unwrap();
     let path = folder.join("2-99995_Rev_A.pdf").to_string_lossy().into_owned();
-    std::fs::write(&path, tiny_print(&[(300.0, 500.0, "1.575"), (600.0, 300.0, "2.362")])).unwrap();
+    std::fs::write(&path, tiny_print(lines)).unwrap();
     let plane = h.app.run("print.read", json!({"path": path})).unwrap()["plane"].as_u64().unwrap();
     start(&mut h.app, PRINT_ROWS);
     h.frames(2);
@@ -573,4 +579,35 @@ fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker()
     assert!(done, "the worker's answer is taken");
     assert!(std::path::Path::new(&out).is_file(), "written: {out}");
     let _ = std::fs::remove_dir_all(&part);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_print_says_the_unit_it_was_read_in_and_is_read_in_the_other_when_asked() {
+    let folder = std::env::temp_dir().join(format!("print-units-{}", std::process::id()));
+    let (mut h, plane, _) = read_lines_on_a_block(&folder, &[(200.0, 500.0, "60.0"), (400.0, 400.0, "40.0"), (600.0, 300.0, "20.0")]);
+    let read = |h: &mut crate::scenario::Harness| h.app.run(PRINT_ROWS, json!({})).unwrap()["prints"][0].clone();
+    let print = read(&mut h);
+    assert_eq!((&print["units"], &print["units_from"]), (&json!("mm"), &json!("model")), "no unit on it, and its sizes are the block's in mm");
+    let mut press_and_wait = |units| {
+        press(&mut h, Ask::ReadIn { plane, units });
+        let done = (0..1000).any(|_| {
+            h.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            !reading()
+        });
+        assert!(done, "read again");
+        h.frames(1);
+        let prints = h.app.run(PRINT_ROWS, json!({})).unwrap()["prints"].clone();
+        assert_eq!(prints.as_array().map(Vec::len), Some(1), "the same print, not a second one");
+        prints[0].clone()
+    };
+    let inches = press_and_wait("in");
+    assert_eq!((&inches["units"], &inches["units_from"]), (&json!("in"), &json!("given")));
+    assert!(inches["rows"].as_array().unwrap().iter().all(|r| r["status"] != "matched"), "nothing on the block is 60 inches: {inches}");
+    let metric = press_and_wait("mm");
+    assert_eq!((&metric["units"], &metric["units_from"]), (&json!("mm"), &json!("given")));
+    assert!(metric["rows"].as_array().unwrap().iter().all(|r| r["status"] == "matched"), "{metric}");
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&folder);
 }

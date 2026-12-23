@@ -107,10 +107,47 @@ fn last_id() -> egui::Id {
     egui::Id::unique("sc_cam_tool_shelf")
 }
 
+/// Whether the shop's own folder is there: a thread's answer, empty until it has one.
+type Looked = Arc<OnceLock<bool>>;
+
+fn looked_id() -> egui::Id {
+    egui::Id::unique("sc_cam_tool_shop_folder")
+}
+
+/// Whether the shop's own folder was found, no until the answer is in. `look` runs once, on a
+/// thread, and its answer is kept while the app runs: this is asked every frame, and a mapped drive
+/// that doesn't answer (a laptop away from the shop) holds up whoever asks it.
+fn shop_folder_there(ctx: &egui::Context, look: impl FnOnce() -> bool + Send + 'static) -> bool {
+    if let Some(looked) = ctx.data(|d| d.get_temp::<Looked>(looked_id())) {
+        return looked.get().copied().unwrap_or(false);
+    }
+    let looked = Looked::default();
+    ctx.data_mut(|d| d.insert_temp(looked_id(), Arc::clone(&looked)));
+    let (put, wake) = (Arc::clone(&looked), ctx.clone());
+    let started = crate::worker::spawn("tool library folder", move || {
+        let _ = put.set(look());
+        wake.request_repaint();
+    });
+    if started.is_err() {
+        // No threads (the browser): there is no shop drive to look on either.
+        let _ = looked.set(false);
+    }
+    false
+}
+
+/// Look for the shop's folder once more if it wasn't there: the Tools panel's own reading again,
+/// for a laptop that has since joined the shop's network. A look still waiting is left to finish.
+pub(crate) fn look_again(ctx: &egui::Context) {
+    let missing = ctx.data(|d| d.get_temp::<Looked>(looked_id())).is_some_and(|l| l.get() == Some(&false));
+    if missing {
+        ctx.data_mut(|d| d.remove_temp::<Looked>(looked_id()));
+    }
+}
+
 /// Where the libraries are now: the folder in Preferences (the shop's own when none is set), the
 /// other job files picked in the Tools panel, and the open design.
 pub(crate) fn place(app: &mut crate::SolveApp, ctx: &egui::Context) -> ReadFrom {
-    if app.preferences.cam_tool_library.trim().is_empty() && std::path::Path::new(SHOP_FOLDER).is_dir() {
+    if app.preferences.cam_tool_library.trim().is_empty() && shop_folder_there(ctx, || std::path::Path::new(SHOP_FOLDER).is_dir()) {
         app.preferences.cam_tool_library = SHOP_FOLDER.to_string();
     }
     let jobs = crate::manufacture_tool_picker::remembered_jobs(ctx);
