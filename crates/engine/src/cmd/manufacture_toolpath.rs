@@ -3588,6 +3588,12 @@ fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many keys this thread worked out (tests).
+    static KEYS_WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What an operation's toolpath depends on, besides the bodies' shapes.
 pub(crate) fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     key_in(s, &s.doc.manufacture, op_id)
@@ -3606,6 +3612,8 @@ fn own_key(s: &Session, op_id: &str) -> Option<u64> {
 
 /// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock.
 fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str, stock_ops: bool) -> Option<(u64, String)> {
+    #[cfg(test)]
+    KEYS_WORKED_OUT.with(|n| n.set(n.get() + 1));
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -4101,7 +4109,9 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     if e.checked.as_ref().is_some_and(|(revision, folder)| *revision == s.doc_revision() && *folder == s.cam_fixture_folder) {
         return true;
     }
-    let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
+    let ok = matches_key(&key_kept(s, &e.operation), e)
+        && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+        && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone()));
         // Current for the design's own operation (OK saved the draft's values): it is that
@@ -4113,9 +4123,53 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     ok
 }
 
+/// An operation's key as last worked out for the design at a revision and a fixture library
+/// folder ([`key_kept`]).
+struct KeyKept {
+    session: u64,
+    operation: String,
+    revision: u64,
+    folder: Option<String>,
+    key: Option<(u64, String)>,
+}
+
+static KEYS: Mutex<Vec<KeyKept>> = Mutex::new(Vec::new());
+
+/// How many operations' keys are kept; the oldest go first.
+const MAX_KEYS: usize = 1024;
+
+/// [`key_of`], worked out once per design revision and fixture library folder. A key reads the
+/// fixture library and every vise's model file whole, and the view asks for the current toolpaths
+/// on every repaint: each one kept that is out of date, an open form's older values among them,
+/// would read those files again each time (George's window stood still while a form was open,
+/// 2026-12-23). A draft's session is asked afresh: its revision is its own.
+fn key_kept(s: &Session, op_id: &str) -> Option<(u64, String)> {
+    if is_draft(s) {
+        return key_of(s, op_id);
+    }
+    let (revision, folder) = (s.doc_revision(), &s.cam_fixture_folder);
+    let keys = || KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(k) = keys().iter().find(|k| k.session == s.uid && k.operation == op_id && k.revision == revision && k.folder == *folder) {
+        return k.key.clone();
+    }
+    let key = key_of(s, op_id);
+    let mut keys = keys();
+    keys.retain(|k| !(k.session == s.uid && k.operation == op_id));
+    if keys.len() >= MAX_KEYS {
+        keys.remove(0);
+    }
+    keys.push(KeyKept { session: s.uid, operation: op_id.to_string(), revision, folder: folder.clone(), key: key.clone() });
+    key
+}
+
+/// Whether `e` was made under `key` (an operation's key and its setup).
+fn matches_key(key: &Option<(u64, String)>, e: &Entry) -> bool {
+    key.as_ref().is_some_and(|(k, setup)| *k == e.key && *setup == e.setup)
+}
+
 /// Whether the strategy's toolpath in `e` still matches the design (its hand edits aside).
 fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
-    key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+    matches_key(&key_of(s, &e.operation), e) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
 }
 
 /// The current toolpath of `op_id` (hand edits run), when there is one.
@@ -6186,7 +6240,9 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
-/// the design: what the view draws for that operation while its form is open.
+/// the design: what the view draws for that operation while its form is open. Each call reads the
+/// fixture library and the vises' model files (the key), so ask it when the form, the design or
+/// [`toolpaths_made`] changes, not every frame.
 pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownToolpath> {
     let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
     let (key, setup_id) = key_in(s, &mfg, &draft.id)?;

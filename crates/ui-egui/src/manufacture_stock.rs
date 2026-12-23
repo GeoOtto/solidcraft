@@ -17,8 +17,8 @@ use solidcraft_engine::doc::expr::Kind;
 
 use crate::SolveApp;
 use crate::length_input;
-use crate::manufacture_part_stock::Given;
 use crate::manufacture_page as page;
+use crate::manufacture_part_stock::Given;
 use crate::manufacture_setup_art as art;
 use crate::manufacture_setup_figure::{self as figure, StockDim};
 use crate::ui_kit;
@@ -1029,9 +1029,7 @@ fn sizes(ui: &mut egui::Ui, f: &mut StockFields) {
             page::watch(ui, hot, StockDim::Height, |ui| filled(ui, tr!("ui.cam.stock_size_z"), z, &was[2], given[2]));
         } else {
             let was = &f.filled;
-            page::watch(ui, hot, StockDim::Across, |ui| {
-                filled(ui, tr!("ui.cam.stock_diameter"), &mut f.diameter, &was.diameter, was.given.diameter)
-            });
+            page::watch(ui, hot, StockDim::Across, |ui| filled(ui, tr!("ui.cam.stock_diameter"), &mut f.diameter, &was.diameter, was.given.diameter));
             page::watch(ui, hot, StockDim::Height, |ui| filled(ui, tr!("ui.cam.stock_length"), &mut f.length, &was.length, was.given.length));
         }
         if Shape::of(t) == Shape::Tube {

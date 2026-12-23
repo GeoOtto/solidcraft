@@ -343,3 +343,27 @@ fn live_updates_are_remembered() {
     next.app.load_prefs(&h.app.prefs());
     assert!(!on(&mut next.app));
 }
+
+/// A form open and unchanged on the operation a Generate is at waits for it on every repaint, for
+/// minutes on a big job. A toolpath made already is looked for once, not on each repaint: a look
+/// reads the vises' model files (2026-12-23: the window stood still).
+#[test]
+fn an_unchanged_form_looks_for_its_toolpath_once_while_a_generate_makes_it() {
+    let mut h = Harness::new();
+    let (setup, saved) = faced(&mut h);
+    let (_tx, job) = Generating::pretend(&[&saved.id], 0.4);
+    let mut live = Live::default();
+    let same = (setup.clone(), saved.clone());
+    tick(&h.app, &h.ctx, &mut live, Some(same.clone()), 0.0, Some(&job));
+    let looks = || LOOKS.with(std::cell::Cell::get);
+    let before = looks();
+    for k in 1..=200 {
+        tick(&h.app, &h.ctx, &mut live, Some(same.clone()), PAUSE_S * f64::from(k), Some(&job));
+    }
+    // Another test's toolpath joining the store is a reason to look again, a repaint is not.
+    assert!((1..100).contains(&(looks() - before)), "{} looks in 200 repaints", looks() - before);
+    // Once it is made, it is found and shown.
+    h.app.run("cam.operation.generate", json!({"operation": saved.id})).unwrap();
+    tick(&h.app, &h.ctx, &mut live, Some(same), PAUSE_S * 300.0, Some(&job));
+    assert_eq!(live.shown().map(|(_, current)| current), Some(true));
+}
