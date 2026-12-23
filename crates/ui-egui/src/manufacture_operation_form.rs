@@ -3813,7 +3813,6 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     if form.hover_pick.0 == key {
         return;
     }
-    let into_geometry = form.pick_into == PickInto::Geometry;
     let want = wanted(form);
     let (sels, out) = if want == Geometry::None {
         (Vec::new(), false)
