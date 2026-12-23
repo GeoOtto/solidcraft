@@ -77,6 +77,9 @@ pub struct SimulationIssue {
     /// plain hit, never before one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_touch: bool,
+    /// It happens on a rapid move: said before every hit at feed, however deep that one is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rapid: bool,
 }
 
 /// The result of `cam.simulate`.
