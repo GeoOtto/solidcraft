@@ -185,7 +185,14 @@ impl StockFields {
             }
         }
         let all = &self.bodies;
-        self.picked.sort_by_key(|b| all.iter().position(|x| x == b));
+        self.picked.sort_by_key(|b| all.iter().position(|x| x == b).unwrap_or(usize::MAX));
+    }
+
+    /// The bodies the tick list shows: the design's, then the picked ones that are no longer in
+    /// it (`true`), so one that is gone can be unticked and the setup saved.
+    pub fn body_rows(&self) -> Vec<(String, bool)> {
+        let gone = self.picked.iter().filter(|b| !self.bodies.contains(b)).map(|b| (b.clone(), true));
+        self.bodies.iter().map(|b| (b.clone(), false)).chain(gone).collect()
     }
 
     /// The bodies the stock is made of: empty unless the stock is a selection.
@@ -633,10 +640,11 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let t = f.stock_type();
     match t {
         StockType::Body => {
-            for body in f.bodies.clone() {
+            for (body, gone) in f.body_rows() {
                 let mut on = f.picked.contains(&body);
+                let label = if gone { tr!("ui.cam.stock_body_gone", body = &body).to_string() } else { body.clone() };
                 ui.push_id(("cam_stock_body", body.as_str()), |ui| {
-                    if ui_kit::checkbox(ui, &body, &mut on).changed() {
+                    if ui_kit::checkbox(ui, &label, &mut on).changed() {
                         f.toggle_picked(std::slice::from_ref(&body));
                     }
                 });

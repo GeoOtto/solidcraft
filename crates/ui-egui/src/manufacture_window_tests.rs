@@ -751,3 +751,33 @@ fn a_stock_from_selection_takes_bodies_and_components() {
     assert_eq!((e.stock_type(), &e.picked), (StockType::Body, &f.stock.picked));
     assert_eq!(crate::manufacture_stock::stock_param(&h.app.session.doc, &e).unwrap(), None);
 }
+
+/// A picked stock body that is gone from the design shows in the list, ticked and marked as gone,
+/// and once unticked the setup saves (Verify Vera on #683).
+#[test]
+fn a_stock_body_gone_from_the_design_can_be_unticked() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    let mut last = Value::Null;
+    for (name, size) in [("Part", 1.0), ("Blank", 2.0), ("Tab", 0.5)] {
+        last = h.app.run("solid.box", json!({"length": size, "width": size, "height": size, "body_name": name})).unwrap()["feature"].clone();
+    }
+    let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
+    h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock})).unwrap();
+    h.app.run("timeline.delete", json!({"feature": last.to_string()})).unwrap();
+    let program = h.app.run("cam.program", json!({})).unwrap();
+    let setup = &program["setups"][0];
+    let bodies: Vec<String> = ["Part", "Blank"].map(String::from).to_vec();
+    let mut f = crate::manufacture_stock::edit_fields(&h.app.session.doc, setup, bodies, vec![]);
+    let rows = [("Part", false), ("Blank", false), ("Tab", true)].map(|(b, gone)| (b.to_string(), gone));
+    assert_eq!(f.body_rows(), rows);
+    assert_eq!(f.picked, ["Blank", "Tab"], "still ticked, so opening the form changes nothing");
+    assert_eq!(crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap(), None);
+    f.toggle_picked(&["Tab".to_string()]);
+    assert_eq!(f.body_rows(), rows[..2]);
+    let (key, stock) = crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap().unwrap();
+    h.app.run("cam.setup.update", json!({"setup": setup["id"], key: stock})).unwrap();
+    let saved = h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(saved["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
+}
