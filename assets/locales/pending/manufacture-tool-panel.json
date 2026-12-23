@@ -1,5 +1,6 @@
 {
   "en": {
+    "help.cam.tools.library": "Opens the job's tools: their sizes, speeds and feeds, and which operations use them. Use it to add tools from the library, or to change or remove one.",
     "ui.cam_tools_column_name": "Name",
     "ui.cam_tools_column_t": "T",
     "ui.cam_tools_column_used_by": "Used by",
@@ -21,7 +22,6 @@
     "ui.cam_tools_group_sizes": "Sizes",
     "ui.cam_tools_group_spot_help": "Show only spot drills and center drills. Press again for every type.",
     "ui.cam_tools_group_tap_help": "Show only taps. Press again for every type.",
-    "ui.cam_tools_group_tool": "Tool",
     "ui.cam_tools_import_help": "Add the tools in a library file to this job.",
     "ui.cam_tools_ipm": "{value} ipm",
     "ui.cam_tools_ipr": "{value} in per turn",
@@ -40,6 +40,7 @@
     "ui.cam_tools_one_op": "1 op",
     "ui.cam_tools_ops": "{count} ops",
     "ui.cam_tools_pick_add_help": "Add the ticked tools to this job at the T numbers shown.",
+    "ui.cam_tools_pick_add_none": "Add tools",
     "ui.cam_tools_pick_add_one": "Add 1 tool",
     "ui.cam_tools_pick_cancel_help": "Go back to the job's tools without adding any.",
     "ui.cam_tools_pick_column_add": "Add",

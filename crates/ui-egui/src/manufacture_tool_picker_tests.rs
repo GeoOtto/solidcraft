@@ -21,11 +21,11 @@ fn pockets(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn a_library_tool_is_offered_at_its_own_number_unless_the_job_holds_it() {
     let job = [tool("a", 1, "EM 1/2"), tool("b", 2, "EM 1/4"), tool("c", 4, "DR #7")];
-    assert_eq!(offered_pocket(&job, &tool("x", 3, "BM 1/8")), 3);
-    assert_eq!(offered_pocket(&job, &tool("x", 2, "BM 1/8")), 3);
-    assert_eq!(offered_pocket(&job, &tool("x", 4, "BM 1/8")), 5);
+    assert_eq!(offered_among(&job, &tool("x", 3, "BM 1/8"), &pockets(&[])), 3);
+    assert_eq!(offered_among(&job, &tool("x", 2, "BM 1/8"), &pockets(&[])), 3);
+    assert_eq!(offered_among(&job, &tool("x", 4, "BM 1/8"), &pockets(&[])), 5);
     // The same tool already in the job keeps its own pocket.
-    assert_eq!(offered_pocket(&job, &tool("b", 2, "EM 1/4")), 2);
+    assert_eq!(offered_among(&job, &tool("b", 2, "EM 1/4"), &pockets(&[])), 2);
     assert_eq!(free_number(&BTreeSet::new(), 0), 1);
 }
 

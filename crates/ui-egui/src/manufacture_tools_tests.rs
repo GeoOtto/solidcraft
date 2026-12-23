@@ -410,7 +410,8 @@ fn the_tools_dock_in_a_panel_that_resizes() {
         Some((section.zone, crate::panel_runtime::egui_rect(section.outer)))
     };
     assert!(placed(&h).is_none());
-    open(&mut h.app);
+    // The ribbon's Tools button.
+    h.app.start("cam.tools.library");
     h.frames(30);
     let (zone, before) = placed(&h).expect("the panel is docked");
     assert_eq!(zone, solidcraft_engine::panels::Zone::Right);
@@ -426,7 +427,7 @@ fn the_tools_dock_in_a_panel_that_resizes() {
     if let Some(w) = h.app.manufacture_tools.as_mut() {
         w.filter = list::Filter::Holes;
     }
-    close(&mut h.app);
+    super::close(&mut h.app);
     h.frames(30);
     assert!(placed(&h).is_none() && !panel_open(&h.app));
     open(&mut h.app);

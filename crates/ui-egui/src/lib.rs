@@ -4135,7 +4135,7 @@ impl SolveApp {
         }
         if matches!(
             id,
-            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.fixtures.library"
+            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.tools.library" | "cam.fixtures.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);

@@ -165,15 +165,8 @@ fn job_numbers(job: &[Value], except: Option<&str>) -> BTreeMap<u32, String> {
         .collect()
 }
 
-/// The pocket number a library tool is offered at: its own, unless another job tool holds it.
-pub fn offered_pocket(job: &[Value], tool: &Value) -> u32 {
-    let id = tool["id"].as_str();
-    let used: BTreeSet<u32> = job_numbers(job, id).into_keys().collect();
-    free_number(&used, number(tool).unwrap_or(1))
-}
-
-/// The pocket number a library tool is offered at when it is ticked: [`offered_pocket`], unless
-/// another ticked tool already has it.
+/// The pocket number a library tool is offered at when it is ticked: its own, unless another job
+/// tool or another ticked tool holds it.
 pub fn offered_among(job: &[Value], tool: &Value, pockets: &BTreeMap<String, String>) -> u32 {
     let mut used: BTreeSet<u32> = job_numbers(job, tool["id"].as_str()).into_keys().collect();
     used.extend(pockets.values().filter_map(|t| t.trim().trim_start_matches(['T', 't']).parse::<u32>().ok()));
@@ -408,7 +401,7 @@ impl LibraryPicker {
 /// whether it stays open.
 pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut LibraryPicker, run: &mut Option<(&'static str, Value)>) -> bool {
     let t = Tokens::get();
-    ui.horizontal(|ui| {
+    line(ui, |ui| {
         ui_kit::text(ui, tr!("ui.cam_tools_pick_heading"), ui_kit::Text::Inline);
         settings(app, ui, p);
     });
@@ -461,7 +454,9 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
     let area = egui::UiBuilder::new().id_salt("cam_tools_pick_footer").max_rect(row(if copying { 1.0 } else { 0.0 }));
     ui.scope_builder(area.layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
         let ticked = p.ticked.len();
-        let label = if ticked == 1 {
+        let label = if ticked == 0 {
+            tr!("ui.cam_tools_pick_add_none").to_string()
+        } else if ticked == 1 {
             tr!("ui.cam_tools_pick_add_one").to_string()
         } else {
             tr!("ui.cam_tools_pick_add", count = &ticked.to_string()).to_string()
@@ -486,6 +481,12 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
         ui_kit::paint_text(ui, room, &words, egui::FontId::proportional(t.font_small), t.form_dim, false);
     });
     open
+}
+
+/// One line as tall as a field, its words level with the middle of its boxes and buttons.
+fn line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(ui.available_width(), Tokens::get().control_height.max(ui_kit::row_height()));
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), add);
 }
 
 /// The library folder, other jobs' files and Refresh: set once, so they wait behind the dots.
@@ -538,6 +539,7 @@ fn settings(app: &mut crate::SolveApp, ui: &mut egui::Ui, p: &mut LibraryPicker)
 
 /// The tool types as pictures; one narrows the list, pressed again it shows every type.
 fn groups(ui: &mut egui::Ui, p: &mut LibraryPicker) {
+    let t = Tokens::get();
     let present: Vec<Group> = p.shown().iter().map(|(tool, _)| Group::of(list::kind_of(tool))).collect();
     ui.horizontal_wrapped(|ui| {
         for group in Group::ALL {
@@ -546,6 +548,11 @@ fn groups(ui: &mut egui::Ui, p: &mut LibraryPicker) {
                 continue;
             }
             let kind = group.picture();
+            // The buttons don't wrap by themselves, and one past the edge would widen the panel.
+            let words = ui.painter().layout_no_wrap(kind_label(kind).to_owned(), egui::FontId::proportional(t.font_label), t.form_ink);
+            if ui.available_size_before_wrap().x < words.size().x + t.control_height + t.space_12 * 2.0 {
+                ui.end_row();
+            }
             if tip(ui_kit::icon_label_action(ui, kind_label(kind), Some(kind_icon(kind)), true, on), group.help()).clicked() {
                 p.group = if on { None } else { Some(group) };
             }
@@ -556,7 +563,7 @@ fn groups(ui: &mut egui::Ui, p: &mut LibraryPicker) {
 /// "Diameter from __ to __".
 fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
     let t = Tokens::get();
-    ui.horizontal(|ui| {
+    line(ui, |ui| {
         for (label, value, help) in [
             (tr!("ui.cam_tools_pick_from"), &mut p.from, tr!("ui.cam_tools_pick_from_help")),
             (tr!("ui.cam_tools_pick_to"), &mut p.to, tr!("ui.cam_tools_pick_to_help")),
@@ -569,7 +576,7 @@ fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
     });
 }
 
-/// The library's tools, one line each: tick, picture and name, diameter, flute length, and the T
+/// The library's tools, one line each: tick, picture and name, diameter, stick-out, and the T
 /// number it takes in this job once ticked.
 fn rows(
     ui: &mut egui::Ui,
@@ -586,7 +593,7 @@ fn rows(
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_add"), 0.1).icon_only().min_content_width(side * 0.8),
         ui_kit::Column::new(tr!("ui.cam_tools_column_name"), 1.0).flex().min_content_width(side * 3.0),
         ui_kit::Column::new(tr!("ui.cam_tools_column_diameter"), 0.1).min_content_width(side * 1.9),
-        ui_kit::Column::new(tr!("ui.cam_tools_column_flutes"), 0.1).min_content_width(side * 1.9),
+        ui_kit::Column::new(tr!("ui.cam_tools_column_stick_out"), 0.1).min_content_width(side * 1.9),
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_t"), 0.1).min_content_width(side * 2.2),
     ];
     let in_job: BTreeMap<&str, u32> = job.iter().filter_map(|t| Some((t["id"].as_str()?, number(t)?))).collect();
@@ -610,10 +617,10 @@ fn rows(
                 });
                 cells.cell(|ui| {
                     let from = (name_library && !library.is_empty()).then_some((*library, t.form_dim));
-                    list::name_cell(ui, kind, &list::name_of(tool), was, from);
+                    list::name_cell(ui, kind, &list::name_of(tool), was, from, None);
                 });
                 cells.cell(|ui| words(ui, &list::size_text(doc, &tool["diameter"]), t.form_ink));
-                cells.cell(|ui| words(ui, &list::size_text(doc, &tool["flute_length"]), t.form_ink));
+                cells.cell(|ui| words(ui, &list::size_text(doc, &tool["body_length"]), t.form_ink));
                 cells.cell(|ui| {
                     if was {
                         ui_kit::text_field_tip(ui, pockets.entry(id.to_string()).or_default(), "T", tr!("ui.cam_tools_pick_pocket_help"));

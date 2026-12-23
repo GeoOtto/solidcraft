@@ -875,6 +875,12 @@ fn panel_content_in_unit(app: &mut crate::SolveApp, ui: &mut egui::Ui) {
     }
 }
 
+/// A group's heading in the form, set off from the rows above it.
+fn heading_row(ui: &mut egui::Ui, words: &str) {
+    ui.add_space(solidcraft_theme::Tokens::get().space_8);
+    ui_kit::section_heading(ui, words);
+}
+
 /// Draw the tool form. False when it closes (Cancel, or Save sent its command).
 pub fn show(
     app: &mut crate::SolveApp,
@@ -887,12 +893,11 @@ pub fn show(
     let heading = if f.editing.is_some() { tr!("ui.cam_tool_edit") } else { tr!("ui.cam_tool_new") };
     ui_kit::text(ui, heading, ui_kit::Text::Heading("cam_tool_form"));
     let unit = length_input::unit(&app.session.doc).to_string();
-    ui_kit::section_heading(ui, tr!("ui.cam_tools_group_tool"));
     ui_kit::text_row(ui, tr!("ui.cam_tool_number"), &mut f.number, "");
     let kinds: Vec<&str> = KINDS.iter().map(|k| kind_label(*k)).collect();
     ui_kit::choice_row(ui, tr!("ui.cam_tool_kind"), "cam_tool_kind", &mut f.kind, &kinds);
     ui_kit::text_row(ui, tr!("ui.cam_tool_description"), &mut f.description, tr!("ui.cam_tool_description_hint"));
-    ui_kit::section_heading(ui, tr!("ui.cam_tools_group_sizes"));
+    heading_row(ui, tr!("ui.cam_tools_group_sizes"));
     let kind = f.kind();
     let shown = figure_dims(kind);
     // The tool's sizes beside its picture; the one under the pointer or with the keyboard lights
@@ -934,7 +939,7 @@ pub fn show(
         ui_kit::status_line(ui, dim_help(hot), ui_kit::StatusTone::Dim);
     }
     ui_kit::text_row(ui, tr!("ui.cam_tool_flutes"), &mut f.flutes, "");
-    ui_kit::section_heading(ui, tr!("ui.cam_tools_link_field_presets"));
+    heading_row(ui, tr!("ui.cam_tools_link_field_presets"));
     ui_kit::text(ui, tr!("ui.cam_tool_feeds_note"), ui_kit::Text::Note("cam_tool_feeds_note"));
     // The tool's size, as the boxes above hold it now, for the surface speed and chip load.
     let doc = &app.session.doc;
@@ -944,7 +949,7 @@ pub fn show(
     let tap_pitch = if f.kind() == ToolKind::Tap { length_input::eval(doc, &f.thread_pitch, ValueKind::Length).ok() } else { None };
     let tool = crate::manufacture_feeds::FeedTool { diameter, flutes, tap_pitch };
     crate::manufacture_feeds::rows(ui, doc, &mut f.feeds, &mut f.feeds_seen, tool, per_rev);
-    ui_kit::section_heading(ui, tr!("ui.cam_tools_group_holder"));
+    heading_row(ui, tr!("ui.cam_tools_group_holder"));
     if let Some(holder) = f.base.as_ref().map(holder_name).filter(|h| !h.is_empty()) {
         ui_kit::value_row(ui, tr!("ui.cam_tools_column_holder"), holder);
     }

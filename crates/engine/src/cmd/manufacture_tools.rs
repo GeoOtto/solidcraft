@@ -25,7 +25,7 @@ const LIBRARY: TypedContract<ToolLibraryParams> = TypedContract::new();
 const CHECK: TypedContract<ToolsCheckParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("cam.tools.library", "Machine Tool Library", crate::checked!("cam.tools.library", library_cmd))
+    CommandSpec::new("cam.tools.library", "Tools", crate::checked!("cam.tools.library", library_cmd))
         .icon("cam_tool")
         .contract(&LIBRARY)
         .output(output_schema_for::<ToolLibraryListing>)

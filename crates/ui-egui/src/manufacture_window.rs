@@ -219,6 +219,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             }
         }
         "cam.tools.import" => import_tools(app),
+        "cam.tools.library" => crate::manufacture_tools::open(app),
         "cam.fixtures.library" => {
             if let Some(w) = &mut app.manufacture {
                 w.form = Some(Form::Fixtures(Box::default()));

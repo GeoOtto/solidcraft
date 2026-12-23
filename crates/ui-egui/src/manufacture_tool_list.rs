@@ -159,17 +159,27 @@ pub(crate) fn name_of(t: &Value) -> String {
 }
 
 /// The tool type's picture, then `name`, cut short to leave room for `mark` at the cell's right
-/// end (its text and colour).
-pub(crate) fn name_cell(ui: &mut egui::Ui, kind: ToolKind, name: &str, strong: bool, mark: Option<(&str, egui::Color32)>) {
+/// end (its text and colour). `short` is a picture that stands in for the mark's text where the
+/// name needs the room.
+pub(crate) fn name_cell(ui: &mut egui::Ui, kind: ToolKind, name: &str, strong: bool, mark: Option<(&str, egui::Color32)>, short: Option<&str>) {
     let t = Tokens::get();
     let rect = ui.available_rect_before_wrap();
     let side = rect.height().min(ui_kit::row_height());
     let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + side / 2.0, rect.center().y), egui::vec2(side, side));
     solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(side * 0.12), kind_icon(kind), 1.0);
     let mut words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, rect.top()), rect.max);
-    if let Some((text, colour)) = mark {
+    let width_of = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), t.form_ink).size().x.ceil();
+    let fits = |text: &str| width_of(name, t.font_label) + t.space_4 + width_of(text, t.font_small) <= words.width();
+    if let (Some((text, _)), Some(short)) = (mark, short)
+        && !fits(text)
+    {
+        let size = (side * 0.6).min(words.width());
+        let at = egui::Rect::from_center_size(egui::pos2(words.right() - size / 2.0, words.center().y), egui::vec2(size, size));
+        solidcraft_ui_kit::tint::icon(ui.painter(), at, short, 1.0);
+        words.max.x = at.left() - t.space_4;
+    } else if let Some((text, colour)) = mark {
         let font = egui::FontId::proportional(t.font_small);
-        let width = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), colour).size().x.ceil();
+        let width = width_of(text, t.font_small);
         // The mark never takes more than half the name's room.
         let left = (words.right() - width).max(words.center().x);
         ui_kit::paint_text(ui, egui::Rect::from_min_max(egui::pos2(left, words.top()), words.max), text, font, colour, false);
@@ -221,8 +231,8 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
             ToolColumn::Description => ui_kit::Column::new(column_label(*c), 1.0).flex().min_content_width(side * 3.0),
             ToolColumn::Holder => ui_kit::Column::new(column_label(*c), 0.5).flex().min_content_width(side * 3.0),
             // Room for the heading and its sort arrow.
-            ToolColumn::Number => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.6),
-            _ => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 2.6),
+            ToolColumn::Number => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.2),
+            _ => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.8),
         })
         .collect();
     let empty = if all.is_empty() { tr!("ui.cam_tools_none_yet") } else { tr!("ui.cam_tools_none_found") };
@@ -329,7 +339,7 @@ fn cell(ui: &mut egui::Ui, doc: &Document, t: &Value, kind: ToolKind, used: usiz
         ToolColumn::Number => format!("T{}", t["number"]),
         ToolColumn::Description => {
             let mark = mark.map(|(_, _)| (tr!("ui.cam_tools_mark_differs"), tokens.warning));
-            return name_cell(ui, kind, &name_of(t), open, mark);
+            return name_cell(ui, kind, &name_of(t), open, mark, Some("status_warning"));
         }
         ToolColumn::Kind => kind_label(kind).to_string(),
         ToolColumn::Diameter => size_text(doc, &t["diameter"]),
@@ -479,7 +489,9 @@ fn sizes(ui: &mut egui::Ui, doc: &Document, t: &Value, kind: ToolKind) {
     }
     let step = tokens.font_label + tokens.space_8;
     let height = (lines.len() as f32 * step).max(ui_kit::row_height() * 5.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    // On a wide panel the numbers stay near their names.
+    let width = ui.available_width().min(tokens.form_label_width * 6.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let picture = egui::Rect::from_min_size(rect.min, egui::vec2((rect.width() * 0.4).min(150.0), height));
     let left = picture.right() + tokens.space_12;
     let mut slots = Vec::new();

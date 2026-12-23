@@ -67,7 +67,7 @@
     "ui.cam_feeds_unavailable": "Not available: give the tool's size above",
     "ui.cam_tools_column_diameter": "Dia.",
     "ui.cam_tools_column_corner": "Corner R",
-    "ui.cam_tools_column_flutes": "Flutes",
+    "ui.cam_tools_column_flutes": "Flute length",
     "ui.cam_tools_column_stick_out": "Stick-out",
     "ui.cam_tools_column_holder": "Holder",
     "ui.cam_tools_pick_open": "Add from library",

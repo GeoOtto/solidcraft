@@ -49,6 +49,7 @@ pub const DOCUMENTED: &[&str] = &[
     "cam.setup.create",
     "cam.setup.from_template",
     "cam.tools.import",
+    "cam.tools.library",
     "canvas.decal",
     "canvas.edit",
     "canvas.insert",
