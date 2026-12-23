@@ -132,6 +132,18 @@ pub(crate) fn in_shop_unit<R>(app: &mut SolveApp, f: impl FnOnce(&mut SolveApp) 
     length_input::with_unit(&unit, || f(app))
 }
 
+/// Whether a drag in the view is moving something of the open form: an engraving's text, a saw
+/// cut's plane, a fixture on the table or a height. The drag is that thing's alone, so the view
+/// draws no selection box for it (George, 2026-12-23).
+pub(crate) fn dragging_in_view(app: &SolveApp) -> bool {
+    let of_form = match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(Form::Operation(f)) => f.drag_grab.is_some(),
+        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some(),
+        _ => false,
+    };
+    of_form || crate::manufacture_height_view::dragging()
+}
+
 /// Open the window on the design (or bring it back if it is open).
 pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {

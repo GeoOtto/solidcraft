@@ -121,8 +121,7 @@ thread_local! {
 }
 
 /// Whether a height is being dragged now: a live toolpath waits for the drag to end rather than
-/// remaking itself at every step.
-#[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
+/// remaking itself at every step, and the view draws no selection box.
 pub(crate) fn dragging() -> bool {
     DRAG.with(Cell::get).is_some()
 }
