@@ -1283,7 +1283,7 @@ impl<'a> StockLeft<'a> {
     }
 
     /// No material within `r` of `(x, y)` is higher than this (the conservative stock grown by a
-    /// cell), or `None` when there is none; an error when this view can't say (a tilted one).
+    /// cell), or `None` when there is none; an error when it can't be read.
     pub(crate) fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, String> {
         self.view.top_near(x, y, r).map_err(|e| e.to_string())
     }
@@ -1308,6 +1308,8 @@ pub(crate) enum StockTops<'a> {
     #[cfg(test)]
     GivenWhole(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>, Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
     /// For tests: heights given by hand, for a tool with this corner radius.
+    #[cfg(test)]
+    GivenRaw(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
     #[cfg(test)]
     GivenRound(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>, f64),
 }
@@ -1378,6 +1380,8 @@ impl StockTops<'_> {
             #[cfg(test)]
             StockTops::GivenWhole(f, _) => f(x, y, reach.whole()),
             #[cfg(test)]
+            StockTops::GivenRaw(f) => f(x, y, reach.whole()).map(|t| t.map(|t| t + reach.over_raw)),
+            #[cfg(test)]
             StockTops::GivenRound(f, corner) => round_top(|r| f(x, y, r), reach, *corner),
         }
     }
@@ -1404,7 +1408,10 @@ const END_RINGS: usize = 8;
 /// on a slope, the flat disc's highest point stands well over where the ball touches, and the tool
 /// fed down from there. In rings, each with the stock's top over all of it and the end's least rise
 /// over it: stock farther from the point than a ring reaches ([`Reach::of`]) is farther than that
-/// ring from the axis wherever the axis is, so never too low.
+/// ring from the axis, wherever `beside` lets the axis be, so never too low. Along a line
+/// ([`Reach::along`]) that holds for the places read half a step either way of each other taken
+/// together, not for one alone: what the tool meets near the end of one's half step can show only
+/// at the next (Verify Vera, 2026-12-23).
 fn round_top(top: impl Fn(f64) -> Option<Option<f64>>, reach: Reach, corner: f64) -> Option<Option<f64>> {
     let corner = corner.min(reach.radius);
     let whole = top(reach.whole())?;
@@ -1585,11 +1592,12 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
         // Sideways or slanted: fed whole where the tip comes near the stock anywhere along it
         // (the links above the stock stay rapids). Samples `step` apart each read a disc reaching
         // half a step along both ways past the tool, so nothing between two is missed, and the
-        // tip's lowest over that half step.
+        // tip's lowest over a whole step: what the tool meets between two places may show at only
+        // one of them, the farther one too ([`round_top`]).
         let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
         let step = flat / n as f64;
-        let reach = Reach::from(radius).along(0.5 * step);
-        let sink = 0.5 * (to[2] - p[2]).abs() / n as f64;
+        let reach = crossing(radius).along(0.5 * step);
+        let sink = (to[2] - p[2]).abs() / n as f64;
         let low = (0..=n).any(|k| {
             let t = k as f64 / n as f64;
             let q = [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])];
@@ -1616,6 +1624,12 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
 /// saw-cut or cast blank is easily .03 to .06 in over its size).
 fn coming_down(radius: f64, clearance: f64) -> Reach {
     Reach::from(radius).over_raw((PLUNGE_FROM - clearance).max(0.0))
+}
+
+/// The reach of a tool of `radius` crossing the stock at a rapid, [`SIDEWAYS_CLEAR`] over it: over
+/// a face of the blank no tool has cut yet, [`PLUNGE_FROM`] is kept, as [`coming_down`] does.
+fn crossing(radius: f64) -> Reach {
+    Reach::from(radius).over_raw(PLUNGE_FROM - SIDEWAYS_CLEAR)
 }
 
 /// How far (mm) over the height a rapid down may reach over a floor's stock a column beside is
@@ -1645,7 +1659,7 @@ fn column_beside(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64, c
             let (s, c) = (std::f64::consts::TAU * k as f64 / BESIDE_WAYS as f64).sin_cos();
             let q = [to[0] + d * c, to[1] + d * s];
             if below(q[0], q[1], coming_down(radius, clearance), to[2] - clearance)
-                && below(q[0], q[1], Reach::from(radius).beside(d), p[2] - SIDEWAYS_CLEAR)
+                && below(q[0], q[1], crossing(radius).beside(d), p[2] - SIDEWAYS_CLEAR)
             {
                 return Some((q, vec![(MoveKind::Linear, to)]));
             }
@@ -1736,7 +1750,7 @@ fn clear_column(
             // Across at `p`'s height to it, sampled like a sideways rapid.
             let flat = (q[0] - p[0]).hypot(q[1] - p[1]);
             let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
-            let reach = Reach::from(radius).along(0.5 * flat / n as f64);
+            let reach = crossing(radius).along(0.5 * flat / n as f64);
             let across = (0..=n).all(|j| {
                 let t = j as f64 / n as f64;
                 below(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), reach, p[2] - SIDEWAYS_CLEAR)
