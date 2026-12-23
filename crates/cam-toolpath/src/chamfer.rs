@@ -26,6 +26,8 @@
 //! by the tip; check the depth against the part until it does. Each loop is entered with a plunge
 //! beside its edge (a lead-in arc is a later addition).
 
+use std::rc::Rc;
+
 use cad_geom::det::DetMath;
 use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_cam_model::{EdgeProfile, Finding, FindingKind, Move, Tool};
@@ -33,6 +35,8 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
+use crate::comp::CompLog;
+use crate::contour::CentreLoops;
 use crate::geom2::{check_regions, restart_loop, split_full_circles};
 use crate::offset::offset_regions_until;
 use crate::open_chain::{self, OpenChain};
@@ -106,7 +110,7 @@ pub fn chamfer_with_openings<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    chamfer_around(kernel, regions, openings, &[], tool, width, tip_offset, heights, None, feeds, stop)
+    chamfer_around(kernel, regions, openings, &[], tool, width, tip_offset, heights, None, None, feeds, stop)
 }
 
 /// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
@@ -114,7 +118,9 @@ pub fn chamfer_with_openings<K: Regions>(
 /// by the caller), each loop is cut where it leaves `K` at the chamfer's depth, entered straight
 /// down as every chamfer loop is, and each stretch left out is named by one
 /// [`FindingKind::FixtureBlocked`] with its length. `chains` are edges picked on their own, each
-/// cut from its first end to its last from its air side ([`open_chain::edge_path`]).
+/// cut from its first end to its last from its air side ([`open_chain::edge_path`]). With `comp`
+/// (cutter compensation at the control), each whole loop is cut on its compensation leads; the
+/// `chains`, and every loop among fixtures, are cut as Computer and named once.
 #[allow(clippy::too_many_arguments)]
 pub fn chamfer_around<K: Regions>(
     kernel: &K,
@@ -126,6 +132,7 @@ pub fn chamfer_around<K: Regions>(
     tip_offset: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
+    comp: Option<&crate::comp::Comp>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -153,20 +160,38 @@ pub fn chamfer_around<K: Regions>(
     let mut blocked = Vec::new();
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
+    let mut log = CompLog::default();
     for cp in paths {
         stop.check()?;
         let segs = cp.segs(None);
         if !fence.is_empty() {
+            if comp.is_some() {
+                log.lifted.get_or_insert_with(|| segs.first().map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]));
+            }
             crate::clip::cut_outside(kernel, &mut path, &segs, cp.closed(), z, retract, clearance, &fence, &mut blocked)?;
             continue;
         }
         let Some(p) = segs.first().map(|s| s.start()) else { continue };
+        match (comp, &cp) {
+            (Some(c), CentrePath::Round(lp, side)) => match crate::contour::comp_start(kernel, lp, side, c, c.tool_radius)? {
+                Some((segs, leads)) => {
+                    crate::comp::cut(&mut path, &segs, &leads, z, z, None, (retract, clearance), false)?;
+                    continue;
+                }
+                None => log.missed(side, lp, z),
+            },
+            (Some(_), CentrePath::Along(_)) => {
+                log.open.get_or_insert([p.x, p.y, z]);
+            }
+            (None, _) => {}
+        }
         path.retract_and_enter(p, z, retract, clearance);
         path.segs_at(&segs, z);
     }
     for (fixture, length, p) in blocked {
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
+    findings.extend(log.findings());
     Ok((path.finish(clearance), findings))
 }
 
@@ -198,21 +223,22 @@ fn past_end(radius: f64, offset: f64) -> f64 {
 
 /// One path of the tool's centre at one step.
 enum CentrePath {
-    /// Round a whole loop.
-    Round(Loop2),
+    /// Round a whole loop, with the side the tool's centre may go on beside it (for the leads of
+    /// cutter compensation: outside the grown regions, inside each shrunk opening).
+    Round(Loop2, Rc<CentreLoops>),
     /// Along edges picked on their own, from end to end.
     Along(Vec<Seg2>),
 }
 
 impl CentrePath {
     fn closed(&self) -> bool {
-        matches!(self, Self::Round(_))
+        matches!(self, Self::Round(..))
     }
 
     /// The path's segments; a loop starts at its point nearest `near`, or its own start.
     fn segs(&self, near: Option<Vec2>) -> Vec<Seg2> {
         match self {
-            Self::Round(lp) => {
+            Self::Round(lp, _) => {
                 let (i, t) = near.map_or((0, 0.0), |p| crate::contour::nearest_on(lp, p));
                 split_full_circles(restart_loop(lp, i, t))
             }
@@ -240,7 +266,7 @@ fn centre_paths<K: Regions>(
     if !(regions.is_empty() && openings.is_empty()) {
         let said = findings.len();
         match centre_loops(kernel, regions, openings, offset, top, findings, stop) {
-            Ok(loops) => paths.extend(loops.into_iter().map(CentrePath::Round)),
+            Ok(loops) => paths.extend(loops),
             Err(e @ (ToolpathError::TooNarrow { .. } | ToolpathError::ToolDoesNotFit)) if !chains.is_empty() => {
                 // The loops are left out and the runs still cut: said at the first loop when
                 // nothing says it yet.
@@ -289,7 +315,7 @@ fn centre_loops<K: Regions>(
     top: f64,
     findings: &mut Vec<Finding>,
     stop: Stop,
-) -> Result<Vec<Loop2>, ToolpathError> {
+) -> Result<Vec<CentrePath>, ToolpathError> {
     let centre = offset_regions_until(kernel, regions, offset, stop)?;
     let mut first_unreached = None;
     if offset > REACH_SLACK {
@@ -355,7 +381,12 @@ fn centre_loops<K: Regions>(
     // Climb: round the grown regions the part is on the tool's right, so every loop runs reversed
     // (the outer one clockwise, each hole counter-clockwise); inside an opening the part is
     // outside the loop, so it runs as it is.
-    Ok(centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).chain(inside.iter().flat_map(|r| r.loops().cloned())).collect())
+    let outer: Vec<Loop2> = centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).collect();
+    let holes: Vec<Loop2> = inside.iter().flat_map(|r| r.loops().cloned()).collect();
+    let side = |keep, place| Rc::new(CentreLoops { loops: Vec::new(), keep: Some((keep, place)), entry: None });
+    let (out, within) = (side(centre, RegionPlace::Outside), side(inside, RegionPlace::Inside));
+    let round = |side: &Rc<CentreLoops>, loops: Vec<Loop2>| loops.into_iter().map(|lp| CentrePath::Round(lp, Rc::clone(side))).collect::<Vec<_>>();
+    Ok(round(&out, outer).into_iter().chain(round(&within, holes)).collect())
 }
 
 /// The most steps a stepped edge takes; past it the steps are spread evenly and a note says what

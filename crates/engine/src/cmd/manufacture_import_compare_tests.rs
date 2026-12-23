@@ -55,6 +55,7 @@ fn slot(y: f64, z: f64) -> Toolpath {
             mv(MoveKind::Rapid, [35.0, y, 15.0]),
         ],
         findings: Vec::new(),
+        control_profile: None,
     }
 }
 

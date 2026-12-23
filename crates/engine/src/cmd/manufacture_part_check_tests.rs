@@ -38,6 +38,7 @@ fn through_the_plate(op: &str, dx: f64) -> Arc<Toolpath> {
             mv(MoveKind::Linear, [70.0 - dx, 20.0, 10.0]),
         ],
         findings: Vec::new(),
+        control_profile: None,
     })
 }
 
