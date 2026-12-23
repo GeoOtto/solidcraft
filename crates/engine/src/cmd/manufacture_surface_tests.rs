@@ -104,7 +104,8 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for StopAtFixtures {
         Ok(Vec::new())
     }
     fn top(&self) -> Option<f64> {
-        Some(0.0)
+        // Halfway up the boss: a fixture whose top is under every pass is not read at all.
+        Some(15.0)
     }
     fn unchecked(&self) -> Vec<(String, String)> {
         Vec::new()
