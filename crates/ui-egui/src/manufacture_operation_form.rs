@@ -4198,8 +4198,12 @@ fn text_to_face(app: &SolveApp, form: &mut OperationForm) {
     let Some(middle) = on.spots.middle() else { return };
     form.text_face = Some(face);
     let at = match clicked {
-        Some(p) if !on.middle_on_face => [p[0], p[1]],
-        _ => middle,
+        _ if on.middle_on_face => middle,
+        Some(p) => [p[0], p[1]],
+        None => {
+            form.note = Some(tr!("ui.cam_engrave_middle_open").to_string());
+            middle
+        }
     };
     form.hold_text(doc, Held::center(at), size, angle);
 }

@@ -107,7 +107,7 @@ fn letting_a_drag_go_is_told_once() {
 fn a_drag_on_a_height_or_an_engraving_draws_no_selection_box() {
     for (strategy, handle) in [(StrategyChoice::Pocket, "cam-height-top"), (StrategyChoice::Engrave, "cam-engrave-box")] {
         let mut h = crate::scenario::Harness::new();
-        h.app = app_with_form(strategy);
+        *h.app = app_with_form(strategy);
         if let Some(Form::Operation(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
             f.text = "7312-07".into();
         }

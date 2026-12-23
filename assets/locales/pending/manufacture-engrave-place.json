@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.cam_engrave_middle_open": "The middle of this face is in an opening. Drag the text onto the face.",
     "ui.cam_engrave_on_circle": "Center of the circle",
     "ui.cam_engrave_on_corner": "Corner",
     "ui.cam_engrave_on_edge": "Edge",
@@ -8,6 +9,7 @@
     "ui.cam_engrave_on_shape": "Middle of the opening"
   },
   "ar": {
+    "ui.cam_engrave_middle_open": "منتصف هذا الوجه يقع في فتحة. اسحب النص إلى الوجه.",
     "ui.cam_engrave_on_circle": "مركز الدائرة",
     "ui.cam_engrave_on_corner": "زاوية",
     "ui.cam_engrave_on_edge": "حافة",
@@ -16,6 +18,7 @@
     "ui.cam_engrave_on_shape": "منتصف الفتحة"
   },
   "de": {
+    "ui.cam_engrave_middle_open": "Die Mitte dieser Fläche liegt in einer Öffnung. Den Text auf die Fläche ziehen.",
     "ui.cam_engrave_on_circle": "Kreismitte",
     "ui.cam_engrave_on_corner": "Ecke",
     "ui.cam_engrave_on_edge": "Kante",
@@ -24,6 +27,7 @@
     "ui.cam_engrave_on_shape": "Mitte der Öffnung"
   },
   "he": {
+    "ui.cam_engrave_middle_open": "אמצע הפאה הזו נמצא בפתח. גררו את הטקסט אל הפאה.",
     "ui.cam_engrave_on_circle": "מרכז העיגול",
     "ui.cam_engrave_on_corner": "פינה",
     "ui.cam_engrave_on_edge": "קצה",
@@ -32,6 +36,7 @@
     "ui.cam_engrave_on_shape": "אמצע הפתח"
   },
   "ja": {
+    "ui.cam_engrave_middle_open": "この面の中央は開口部にあります。文字を面の上へドラッグしてください。",
     "ui.cam_engrave_on_circle": "円の中心",
     "ui.cam_engrave_on_corner": "角",
     "ui.cam_engrave_on_edge": "エッジ",
@@ -40,6 +45,7 @@
     "ui.cam_engrave_on_shape": "開口部の中央"
   },
   "ko": {
+    "ui.cam_engrave_middle_open": "이 면의 중앙은 구멍 안에 있습니다. 글자를 면 위로 끌어 놓으세요.",
     "ui.cam_engrave_on_circle": "원의 중심",
     "ui.cam_engrave_on_corner": "모서리 점",
     "ui.cam_engrave_on_edge": "모서리",
@@ -48,6 +54,7 @@
     "ui.cam_engrave_on_shape": "구멍의 중앙"
   },
   "vi": {
+    "ui.cam_engrave_middle_open": "Giữa mặt này nằm trong một lỗ mở. Kéo chữ vào mặt.",
     "ui.cam_engrave_on_circle": "Tâm đường tròn",
     "ui.cam_engrave_on_corner": "Góc",
     "ui.cam_engrave_on_edge": "Cạnh",
@@ -56,6 +63,7 @@
     "ui.cam_engrave_on_shape": "Giữa lỗ mở"
   },
   "zh": {
+    "ui.cam_engrave_middle_open": "此面的中点在开口内。请将文字拖到面上。",
     "ui.cam_engrave_on_circle": "圆心",
     "ui.cam_engrave_on_corner": "角点",
     "ui.cam_engrave_on_edge": "边",
