@@ -511,8 +511,6 @@ fn reveal(h: &mut Harness, text: &str) -> egui::Pos2 {
 fn a_right_click_on_the_box_makes_it_the_default_and_takes_it_back() {
     let (mut app, setup) = job();
     let mut form = new_form(&mut app, &setup, S::Pocket, "half");
-    // The shop programs in inches.
-    app.preferences.default_units = "in".into();
     form.radial_stock = "0.0123".into();
     let mut h = Harness::new();
     *h.app = app;
@@ -597,7 +595,6 @@ fn pictures_of_the_menu_the_mark_and_the_list() {
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("the folder");
     let (mut app, setup) = job();
-    app.preferences.default_units = "in".into();
     let mut form = new_form(&mut app, &setup, S::Pocket, "half");
     form.stepover = "0.225".into();
     let mut h = Harness::new();

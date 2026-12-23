@@ -388,25 +388,31 @@ fn each_operation_type_button_opens_its_own_form() {
     }
 }
 
+/// Manufacture reads and shows lengths in the open design's unit, whatever Preferences says for new
+/// designs: a PC left on millimetres showed millimetres on an inch part (George's 3D Adaptive
+/// warning, 2026-12-23).
 #[test]
-fn manufacture_works_in_the_shops_unit_on_a_metric_model() {
-    let mut h = Harness::new();
-    h.app.home.open = false;
-    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
-    assert_eq!(h.app.session.doc.units, "mm");
-    h.app.preferences.default_units = "in".into();
-    h.app.start("cam.setup.create");
-    h.frames(1);
-    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().unwrap().form.clone() else { panic!("a setup form") };
-    let f = *f;
-    assert_eq!(f.stock.side, "0 in", "a new setup's fields show inches");
-    // Typed bare numbers are inches; a typed unit still counts.
-    let f = SetupForm { stock: crate::manufacture_stock::StockFields { side: "0.1".into(), top: "6mm".into(), ..f.stock }, ..f };
-    let p = in_shop_unit(&mut h.app, |app| setup_params(&app.session.doc, &f)).unwrap();
-    assert!((p["stock_around"]["side"].as_f64().unwrap() - 2.54).abs() < 1e-9, "{p}");
-    assert!((p["stock_around"]["top"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{p}");
-    // Outside Manufacture the design's own unit is back.
-    assert_eq!(length_input::shown(&h.app.session.doc, 25.4), "25.4 mm");
+fn manufacture_works_in_the_open_designs_unit() {
+    for (design, preferred, zero, tenth) in [("in", "mm", "0 in", 2.54), ("mm", "in", "0 mm", 0.1)] {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.preferences.default_units = preferred.into();
+        h.app.run("document.units", json!({"units": design})).unwrap();
+        h.app.run("solid.box", json!({"length": "40 mm", "width": "30 mm", "height": "20 mm"})).unwrap();
+        h.app.start("cam.setup.create");
+        h.frames(1);
+        let Some(Form::Setup(f)) = h.app.manufacture.as_ref().unwrap().form.clone() else { panic!("a setup form") };
+        assert_eq!(f.stock.side, zero, "a new setup's fields in {design}");
+        // Typed bare numbers are in the design's unit; a typed unit still counts.
+        in_shop_unit(&mut h.app, |app| {
+            let read = |text: &str| length_input::eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+            assert!((read("0.1") - tenth).abs() < 1e-9, "{design}: {}", read("0.1"));
+            assert!((read("6mm") - 6.0).abs() < 1e-9, "{design}: {}", read("6mm"));
+        });
+        // A warning's place reads the same way.
+        let shown = in_shop_unit(&mut h.app, |app| length_input::shown(&app.session.doc, 25.4));
+        assert_eq!(shown, if design == "in" { "1 in" } else { "25.4 mm" });
+    }
 }
 
 #[test]
