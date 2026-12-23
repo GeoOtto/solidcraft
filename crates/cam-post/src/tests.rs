@@ -469,7 +469,8 @@ fn g17_is_back_before_anything_that_follows_an_upright_arc() {
     let check = manual_nc("Check", ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.01 * 25.4 });
     let text = run(&vf2(), &[upright("Round A"), check, upright("Round B")]);
     assert_order(&text, &["G18 G03", "G17", "G65 P9853", "G00 G17 G40", "G18 G03"]);
-    assert_eq!(g17s(&text), 1, "{text}");
+    // Once before the check, and once before the end of the program.
+    assert_eq!(g17s(&text), 2, "{text}");
 }
 
 #[test]
