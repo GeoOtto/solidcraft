@@ -237,6 +237,6 @@ fn a_long_toolpath_is_searched_near_the_pointer_only_and_finds_the_same_point() 
         assert!(pieces.iter().filter(|s| s.may_be_near(&proj, at, POINT_RADIUS)).count() < pieces.len(), "some passed over");
         let nearest = points.iter().filter_map(|q| proj.to_screen(*q)).map(|q| (q - at).length()).fold(f32::MAX, f32::min);
         let Some(Sel::ToolpathPoint { point, .. }) = measure_pick(std::slice::from_ref(&long), &proj, at) else { panic!("a point at {k}") };
-        assert!((proj.to_screen(point).expect("on screen") - at).length() <= nearest + 2.0 * SAME_SPOT, "{k}");
+        assert!((proj.to_screen(point).expect("on screen") - at).length() <= nearest + SAME_SPOT + 0.01, "{k}");
     }
 }

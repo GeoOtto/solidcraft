@@ -209,13 +209,13 @@ fn move_ending_at(path: &DisplayPath, i: usize) -> Option<usize> {
 /// Measure tool takes. The geometry is the drawn toolpath's, in design coordinates.
 pub(crate) fn measure_pick(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<solidcraft_engine::Sel> {
     use solidcraft_engine::Sel;
-    // A move's end near the pointer wins over the line through it: the nearest one.
     // The view's own depth: 0 near, 1 far.
     let depth = |at: Vec3| {
         let c = proj.vp.apply(at);
         c[2] / c[3]
     };
-    let mut end: Option<(f32, f64, &ShownToolpath, usize, Vec3)> = None;
+    // Every move's end near the pointer: these win over the line through them.
+    let mut ends: Vec<(Pos2, &ShownToolpath, usize, Vec3)> = Vec::new();
     for tp in toolpaths {
         for stretch in stretches(&tp.paths).iter().filter(|s| s.may_be_near(proj, p, POINT_RADIUS)) {
             let path = &tp.paths[stretch.path];
@@ -223,16 +223,18 @@ pub(crate) fn measure_pick(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) ->
                 let Some(index) = move_ending_at(path, i) else { continue };
                 let point = path.points[i];
                 let Some(at) = proj.to_screen(point) else { continue };
-                let d = (at - p).length();
-                let better = end.as_ref().is_none_or(|x| d < x.0 - SAME_SPOT || (d <= x.0 + SAME_SPOT && depth(point) < x.1));
-                if d <= POINT_RADIUS && better {
-                    end = Some((d, depth(point), tp, index, point));
+                if (at - p).length() <= POINT_RADIUS {
+                    ends.push((at, tp, index, point));
                 }
             }
         }
     }
-    if let Some((_, _, tp, index, point)) = end {
-        return Some(Sel::ToolpathPoint { operation: tp.operation.clone(), index, point });
+    // The nearest to the pointer; of those drawn on the same spot as it, the one nearest the eye.
+    if let Some(&(spot, ..)) = ends.iter().min_by(|a, b| (a.0 - p).length_sq().total_cmp(&(b.0 - p).length_sq())) {
+        let on_spot = ends.iter().filter(|e| (e.0 - spot).length() <= SAME_SPOT);
+        if let Some(&(_, tp, index, point)) = on_spot.min_by(|a, b| depth(a.3).total_cmp(&depth(b.3))) {
+            return Some(Sel::ToolpathPoint { operation: tp.operation.clone(), index, point });
+        }
     }
     let (operation, index, _) = hit(toolpaths, proj, p)?;
     let points = toolpaths.iter().filter(|t| t.operation == operation).flat_map(|t| t.paths.iter()).find_map(|path| move_points(path, index))?;
