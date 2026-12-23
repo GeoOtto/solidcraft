@@ -1456,6 +1456,43 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
 }
 
+/// Compensation waits in the More fold (George, 2026-12-23) on every operation that has a choice.
+/// Closed, the form still says a choice other than Computer.
+#[test]
+fn cutter_comp_waits_in_the_more_fold() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    // Tall enough for the whole form without scrolling.
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let row = tr!("ui.cam_op_compensation");
+    let said = format!("{row}: {}", tr!("ui.cam_op_compensation_wear"));
+    let put = |h: &mut crate::scenario::Harness, strategy: StrategyChoice, compensation: usize| {
+        let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+        form.compensation = compensation;
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.settle();
+    };
+    let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
+    assert!(offered.contains(&StrategyChoice::Contour) && offered.contains(&StrategyChoice::Pocket) && offered.contains(&StrategyChoice::Chamfer));
+    for &strategy in &offered {
+        put(&mut h, strategy, 0);
+        assert!(h.widget(row).is_none(), "{strategy:?}: the row is in the closed fold");
+        assert!(h.widget(&said).is_none(), "{strategy:?}: Computer says nothing");
+        put(&mut h, strategy, 1);
+        assert!(h.widget(row).is_none(), "{strategy:?}: the row is still in the closed fold");
+        assert!(h.widget(&said).is_some(), "{strategy:?}: Wear is said with the fold closed");
+    }
+    h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
+    for &strategy in &offered {
+        put(&mut h, strategy, 1);
+        assert!(h.widget(row).is_some(), "{strategy:?}: the open fold has the row");
+    }
+}
+
 /// Enter in a box elsewhere in the window (a Browser rename, the command search) is not the form's:
 /// it stays open and saves nothing. Enter in a hole size box picks the holes (Bench Ben).
 #[test]
