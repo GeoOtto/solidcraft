@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+cad-geom = { workspace = true }
 solidcraft-cam-model = { workspace = true }
 solidcraft-cam-surface = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
@@ -16,4 +17,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 # solidcore's adapter, which evaluates the curves and builds the reference bodies the tests read
-solidcraft-kernel = { workspace = true }
+solidcraft-kernel = { workspace = true, features = ["solidcore"] }

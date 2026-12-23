@@ -5,6 +5,7 @@
 use crate::search::{self, MoveCheck};
 use crate::stack::{Part, Stack};
 use crate::{Part3d, Stop, SurfaceError};
+use cad_geom::det::DetMath;
 
 /// Halvings of one line before a stretch is bridged over the top instead.
 const MAX_SPLIT: u32 = 20;
@@ -64,14 +65,14 @@ pub fn follow(part: &Part3d, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64
             MoveCheck::Clear => out.points.push(q),
             // Halve, unless the stretch is already shorter than the tolerance across (a steep wall,
             // where lifting the tip by the tolerance doesn't move the tool's side off it).
-            _ if depth < MAX_SPLIT && (q[0] - p[0]).hypot(q[1] - p[1]) > tolerance => {
+            _ if depth < MAX_SPLIT && (q[0] - p[0]).det_hypot(q[1] - p[1]) > tolerance => {
                 let m = tip(0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), &mut out)?;
                 work.push((m, q, depth + 1));
                 work.push((p, m, depth + 1));
             }
             _ => {
                 // Bridge: the widened tool's drop at the middle is above every placement along it.
-                let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+                let len = ((q[0] - p[0]).det_powi(2) + (q[1] - p[1]).det_powi(2)).sqrt();
                 let w = widened(stack, 0.5 * len);
                 let d = search::drop(part, &w, 0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), half, stop)?;
                 let top = d.z.map_or(floor, |z| z + half).max(p[2]).max(q[2]);

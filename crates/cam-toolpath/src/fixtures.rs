@@ -143,7 +143,14 @@ impl<'a> KeepOut<'a> {
     pub fn new(fixtures: &'a dyn Fixtures, tool: &Tool, passes: &Passes) -> KeepOut<'a> {
         let lifted = Self::lift(fixtures, passes);
         let avoid = avoid_of(fixtures);
-        KeepOut { fixtures, column: Column::of(tool), retract: lifted.retract_height, margin: avoid.radial, axial: avoid.axial, named: BTreeSet::new() }
+        KeepOut {
+            fixtures,
+            column: Column::of(tool),
+            retract: lifted.retract_height,
+            margin: avoid.radial,
+            axial: avoid.axial,
+            named: BTreeSet::new(),
+        }
     }
 
     /// The keep-out of `tool` among `fixtures` for a hole cycle whose links run at `clearance`:

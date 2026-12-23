@@ -4,6 +4,7 @@
 //! read it. Nothing here is geometry: bodies, faces and edges are named, and the strategy crates
 //! resolve them.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
@@ -1079,7 +1080,9 @@ fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal
 fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
-        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.cos(), center[1] + radius * start.sin()],
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => {
+            [center[0] + radius * start.det_cos(), center[1] + radius * start.det_sin()]
+        }
     }
 }
 
@@ -1087,7 +1090,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { b, .. } => b,
         solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, sweep } => {
-            [center[0] + radius * (start + sweep).cos(), center[1] + radius * (start + sweep).sin()]
+            [center[0] + radius * (start + sweep).det_cos(), center[1] + radius * (start + sweep).det_sin()]
         }
     }
 }
