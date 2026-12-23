@@ -329,6 +329,44 @@ fn a_plate_picked_first_is_under_the_stock_until_a_vise_is_on_it() {
     assert_eq!(p.findings, [SetupFinding::PlaceGuessed { fixture: "plate".into() }]);
 }
 
+/// A riser with only a clamp or a plate on it, and no vise yet, is still drawn, with what stands on
+/// it where its joint point is (it was refused, and the whole setup went undrawn).
+#[test]
+fn what_a_plate_carries_before_a_vise_is_drawn_with_it() {
+    let (min, max) = solidcraft_cam_fixture::stock_bounds(&stock(), None).unwrap();
+    let under = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]];
+    let near = |a: [f64; 3], b: [f64; 3]| assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-9), "{a:?}, not {b:?}");
+    let on = |fixture: &str, station: u32| {
+        let mut c = config(QuarterTurn::R0, None);
+        c.on = Some(Mount { fixture: fixture.into(), station, turn: QuarterTurn::R0, at: None });
+        c
+    };
+    let clamp = |fixture: &str| {
+        let mut def = plate();
+        (def.id, def.stations) = ("clamp".into(), Vec::new());
+        uses(def, on(fixture, 2))
+    };
+    let riser = || uses(plate(), config(QuarterTurn::R0, None));
+    let guessed = [SetupFinding::PlaceGuessed { fixture: "plate".into() }];
+
+    let set = [riser(), clamp("plate")];
+    let p = place(&set, &stock(), None).unwrap();
+    let at = joints(&set, &p);
+    near(at[0].frame.origin, under);
+    near(p.fixtures[1].frame.origin, at[1].frame.origin);
+    assert_eq!(p.findings, guessed);
+
+    // A plate on the riser: the stock sits on the plate, not inside it, and the clamp follows.
+    let second = FixtureUse { id: "plate-2".into(), ..uses(plate(), on("plate", 1)) };
+    let set = [riser(), second, clamp("plate-2")];
+    let p = place(&set, &stock(), None).unwrap();
+    let at = joints(&set, &p);
+    let first_on = |id: &str| at.iter().find(|j| j.on == id).unwrap().frame.origin;
+    near(first_on("plate-2"), under);
+    near(p.fixtures[1].frame.origin, first_on("plate"));
+    assert_eq!(p.findings, guessed);
+}
+
 #[test]
 fn two_plates_picked_first_stand_side_by_side() {
     let second = || FixtureUse { id: "plate-2".into(), ..uses(plate(), config(QuarterTurn::R0, None)) };
@@ -1028,7 +1066,9 @@ fn a_second_vise_on_a_riser_stands_on_its_own_station() {
 fn a_built_stack_holding_no_stock_stands_where_its_bottom_piece_does() {
     let mut set = two_on_a_plate();
     set[1].idle = true;
-    assert!(place(&set, &stock(), None).unwrap_err().0.contains("no place on the table is given"));
+    // With no place given it is drawn under the stock, and said to be a guess.
+    let p = place(&set, &stock(), None).unwrap();
+    assert_eq!(p.findings, [SetupFinding::PlaceGuessed { fixture: "plate".into() }]);
     set[0].at = Some(f([500.0, 0.0, -200.0], X, Z));
     let p = place(&set, &stock(), None).unwrap();
     assert_frame(&p.fixtures[0].frame, [500.0, 0.0, -200.0], X);
