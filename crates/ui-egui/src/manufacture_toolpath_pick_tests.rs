@@ -168,7 +168,6 @@ fn with_measure_open_the_point_under_the_pointer_shows_before_the_click_and_read
     let op = generated(&mut h);
     let proj = proj();
     let ctx = h.ctx.clone();
-    crate::manufacture_toolpath_view::set_selected(&ctx, std::slice::from_ref(&op));
     let tps = shown_toolpaths(&h.app.session);
     // Every end of a drawn move on screen can be picked: a point there, where the pointer is.
     let mut seen = 0;
@@ -202,8 +201,8 @@ fn with_measure_open_the_point_under_the_pointer_shows_before_the_click_and_read
     assert!(ctx.data(|d| d.get_temp::<Sel>(measure_hover_id())).is_some());
     assert!(!measure_hover(&h.app, &ctx, &proj, None));
     assert!(ctx.data(|d| d.get_temp::<Sel>(measure_hover_id())).is_none());
-    crate::manufacture_toolpath_view::set_ops_shown(&ctx, &[op.as_str()], false);
-    assert!(!measure_hover(&h.app, &ctx, &proj, Some(at)), "its eye is off");
+    crate::manufacture_toolpath_view::set_shown(&ctx, false);
+    assert!(!measure_hover(&h.app, &ctx, &proj, Some(at)), "the toolpaths are hidden");
     // The measurement reads from the setup's zero: move the zero, and the same point reads so.
     let sel = Sel::ToolpathPoint { operation: op.clone(), index: 0, point: Vec3::new(5.0, 6.0, 7.0) };
     std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups[0].wcs.origin = [1.0, 2.0, 3.0];
@@ -262,14 +261,17 @@ fn offsets_between_toolpath_points_go_along_the_first_picks_setup() {
 /// one that reads every point.
 #[test]
 fn a_long_toolpath_is_searched_near_the_pointer_only_and_finds_the_same_point() {
+    use cad_geom::det::DetMath as _;
     use solidcraft_engine::Sel;
     let mut h = Harness::new();
     generated(&mut h);
     let proj = proj();
     let first = shown_toolpaths(&h.app.session)[0].clone();
     // A 3D pass of short moves winding over the part.
-    let points: Vec<Vec3> =
-        (0..5000).map(|k| f64::from(k) * 0.02).map(|t| Vec3::new(20.0 + 0.18 * t * t.cos(), 15.0 + 0.14 * t * t.sin(), 20.0 + 0.01 * t)).collect();
+    let points: Vec<Vec3> = (0..5000)
+        .map(|k| f64::from(k) * 0.02)
+        .map(|t| Vec3::new(20.0 + 0.18 * t * t.det_cos(), 15.0 + 0.14 * t * t.det_sin(), 20.0 + 0.01 * t))
+        .collect();
     let path = DisplayPath { moves: (0..points.len()).collect(), points: points.clone(), ..first.paths[0].clone() };
     let long = ShownToolpath { paths: Arc::new(vec![path]), ..first };
     let pieces = stretches(&long.paths);
