@@ -51,13 +51,19 @@ pub(super) fn folder_path(cmd: &str, folder: &str) -> Result<PathBuf> {
     Ok(dir.to_path_buf())
 }
 
-/// The library names in a folder: each `*.json` whose name passes the library name check.
+/// The shop's other files kept beside its tool libraries, never listed as one: its speeds and
+/// feeds, its starting values, its materials and the exporter's own list.
+const NOT_LIBRARIES: &[&str] = &["shop-feeds", "shop-defaults", "materials", "manifest"];
+
+/// The library names in a folder: each `*.json` whose name passes the library name check, but
+/// for the shop's other files ([`NOT_LIBRARIES`]).
 fn list(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string))
+        .filter(|n| !NOT_LIBRARIES.iter().any(|other| n.eq_ignore_ascii_case(other)))
         .filter(|n| mfg::library_file_name(n).is_ok())
         .take(MAX_LISTED)
         .collect();
