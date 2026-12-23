@@ -71,6 +71,11 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// A bore's passes, counted in from the wall, stop short of the middle: a core `diameter`
+    /// across (mm) is left standing at `at`, cut round in solid. `loose`: nothing of the part
+    /// holds it from below (a through hole), so it can come loose. Red. Decided 2026-12-23
+    /// (integrator, Verify Vera).
+    CoreLeft { diameter: f64, loose: bool },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -276,6 +281,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::CoreLeft { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::UnroughedStock { .. }
             | Self::Other => true,
