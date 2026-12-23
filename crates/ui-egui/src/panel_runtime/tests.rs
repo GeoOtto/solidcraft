@@ -820,6 +820,32 @@ fn the_manufacture_panels_share_the_side_of_a_small_window() {
     assert_eq!(shown(&h), ["manufacture-tools"], "the tab the form was opened over");
     assert!(crate::manufacture_print_rows::open(&h.app), "nothing was closed");
 
+    // Pulled apart by hand, they are left so when the next one opens; Reset Layout starts over.
+    let layout = h.app.panel_runtime().unwrap().layout();
+    let (revision, placed) = (layout.inspect().revision, layout.layout().clone());
+    let beside = placed.sections.iter().find(|section| section.tabs.iter().any(|tab| tab.0 == "print-callouts")).unwrap();
+    let pull = Mutation::Move {
+        instance: InstanceId::new("manufacture-tools").unwrap(),
+        destination: Destination::Relative {
+            section: beside.id.clone(),
+            placement: RelativePlacement::BeforeColumn,
+            new_section: next_section_id(&placed).unwrap(),
+            new_column: Some(next_column_id(&placed).unwrap()),
+            size: Size { width: 320.0, height: 400.0 },
+        },
+    };
+    h.app.dispatch_panel_layout(LayoutAction::Apply { expected_revision: Some(revision), mutations: vec![pull] }).unwrap();
+    h.frames(20);
+    assert_eq!(shown(&h), ["manufacture-tools", "print-callouts"]);
+    h.app.start("cam.setup.create");
+    h.frames(20);
+    assert!(shown(&h).contains(&"manufacture-tools".to_string()), "left where it was put: {:?}", shown(&h));
+    assert!(h.app.preferences.cam_panels_apart);
+    h.app.run_panel_command("layout.reset", &serde_json::json!({})).unwrap();
+    h.frames(30);
+    assert!(!h.app.preferences.cam_panels_apart);
+    assert_eq!(shown(&h).len(), 1, "one spot again: {:?}", shown(&h));
+
     // The app was closed with a form open behind the Tools: the first form after the next start
     // still opens in front of them.
     h.app.start("cam.setup.create");

@@ -57,6 +57,9 @@ macro_rules! unpaged_preferences {
             cam_fixture_see_through: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
             /// The Manufacture panel's Live toolpath updates, as last set there.
             cam_live_toolpaths: bool = true;
+            /// The user pulled the Manufacture panels that shared one spot apart: they are left where they
+            /// were put, however small the window. Reset Layout clears it.
+            cam_panels_apart: bool = false;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.
