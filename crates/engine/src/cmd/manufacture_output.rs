@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use solidcraft_cam_sheet::filing::ProgramName;
-use solidcraft_cam_sheet::tries::{self, Control, PostAs};
+use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
 
@@ -110,26 +110,36 @@ fn post_as_of(r: &PostParams) -> PostAs {
     }
 }
 
-/// A red line when `text`, posted as proven under `name`, is not the program that was tried last:
-/// what ran on the machine is not what this file holds (an edit since, in the design or by hand).
-fn differs_from_last_try(
-    folder: &Path,
-    tried: &[(String, ProgramName)],
-    limit: Option<Control<'_>>,
-    text: &str,
-    name: &ProgramName,
-) -> Option<String> {
-    let is_first = |(file, n): &&(String, ProgramName)| {
-        let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        stem.eq_ignore_ascii_case(&n.to_string()) || limit.is_some_and(|c| stem.eq_ignore_ascii_case(&tries::control_name(n, c, None)))
-    };
-    let written = |(file, _): &&(String, ProgramName)| std::fs::metadata(folder.join(file)).and_then(|m| m.modified()).ok();
-    let (file, tried) = tried.iter().filter(is_first).max_by_key(written)?;
-    match std::fs::read(folder.join(file)) {
-        Ok(old) if tries::same_but_name((&String::from_utf8_lossy(&old), &tried.to_string()), (text, &name.to_string())) => None,
-        Ok(_) => Some(format!("this program is not the same as the last try, {file}: something was changed after that try was posted")),
-        Err(e) => Some(format!("this program could not be compared with the last try, {file}: {e}")),
+/// A red line for each of `programs`, posted as proven under `name`, that is not the program that
+/// was tried last: what ran on the machine is not what this file holds (an edit since, in the
+/// design or by hand). A tool loaded by hand has a program of its own, compared with its own try.
+fn differs_from_last_try(folder: &Path, tried: &[Tried], programs: &[cam_post::Program], name: &ProgramName) -> Vec<String> {
+    let written = |t: &&Tried| std::fs::metadata(folder.join(&t.file)).and_then(|m| m.modified()).ok();
+    let Some(last) = tried.iter().filter(|t| t.piece.is_none()).max_by_key(written) else { return Vec::new() };
+    let mut its: Vec<&Tried> = tried.iter().filter(|t| t.name == last.name).collect();
+    its.sort_by_key(|t| t.piece);
+    let mut out = Vec::new();
+    if its.len() != programs.len() {
+        out.push(format!(
+            "this post makes {} program(s) and the last try, {}, had {}: something was changed after that try was posted",
+            programs.len(),
+            last.file,
+            its.len()
+        ));
     }
+    for (t, program) in its.iter().zip(programs) {
+        match std::fs::read(folder.join(&t.file)) {
+            Ok(old) if tries::same_but_name((&String::from_utf8_lossy(&old), &t.name.to_string()), (&program.text, &name.to_string())) => {}
+            Ok(_) => {
+                out.push(format!(
+                    "program O{:05} is not the same as the last try, {}: something was changed after that try was posted",
+                    program.number, t.file
+                ));
+            }
+            Err(e) => out.push(format!("program O{:05} could not be compared with the last try, {}: {e}", program.number, t.file)),
+        }
+    }
+    out
 }
 
 /// The longest program path accepted, in bytes.
@@ -816,7 +826,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         _ if post_as != PostAs::Program => {
             return Err(bad(
                 CMD,
-                "a try, a proven program or a new revision is only posted into the job's folder, with an op number and a part number known",
+                if r.path.is_some() || s.cam_job.sheet_folder.is_none() {
+                    "a try, a proven program or a new revision is only posted into the job's folder: open the part from ProShop, or post as Program"
+                } else {
+                    "a try, a proven program or a new revision needs the op and the part number for its name: put OP and its number in the setup's name (OP50-1A), set the job's part number, or post as Program"
+                },
             ));
         }
         _ => {}
@@ -871,8 +885,18 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         post_notes.push(format!("the control may not take this file's name: at most {max} letters, digits and + - _ . and not starting with a zero"));
     }
-    if let (Some(n), Some(first)) = (&named, programs.first()) {
-        post_notes.extend(differs_from_last_try(&folder, &n.tries, limit, &first.text, &n.name));
+    if let Some(n) = &mut named {
+        // With every operation left out nothing takes the place of what is there, so it stays.
+        let left_out = |id: &str| programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id));
+        if programs.is_empty() || toolpaths.iter().all(|t| left_out(&t.operation)) {
+            if !n.archive.is_empty() {
+                post_notes.push("no operation was posted, so the programs in the folder were left there and not moved to the archive".into());
+            }
+            n.archive.clear();
+        } else {
+            post_notes.append(&mut n.alerts);
+            post_notes.extend(differs_from_last_try(&folder, &n.tries, &programs, &n.name));
+        }
     }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;

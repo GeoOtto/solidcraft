@@ -76,6 +76,33 @@ fn a_hand_loaded_tools_program_goes_with_its_try() {
     assert_eq!(post(PostAs::Proven, &there, &[]).archive.len(), 2);
 }
 
+/// Verify Vera on #719: a further program's part name is cut two characters shorter on the Mazak.
+#[test]
+fn a_hand_loaded_tools_program_is_found_under_its_short_name() {
+    for short_part in [None, Some("11D6"), Some("11D6A"), Some("11D6AB"), Some("11D6ABCD")] {
+        let control = Control { short_part, ..MAZAK };
+        let (me, tried) = (own("102936-1007-0010_OP50-1A"), own("102936-1007-0010_OP50-1AR1"));
+        let named = [None, Some(2), Some(3)].map(|n| format!("{}.eia", control_name(&tried, control, n)));
+        let there = [&named[..], &["8-0010_OP50-1AR1.eia".into()]].concat();
+        let next = name_post(rough(), &me, &there, &[], Some(control)).expect("a name");
+        assert_eq!((next.name.try_mark, &next.archive[..]), (Some(('R', 2)), &named[..]));
+        let proven = name_post(PostAs::Proven, &me, &there, &[], Some(control)).expect("a name");
+        assert_eq!(proven.archive, named);
+        assert_eq!(proven.tries.iter().map(|t| t.piece).collect::<Vec<_>>(), [None, Some(2), Some(3)]);
+    }
+}
+
+#[test]
+fn a_program_filed_as_proven_while_another_is_tried_is_said_in_red() {
+    let there = ["102936-1007-0010_OP50-1A.nc", "102936-1007-0010_OP50-1BR1.nc"];
+    for post_as in [PostAs::Program, PostAs::NextRevision] {
+        let named = post(post_as, &there, &[]);
+        assert!(named.alerts.len() == 1 && named.alerts[0].contains("tries for revision B"), "{named:?}");
+    }
+    assert!(post(PostAs::Proven, &there, &[]).alerts.is_empty() && post(rough(), &there, &[]).alerts.is_empty());
+    assert!(post(PostAs::Program, &there[..1], &[]).alerts.is_empty());
+}
+
 #[test]
 fn a_try_typed_in_the_setups_name_is_posted_as_typed() {
     let named = name_post(PostAs::Program, &own("P1_OP50-1AR3"), &files(&["P1_OP50-1A.nc"]), &[], None).expect("a name");

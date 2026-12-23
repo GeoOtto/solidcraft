@@ -847,6 +847,105 @@ fn a_try_counts_up_with_its_own_sheet_and_proven_archives_them() {
     // A try needs the job's folder: with a path the name is the person's own.
     let elsewhere = gcode.join("mine.nc");
     refused(&mut s, "cam.post", json!({"setup": setup, "path": elsewhere.to_string_lossy(), "post_as": "proven"}));
+    // With no op number the refusal says what to do.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "Side one"}));
+    let folder = gcode.to_string_lossy().into_owned();
+    run(&mut s, "cam.job.set", json!({"sheet_folder": folder}));
+    let why = refused(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+    assert!(why.contains("put OP and its number in the setup's name"), "{why}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// Puts a second operation in `setup`, cut like `op` with a tool loaded by hand.
+fn add_by_hand(s: &mut Session, setup: &str, op: &str) {
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let mut big = m.tools.iter().find(|t| t.id == "em10").unwrap().clone();
+    big.id = "big".into();
+    big.number = 40;
+    big.manual_tool_change = true;
+    m.tools.push(big);
+    let first = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+    let mut by_hand = first.operations.iter().find(|o| o.id == op).unwrap().clone();
+    by_hand.id = "by-hand".into();
+    by_hand.tool = "big".into();
+    first.operations.push(by_hand);
+}
+
+/// Verify Vera on #719: each program is compared with its own try, on the Mazak too, where a
+/// further program's name is cut shorter.
+#[test]
+fn a_hand_loaded_tools_program_is_tried_and_proven_with_the_first() {
+    for post in ["haas-ngc", "mazak-smooth"] {
+        let (mut s, setup, op) = session_with_setup("OP50-1A");
+        with_machine(&mut s, &setup);
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].post = post.into();
+        add_by_hand(&mut s, &setup, &op);
+        let root = scratch(&format!("by-hand-{post}"));
+        let gcode = root.join("102936-1007-0010").join("G-Code");
+        std::fs::create_dir_all(&gcode).unwrap();
+        run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
+        let programs = |r: &Value| -> Vec<PathBuf> { r["programs"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().into()).collect() };
+        let kept = |r: &Value| {
+            let mut names: Vec<String> = programs(r).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            names.push("Setup sheet".into());
+            names.sort();
+            names
+        };
+        run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+        let second = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+        assert_eq!(programs(&second).len(), 2, "{second}");
+        assert_eq!(files_in(&gcode.join("OP50")), kept(&second), "both programs of the first try are gone");
+        let proven = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
+        assert_eq!(files_in(&gcode.join("OP50")), kept(&proven));
+        assert!(!says(&proven, "alerts", "last try"), "{proven}");
+
+        // Only the hand-loaded tool's program edited since the try: said in red.
+        let tried = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_finish"}));
+        let by_hand = &programs(&tried)[1];
+        std::fs::write(by_hand, std::fs::read_to_string(by_hand).unwrap() + "(EDITED)\n").unwrap();
+        let proven = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
+        let red = proven["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().unwrap().contains("not the same as the last try")).count();
+        assert_eq!(red, 1, "{proven}");
+
+        // One program fewer than was tried: said too.
+        run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_finish"}));
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations.pop();
+        let proven = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
+        assert!(says(&proven, "alerts", "this post makes 1 program(s)"), "{proven}");
+        assert_eq!(files_in(&gcode.join("OP50")), kept(&proven));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Verify Vera on #719: with every operation left out nothing takes the place of what is there, so nothing is moved.
+#[test]
+fn a_post_that_cuts_nothing_archives_nothing() {
+    use solidcraft_doc::manufacture::model::Compensation;
+    let (mut s, setup, _) = session_with_setup("OP50-1A");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nothing-posted");
+    let op = gcode.join("OP50");
+    run(&mut s, "cam.post", json!({"setup": setup}));
+    run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+    // Posted as Program while B is being tried: said in red.
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(says(&r, "alerts", "tries for revision B are still in the folder"), "{r}");
+    // Control comp the operation can't have leaves it out of the program.
+    let compensation = |s: &mut Session, to| {
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].compensation = to;
+    };
+    compensation(&mut s, Compensation::Control);
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
+    assert!(says(&r, "alerts", "no operation was posted, so the programs in the folder were left there"), "{r}");
+    let there = files_in(&op);
+    assert!(there.contains(&"102936_OP50-1A.nc".to_string()) && there.contains(&"102936_OP50-1BR1.nc".to_string()), "{there:?}");
+    // With no toolpath at all there is no program either.
+    compensation(&mut s, Compensation::Computer);
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
+    assert_eq!(r["programs"], json!([]), "{r}");
+    assert!(says(&r, "alerts", "no operation was posted, so the programs in the folder were left there"), "{r}");
+    assert_eq!(files_in(&op), there);
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 

@@ -418,6 +418,9 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
         Ok(Some(r)) => app.manufacture_actions.running = Some(r),
         Ok(None) => {
             let answer = app.run(command, params);
+            if command == "cam.post" {
+                crate::manufacture_post_as::answered(&mut app.manufacture_actions.post_as, setup, &answer);
+            }
             app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
         }
         Err(e) => app.manufacture_actions.last = Some(failed(setup, e)),
@@ -434,6 +437,9 @@ pub(crate) fn tick(state: &mut State) {
         Err(mpsc::TryRecvError::Disconnected) => Err(tr!("manufacture.output.lost").to_string()),
     };
     if let Some(r) = state.running.take() {
+        if r.command == "cam.post" {
+            crate::manufacture_post_as::answered(&mut state.post_as, &r.setup, &answer);
+        }
         state.last = Some(outcome_of(&r.setup, &r.command, answer));
     }
 }
