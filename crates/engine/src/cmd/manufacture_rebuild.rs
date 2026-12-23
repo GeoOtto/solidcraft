@@ -12,7 +12,7 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
+    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
 };
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -631,6 +631,15 @@ fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r:
         defaults.push("tip offset");
         TIP_OFFSET
     });
-    let strategy = Strategy::Chamfer2d { edges, width, tip_offset, leads: Some(Leads::for_tool(tool.diameter)) };
+    // As a new chamfer: the width goes past a chamfer already in the model.
+    let strategy = Strategy::Chamfer2d {
+        edges,
+        width,
+        tip_offset,
+        leads: Some(Leads::for_tool(tool.diameter)),
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+    };
     finish(original, strategy, gaps, &defaults)
 }

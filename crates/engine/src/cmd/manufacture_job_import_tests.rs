@@ -336,7 +336,9 @@ fn a_chamfer_is_rebuilt_on_its_picked_top_edges_with_its_width_and_tip_offset() 
     let ops = &m.setups.last().unwrap().operations;
     // Rebuilt chamfer, its original (off), then the two left locked.
     assert_eq!(ops.len(), 4);
-    let OperationKind::ThreeAxis(Strategy::Chamfer2d { edges, width, tip_offset, leads }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
+    let OperationKind::ThreeAxis(Strategy::Chamfer2d { edges, width, tip_offset, leads, past_model: true, .. }) = &ops[0].kind else {
+        panic!("{:?}", ops[0].kind)
+    };
     assert_eq!(edges.len(), 4, "{edges:?}");
     assert!((width - 0.2032).abs() < 1e-9 && (tip_offset - 0.762).abs() < 1e-9 && leads.is_some());
     assert!(ops[1].suppressed && locked::locked_of(&ops[1].kind).is_some());
