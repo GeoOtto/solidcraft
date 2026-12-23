@@ -967,12 +967,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
-    with_pinned_buttons(ui, "cam_form", |ui| {
+    let error = w.error.clone();
+    with_pinned_buttons(ui, "cam_form", error.as_deref().map(shop_error), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
         ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| {
-            if let Some(e) = &w.error {
-                ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
-            }
             match w.form.take() {
                 Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
                 Some(Form::Operation(mut f)) => {
@@ -1742,7 +1740,24 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
     }
     // Only a face or an edge is taken for the axes and zero: a body picked in the browser stays
     // selected.
-    let model = |item: &solidcraft_engine::Sel| matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. });
+    // Zero also takes a corner, construction geometry and a sketch's points and circles (George,
+    // 2026-12-22).
+    let zero = matches!(pick, Some(PickFor::Origin | PickFor::Zero | PickFor::Spot));
+    let model = |item: &solidcraft_engine::Sel| {
+        use solidcraft_engine::Sel;
+        match item {
+            Sel::Face { .. } | Sel::Edge { .. } => true,
+            Sel::Vertex { .. } => zero,
+            Sel::ConstructionPoint { .. }
+            | Sel::Axis { .. }
+            | Sel::Plane { .. }
+            | Sel::SketchPoint { .. }
+            | Sel::SketchCurve { .. }
+            | Sel::ExternalSketchPoint { .. }
+            | Sel::ExternalSketchCurve { .. } => zero,
+            _ => false,
+        }
+    };
     if pick.is_none() || !app.session.selection.first().is_some_and(model) {
         return;
     }
@@ -1754,14 +1769,36 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
         {
             solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point }
         }
+        // A sketch curve or point is selected by its id alone, which repeats from sketch to
+        // sketch; the pointer still on it says which sketch it is of.
+        (
+            solidcraft_engine::Sel::SketchCurve { id, sketch: None } | solidcraft_engine::Sel::SketchPoint { id },
+            Some(hit @ (crate::viewport::Hit::SketchCurve { id: over, .. } | crate::viewport::Hit::SketchPoint { id: over, .. })),
+        ) if id == over => sketch_sel(hit).unwrap_or(item),
+        (solidcraft_engine::Sel::SketchCurve { id, sketch: Some(sketch) }, _) => {
+            solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }
+        }
         _ => item,
     });
-    if let (Ok(st), Some(item)) = (app.session.world_state(), item)
-        && let Err(e) = f.place.take_click(&st, &item)
+    if let Some(item) = item
+        && let Err(e) = f.place.take_pick(&app.session, &item)
     {
         *error = Some(e);
     }
     let _ = app.run("select.set", json!({"items": []}));
+}
+
+/// A sketch point or curve under the pointer, naming its sketch.
+fn sketch_sel(hit: &crate::viewport::Hit) -> Option<solidcraft_engine::Sel> {
+    match hit {
+        crate::viewport::Hit::SketchPoint { sketch, id, .. } => {
+            Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() })
+        }
+        crate::viewport::Hit::SketchCurve { sketch, id, .. } => {
+            Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() })
+        }
+        _ => None,
+    }
 }
 
 /// The form's placement as it would be if the face or edge under the pointer were clicked now,
@@ -1774,6 +1811,11 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     let item = match app.viewport.hover.as_ref()? {
         crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
         crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },
+        hit @ (crate::viewport::Hit::SketchPoint { .. } | crate::viewport::Hit::SketchCurve { .. }) => sketch_sel(hit)?,
+        hit @ (crate::viewport::Hit::Vertex { .. }
+        | crate::viewport::Hit::ConstructionPoint { .. }
+        | crate::viewport::Hit::Axis { .. }
+        | crate::viewport::Hit::Plane { .. }) => crate::viewport::hit_sel(hit)?,
         _ => return None,
     };
     let st = app.session.world_state().ok()?;
@@ -2067,6 +2109,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let read = f.zero_read.as_ref().and_then(|(_, _, read)| read.clone());
     let moved = zero_moved_words(app, &mut *f);
     setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
+        f.place.no_stock_box = f.stock.stock_type() == crate::manufacture_stock::StockType::FromSetup;
         crate::manufacture_setup::show_origin(ui, &mut f.place, editing, &fixtures, read.as_ref(), moved.as_deref());
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     });
@@ -2106,16 +2149,26 @@ fn footer_id() -> egui::Id {
 /// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
 /// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
 /// window").
-pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+///
+/// `error` is why the last Save was refused. It shows in the same strip, over the buttons, so it
+/// is in view wherever the form is scrolled to.
+pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
     let full = ui.available_rect_before_wrap();
     let height = ui_kit::row_height() * 1.6;
     let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
+    let t = solidcraft_theme::Tokens::get();
+    // The reason's own lines; a very long one scrolls instead of taking over the form.
+    let reason = error.map_or(0.0, |e| {
+        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width()).size().y;
+        (lines + 2.0 * t.space_8).min(full.height() * 0.4)
+    });
+    let strip = egui::Rect::from_min_max(egui::pos2(full.left(), footer.top() - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
     // The scroll bar runs down the panel's own edge, in the side room right of the fields, so it
     // never lies over a box (George, 2026-12-10: "just move the scroll bar"). The fields stay
     // where they were: the area reaches into the side room and its content stops short of it.
     let side = side_space();
-    let fields = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), (full.bottom() - height).max(full.top())));
+    let fields = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), strip.top().max(full.top())));
     let area = fields.with_max_x(fields.right() + side);
     let mut scroll = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(*ui.layout()));
     egui::ScrollArea::vertical().id_salt(salt).max_height(area.height()).auto_shrink([false, false]).show(&mut scroll, |ui| {
@@ -2123,9 +2176,15 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnc
     });
     ui.allocate_rect(fields, egui::Sense::hover());
     ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
-    let t = solidcraft_theme::Tokens::get();
-    ui.painter().hline(footer.x_range(), footer.top(), egui::Stroke::new(1.0, t.border));
-    ui.allocate_rect(footer, egui::Sense::hover());
+    ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
+    if let Some(e) = error {
+        let at = egui::Rect::from_min_max(strip.min, egui::pos2(strip.right(), footer.top())).shrink2(egui::vec2(0.0, t.space_4));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            ui.set_clip_rect(at);
+            egui::ScrollArea::vertical().id_salt((salt, "error")).show(ui, |ui| ui_kit::text(ui, e, ui_kit::Text::Error("cam_error")));
+        });
+    }
+    ui.allocate_rect(strip, egui::Sense::hover());
 }
 
 /// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and

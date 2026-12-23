@@ -585,8 +585,8 @@ pub fn finish_tolerance() -> f64 {
 #[serde(tag = "boundary", rename_all = "snake_case")]
 pub enum Boundary3d {
     /// Within the setup's stock outline; for 3D Adaptive the tool's edge reaches it from outside
-    /// (its center a radius past it), so all the stock can be cut. What a saved operation without a boundary reads (it
-    /// meant the stock when saved); a new operation starts with `Part`.
+    /// (its center a radius past it), so all the stock can be cut. What a saved operation without
+    /// a boundary reads (it meant the stock when saved); a new operation starts with `Part`.
     #[default]
     Stock,
     /// Within the outline of the part seen along the tool axis, grown by the tool's diameter

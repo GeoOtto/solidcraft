@@ -5,8 +5,8 @@
 //! Read with [`crate::waterline::level`]: a plain cylinder of the grown radius, its bottom below
 //! every face, fits wherever no face lies within that radius across the axis, so the places it
 //! does not fit are the outline grown by the radius. The level's cells are a square grid, so the
-//! cylinder is widened by a cell to keep the whole grown outline inside, and the stair-stepped
-//! loops are thinned to straight runs within a cell. The outline only says where the tool's
+//! cylinder is widened by a cell to keep the whole grown outline inside, and by one more for the
+//! thinning of the stair-stepped loops to straight runs within a cell. The outline only says where the tool's
 //! centre may go; every point of the toolpath is still proved clear of the part by the drops and
 //! checks, so a cell too much or too little here is never a gouge.
 
@@ -28,7 +28,11 @@ pub fn outline(part: &dyn Surface, grow: f64, stop: Stop) -> Result<Vec<Vec<[f64
     let Some(b) = part.bounds() else { return Ok(Vec::new()) };
     let side = (b.max[0] - b.min[0]).max(b.max[1] - b.min[1]).max(0.0);
     let cell = (side / CELLS).max(MIN_CELL);
-    let radius = grow + cell;
+    // A cell for the level's own squares and one for the thinning, whose straight runs may cut a
+    // cell inside the loop: the outline stands at `grow` or past it everywhere, never short of it.
+    // (Short of it at a wall, the tool's centre may not go where it touches the wall: one end face
+    // of a bar picked alone was never cut, with nothing said; SurfCAM row 260, 2026-12-23.)
+    let radius = grow + 2.0 * cell;
     let stack = Stack { pieces: vec![Piece::cylinder(radius, 0.0, Part::Flutes)], groups: Vec::new() };
     let pad = radius + 2.0 * cell;
     let (min, max) = ([b.min[0] - pad, b.min[1] - pad], [b.max[0] + pad, b.max[1] + pad]);

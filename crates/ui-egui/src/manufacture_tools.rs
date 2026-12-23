@@ -795,18 +795,20 @@ fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass:
 }
 
 fn body_rows(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
-    if let Some(e) = &w.error {
-        ui_kit::text(ui, crate::manufacture_window::shop_error(e), ui_kit::Text::Error("cam_tools_error"));
-    }
     if let Some(mut f) = w.form.take() {
         let mut open = true;
-        crate::manufacture_window::with_pinned_buttons(ui, "cam_tool_form", |ui| {
+        // The form's error sits with its Save button, which stays in view.
+        let error = w.error.clone();
+        crate::manufacture_window::with_pinned_buttons(ui, "cam_tool_form", error.as_deref().map(crate::manufacture_window::shop_error), |ui| {
             open = show(app, ui, &pass.program, &mut f, &mut pass.run, &mut w.error);
         });
         if open {
             w.form = Some(f);
         }
         return;
+    }
+    if let Some(e) = &w.error {
+        ui_kit::text(ui, crate::manufacture_window::shop_error(e), ui_kit::Text::Error("cam_tools_error"));
     }
     if let Some(mut p) = w.picker.take() {
         if crate::manufacture_tool_picker::show(app, ui, &pass.tools, &mut p, &mut pass.run) {

@@ -271,6 +271,101 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
     Ok(regions)
 }
 
+/// The areas a pocket or adaptive clears for the picked `face`: the floor's own, straight across the
+/// holes and lower pockets that open in it. Before those are cut the stock is solid there, and left
+/// round it stands as a post the next tool runs into (SurfCAM round part, 2026-12-23). Only where
+/// the part itself stands above the floor (a boss, an island) is kept. A round hole open at the
+/// floor's edge (half in a wall) is a bite out of the outline: its disc is cleared too, up to the
+/// wall, and nothing beyond it (Verify Vera, 2026-12-23: a curved slot's inner side is such an arc
+/// round whatever its middle holds).
+fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
+    use solidcraft_math::prelude::*;
+    let mut regions = floor(frame, b, face, reference)?;
+    // An outline runs with its area on the left, so an arc turning right bites into it.
+    let bites =
+        |r: &Region2| -> Vec<Seg2> { r.outer.segs.iter().filter(|s| matches!(s, Seg2::Arc { sweep, .. } if *sweep < 0.0)).copied().collect() };
+    if regions.iter().all(|r| r.holes.is_empty() && bites(r).is_empty()) {
+        return Ok(regions);
+    }
+    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return Ok(regions) };
+    let at = frame.height(point);
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    // Nothing of the part above the floor at all reads as an empty section.
+    let above = section_clear(frame, b, &[at + up, at + 3.0 * up, at + 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?;
+    let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
+    // The holes of the part just below the floor, read only where an outline is bitten into.
+    let below = match regions.iter().all(|r| bites(r).is_empty()) {
+        true => Vec::new(),
+        false => section_clear(frame, b, &[at - up, at - 3.0 * up, at - 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?,
+    };
+    let mut out = Vec::with_capacity(regions.len());
+    for mut region in regions.drain(..) {
+        let mut standing = Vec::new();
+        let mut open: Vec<Region2> = Vec::new();
+        for arc in bites(&region) {
+            let Seg2::Arc { center, radius, .. } = arc else { continue };
+            if !below.iter().flat_map(|r| &r.holes).any(|lp| fills_disc(lp, center, radius)) {
+                continue;
+            }
+            let disc = [Region2 { outer: Loop2::circle(center, radius), holes: Vec::new() }];
+            let pieces = if above.is_empty() { disc.to_vec() } else { cut(&disc, &above, solidcraft_kernel_api::BoolOp::Cut)? };
+            // What the wall parts from the floor is not the floor's.
+            open.extend(
+                pieces.into_iter().filter(|p| matches!(Solidcore.region_place(p, arc.mid()), Ok(RegionPlace::Inside | RegionPlace::Boundary))),
+            );
+        }
+        for lp in std::mem::take(&mut region.holes) {
+            let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else {
+                region.holes.push(lp);
+                continue;
+            };
+            let inside = [Region2 { outer: Loop2 { segs }, holes: Vec::new() }];
+            // A wall straight up from the loop leaves nothing between it and the section.
+            if above.is_empty() {
+                continue;
+            }
+            let part = cut(&inside, &above, solidcraft_kernel_api::BoolOp::Intersect)?;
+            if part.is_empty() {
+                continue;
+            }
+            if cut(&inside, &part, solidcraft_kernel_api::BoolOp::Cut)?.is_empty() {
+                region.holes.push(lp);
+            } else {
+                standing.extend(part);
+            }
+        }
+        let mut area = vec![region];
+        if !standing.is_empty() {
+            area = cut(&area, &standing, solidcraft_kernel_api::BoolOp::Cut)?;
+        }
+        for disc in open {
+            area = cut(&area, &[disc], solidcraft_kernel_api::BoolOp::Union)?;
+        }
+        out.extend(area);
+    }
+    Ok(out)
+}
+
+/// Whether the hole `lp` is the round one of `radius` about `center`, or most of it (a chamfered
+/// mouth, a flat).
+fn fills_disc(lp: &Loop2, center: Vec2, radius: f64) -> bool {
+    use solidcraft_math::prelude::*;
+    let near = 1e-2;
+    !lp.segs.is_empty()
+        && lp.segs.iter().all(|s| [s.start(), s.mid()].iter().all(|p| p.dist(center) <= radius + near))
+        && Region2 { outer: lp.clone(), holes: Vec::new() }.area().abs() >= 0.5 * std::f64::consts::PI * radius * radius
+}
+
+/// Whether `region` lies in `other`: a lower floor picked beside the one it opens in, which already
+/// clears it.
+fn lies_in(region: &Region2, other: &Region2) -> bool {
+    use solidcraft_math::prelude::*;
+    !region.outer.segs.is_empty()
+        && region.outer.segs.iter().all(|s| {
+            [s.start(), s.mid()].iter().all(|p| matches!(Solidcore.region_place(other, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+        })
+}
+
 /// Whether the picked floor `region` (of `face` of `b`) is closed in by the body's own walls: just
 /// above the floor, its outline lies on or inside a hole of the body's section (a counterbore's
 /// or a closed pocket's floor), never out where the part ends.
@@ -329,7 +424,8 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
     for reference in faces {
         // A pick that could not be read is already named in red.
         let Ok((b, face)) = locate(st, &setup.part_bodies, reference, RefKind::Face) else { continue };
-        let Ok(regions) = floor(frame, b, face, reference) else { continue };
+        // From outside the picks are the part that stays, read as they are.
+        let Ok(regions) = (if outside { floor(frame, b, face, reference) } else { cleared_floor(frame, b, face, reference) }) else { continue };
         for region in &regions {
             let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
             if (!left.most && kept_off) || (outside && !walls_beside(frame, b, face, region)) {
@@ -632,7 +728,7 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
     let open_depth = open_below(frame, b, [at[0], at[1]], lo, radius);
-    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius), open_depth }, 2.0 * radius))
+    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius), open_depth, standing: None }, 2.0 * radius))
 }
 
 /// How [`open_below`] looks for the part under a hole's floor (mm, and of the hole's radius).
@@ -1179,8 +1275,11 @@ fn geometry(
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
+            // From outside the picks are the part that stays: filling their holes and inside
+            // corners would leave stock there (Verify Vera, 2026-12-23).
+            let read = if from_outside { floor } else { cleared_floor };
             for reference in faces {
-                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b, i))) {
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((read(frame, b, i, reference)?, b, i))) {
                     Ok((regions, b, i)) => {
                         // From outside reads the picks as the part that stays: a floor closed in
                         // by the part's own walls (a counterbore's) is no part outline, and the
@@ -1198,6 +1297,17 @@ fn geometry(
                         used.push(b.name.clone());
                     }
                     Err(why) => leave_out(reference, why),
+                }
+            }
+            // A floor opening in another picked one is cleared with it: every pick goes to the one
+            // bottom.
+            let mut i = 0;
+            while i < g.regions.len() {
+                let within = |j: usize| j != i && lies_in(&g.regions[i], &g.regions[j]) && !(j > i && lies_in(&g.regions[j], &g.regions[i]));
+                if (0..g.regions.len()).any(within) {
+                    g.regions.remove(i);
+                } else {
+                    i += 1;
                 }
             }
             // From outside also keeps off the whole part, not only the picks: below a picked top
@@ -2065,10 +2175,18 @@ fn trims_to_stock(strategy: &Strategy) -> bool {
     matches!(strategy, Strategy::Contour2d { stepovers, .. } if *stepovers > 1)
 }
 
+/// Whether `strategy` comes down over a hole or boss whose own top may still be under material (a
+/// counterbore not cut yet): it reads the stock the operations before it left there
+/// ([`start_over_stock`]).
+fn starts_over_stock(strategy: &Strategy) -> bool {
+    matches!(strategy, Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Bore { .. })
+}
+
 /// For a rest-roughing operation (`oi` of setup `si`), or a 3D finishing one (Parallel, Steep
 /// and shallow, 3D Contour: their plunges feed from above the stock left, see
 /// [`super::manufacture_surface::feed_into_stock`]) or a 2D contour of several roughing passes
-/// ([`trims_to_stock`]: they are cut only where stock is left), the setups whose operations make the stock
+/// ([`trims_to_stock`]: they are cut only where stock is left) or one that comes down over holes
+/// ([`starts_over_stock`]), the setups whose operations make the stock
 /// it starts from, first to run first: its own, and before it each setup whose leftover stock
 /// that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
@@ -2076,7 +2194,9 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     let (rest, finish) = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => (
             matches!(st, Strategy::Adaptive3d { rest: true, .. }),
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) || trims_to_stock(st),
+            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
+                || trims_to_stock(st)
+                || starts_over_stock(st),
         ),
         OperationKind::MultiAxis(_) => (false, false),
     };
@@ -2197,6 +2317,10 @@ fn stock_before(
         let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
         let mut runs = Vec::new();
         for o in ops.iter().filter(|o| !o.suppressed) {
+            // Typed lines, a stop or a tool check: nothing to simulate, and nothing left out.
+            if matches!(strategy_of(o), Some(Strategy::ManualNc(_))) {
+                continue;
+            }
             // One that can't be made counts as cutting nothing: the stock is then more than is
             // there, still a superset, so the rest toolpath stays safe and says so.
             let Some(tool) = mfg.tool(&o.tool) else {
@@ -2228,7 +2352,7 @@ fn stock_before(
         }
     }
     let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
-        solids.iter().map(|(n, p)| (n.as_str(), &**p as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
+        solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
     let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
     if stopped(stop) {
         return Err(STOPPED.into());
@@ -2833,10 +2957,11 @@ fn strategy_toolpath(
     let stock_clock = std::time::Instant::now();
     let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
     // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
-    // the raw stock's top, and a 2D contour with full laps (each said in a note); a stop still
-    // stops it.
+    // the raw stock's top, a 2D contour with full laps, and a drill starting from the raw stock's
+    // top (each said in a note); a stop still stops it.
     let trims = trims_to_stock(strategy);
-    let goes_on = finishing || trims;
+    let over_stock = starts_over_stock(strategy);
+    let goes_on = finishing || trims || over_stock;
     let mut unread: Option<String> = None;
     let before = match &chain {
         Some(chain) => {
@@ -2932,6 +3057,11 @@ fn strategy_toolpath(
                 used.extend(others.iter().map(|o| o.name.clone()));
                 geometry.other_parts = others;
                 let trim_stock = if trims { rest_stock } else { None };
+                let lifted = if over_stock { start_over_stock(cut_setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut geometry) } else { None };
+                let (op, tops, lift_notes) = match &lifted {
+                    Some(l) => (&l.op, Some(&l.tops), l.notes.clone()),
+                    None => (op, None, Vec::new()),
+                };
                 // The 2.5D strategies ask the same flag through their own crate's handle.
                 let quit = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
                 let mut raw = match strategy {
@@ -2964,6 +3094,13 @@ fn strategy_toolpath(
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
                 raw.findings.extend(not_kept);
+                raw.findings.extend(lift_notes);
+                if let Some(tops) = tops
+                    && !matches!(strategy, Strategy::Drill { .. })
+                    && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
+                {
+                    super::manufacture_surface::feed_down_into_stock(&mut raw.moves, tops, 0.5 * tool.diameter.max(0.0), feeds.plunge);
+                }
                 if trims && let Some(why) = unread.take() {
                     let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
                     let text = format!("Roughing passes cut full laps: the stock left could not be read ({why})");
@@ -2988,6 +3125,73 @@ fn strategy_toolpath(
         }
     }
     Ok((Arc::new(raw), used, None))
+}
+
+/// What [`start_over_stock`] found for an operation.
+struct Lifted<'a> {
+    /// The operation, an inside bore's heights raised over the material on it.
+    op: Operation,
+    tops: super::manufacture_surface::StockTops<'a>,
+    notes: Vec<Finding>,
+}
+
+/// Where a drill, a thread mill or a bore may start: over the material really there when it runs
+/// (`left`, the conservative in-process stock before it), read over the tool's whole diameter for
+/// each hole drilled and over the whole hole for each bored. A counterbore cut before it leaves
+/// the start down at the hole's own top; one cut after it does not. When the stock can't be read
+/// (`unread` says why) the setup's raw stock top is used, which is never below the counterbore's,
+/// and a note says so. `None` when there is no stock to speak of at all.
+fn start_over_stock<'a>(
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    left: Option<&'a super::manufacture_surface::StockLeft<'a>>,
+    unread: Option<String>,
+    g: &mut Geometry,
+) -> Option<Lifted<'a>> {
+    use super::manufacture_surface::StockTops;
+    use solidcraft_cam_toolpath::drill::Standing;
+    let first = g.holes.first().map(|h| h.at).or_else(|| g.bores.first().map(|b| b.at)).unwrap_or(Vec2::new(0.0, 0.0));
+    let radius = 0.5 * tool.diameter.max(0.0);
+    let mut notes = Vec::new();
+    let (tops, skin) = match left.filter(|l| l.top_near(first.x, first.y, radius).is_ok()) {
+        Some(l) => (StockTops::Left(l), l.floor_skin()),
+        None => {
+            let (_, hi) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane.as_ref()).ok()?;
+            let why = unread.map(|w| format!(" ({w})")).unwrap_or_default();
+            let text = format!("The stock left by the operations before could not be read{why}: it starts from above the raw stock's top");
+            notes.push(Finding { at: [first.x, first.y, hi[2]], kind: FindingKind::note(&text, &[]) });
+            (StockTops::Raw(hi[2]), 0.0)
+        }
+    };
+    for h in &mut g.holes {
+        h.standing = tops.near_whole(h.at.x, h.at.y, radius).flatten().map(|top| Standing { top, skin });
+    }
+    let mut op = op.clone();
+    if matches!(strategy_of(&op), Some(Strategy::Bore { internal: true, .. })) {
+        let standing = g
+            .bores
+            .iter()
+            .filter_map(|b| tops.near(b.at.x, b.at.y, 0.5 * b.diameter).flatten().map(|top| (b.at, top)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let (Some((at, top)), Some(p)) = (standing, super::manufacture_heights::passes_mut(&mut op.kind))
+            && top > p.top + skin
+        {
+            let up = top - p.top;
+            notes.push(Finding {
+                at: [at.x, at.y, p.top],
+                kind: FindingKind::note(
+                    "Starts {} above its top: that much material still stands over the hole (a counterbore or face not cut yet)",
+                    &[up],
+                ),
+            });
+            p.top = top;
+            p.retract_height = p.retract_height.max(top + super::manufacture_surface::PLUNGE_FROM);
+            p.clearance_height = p.clearance_height.max(p.retract_height);
+        }
+    }
+    Some(Lifted { op, tops, notes })
 }
 
 /// A 3D finishing toolpath's plunges stopped above the stock before it (`left`, the
