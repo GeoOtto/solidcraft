@@ -5386,14 +5386,23 @@ fn an_adaptive_comes_down_fast_only_over_levels_it_has_cut() {
     let plunge = tp.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| m.feed).fold(f64::INFINITY, f64::min);
     let mut at = [f64::NAN; 3];
     let (mut first, mut fast) = (None, 0);
+    // The deepest floor cut in each pocket so far; before any, the stock's top.
+    let mut floor = [8.0_f64; 2];
     for m in tp.moves.iter().filter(|m| !m.kind.is_marker()) {
-        if m.kind == MoveKind::Linear && m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] - 1e-6 {
-            first.get_or_insert(m.feed);
-            if m.feed > plunge {
-                // Only over floor cut, and never below the landing over it.
-                assert!(at[2] > -10.0 - 1e-6 && m.to[2] >= -20.0 + 2.54 - 1e-6 && m.to[2] < 0.0, "{at:?} {m:?}");
-                fast += 1;
+        let floor = &mut floor[usize::from(m.to[0] > 70.0)];
+        if m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] - 1e-6 {
+            let rapid = m.kind == MoveKind::Rapid;
+            if !rapid {
+                first.get_or_insert(m.feed);
             }
+            if rapid || m.feed > plunge {
+                // Never below the landing over the floor already cut.
+                let over = if *floor < 0.0 { *floor + 2.54 } else { *floor };
+                assert!(m.to[2] >= over - 1e-6, "{at:?} {m:?} over {over}");
+                fast += usize::from(!rapid && m.to[2] < 0.0);
+            }
+        } else if m.kind != MoveKind::Rapid {
+            *floor = floor.min(m.to[2]);
         }
         at = m.to;
     }
