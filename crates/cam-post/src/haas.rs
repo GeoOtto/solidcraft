@@ -1111,6 +1111,7 @@ impl<'a> Haas<'a> {
                 self.w.comment(&format!("PUT T{n} BACK BEFORE THE NEXT PROGRAM"));
             }
         }
+        self.flat_plane();
         self.w.block(&["M30"]);
         self.w.raw("%");
     }

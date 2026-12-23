@@ -476,6 +476,17 @@ fn g17_is_back_before_anything_that_follows_an_upright_arc() {
 }
 
 #[test]
+fn a_program_that_ends_on_an_upright_arc_is_left_in_g17() {
+    for post in ["haas-ngc", "mazak-smooth"] {
+        let mut m = vf2();
+        m.post = post.into();
+        let text = run(&m, &[upright("Round A")]);
+        assert_order(&text, &["G18 G03", "G17", "M30"]);
+        assert!(text.contains("\nG17\nM30\n"), "{post}:\n{text}");
+    }
+}
+
+#[test]
 fn a_hand_loaded_tools_program_after_an_upright_arc_starts_in_g17() {
     let mut t = tools();
     let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
