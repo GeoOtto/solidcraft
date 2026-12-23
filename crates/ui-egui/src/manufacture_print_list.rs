@@ -303,9 +303,9 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
     let _ = app;
     // With a print, a narrow panel keeps the main button's words and shows the others as icons: a
     // row too long for the panel would push the list past its edge.
-    let labels = [tr!("ui.print_rows.read"), tr!("ui.print_rows.view"), tr!("ui.print_rows.tagged")];
+    let labels = [(tr!("ui.print_rows.read"), false), (tr!("ui.print_rows.view"), true), (tr!("ui.print_rows.tagged"), false)];
     let gap = ui.spacing().item_spacing.x;
-    let all: f32 = labels.iter().map(|l| ui_kit::icon_label_width(ui, l, Some("open"), true) + gap).sum();
+    let all: f32 = labels.iter().map(|(l, primary)| ui_kit::icon_label_width(ui, l, Some("open"), *primary) + gap).sum();
     let compact = plane.is_some() && all + ui_kit::row_height() * 1.5 > ui.available_width();
     let action = |ui: &mut egui::Ui, label: &str, icon: &str| {
         if compact { ui_kit::icon_action(ui, label, icon, !busy, false) } else { ui_kit::icon_label_action(ui, label, Some(icon), !busy, false) }

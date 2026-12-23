@@ -1511,8 +1511,8 @@ fn registry() -> PanelResult<PanelRegistry> {
             default_size: Size {
                 width: match product {
                     Product::PartsLibrary => crate::parts_library::CARD_WIDTH,
-                    // A callout, its size and its two buttons on one line.
-                    Product::PrintCallouts => 400.0,
+                    // A callout, its size and its two buttons on one line, under buttons with words.
+                    Product::PrintCallouts => 430.0,
                     _ => crate::prefs::DEFAULT_BROWSER_WIDTH,
                 },
                 height: if two_d {
