@@ -90,6 +90,24 @@ fn each_action_saves_as_the_contract_has_it() {
     assert_eq!(first.default_name(&p), tr!("ui.cam.manual.break_check"));
 }
 
+/// George, 2026-12-22: a tool break check is offered only where the machine has a tool setter. One
+/// already saved stays, and the form says why Post leaves it out.
+#[test]
+fn a_break_check_is_offered_only_where_the_machine_has_a_tool_setter() {
+    let doc = inch_doc();
+    let mut p = program();
+    p["setups"][0]["machine"] = json!("mill");
+    for (machine, offered) in [(json!({"id": "mill", "tool_setter": true}), true), (json!({"id": "mill"}), true), (json!({"id": "mill", "tool_setter": false}), false)]
+    {
+        p["machines"] = json!([machine]);
+        let mut f = ManualForm::new(&doc, &p, "s1", Some("drill"));
+        assert_eq!(f.choices(&p).contains(&ManualChoice::BreakCheck), offered, "{machine}");
+        f.choice = ManualChoice::BreakCheck;
+        assert!(f.choices(&p).contains(&ManualChoice::BreakCheck), "a saved one stays listed");
+        assert_eq!(f.left_out_why(&p).is_some(), !offered, "{machine}");
+    }
+}
+
 #[test]
 fn a_saved_entry_reads_back_into_its_form() {
     let doc = inch_doc();
