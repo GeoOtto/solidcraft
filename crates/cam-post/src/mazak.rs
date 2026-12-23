@@ -524,6 +524,15 @@ impl<'a> Mazak<'a> {
         }
     }
 
+    /// Back to `G17` when an upright arc left `G18` or `G19` on. Every operation starts in it, and
+    /// canned cycles, `G68.2` and typed lines are never run in another plane.
+    fn flat_plane(&mut self) {
+        if self.plane_code != "G17" {
+            self.w.block(&["G17"]);
+            self.plane_code = "G17";
+        }
+    }
+
     fn end(&mut self) {
         self.cancel_cycle();
         self.coolant_off();
@@ -584,6 +593,7 @@ impl<'a> Mazak<'a> {
         }
         self.w.comment(crate::op_name(&self.job.setups, &tp.operation));
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.flat_plane();
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
         if let Some(MoveKind::Section { finishing, .. }) = tp.moves.iter().take(first).map(|m| &m.kind).next_back() {
@@ -918,6 +928,7 @@ impl<'a> Mazak<'a> {
                         ),
                     );
                 }
+                self.flat_plane();
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
                 let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));
