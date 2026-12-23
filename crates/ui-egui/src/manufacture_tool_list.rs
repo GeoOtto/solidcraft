@@ -408,7 +408,7 @@ fn buttons(app: &crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: 
         let mut check = ui_kit::Item::action("cam_tools_check", tr!("ui.cam_tools_check_libraries"), "refresh");
         check.tip = Some(tr!("ui.cam_tools_check_libraries_help").to_string());
         match ui_kit::Menu::button_items(&more, &[check, import]).map(|i| i.id).as_deref() {
-            Some("cam_tools_check") => w.drift = None,
+            Some("cam_tools_check") => w.check_libraries(),
             Some(_) => pass.import = true,
             None => {}
         }
