@@ -2042,7 +2042,7 @@ fn strategy_toolpath(
             }
             // A named thread gives the sizes the operation leaves blank.
             let (named, named_notes) = super::manufacture_thread_name::sized(op);
-            let op = &named;
+            let op: &Operation = &named;
             // Over the material really there: after `bore_starts`, which reads the holes' own tops.
             let before = if starts_over_stock(strategy) { Some(holes_over_stock(s, st, op, stop)?) } else { None };
             let lifted = match (&before, tool) {
