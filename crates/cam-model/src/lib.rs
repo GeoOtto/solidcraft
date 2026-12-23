@@ -38,7 +38,7 @@ pub use fixture::{
     JawCut, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, Tenon,
     holding_use,
 };
-pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, MachineTiming, Primitive, RapidMode, RotaryLimits, check_bodies};
+pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, MachineTiming, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop, check_bodies};
 pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection};
 pub use nc_time::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
@@ -46,7 +46,7 @@ pub use operation::{
     BlendCurves, BlendOrder, Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
     EdgeProfile, Engrave, EngraveContent, FACE_ARC_OF_DIAMETER, FACE_LEAST_RUN_OUT, FACE_RUN_OUT_OF_DIAMETER, FaceEnds, FeedField, FeedFrom,
     FeedsSource, FilledFeed, FlowLines, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare,
-    ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind,
+    ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind,
     Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand,
     TraceChamfer, UnresolvedHeight, chamfer_whole_width,
 };

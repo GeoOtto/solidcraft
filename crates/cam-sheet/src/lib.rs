@@ -19,6 +19,7 @@ pub mod filing;
 pub mod job;
 pub mod motion;
 pub mod naming;
+pub mod part_stock;
 pub mod pictures;
 pub mod tries;
 
@@ -686,6 +687,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::ZeroNotFromTemplate { why } => {
             ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
         }
+        SetupFinding::OffsetPlaceDropped { why } => (
+            "offset_place_dropped",
+            format!("Where the work offset sits on the machine was cleared ({why}): set it again if you want it checked there"),
+        ),
         SetupFinding::PreOpMissing { pre_op } => {
             ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
         }
@@ -947,6 +952,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::ImportOriginalActive { original } => {
             ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
         }
+        FindingKind::DeepFirstCut { over, depth } => (
+            "deep_first_cut",
+            format!("The first pass cuts {} deep: {} of stock still stands over its top", length(*depth, units, true), length(*over, units, true)),
+        ),
         FindingKind::ImportCutsDeeper { by, cell, at_least } => (
             "import_cuts_deeper",
             format!(

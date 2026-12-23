@@ -1,0 +1,400 @@
+//! The pop-up that lists a toolpath's warnings, or what the check and Post found.
+//!
+//! The Manufacture panels show one short line with a count; a click on it opens this list
+//! (George, 2026-12-23: "they should be in a pop up you click to see"). Lines that say the same
+//! with other numbers fold into one, the worst first, and a line that has a place shows it in
+//! the view.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use solidcraft_engine::cmd::manufacture_toolpath::ShownFinding;
+use solidcraft_engine::doc::manufacture::model::FindingKind;
+
+use crate::{SolveApp, tr, ui_kit};
+
+/// How many rows the list takes before it scrolls.
+const LIST_ROWS: f32 = 18.0;
+
+/// What the pop-up lists.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Of {
+    /// The warnings of an operation's current toolpath.
+    Operation(String),
+    /// What the background check and the last Post found in a setup.
+    Output(String),
+    /// The warnings of the operation being typed in a form, as [`offer_draft`] gives them.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the operation form's warning row opens it (its own branch); remove this then"))]
+    Draft,
+}
+
+#[derive(Clone)]
+struct Popup {
+    document: String,
+    of: Of,
+    /// The folded lines that are open, by [`fold_key`].
+    open: BTreeSet<String>,
+    /// The place last shown, marked bigger in the view.
+    spot: Option<[f64; 3]>,
+}
+
+/// The warnings of a form's operation that is not saved yet.
+#[derive(Clone)]
+struct Draft {
+    name: String,
+    findings: Arc<Vec<ShownFinding>>,
+    pass: u64,
+}
+
+fn popup_id() -> egui::Id {
+    egui::Id::unique("sc_cam_warnings")
+}
+
+fn draft_id() -> egui::Id {
+    egui::Id::unique("sc_cam_warnings_draft")
+}
+
+/// Opens the list of `of` (in place of the one shown).
+pub(crate) fn open(app: &SolveApp, ctx: &egui::Context, of: Of) {
+    let popup = Popup { document: app.session.document_id.clone(), of, open: BTreeSet::new(), spot: None };
+    ctx.data_mut(|d| d.insert_temp(popup_id(), popup));
+}
+
+/// What the pop-up lists now, if it is open.
+pub(crate) fn opened(ctx: &egui::Context) -> Option<Of> {
+    ctx.data(|d| d.get_temp::<Popup>(popup_id())).map(|p| p.of)
+}
+
+/// The place last shown from the list, for its mark in the view.
+pub(crate) fn spot(ctx: &egui::Context) -> Option<[f64; 3]> {
+    ctx.data(|d| d.get_temp::<Popup>(popup_id())).and_then(|p| p.spot)
+}
+
+fn close(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Popup>(popup_id()));
+}
+
+/// The findings of a form's operation, given each time the form is drawn; the list
+/// ([`Of::Draft`]) closes once they stop coming.
+#[cfg_attr(not(test), expect(dead_code, reason = "the operation form's warning row calls it (its own branch); remove this then"))]
+pub(crate) fn offer_draft(ctx: &egui::Context, name: &str, findings: Arc<Vec<ShownFinding>>) {
+    let draft = Draft { name: name.to_string(), findings, pass: ctx.cumulative_pass_nr() };
+    ctx.data_mut(|d| d.insert_temp(draft_id(), draft));
+}
+
+/// Esc closes the list and nothing else: called before a panel reads the key, so an open form
+/// under the list is not lost with it.
+pub(crate) fn escape(ctx: &egui::Context) {
+    if opened(ctx).is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        close(ctx);
+    }
+}
+
+/// One line of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Line {
+    pub(crate) text: String,
+    /// A real problem; the others are things to know.
+    pub(crate) red: bool,
+    /// How bad, against others that say the same.
+    pub(crate) size: Option<f64>,
+    /// Where in the design, mm.
+    pub(crate) at: Option<[f64; 3]>,
+    /// The words before this byte name a toolpath and never fold: "Pocket 1" and "Pocket 2" are
+    /// two toolpaths, not one line with another number.
+    pub(crate) named: usize,
+}
+
+impl Line {
+    pub(crate) fn words(text: &str, red: bool) -> Self {
+        Self { text: text.to_string(), red, size: None, at: None, named: 0 }
+    }
+
+    /// A line of the check or of Post, which starts with the name of its toolpath.
+    pub(crate) fn of_toolpath(text: String, size: Option<f64>, at: Option<[f64; 3]>) -> Self {
+        let named = text.find(", move ").or_else(|| text.find(": ")).unwrap_or(0);
+        Self { text, red: true, size, at, named }
+    }
+}
+
+/// Lines that say the same with other numbers, the worst first.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Group {
+    key: String,
+    pub(crate) lines: Vec<Line>,
+}
+
+/// `line`'s words with every number (its sign and decimal point too) as `#`: what lines that say
+/// the same share. A toolpath's name in it stays as it is.
+fn fold_key(line: &Line) -> String {
+    let (name, words) = line.text.split_at_checked(line.named).unwrap_or(("", &line.text));
+    let mut key = String::from(if line.red { "!" } else { "" });
+    key.push_str(name);
+    let mut chars = words.chars().peekable();
+    let mut in_number = false;
+    while let Some(c) = chars.next() {
+        let digit = c.is_ascii_digit() || (matches!(c, '.' | '-') && chars.peek().is_some_and(|n| n.is_ascii_digit() || *n == '.'));
+        if !digit {
+            key.push(c);
+        } else if !in_number {
+            key.push('#');
+        }
+        in_number = digit;
+    }
+    key
+}
+
+/// The lines folded: red ones first, each kind where its first line stood.
+pub(crate) fn fold(lines: Vec<Line>) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut place: BTreeMap<String, usize> = BTreeMap::new();
+    for line in lines {
+        let key = fold_key(&line);
+        match place.get(&key).and_then(|i| groups.get_mut(*i)) {
+            Some(group) => group.lines.push(line),
+            None => {
+                place.insert(key.clone(), groups.len());
+                groups.push(Group { key, lines: vec![line] });
+            }
+        }
+    }
+    let size = |l: &Line| l.size.unwrap_or(f64::NEG_INFINITY);
+    for g in &mut groups {
+        g.lines.sort_by(|a, b| size(b).total_cmp(&size(a)));
+    }
+    groups.sort_by_key(|g| !g.lines.iter().any(|l| l.red));
+    groups
+}
+
+/// The one line of a group: its worst, and how many there are.
+fn head_text(group: &Group) -> String {
+    let Some(first) = group.lines.first() else { return String::new() };
+    let count = group.lines.len().to_string();
+    match (group.lines.len(), first.size) {
+        (0 | 1, _) => first.text.clone(),
+        (_, Some(_)) => tr!("ui.cam.warnings.worst_of", text = &first.text, count = &count).to_string(),
+        (_, None) => tr!("ui.cam.warnings.first_of", text = &first.text, count = &count).to_string(),
+    }
+}
+
+/// How bad a finding is, against others of its kind.
+fn size_of(kind: &FindingKind) -> Option<f64> {
+    match kind {
+        FindingKind::CornerEngagement { angle, .. } | FindingKind::EngagementOverLimit { angle, .. } => Some(*angle),
+        FindingKind::HolderLimited { lift } => Some(*lift),
+        FindingKind::TooNarrow { needs } => Some(*needs),
+        FindingKind::EditLeftUncut { length, .. } | FindingKind::FixtureBlocked { length, .. } | FindingKind::PartBlocked { length, .. } => {
+            Some(*length)
+        }
+        FindingKind::CoreLeft { diameter, .. } => Some(*diameter),
+        FindingKind::ImportCutsDeeper { by, .. } | FindingKind::ImportLeavesMore { by, .. } => Some(*by),
+        _ => None,
+    }
+}
+
+/// Whether a finding's point is where the trouble is. The others are about the whole operation:
+/// their point is the frame's origin or the toolpath's first point.
+fn has_place(kind: &FindingKind) -> bool {
+    !matches!(
+        kind,
+        FindingKind::PickLeftOut { .. }
+            | FindingKind::NotMade { .. }
+            | FindingKind::PartNotKept { .. }
+            | FindingKind::HeightUnresolved { .. }
+            | FindingKind::RestSkipped { .. }
+            | FindingKind::ZeroPicksMoved { .. }
+            | FindingKind::StockChangeBroken { .. }
+            | FindingKind::LockedNotChecked
+            | FindingKind::LockedModelChanged { .. }
+            | FindingKind::LockedMovesMissing
+            | FindingKind::LockedHolderUnproved { .. }
+            | FindingKind::ImportGap { .. }
+            | FindingKind::ImportNotCompared
+            | FindingKind::ImportOriginalActive { .. }
+            | FindingKind::ImportCompareCoarse { .. }
+            | FindingKind::ManualPassThrough { .. }
+            | FindingKind::FixtureUnchecked { .. }
+            | FindingKind::Other
+    )
+}
+
+/// A toolpath's findings as lines, lengths in `unit`. Red is what [`FindingKind::holds_post`]
+/// ranks as work not done or not checked; a corner over the limit is not.
+pub(crate) fn finding_lines(findings: &[ShownFinding], unit: &str) -> Vec<Line> {
+    let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, unit, 3);
+    findings
+        .iter()
+        .map(|f| Line {
+            text: crate::manufacture_toolpath_view::finding_text_with(&f.kind, &length),
+            red: f.kind.holds_post(),
+            size: size_of(&f.kind),
+            at: Some([f.at.x, f.at.y, f.at.z]).filter(|p| has_place(&f.kind) && p.iter().all(|x| x.is_finite())),
+            named: 0,
+        })
+        .collect()
+}
+
+/// How many lines a list has: what a panel shows, counted on every frame without the words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    pub(crate) red: usize,
+    pub(crate) other: usize,
+}
+
+/// How many lines [`finding_lines`] gives.
+pub(crate) fn finding_counts(findings: &[ShownFinding]) -> Counts {
+    let red = findings.iter().filter(|f| f.kind.holds_post()).count();
+    Counts { red, other: findings.len() - red }
+}
+
+/// The one short line a panel keeps for a list, and whether it is red. None with no lines.
+pub(crate) fn summary(counts: Counts) -> Option<(String, bool)> {
+    match (counts.red, counts.other) {
+        (0, 0) => None,
+        (0, n) => Some((tr!("ui.cam.findings_count", count = &n.to_string()).to_string(), false)),
+        (n, 0) => Some((tr!("ui.cam.warnings.problems", count = &n.to_string()).to_string(), true)),
+        (n, m) => Some((tr!("ui.cam.warnings.problems_and_warnings", problems = &n.to_string(), warnings = &m.to_string()).to_string(), true)),
+    }
+}
+
+fn tone(red: bool) -> ui_kit::StatusTone {
+    if red { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning }
+}
+
+/// A line of words that can be clicked: `tip` says what the click does.
+fn clicked(ui: &mut egui::Ui, text: &str, red: bool, tip: &str) -> (bool, egui::Rect) {
+    let r =
+        ui_kit::status_line(ui, text, tone(red)).interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    (r.clicked(), r.rect)
+}
+
+/// Draws the short line of a list in a panel; a click opens the list of `of`. True when clicked.
+pub(crate) fn summary_line(app: &SolveApp, ui: &mut egui::Ui, of: Of, counts: Counts) -> bool {
+    let Some((words, red)) = summary(counts) else { return false };
+    let (open_it, rect) = clicked(ui, &words, red, tr!("ui.cam.warnings.open_tip"));
+    crate::scenario::publish_target(
+        &match &of {
+            Of::Operation(op) => format!("cam:warnings:{op}"),
+            Of::Output(setup) => format!("cam:found:{setup}"),
+            Of::Draft => "cam:warnings-draft".to_string(),
+        },
+        rect,
+    );
+    if open_it {
+        open(app, ui.ctx(), of);
+    }
+    open_it
+}
+
+/// Draws the pop-up when it is open. Called once per frame.
+pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    escape(ctx);
+    let Some(popup) = ctx.data(|d| d.get_temp::<Popup>(popup_id())) else { return };
+    if popup.document != app.session.document_id || !crate::manufacture_window::panel_available(app) {
+        close(ctx);
+        return;
+    }
+    crate::manufacture_window::in_shop_unit(app, |app| draw(app, ctx, popup));
+}
+
+/// The title and lines of `of`; None once there is no such operation, setup or form.
+fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec<Line>)> {
+    let unit = crate::length_input::unit(&app.session.doc).to_string();
+    match of {
+        Of::Operation(id) => {
+            let name = app.session.doc.manufacture.setups.iter().flat_map(|s| &s.operations).find(|o| o.id == *id)?.name.clone();
+            Some((tr!("ui.cam.warnings.title", name = &name).to_string(), crate::manufacture_toolpath_view::warning_lines(app, id)))
+        }
+        Of::Output(id) => {
+            let name = app.session.doc.manufacture.setup(id)?.name.clone();
+            Some((tr!("ui.cam.warnings.output_title", name = &name).to_string(), crate::manufacture_actions::found_lines(app, id)))
+        }
+        Of::Draft => {
+            let draft = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|d| ctx.cumulative_pass_nr().saturating_sub(d.pass) <= 2)?;
+            Some((tr!("ui.cam.warnings.title", name = &draft.name).to_string(), finding_lines(&draft.findings, &unit)))
+        }
+    }
+}
+
+fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
+    let Some((title, lines)) = contents(app, ctx, &popup.of) else {
+        close(ctx);
+        return;
+    };
+    let groups = fold(lines);
+    let mut go = None;
+    let (pivot, at) = crate::shell::floating_editor_anchor(app, ctx);
+    // `valid` is false so that Enter, which saves the open form, does nothing here.
+    let (closed, action) =
+        ui_kit::Window::new(popup_id(), "warning", &title).placed(pivot, at).actions("", tr!("ui.close"), None).show(ctx, false, |ui| {
+            if groups.is_empty() {
+                ui_kit::status_line(ui, tr!("ui.cam.warnings.none"), ui_kit::StatusTone::Dim);
+            }
+            egui::ScrollArea::vertical().id_salt("cam_warnings_list").max_height(ui_kit::row_height() * LIST_ROWS).auto_shrink([false, true]).show(
+                ui,
+                |ui| {
+                    for (i, g) in groups.iter().enumerate() {
+                        if let Some(at) = group_rows(ui, i, g, &mut popup.open) {
+                            go = Some(at);
+                        }
+                    }
+                },
+            );
+        });
+    if closed || action == ui_kit::Action::Cancel {
+        close(ctx);
+        return;
+    }
+    if let Some(at) = go {
+        popup.spot = Some(at);
+        app.frame_bounds(crate::manufacture_actions::hit_view(at));
+    }
+    ctx.data_mut(|d| d.insert_temp(popup_id(), popup));
+}
+
+/// One folded line and, when open, the lines in it. The place asked for, when one was clicked.
+fn group_rows(ui: &mut egui::Ui, i: usize, group: &Group, open: &mut BTreeSet<String>) -> Option<[f64; 3]> {
+    let first = group.lines.first()?;
+    if group.lines.len() == 1 {
+        return line_row(ui, first);
+    }
+    let is_open = open.contains(&group.key);
+    let mut toggle = false;
+    ui.horizontal(|ui| {
+        let words = if is_open { tr!("ui.cam.warnings.fold") } else { tr!("ui.cam.warnings.list_all") };
+        let button = ui_kit::button(ui, words, ui_kit::Button::Small);
+        crate::scenario::publish_target(&format!("cam:warnings-fold:{i}"), button.rect);
+        toggle = button.clicked() | clicked(ui, &head_text(group), first.red, tr!("ui.cam.warnings.list_tip")).0;
+    });
+    if toggle && !open.remove(&group.key) {
+        open.insert(group.key.clone());
+    }
+    if !is_open {
+        return None;
+    }
+    let mut go = None;
+    ui.indent(("cam_warnings_group", i), |ui| {
+        for line in &group.lines {
+            go = line_row(ui, line).or(go);
+        }
+    });
+    go
+}
+
+/// One line; the place it names, when it was clicked.
+fn line_row(ui: &mut egui::Ui, line: &Line) -> Option<[f64; 3]> {
+    let Some(at) = line.at else {
+        ui_kit::status_line(ui, &line.text, tone(line.red));
+        return None;
+    };
+    let mut go = false;
+    ui.horizontal(|ui| {
+        let button = ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small);
+        go = button.clicked() | clicked(ui, &line.text, line.red, tr!("ui.cam.warnings.show_tip")).0;
+    });
+    go.then_some(at)
+}
+
+#[cfg(test)]
+#[path = "manufacture_warnings_tests.rs"]
+mod tests;

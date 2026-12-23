@@ -9,7 +9,10 @@ use serde_json::Value;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct FeedsSuggestParams {
-    /// The folder holding `shop-feeds.json` (beside the tool libraries).
+    /// The folder holding `shop-feeds.json` (beside the tool libraries). Blank, or a folder that
+    /// can't be reached, gives the tool's own speeds and feeds or built-in starting values, and
+    /// `folder` in the answer says which it was.
+    #[serde(default)]
     pub folder: String,
     #[serde(default)]
     pub operation: Option<String>,
@@ -49,5 +52,7 @@ pub struct FeedsSuggested {
     pub chip_is: String,
     /// mm for each turn: the feed that goes with a speed typed by hand.
     pub feed_per_rev: f64,
+    /// `read`, `not_set` (no folder was given) or `unreachable` (it isn't there now).
+    pub folder: String,
     pub notes: Vec<String>,
 }

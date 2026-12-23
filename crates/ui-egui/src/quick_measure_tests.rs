@@ -93,6 +93,56 @@ fn a_face_shows_its_area_and_perimeter() {
     assert_eq!(readout(&mut h), vec![row("Area", crate::prefs::show_mm(&h.app, 200.0, 2)), row("Perimeter", crate::prefs::show_mm(&h.app, 60.0, 1))]);
 }
 
+/// The cylindrical face of radius `r` of the only body.
+fn wall(h: &Harness, r: f64) -> Sel {
+    let st = crate::open_meshing::session_world(&h.app.session);
+    let b = st.body("Body1").unwrap();
+    let on = |f: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(solidcraft_kernel::FaceSurface::Cylinder { radius, .. }) if (radius - r).abs() < 1e-9);
+    let index = (0..b.body.face_count()).find(on).expect("a cylindrical face");
+    let m = b.mesh();
+    let t = m.tri_face.iter().position(|f| *f as usize == index).unwrap();
+    Sel::Face { body: "Body1".into(), index, point: m.tri(&m.triangles[t]).unwrap()[0] }
+}
+
+/// George, 2026-12-23: "when selecting a cylinder it should do length and dia". A boss and a hole
+/// show those two, in the design's units; a fillet, which goes part of the way round, its radius too.
+#[test]
+fn a_cylinder_shows_its_diameter_and_length() {
+    let mut h = harness();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.cylinder", json!({"radius": 0.5, "height": 2})).unwrap();
+    h.frames(2);
+    h.app.session.selection = vec![wall(&h, 12.7)];
+    let mm = |h: &Harness, v: f64| crate::prefs::show_mm(&h.app, v, 1);
+    assert_eq!(readout(&mut h), vec![row("Ø", mm(&h, 25.4)), row("Length", mm(&h, 50.8))]);
+    assert!(mm(&h, 25.4).ends_with("in"), "in the design's units");
+
+    // A hole through a plate.
+    let mut h = block();
+    h.app.run("solid.cylinder", json!({"radius": 3, "height": 40, "base": [5, 10, -5], "operation": "cut"})).unwrap();
+    h.frames(2);
+    h.app.session.selection = vec![wall(&h, 3.0)];
+    assert_eq!(readout(&mut h), vec![row("Ø", mm(&h, 6.0)), row("Length", mm(&h, 30.0))]);
+
+    // A fillet along an upright edge.
+    let mut h = block();
+    h.app.run("solid.fillet", json!({"edges": [[0, 0, 15]], "radius": 2})).unwrap();
+    h.frames(2);
+    h.app.session.selection = vec![wall(&h, 2.0)];
+    assert_eq!(readout(&mut h), vec![row("Ø", mm(&h, 4.0)), row("R", mm(&h, 2.0)), row("Length", mm(&h, 30.0))]);
+}
+
+/// A selection too big to total shows nothing and starts no work.
+#[test]
+fn a_very_big_selection_is_not_measured() {
+    let mut h = block();
+    let e = edge(&h, Vec3::new(5.0, 0.0, 0.0));
+    h.app.session.selection = vec![e; 5000];
+    crate::quick_measure::poll(&mut h.app, &h.ctx);
+    h.frames(2);
+    assert!(h.app.quick_measure.lines(&h.app).is_empty());
+}
+
 #[test]
 fn a_sketch_line_shows_its_length() {
     let mut h = harness();
@@ -225,10 +275,13 @@ fn a_circle_picked_as_the_pieces_of_its_rim_is_one_edge() {
     assert_eq!(readout(&mut h), vec![row("2 edges", crate::prefs::show_mm(&h.app, total, 1))]);
 }
 
-/// Off by default: nothing shows until Preferences › Interface turns it on.
+/// Off by default, except in the shop's build: nothing shows until Preferences › Graphics turns it on.
 #[test]
 fn quick_measurement_is_off_until_turned_on() {
-    assert!(!crate::prefs::Prefs::default().quick_measure);
+    assert_eq!(crate::prefs::Prefs::default().quick_measure, crate::fork_options::QUICK_MEASURE);
+    if crate::fork_options::QUICK_MEASURE {
+        return;
+    }
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 10, "width": 20, "height": 30})).unwrap();

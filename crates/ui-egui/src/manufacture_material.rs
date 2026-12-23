@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::SolveApp;
+use crate::manufacture_page as page;
 use crate::ui_kit;
 
 /// How a name is compared: the tool library's own rule (`cam_library::materials::normalise`,
@@ -131,13 +132,8 @@ pub fn read_answer(answer: &Value) -> (Vec<Entry>, Option<String>) {
         })
         .collect();
     let left_out = answer["problems"].as_array().map_or(0, Vec::len);
-    let note = if answer["found"] == false {
-        Some(tr!("ui.cam.material_no_file").to_string())
-    } else if left_out > 0 {
-        Some(tr!("ui.cam.material_left_out", n = &left_out.to_string()).to_string())
-    } else {
-        None
-    };
+    // A folder with no materials file is not a fault: the material is typed.
+    let note = (left_out > 0).then(|| tr!("ui.cam.material_left_out", n = &left_out.to_string()).to_string());
     (list, note)
 }
 
@@ -150,7 +146,7 @@ pub fn refresh(app: &mut SolveApp, f: &mut MaterialFields) {
     f.read_from = Some(folder.clone());
     if folder.is_empty() {
         f.set_list(Vec::new());
-        f.note = Some(tr!("ui.cam.material_no_folder").to_string());
+        f.note = None;
         return;
     }
     match app.session.execute("cam.materials", &json!({ "folder": folder })) {
@@ -173,17 +169,31 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
         .chain(f.list.iter().map(|e| if e.missing { tr!("ui.cam.material_missing", id = &e.id).to_string() } else { e.name.clone() }))
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_tip"), |ui| {
-        ui_kit::choice_row(ui, tr!("ui.cam.material"), "cam_setup_material", &mut f.pick, &names);
-    });
-    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_text_tip"), |ui| {
-        ui_kit::text_row(ui, tr!("ui.cam.material_text"), &mut f.text, tr!("ui.cam.material_text_hint"));
-    });
+    page::pair(
+        ui,
+        f,
+        |ui, f| {
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_tip"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam.material"), "cam_setup_material", &mut f.pick, &names);
+            });
+        },
+        |ui, f| {
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_text_tip"), |ui| {
+                ui_kit::text_row(ui, tr!("ui.cam.material_text"), &mut f.text, tr!("ui.cam.on_machine_hint"));
+            });
+        },
+    );
     f.follow_text();
     if let Some(note) = &f.note {
         ui_kit::text(ui, note, ui_kit::Text::Note("cam_material_note"));
     }
-    if app.services.pick_folder.is_some() && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false).clicked() {
+    // Once its list is there, the folder is changed in Preferences.
+    if f.list.is_empty()
+        && app.services.pick_folder.is_some()
+        && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false)
+            .on_hover_text(tr!("ui.cam.material_no_folder"))
+            .clicked()
+    {
         let current = app.preferences.cam_tool_library.clone();
         app.pick_folder(&current, |app, path| {
             if let Some(p) = path {

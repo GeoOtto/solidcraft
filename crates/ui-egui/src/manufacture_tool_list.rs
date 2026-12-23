@@ -138,6 +138,11 @@ fn column_label(column: ToolColumn) -> &'static str {
     }
 }
 
+/// The diameter column's heading with the unit every size in the list is in: "Dia. (in)".
+pub(crate) fn diameter_heading(doc: &Document) -> String {
+    format!("{} ({})", column_label(ToolColumn::Diameter), length_input::unit(doc))
+}
+
 /// A length for a list, without its unit (the panel is in the shop's one unit); blank when not
 /// known (0).
 pub(crate) fn size_text(doc: &Document, v: &Value) -> String {
@@ -249,6 +254,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
     let shown: Vec<_> =
         all.iter().filter(|(t, _, kind, used, mark)| w.filter.has(*kind, *used, mark.is_some()) && finds(&app.session.doc, t, &w.find)).collect();
     let side = ui_kit::row_height();
+    let diameter = diameter_heading(&app.session.doc);
     let columns: Vec<ui_kit::Column<'_>> = shown_columns
         .iter()
         .map(|c| match c {
@@ -256,7 +262,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
             ToolColumn::Holder => ui_kit::Column::new(column_label(*c), 0.5).flex().min_content_width(side * 3.0),
             // Room for the heading and its sort arrow.
             ToolColumn::Number => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.2),
-            ToolColumn::Diameter => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 1.8),
+            ToolColumn::Diameter => ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 2.5),
             ToolColumn::FluteLength => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 3.1),
             _ => ui_kit::Column::new(column_label(*c), 0.1).min_content_width(side * 2.5),
         })
@@ -272,7 +278,8 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 let Some(column) = shown_columns.get(index).copied() else { return false };
                 let mut sort = if order.column == column { order.sort } else { ui_kit::Sort::Listed };
                 let before = sort;
-                let response = ui_kit::sort_header(ui, column_label(column), &mut sort);
+                let heading = if column == ToolColumn::Diameter { diameter.as_str() } else { column_label(column) };
+                let response = ui_kit::sort_header(ui, heading, &mut sort);
                 solidcraft_ui_registry::publish_handle(&format!("cam:tools:sort:{column:?}"), response.rect.center());
                 if sort != before {
                     order = ToolOrder { column, sort };
@@ -283,12 +290,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 let open = pick.as_deref() == Some(*id);
                 let doc = &app.session.doc;
                 let apart = crate::manufacture_tool_offsets::apart(t);
-                // A wrong offset is said before a difference from the library.
-                let short = match (&apart, mark) {
-                    (Some(words), _) => Some((words.as_str(), Tokens::get().form_error)),
-                    (None, Some(_)) => Some((tr!("ui.cam_tools_mark_differs"), Tokens::get().warning)),
-                    (None, None) => None,
-                };
+                let short = short_mark(apart.as_deref(), mark.is_some());
                 let line = table.row(ui, id, open, |cells| {
                     for column in &shown_columns {
                         cells.cell(|ui| cell(ui, doc, t, *kind, *used, open, short, *column));
@@ -335,6 +337,68 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
     }
 }
 
+/// The job's own tools above the library picker: how many, a few lines of them where the panel is
+/// tall enough, and the way back to the whole list. Pressed, it is that way back: `Some` with the
+/// tool whose line was pressed.
+pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, pass: &Pass) -> Option<Option<String>> {
+    let t = Tokens::get();
+    let mut pressed = None;
+    let side = ui_kit::row_height();
+    // The library below keeps at least a dozen rows; on a short screen the strip gives way first.
+    let room_for = (ui.available_height() - side * 12.0).min(side * 5.5);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), t.control_height.max(side)),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let show = ui_kit::icon_label_button(ui, tr!("ui.cam_tools_strip_open"), "list", true, false);
+            if tip(show, tr!("ui.cam_tools_strip_open_help")).clicked() {
+                pressed = Some(None);
+            }
+            let words = tr!("ui.cam_tools_strip_heading", count = &pass.tools.len().to_string());
+            let room = ui.available_rect_before_wrap();
+            ui_kit::paint_text(ui, room, &words, egui::FontId::proportional(t.font_label), t.form_ink, false);
+        },
+    );
+    if room_for < side * 2.0 || pass.tools.is_empty() {
+        return pressed;
+    }
+    let doc = &app.session.doc;
+    let diameter = diameter_heading(doc);
+    let columns = [
+        ui_kit::Column::new(column_label(ToolColumn::Number), 0.1).min_content_width(side * 1.2),
+        ui_kit::Column::new(column_label(ToolColumn::Description), 1.0).flex().min_content_width(side * 3.0),
+        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 2.2),
+    ];
+    egui::ScrollArea::vertical().id_salt("cam_tools_strip").max_height(room_for).auto_shrink([false, true]).show(ui, |ui| {
+        ui_kit::table_fitted(ui, "cam_tools_strip", &columns, "", |ui, table| {
+            for tool in &pass.tools {
+                let id = tool["id"].as_str().unwrap_or_default();
+                let kind = kind_of(tool);
+                let apart = crate::manufacture_tool_offsets::apart(tool);
+                let differs = w.drift.as_ref().and_then(|(_, d)| d.get(id)).and_then(drift_mark);
+                let short = short_mark(apart.as_deref(), differs.is_some());
+                let line = table.row(ui, id, false, |cells| {
+                    for column in [ToolColumn::Number, ToolColumn::Description, ToolColumn::Diameter] {
+                        cells.cell(|ui| cell(ui, doc, tool, kind, 1, false, short, column));
+                    }
+                });
+                if tip(line, &format!("{} ({})", name_of(tool), kind_label(kind))).clicked() {
+                    pressed = Some(Some(id.to_string()));
+                }
+            }
+        });
+    });
+    pressed
+}
+
+/// The mark on a tool's line: a wrong offset is said before a difference from the library.
+fn short_mark(apart: Option<&str>, differs: bool) -> Option<(&str, egui::Color32)> {
+    match apart {
+        Some(words) => Some((words, Tokens::get().form_error)),
+        None => differs.then(|| (tr!("ui.cam_tools_mark_differs"), Tokens::get().warning)),
+    }
+}
+
 /// Add from library, New tool, and the rest behind the dots.
 fn buttons(app: &crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
     ui.horizontal_wrapped(|ui| {
@@ -352,7 +416,7 @@ fn buttons(app: &crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: 
         let mut check = ui_kit::Item::action("cam_tools_check", tr!("ui.cam_tools_check_libraries"), "refresh");
         check.tip = Some(tr!("ui.cam_tools_check_libraries_help").to_string());
         match ui_kit::Menu::button_items(&more, &[check, import]).map(|i| i.id).as_deref() {
-            Some("cam_tools_check") => w.drift = None,
+            Some("cam_tools_check") => w.check_libraries(),
             Some(_) => pass.import = true,
             None => {}
         }

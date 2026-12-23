@@ -129,7 +129,11 @@ impl PlaybackJob {
             })
             .collect();
         let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
-        let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
+        let machine = mfg.setups.get(si).and_then(|setup| {
+            let (placed, dropped) = super::manufacture_on_machine::as_it_stands(s, setup);
+            notes.extend(dropped.map(|why| format!("Where the work offset sits on the machine was not used: {why}")));
+            played_machine(mfg, &placed, &ops, &mut notes)
+        });
         Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine })
     }
 
@@ -382,7 +386,7 @@ impl Player {
         Some(machine_at(&m.machine, &m.wcs, m.offset, length, pose.pose.tip, pose.pose.axis, previous))
     }
 
-    /// The stock as cut up to `t`, as a mesh with its crease lines; `stop` is asked while
+    /// The stock as cut up to `t`, ready to draw; `stop` is asked while
     /// cutting. Slow: for a thread of its own.
     ///
     /// # Errors
@@ -392,9 +396,9 @@ impl Player {
         let playback = self.playback();
         let Some(stock) = playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let mesh = drawn(self.tenon, &stock).solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let picture = drawn(self.tenon, &stock).picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, &mesh, playback.cell(), Vec::new()))
+        Ok(shown(&operation, picture, playback.cell(), Vec::new()))
     }
 }
 
