@@ -132,6 +132,12 @@ pub enum FindingKind {
     /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
     /// red (Verify Vera on #283): Post holds it.
     PickLeftOut { pick: String, why: String },
+    /// The operation was cut without keeping off the part body `body`: its shape could not be
+    /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
+    /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
+    /// origin. Red, and it holds Post: Simulate does not re-check the part for our own
+    /// operations (George, 2026-12-10), so nothing else would catch it (Verify Vera on #539).
+    PartNotKept { body: String, why: String },
     /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
     /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
@@ -276,6 +282,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::PartNotKept { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::Other => true,

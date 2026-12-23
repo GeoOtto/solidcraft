@@ -31,7 +31,9 @@ use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, Probe
 use solidcraft_cam_toolpath::thread::ThreadHole;
 use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -95,6 +97,31 @@ pub(crate) enum RefKind {
     Edge,
 }
 
+/// The edge called `name` in `names`. An edge is named by the two faces it lies between, in
+/// alphabetical order (`A|B`, numbered `A|B~2` when several edges lie between them). A name
+/// written the other way round (`B|A`) is the same edge, not a changed model (Fusion comparison
+/// part 2, 2026-12-22).
+fn edge_named(names: &[String], name: &str) -> Option<usize> {
+    if let Some(i) = names.iter().position(|n| n == name) {
+        return Some(i);
+    }
+    let mut turned = Vec::new();
+    for (at, _) in name.match_indices('|') {
+        let (Some(a), Some(b)) = (name.get(..at), name.get(at + 1..)) else { continue };
+        turned.push(format!("{b}|{a}"));
+        // A number at the end is the edge's (or the last face's own, above).
+        if let Some((face, number)) = b.rsplit_once('~')
+            && number.parse::<u32>().is_ok()
+        {
+            turned.push(format!("{face}|{a}~{number}"));
+        }
+    }
+    let mut hits = names.iter().enumerate().filter(|(_, n)| turned.contains(n)).map(|(i, _)| i);
+    let first = hits.next();
+    // Two edges it could be: neither.
+    if hits.next().is_some() { None } else { first }
+}
+
 /// The body and the face or edge index a reference names. Bare names are looked up on `bodies`.
 pub(crate) fn locate<'a>(
     st: &'a ModelState,
@@ -112,7 +139,7 @@ pub(crate) fn locate<'a>(
         }
         match kind {
             RefKind::Face => solidcraft_doc::naming::face_names(b).iter().position(|n| n == name),
-            RefKind::Edge => solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name),
+            RefKind::Edge => edge_named(&solidcraft_doc::naming::edge_names(b), name),
         }
     };
     let what = if kind == RefKind::Face { "face" } else { "edge" };
@@ -272,8 +299,10 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
 fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
     use solidcraft_math::prelude::*;
     let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
-    let Ok(plane) = frame.plane_at(frame.height(point) + CLOSED_IN_ABOVE) else { return false };
-    let Ok(section) = resolve::section_regions(&Solidcore, &b.body, &plane) else { return false };
+    let floor = frame.height(point);
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    let heights = [floor + up, floor + 3.0 * up, floor + 10.0 * up];
+    let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     !points.is_empty()
         && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
@@ -300,7 +329,8 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
 /// bottom of a chamfer already modelled on the part (a tilted flat face or a cone round the tool
 /// axis, above a wall) stands for the sharp edge the chamfer replaced: its loop is the wall's
 /// outline, read from a section of the part at the edge's height, and the height is the chamfer
-/// face's top.
+/// face's top. With `any_level` (a contour) every other level edge is read the same way, at its
+/// own height, whatever faces meet there.
 pub(crate) struct EdgeLoops {
     /// The loops' regions, each with whether it is a hole's loop (turned round) and its height
     /// (the flat face's, or the top of the modelled chamfer the edge is under).
@@ -344,7 +374,7 @@ fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usiz
     chamfer.filter(|_| wall)
 }
 
-pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
+pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String], any_level: bool) -> std::result::Result<EdgeLoops, String> {
     let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     for reference in edges {
@@ -370,20 +400,22 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         // The loops to look in: the flat face's own outline, or for an edge under a modelled
         // chamfer, the part's section at the edge's height (the wall's outline there), then a
         // hair below it should the section through the edge itself not be read.
-        let (face, regions, loop_top, modelled): (Option<usize>, Vec<Region2>, f64, f64) = match level {
+        let (face, regions, loop_top, modelled): (Option<usize>, Vec<Region2>, f64, f64) = 'read: { match level {
             Some(face) => {
                 let plane = frame.plane_at(z)?;
                 let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
                 (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z, 0.0)
             }
             None => {
-                let Some((chamfer, angle)) = modelled_chamfer(b, frame, faces) else {
+                let chamfer = modelled_chamfer(b, frame, faces);
+                if chamfer.is_none() && !any_level {
                     return Err(format!(
                         "`{reference}` is not on a flat face square to the tool axis or along the bottom of a modelled chamfer: pick an edge of a flat face"
                     ));
-                };
+                }
                 let mut regions = Vec::new();
-                for at in [z, z - 1e-3] {
+                let step = 1e-3_f64.max(section_clearance(b));
+                for at in [z, z - step, z + step] {
                     regions =
                         frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
                     if regions.iter().any(|r| {
@@ -394,6 +426,11 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                         break;
                     }
                 }
+                let Some((chamfer, angle)) = chamfer else {
+                    // Any other level edge (a circle between a straight cylinder and a radius):
+                    // the part's outline there, at the edge's own height.
+                    break 'read (None, regions, z, 0.0);
+                };
                 let top = span(face_edge_points(&b.body, chamfer).into_iter().map(|p| frame.height(p))).map_or(z, |(_, top)| top);
                 found.top.get_or_insert(top);
                 let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
@@ -403,7 +440,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 let across = (top - z).max(0.0) * angle.det_tan();
                 (None, regions, top, if across.is_finite() { across } else { 0.0 })
             }
-        };
+        } };
         found.top.get_or_insert(z);
         let mut hit = false;
         for (ri, region) in regions.iter().enumerate() {
@@ -459,6 +496,476 @@ fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
     points
         .iter()
         .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, resolve::ON_PLANE))
+}
+
+/// The picked `edges` of a 2D contour with `open_chain` set, read as open chains (Verify Vera,
+/// 2026-12-20). Each edge lies on a flat face at right angles to the tool axis, as for
+/// [`edge_loops`]; the edges picked on one loop of that face are joined end to end into runs.
+/// Picks covering a whole loop give that loop's area (cut round as a closed contour, with a
+/// note), read for its air side like a run: a hole is cut from inside, an outline from outside,
+/// in one operation. The side of each run that is air at its height is read exactly from the bodies' sections
+/// just above and just below it: the air side meets less material. A run whose sides read the
+/// same (both air, both metal), a run on a mesh body, or a fork (three or more ends at one point)
+/// is left out with the reason. `side` then places the tool: `Outside` on the air side, `On`
+/// on the edge; `Inside` (the metal side, which is the part) leaves every run out red.
+pub(crate) struct EdgeChains {
+    pub chains: Vec<solidcraft_cam_toolpath::open_chain::OpenChain>,
+    /// The whole loops picked whose air is outside them (or cut on the line).
+    pub closed: Vec<Region2>,
+    /// The whole loops picked whose air is inside them: holes and pocket walls.
+    pub closed_openings: Vec<Region2>,
+    pub used: Vec<String>,
+    pub z: Option<f64>,
+    /// Picks left out, with why.
+    pub left_out: Vec<(String, String)>,
+    pub notes: Vec<Finding>,
+}
+
+/// How far either side of an open chain [`edge_chains`] reads the material, and how far above and
+/// below its height (mm).
+const CHAIN_PROBE: f64 = 1e-3;
+
+/// How far either side, and a quarter of that above and below, [`edge_chains`] looks when the
+/// two sides read the same next to the edge (mm): an edge where a flat face runs smoothly into a
+/// radius has the same metal on both sides at first, and the radius falls away or rises further
+/// out.
+const CHAIN_LOOK: [f64; 7] = [0.05, 0.2, 0.8, 2.0, 5.0, 12.0, 30.0];
+
+/// A side read this far or farther from its edge (mm) is said, so it is checked.
+const CHAIN_FAR: f64 = 5.0;
+
+/// One picked edge on a loop of [`edge_chains`].
+struct ChainPick {
+    /// The edge as a line or an arc, when it is one.
+    exact: Option<Seg2>,
+    first: Vec2,
+    last: Vec2,
+    /// How far off the loop the edge may lie (mm): a hair on its own face, more on a section read
+    /// just above or below the edge.
+    tol: f64,
+    reference: String,
+}
+
+impl ChainPick {
+    /// Whether the picked edge runs along the whole of `g`, a piece of the loop cut at the ends of
+    /// every pick.
+    fn covers(&self, g: &Seg2) -> bool {
+        use solidcraft_cam_toolpath::resolve::near_loop;
+        use solidcraft_math::prelude::*;
+        match self.exact {
+            Some(e) => {
+                let lp = Loop2 { segs: vec![e] };
+                [g.start(), g.mid(), g.end()].iter().all(|q| near_loop(&lp, *q, self.tol))
+            }
+            None => {
+                let near = |a: Vec2, b: Vec2| a.dist(b) < self.tol;
+                (near(g.start(), self.first) && near(g.end(), self.last)) || (near(g.start(), self.last) && near(g.end(), self.first))
+            }
+        }
+    }
+}
+
+/// `segs` (a closed loop) cut wherever one of `picks` ends inside one of them.
+fn cut_at_picks(segs: &[Seg2], picks: &[ChainPick]) -> Vec<Seg2> {
+    use solidcraft_math::prelude::*;
+    let mut out = Vec::with_capacity(segs.len() + 2 * picks.len());
+    for g in segs {
+        let l = g.length();
+        let mut cuts: Vec<f64> = Vec::new();
+        for p in picks {
+            // A whole circle has no ends: where its one point lies means nothing.
+            if p.first.dist(p.last) < p.tol {
+                continue;
+            }
+            for q in [p.first, p.last] {
+                let t = g.closest_param(q);
+                if g.point_at(t).dist(q) <= p.tol && t * l > 2.0 * p.tol && (1.0 - t) * l > 2.0 * p.tol {
+                    cuts.push(t);
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b) * l < 1e-6);
+        let mut from = 0.0;
+        for t in cuts {
+            out.push(g.part(from, t));
+            from = t;
+        }
+        out.push(if from == 0.0 { *g } else { g.part(from, 1.0) });
+    }
+    out
+}
+
+pub(crate) fn edge_chains(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    edges: &[String],
+    side: Side,
+) -> std::result::Result<EdgeChains, String> {
+    use solidcraft_cam_toolpath::open_chain::OpenChain;
+    use solidcraft_math::prelude::*;
+    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), closed_openings: Vec::new(), used: Vec::new(), z: None, left_out: Vec::new(), notes: Vec::new() };
+    // Per loop: where it was read (its body, the face or which section, and its height), the area
+    // it encloses (on the left of its segments), its height, and the edges picked on it.
+    let mut loops: Vec<((String, usize, u64, usize, usize), Region2, f64, Vec<ChainPick>)> = Vec::new();
+    let near = |a: Vec2, b: Vec2| a.dist(b) < 1e-6;
+    for reference in edges {
+        let found = (|| -> std::result::Result<(), String> {
+            let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+            let all = b.body.edge_faces_and_points();
+            let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+            let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
+            if hi - lo > 1e-6 {
+                return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
+            }
+            let z = (lo + hi) / 2.0;
+            let local: Vec<Vec2> = pts
+                .iter()
+                .map(|p| {
+                    let q = frame.point_in(arr(*p));
+                    Vec2::new(q[0], q[1])
+                })
+                .collect();
+            let (Some(&first), Some(&last)) = (local.first(), local.last()) else {
+                return Err(format!("`{reference}`: the edge has no points"));
+            };
+            let exact = level_edge(frame, b, index, reference).ok();
+            // The outlines the edge may run along, each with how far off them it may lie: the
+            // flat face's it borders, else the part's own section at the edge's height, or just
+            // below or above it where the kernel can't read one through the edge itself. So any
+            // level edge will do, whatever faces meet there (a circle
+            // between a straight cylinder and a radius).
+            let flat = faces.iter().map(|f| *f as usize).find(|f| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
+            });
+            let step = CHAIN_PROBE.max(section_clearance(b));
+            for attempt in 0..4 {
+                let (regions, tol) = match attempt {
+                    0 => {
+                        let Some(face) = flat else { continue };
+                        let plane = frame.plane_at(z)?;
+                        let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+                        (on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect::<Vec<_>>(), 1e-6)
+                    }
+                    n => {
+                        let (at, tol) = [(z, 1e-6), (z - step, 2.0 * step), (z + step, 2.0 * step)][n - 1];
+                        let read = frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok());
+                        (read.unwrap_or_default(), tol)
+                    }
+                };
+                for (ri, region) in regions.iter().enumerate() {
+                    for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
+                        let mut segs: Vec<Seg2> = lp.segs.clone();
+                        if (Loop2 { segs: segs.clone() }).signed_area() < 0.0 {
+                            match segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() {
+                                Some(r) => segs = r,
+                                None => continue,
+                            }
+                        }
+                        let pick = ChainPick { exact, first, last, tol, reference: reference.clone() };
+                        if !cut_at_picks(&segs, std::slice::from_ref(&pick)).iter().any(|g| pick.covers(g)) {
+                            continue;
+                        }
+                        let read_at = if attempt == 0 { flat.unwrap_or(usize::MAX) } else { usize::MAX - attempt };
+                        let key = (b.name.clone(), read_at, z.to_bits(), ri, li);
+                        match loops.iter_mut().find(|l| l.0 == key) {
+                            Some(l) => l.3.push(pick),
+                            None => loops.push((key, Region2 { outer: Loop2 { segs }, holes: Vec::new() }, z, vec![pick])),
+                        }
+                        out.z.get_or_insert(z);
+                        out.used.push(b.name.clone());
+                        return Ok(());
+                    }
+                }
+            }
+            Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"))
+        })();
+        if let Err(why) = found {
+            out.left_out.push((reference.clone(), why));
+        }
+    }
+    if out.z.is_none() {
+        return Ok(out);
+    }
+    // Runs of picked segments, end to end along each loop, with the picks they hold. The last
+    // field: the whole loop is picked.
+    let mut runs: Vec<(Region2, Vec<Seg2>, Vec<String>, f64, String, bool)> = Vec::new();
+    for ((body, ..), area, z, picks) in &loops {
+        let segs = cut_at_picks(&area.outer.segs, picks);
+        let picked: Vec<bool> = segs.iter().map(|g| picks.iter().any(|p| p.covers(g))).collect();
+        let n = segs.len();
+        let is = |i: usize| picked[i % n];
+        if (0..n).all(is) {
+            let names = picks.iter().map(|p| p.reference.clone()).collect();
+            runs.push((area.clone(), segs, names, *z, body.clone(), true));
+            continue;
+        }
+        // Start just after an unpicked segment, so no run wraps round the loop's first one.
+        let Some(gap) = (0..n).find(|i| !is(*i)) else { continue };
+        let mut k = 1;
+        while k <= n {
+            if !is(gap + k) {
+                k += 1;
+                continue;
+            }
+            let mut run = Vec::new();
+            let mut names: Vec<String> = Vec::new();
+            while k <= n && is(gap + k) {
+                let g = segs[(gap + k) % n];
+                run.push(g);
+                for p in picks.iter().filter(|p| p.covers(&g)) {
+                    if !names.contains(&p.reference) {
+                        names.push(p.reference.clone());
+                    }
+                }
+                k += 1;
+            }
+            runs.push((area.clone(), run, names, *z, body.clone(), false));
+        }
+    }
+    // A fork: three or more run ends at one point.
+    let ends: Vec<Vec2> = runs.iter().filter(|r| !r.5).flat_map(|r| [r.1[0].start(), r.1[r.1.len() - 1].end()]).collect();
+    let forked = |p: Vec2| ends.iter().filter(|q| near(**q, p)).count() >= 3;
+    // The bodies' sections `up` above (below, when negative) height `z`.
+    let mut solids: Vec<&ModelBody> = Vec::new();
+    let mut mesh = false;
+    for name in bodies {
+        let Some(b) = st.body(name) else { continue };
+        if b.body.is_mesh() {
+            mesh = true;
+        } else if !solids.iter().any(|o| o.name == b.name) {
+            solids.push(b);
+        }
+    }
+    let sections = |z: f64, up: f64, only: Option<&str>| -> std::result::Result<Vec<Region2>, String> {
+        let mut all = Vec::new();
+        for b in solids.iter().filter(|b| only.is_none_or(|name| b.name == name)) {
+            let first = up.abs().max(section_clearance(b)) * up.signum();
+            all.extend(section_clear(frame, b, &[z + first, z + 3.0 * first, z + 10.0 * first])?);
+        }
+        Ok(all)
+    };
+    let mut beside: Vec<(u64, Vec<Region2>, Vec<Region2>)> = Vec::new();
+    let meets = |strip: &[Region2], solid: &[Region2]| -> std::result::Result<bool, String> {
+        if strip.is_empty() || solid.is_empty() {
+            return Ok(false);
+        }
+        Solidcore
+            .region_boolean(strip, solid, solidcraft_kernel_api::BoolOp::Intersect, 1e-7)
+            .map(|r| !r.is_empty())
+            .map_err(|e| format!("the open contour's sides: {e}"))
+    };
+    for (area, segs, names, z, body, whole) in runs {
+        let leave = |out: &mut EdgeChains, why: &str| {
+            for n in &names {
+                out.left_out.push((n.clone(), why.to_string()));
+            }
+        };
+        let (s, e) = (segs[0].start(), segs[segs.len() - 1].end());
+        if !whole && (forked(s) || forked(e)) {
+            leave(&mut out, "this pick meets two other picked edges at one corner, so the open contour cannot tell which way to run");
+            continue;
+        }
+        // Metal is read from the part, so the metal side of a part edge is the part itself: an
+        // offset there would cut into it (Verify Vera on #577: Inside is left out red).
+        if side == Side::Inside && !whole {
+            leave(&mut out, "Inside puts the tool in the part on an open chain: pick Outside or On");
+            continue;
+        }
+        let on = side == Side::On;
+        let mut outside_area = true;
+        if !on {
+            if mesh {
+                leave(&mut out, "this pick is on a body read from a mesh, so which side is air cannot be read exactly");
+                continue;
+            }
+            if !beside.iter().any(|(at, ..)| *at == z.to_bits()) {
+                beside.push((z.to_bits(), sections(z, CHAIN_PROBE, None)?, sections(z, -CHAIN_PROBE, None)?));
+            }
+            let Some((_, above, below)) = beside.iter().find(|(at, ..)| *at == z.to_bits()) else { continue };
+            // Thin strips just left (inside the area) and just right of the chain.
+            let Some((inner, outer)) = strips(&area, &segs, CHAIN_PROBE)? else {
+                leave(&mut out, "this pick is too short to read which side of it is air");
+                continue;
+            };
+            let hits =
+                |strip: &[Region2]| -> std::result::Result<u8, String> { Ok(u8::from(meets(strip, above)?) + u8::from(meets(strip, below)?)) };
+            let (mut left, mut right) = (f64::from(hits(&inner)?), f64::from(hits(&outer)?));
+            let both_air = left == 0.0;
+            let own = |up: f64| sections(z, up, Some(&body));
+            // The picked body alone has air above the edge and metal below it on both sides: its
+            // flat face runs smoothly into a radius there. Which way the radius goes is read
+            // further out. (Another body standing flush against the edge is not that: no side of
+            // the edge is air then.)
+            let smooth = left == right && !meets(&inner, above)? && !meets(&outer, above)? && {
+                let below = own(-CHAIN_PROBE)?;
+                meets(&inner, &below)? && meets(&outer, &below)?
+            };
+            if smooth {
+                for width in CHAIN_LOOK {
+                    let Ok(Some((inner, outer))) = strips(&area, &segs, width) else { continue };
+                    let (Ok(above), Ok(below)) = (own(width / 4.0), own(-width / 4.0)) else { continue };
+                    let share = |strip: &[Region2]| -> std::result::Result<f64, String> {
+                        let whole = strip.iter().map(region_area).sum::<f64>();
+                        if !(whole > 0.0) {
+                            return Err("an empty strip".into());
+                        }
+                        Ok((metal(strip, &above)? + metal(strip, &below)?) / whole)
+                    };
+                    let (Ok(l), Ok(r)) = (share(&inner), share(&outer)) else { continue };
+                    if (l - r).abs() > 0.1 {
+                        (left, right) = (l, r);
+                        // Read that far out, something else may have answered (Verify Vera on #695).
+                        if width >= CHAIN_FAR {
+                            let text = "Which side is air was read {} away from this edge: check the side";
+                            out.notes.push(Finding { at: [s.x, s.y, z], kind: FindingKind::note(text, &[width]) });
+                        }
+                        break;
+                    }
+                }
+            }
+            if left == right {
+                leave(
+                    &mut out,
+                    if both_air {
+                        "this pick has air on both sides, so the open contour cannot tell which side to cut from"
+                    } else {
+                        "this pick has metal on both sides, so the open contour cannot tell which side to cut from"
+                    },
+                );
+                continue;
+            }
+            let air_outside = right < left;
+            outside_area = air_outside;
+        }
+        if whole {
+            // Inside asks for the inside of the loop: right for a hole, in the part for an outline.
+            if side == Side::Inside && outside_area {
+                leave(&mut out, "Inside puts the tool in the part here, as the air is outside this loop: pick Outside or On");
+                continue;
+            }
+            let text = if outside_area || on {
+                "The picked edges close a whole loop, so it is cut all the way round as a closed contour"
+            } else {
+                "The picked edges close a whole loop, so it is cut all the way round, inside it where the air is"
+            };
+            out.notes.push(Finding { at: [s.x, s.y, z], kind: FindingKind::note(text, &[]) });
+            if outside_area { out.closed.push(area) } else { out.closed_openings.push(area) }
+            continue;
+        }
+        out.chains.push(OpenChain { area, chain: segs, outside_area, on });
+    }
+    out.used.sort();
+    out.used.dedup();
+    Ok(out)
+}
+
+/// Strips `width` wide along the chain `segs` of `area`'s outline, just inside the area and just
+/// outside it, kept off the chain's ends. `None` for a chain too short to have any.
+fn strips(area: &Region2, segs: &[Seg2], width: f64) -> std::result::Result<Option<(Vec<Region2>, Vec<Region2>)>, String> {
+    use solidcraft_math::prelude::*;
+    let mut band = Vec::new();
+    for g in segs {
+        let l = g.length();
+        // Off the ends by the width, or by a quarter of a piece shorter than that.
+        let off = (2.0 * width).min(l / 4.0);
+        if l <= 4.0 * CHAIN_PROBE {
+            continue;
+        }
+        band.extend(solidcraft_cam_toolpath::offset::segment_band(&g.part(off / l, 1.0 - off / l), width).map_err(|e| e.to_string())?);
+    }
+    if band.is_empty() {
+        return Ok(None);
+    }
+    let words = |e: solidcraft_kernel_api::KernelError| format!("the open contour's sides: {e}");
+    let band = Solidcore.region_boolean(&band, &[], solidcraft_kernel_api::BoolOp::Union, 1e-7).unwrap_or(band);
+    let area = std::slice::from_ref(area);
+    let inner = Solidcore.region_boolean(&band, area, solidcraft_kernel_api::BoolOp::Intersect, 1e-7).map_err(words)?;
+    let outer = Solidcore.region_boolean(&band, area, solidcraft_kernel_api::BoolOp::Cut, 1e-7).map_err(words)?;
+    Ok(Some((inner, outer)))
+}
+
+/// The area of `r`: its outline less its holes.
+fn region_area(r: &Region2) -> f64 {
+    use solidcraft_math::prelude::*;
+    r.outer.signed_area().abs() - r.holes.iter().map(|h| h.signed_area().abs()).sum::<f64>()
+}
+
+/// How much of `strip` lies in `solid` (square mm).
+fn metal(strip: &[Region2], solid: &[Region2]) -> std::result::Result<f64, String> {
+    if strip.is_empty() || solid.is_empty() {
+        return Ok(0.0);
+    }
+    Solidcore
+        .region_boolean(strip, solid, solidcraft_kernel_api::BoolOp::Intersect, 1e-7)
+        .map(|r| r.iter().map(region_area).sum())
+        .map_err(|e| e.to_string())
+}
+
+/// How far above a contour's floor, and out past its side, [`open_sides`] looks for a wall (mm).
+const OPEN_PROBE: f64 = 1e-3;
+
+/// The straight sides of `regions`' outer loops (a contour's floors at height `z`) where no wall
+/// of `bodies` rises from the floor: the part's open edge (Paul's 2-10865 look-alike, 2026-12-19:
+/// a slot across the part, contoured by its walls' floor edges, ran round the floor's open ends
+/// and cut only ±.125 of the slot). A side is open when the bodies' exact section just above the
+/// floor meets nothing in a thin strip just outside the whole side (Verify Vera on #541: no
+/// sampling). The strategy then checks the whole run-out past the stock, at every height.
+fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Region2], z: f64) -> std::result::Result<Vec<Seg2>, String> {
+    use solidcraft_math::prelude::*;
+    // Keeps the strip off the side's own ends, where the walls meet it.
+    const HAIR: f64 = 1e-5;
+    let plane = frame.plane_at(z + OPEN_PROBE)?;
+    let mut above: Vec<Region2> = Vec::new();
+    let mut seen: Vec<&String> = Vec::new();
+    for name in bodies {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        if b.body.is_mesh() {
+            // A mesh can't be read exactly: every side stays a wall (the loop as before).
+            return Ok(Vec::new());
+        }
+        above.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+    }
+    let mut out = Vec::new();
+    for r in regions {
+        let turn = if r.outer.signed_area() >= 0.0 { 1.0 } else { -1.0 };
+        for s in &r.outer.segs {
+            let Seg2::Line { a, b } = *s else { continue };
+            let Some(t) = (b - a).normalized() else { continue };
+            if a.dist(b) < 10.0 * OPEN_PROBE {
+                continue;
+            }
+            let n = Vec2::new(t.y, -t.x) * turn;
+            let (ia, ib) = (a + t * HAIR, b - t * HAIR);
+            let mut pts = vec![ia, ib, ib + n * OPEN_PROBE, ia + n * OPEN_PROBE];
+            let mut strip = Loop2::polygon(&pts);
+            if strip.signed_area() < 0.0 {
+                pts.reverse();
+                strip = Loop2::polygon(&pts);
+            }
+            let strip = Region2 { outer: strip, holes: Vec::new() };
+            let met = if above.is_empty() {
+                Vec::new()
+            } else {
+                Solidcore
+                    .region_boolean(std::slice::from_ref(&strip), &above, solidcraft_kernel_api::BoolOp::Intersect, 1e-6)
+                    .map_err(|e| format!("the floor's side at height {z}: {e}"))?
+            };
+            if met.is_empty() {
+                out.push(*s);
+            }
+        }
+    }
+    // Every side open is a floor standing alone (a boss top): no walls to run, the loop as before.
+    if regions.iter().all(|r| r.outer.segs.iter().all(|s| out.contains(s))) {
+        return Ok(Vec::new());
+    }
+    Ok(out)
 }
 
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
@@ -652,6 +1159,52 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
     }
 }
 
+/// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
+/// read it: twice the body's tolerance (its points that close are one point). The kernel refuses
+/// a plane within the tolerance of an edge's height as a section that does not close: the
+/// MD995101S plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
+/// mm from its top or bottom was refused (its probes and its inside contour, 2026-12-22; a
+/// look-alike plate written with that uncertainty is refused at 0.001 and 0.003, read at 0.01).
+fn section_clearance(b: &ModelBody) -> f64 {
+    let t = b.body.tolerance();
+    if t.is_finite() && t > 0.0 { 2.0 * t } else { 0.0 }
+}
+
+/// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
+/// from the face below it. The first refusal is kept for when none reads.
+fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    let mut first = None;
+    for &z in heights {
+        match frame
+            .plane_at(z)
+            .map_err(|e| e.to_string())
+            .and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| e.to_string()))
+        {
+            Ok(regions) => return Ok(regions),
+            Err(e) => {
+                first.get_or_insert((z, e));
+            }
+        }
+    }
+    // Said with the height and the frame, so a refusal on a part that can't leave the shop can
+    // be found from the message alone (the MD995101S plate, 2026-12-22).
+    let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
+    Err(match first {
+        Some((z, e)) => format!(
+            "body {:?}: {e} (section {z:.9} mm up the work frame, origin {:?}, X {:?}, Z {:?}; tried {})",
+            b.name,
+            frame.origin,
+            frame.x,
+            frame.z,
+            tried.join(", ")
+        ),
+        None => format!("body {:?}: no height to read", b.name),
+    })
+}
+
+/// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
+const THIN_SLAB: f64 = 1e-4;
+
 /// A body as a stack of prisms in `frame`, each a **superset** of the body over its slab's
 /// heights, so a move clear of the prisms is clear of the body. The slabs are cut at every height
 /// a flat face lies at (square to the tool axis) and at the top and bottom of every sloped face's
@@ -703,16 +1256,49 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     }
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
-    levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    // Levels closer than THIN_SLAB are one level (a face box read a hair loose, a STEP's noise):
+    // a slab that thin would put its end sections within `resolve::ON_PLANE` of a flat face, which
+    // the kernel then takes whole beside the side faces' own section curves and refuses as a
+    // section that does not close (the MD995101S plate's probes and inside contours, 2026-12-22).
+    // The highest level is kept, so the stack still reaches the body's top.
+    let mut kept: Vec<f64> = Vec::with_capacity(levels.len());
+    for z in levels {
+        match kept.last_mut() {
+            Some(last) if z - *last < THIN_SLAB => {
+                if z >= hi {
+                    *last = z;
+                }
+            }
+            _ => kept.push(z),
+        }
+    }
+    let levels = kept;
+    let clear = section_clearance(b);
     let mut out = Vec::new();
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
-        // Just inside each end, so a flat face at the level is not cut edge-on.
-        let inset = ((top - bottom) * 1e-3).min(1e-3);
+        // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
+        // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
+        // body's section clearance when that is more (a STEP's tolerance, see
+        // `section_clearance`).
+        let inset = ((top - bottom) * 0.25).min(1e-3_f64.max(clear));
         let mut regions = Vec::new();
+        // An end the kernel refuses (a plane a hair from an edge, see `section_clear`) is read
+        // at the slab's middle instead, else a quarter or three quarters up: any height inside
+        // the slab holds all of it but the sloped faces (in their boxes, added below), since a
+        // vertical line between two heights inside a slab leaves the body only through a sloped
+        // face (no flat face lies inside a slab, and an upright face runs along the line).
+        let mut refused = None;
         for z in [bottom + inset, top - inset] {
-            let plane = frame.plane_at(z)?;
-            regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+            match section_clear(frame, b, &[z]) {
+                Ok(r) => regions.extend(r),
+                Err(e) => refused = Some(e),
+            }
+        }
+        if let Some(e) = refused {
+            let span = top - bottom;
+            let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
+            regions.extend(section_clear(frame, b, &inside).map_err(|_| e)?);
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
         if !regions.is_empty() {
@@ -774,10 +1360,97 @@ fn geometry(
                     Err(why) => leave_out(reference, why),
                 }
             }
+            // From outside also keeps off the whole part, not only the picks: below a picked top
+            // face the part can reach further out (Paul's 2-10865 look-alike, 2026-12-19: the
+            // floor under a slot across the top was cleared 0.95 mm into the part). Each part
+            // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
+            // its levels reach.
+            if from_outside && !faces.is_empty() {
+                // A body that can't be read is named red and the rest is cut (Verify Vera on
+                // #539): Simulate does not re-check the part for our own cuts.
+                let not_kept = |name: &str, why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
+                for name in bodies {
+                    let Some(b) = st.body(name) else { continue };
+                    if b.body.is_mesh() {
+                        read_notes
+                            .push(not_kept(name, format!("{name} is a mesh, so only the picked faces were kept off when clearing from outside")));
+                        continue;
+                    }
+                    match prisms(frame, b, ObstacleKind::Part) {
+                        Ok(p) => g.obstacles.extend(p),
+                        Err(e) => read_notes.push(not_kept(
+                            name,
+                            format!("{name}'s shape could not be read ({e}), so only the picked faces were kept off when clearing from outside"),
+                        )),
+                    }
+                }
+            }
+        }
+        Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
+            let read = edge_chains(st, bodies, frame, edges, *side)?;
+            for (reference, why) in &read.left_out {
+                leave_out(reference, why.clone());
+            }
+            if !read.chains.is_empty() {
+                // The strategy checks each run-out against the whole part, at every height.
+                let mut seen: Vec<&String> = Vec::new();
+                for name in bodies {
+                    if seen.contains(&name) {
+                        continue;
+                    }
+                    seen.push(name);
+                    let Some(b) = st.body(name) else { continue };
+                    // A body that can't be read is named, the rest still cut (Verify Vera on #577).
+                    let not_kept = |why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
+                    if b.body.is_mesh() {
+                        read_notes.push(not_kept(format!("{name} is a mesh, so the open contour's run-outs were not checked against it")));
+                        continue;
+                    }
+                    match prisms(frame, b, ObstacleKind::Part) {
+                        Ok(p) => g.obstacles.extend(p),
+                        Err(e) => read_notes.push(not_kept(format!(
+                            "{name}'s shape could not be read ({e}), so the open contour's run-outs were not checked against it"
+                        ))),
+                    }
+                }
+            }
+            g.open_chains = read.chains;
+            g.regions = read.closed;
+            g.openings = read.closed_openings;
+            g.top = read.z;
+            left.extend(read.notes);
+            used.extend(read.used);
+        }
+        Strategy::Contour2d { edges, side, .. } if *side == Side::Inside && !edges.is_empty() => {
+            let found = edge_loops(st, bodies, frame, edges, true)?;
+            let regions: Vec<Region2> = found.loops.iter().map(|(r, _, _)| r.clone()).collect();
+            let (from, z) = (found.used, found.top);
+            read_notes.extend(found.findings);
+            if let Some(z) = z {
+                // Every part body of the setup, not only the picked edges' (Verify Vera on #541).
+                g.open_sides = open_sides(st, bodies, frame, &regions, z)?;
+                // The strategy checks each run-out against the whole part, at every height up to
+                // its top (the shank and holder stand over the run-out too).
+                if !g.open_sides.is_empty() {
+                    let mut seen: Vec<&String> = Vec::new();
+                    for name in bodies {
+                        if seen.contains(&name) {
+                            continue;
+                        }
+                        seen.push(name);
+                        if let Some(b) = st.body(name) {
+                            g.obstacles.extend(prisms(frame, b, ObstacleKind::Part)?);
+                        }
+                    }
+                }
+            }
+            g.regions = regions;
+            g.top = z;
+            used.extend(from);
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
-                let found = edge_loops(st, bodies, frame, edges)?;
+                let found = edge_loops(st, bodies, frame, edges, matches!(strategy, Strategy::Contour2d { .. }))?;
                 // A chamfer cuts a picked hole's loop from inside (an opening: material outside
                 // it); a contour follows every loop as an area, its side chosen by the operation.
                 // Each loop keeps its own height: a chamfer cuts every pick at the height of the
@@ -2072,6 +2745,72 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
         z_min: f.z_min,
         z_max: f.z_max,
     }
+}
+
+/// The material a 2D chamfer operation is asked to take off the part, in its toolpath's frame,
+/// read as the strategy reads it (the same regions, openings and top): each picked loop at its
+/// own height (`region_tops`/`opening_tops`), `width` across the top face and, down the wall,
+/// `width / tan(half the tool's tip angle)` for a pointed tool (45°, `width` down, for a 90°
+/// one) or `width` for a chamfer cut in steps; an edge round is the corner outside a `width`
+/// radius (Theo, 2026-12-22). The part check
+/// measures the chamfer against the part less this, so the chamfer asked for is no gouge (the
+/// coordinator, 2026-12-22, MD995101S). `None` for any other operation; `Some(Err)` says why a
+/// chamfer's could not be read (the part is then checked as modelled, as before).
+pub(crate) fn asked_chamfer(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> Option<std::result::Result<solidcraft_cam_sim::EdgeChamfer, String>> {
+    use solidcraft_cam_sim::EdgeChamfer;
+    let (strategy, plane) = match &op.kind {
+        OperationKind::ThreeAxis(s) => (s, None),
+        OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    let Strategy::Chamfer2d { width, profile, past_model, .. } = strategy else { return None };
+    Some((|| {
+        // Down the wall per unit across: a pointed tool's chamfer runs at its own angle, one cut in
+        // steps at 45°.
+        let down = match tool.tip_angle {
+            Some(tip) => {
+                let half = tip / 2.0;
+                if !(half.is_finite() && half > 1e-3 && half < std::f64::consts::FRAC_PI_2 - 1e-3) {
+                    return Err(format!("its tool's tip angle {:.1}° is not one a chamfer can be cut with", tip.to_degrees()));
+                }
+                1.0 / half.det_tan()
+            }
+            None => 1.0,
+        };
+        let frame = Frame::of_operation(&setup.wcs, op)?;
+        let (g, _, _) = geometry(st, setup, &frame, strategy)?;
+        let top = match g.top {
+            Some(z) => z,
+            None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
+        };
+        // The whole chamfer from the sharp edge a modelled one replaced, by the strategy's own
+        // rule (an operation saved before Width meant past the model is its Width alone).
+        let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i), g.region_chamfers.get(i)));
+        let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i), g.opening_chamfers.get(i))));
+        let mut all: Option<EdgeChamfer> = None;
+        for (r, opening, z, modelled) in picks {
+            let z = z.copied().filter(|z| z.is_finite()).unwrap_or(top);
+            let modelled = modelled.copied().filter(|m| m.is_finite()).unwrap_or(0.0);
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, modelled, *past_model);
+            let (regions, openings) = if opening { (&[][..], std::slice::from_ref(r)) } else { (std::slice::from_ref(r), &[][..]) };
+            let c = if profile.is_chamfer() {
+                EdgeChamfer::new(regions, openings, z, whole, whole * down)
+            } else {
+                EdgeChamfer::rounded(regions, openings, z, whole)
+            };
+            let c = c.map_err(|e| e.to_string())?;
+            all = Some(match all {
+                Some(a) => a.join(c).map_err(|e| e.to_string())?,
+                None => c,
+            });
+        }
+        all.ok_or_else(|| "no edge was read".to_string())
+    })())
 }
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
