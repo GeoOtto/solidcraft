@@ -442,6 +442,7 @@ fn the_library_check_lists_each_fixture_still_lacking_something() {
     let datum = |name: &str| FixtureDatum { id: name.to_lowercase().replace(' ', "-"), name: name.into(), kind: DatumKind::Plane, frame: at, moves_with_jaw: false, on_fixed_jaw: false };
     let mut done = vise();
     done.id = "done".into();
+    done.model.sha256 = hash_of(b"ISO-10303-21;");
     done.proshop = Some("https://proshop.example/fx/1".into());
     done.datums = vec![datum("Fixed jaw face"), datum("Bed"), datum("Middle of the jaws")];
     done.jaw_sets = vec![JawSet {
@@ -458,6 +459,7 @@ fn the_library_check_lists_each_fixture_still_lacking_something() {
     let mut bare = vise();
     bare.id = "bare".into();
     bare.model.path = "gone.step".into();
+    bare.model.sha256 = done.model.sha256.clone();
     let library = FixtureLibrary { name: "Shop".into(), fixtures: vec![done, bare], default_fixture: None };
     std::fs::write(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&library).unwrap()).unwrap();
     let before = std::fs::read(dir.path().join(solidcraft_cam_fixture::LIBRARY_FILE)).unwrap();
