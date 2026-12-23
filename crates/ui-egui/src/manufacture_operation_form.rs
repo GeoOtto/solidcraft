@@ -3769,6 +3769,18 @@ fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
+/// The names of the compensations `strategy` offers, in the list's order; Computer alone (or
+/// none) where there is nothing to choose.
+fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
+    let names = [
+        tr!("ui.cam_op_compensation_computer"),
+        tr!("ui.cam_op_compensation_wear"),
+        tr!("ui.cam_op_compensation_inverse"),
+        tr!("ui.cam_op_compensation_control"),
+    ];
+    names.into_iter().take(strategy.compensations().len()).collect()
+}
+
 /// The form: what to cut and how deep up front, the rarely changed settings in one closed fold.
 fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut OperationForm) -> Press {
     let doc = &app.session.doc;
@@ -4041,22 +4053,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         _ => {}
     }
 
-    // Cutter compensation (Paul, George 2026-12-06): Computer unless asked for.
-    let offered = form.strategy.compensations();
-    if offered.len() > 1 {
-        let names = [
-            tr!("ui.cam_op_compensation_computer"),
-            tr!("ui.cam_op_compensation_wear"),
-            tr!("ui.cam_op_compensation_inverse"),
-            tr!("ui.cam_op_compensation_control"),
-        ];
-        let names = names.get(..offered.len()).unwrap_or(&names);
-        form.compensation = form.compensation.min(offered.len() - 1);
-        tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| {
-            ui_kit::choice_row(ui, tr!("ui.cam_op_compensation"), "cam_op_compensation", &mut form.compensation, names)
-        });
-    }
-
     if form.strategy.has_passes() {
         tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
         if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Top) {
@@ -4124,6 +4120,17 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         draw_feeds(app, ui, form);
     }
 
+    // Its row waits in the fold below, so a choice other than Computer is said here.
+    let compensations = compensation_names(form.strategy);
+    if compensations.len() > 1 {
+        form.compensation = form.compensation.min(compensations.len() - 1);
+    }
+    if form.compensation > 0
+        && let Some(name) = compensations.get(form.compensation)
+    {
+        ui_kit::status_line(ui, &format!("{}: {name}", tr!("ui.cam_op_compensation")), ui_kit::StatusTone::Dim);
+    }
+
     // Everything else: heights, entry, the rarely changed rows. Closed until opened, except that
     // it opens by itself, once, when a row in it is not at the shop default (lean forms plan).
     let off = off_shop(doc, form);
@@ -4138,6 +4145,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = p;
         }
         rare_rows(doc, &p, ui, form, &off);
+        // Under the fold (George, 2026-12-23: "Cutter comp should be under the fold").
+        if compensations.len() > 1 {
+            tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_compensation"), "cam_op_compensation", &mut form.compensation, &compensations)
+            });
+        }
         if form.strategy.is_probe() {
             tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| {
                 ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance)
@@ -4368,13 +4381,6 @@ fn rare_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Oper
             note(ui, Rare::BoreFinish);
             tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
             note(ui, Rare::SpringPass);
-        }
-        // Cutter compensation (Paul, George 2026-12-06): computer on finishing walls; the
-        // control's choices come once the post writes them. Read-only, so it waits in the fold.
-        StrategyChoice::Contour | StrategyChoice::Pocket => {
-            tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| {
-                ui_kit::value_row(ui, tr!("ui.cam_op_compensation"), tr!("ui.cam_op_compensation_computer"))
-            });
         }
         _ => {}
     }
