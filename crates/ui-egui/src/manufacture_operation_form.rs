@@ -4331,6 +4331,16 @@ fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
+/// The light cuts tick box: its line is long, so in a narrow panel it wraps and never ends in "…"
+/// before the feed (Verify Vera).
+pub(crate) fn light_cuts_row(ui: &mut egui::Ui, text: &str, on: &mut bool) -> egui::Response {
+    ui.scope(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui_kit::checkbox(ui, text, on)
+    })
+    .inner
+}
+
 /// The form: what to cut and how deep up front, the rarely changed settings in one closed fold.
 fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut OperationForm) -> Press {
     let doc = &app.session.doc;
@@ -5074,7 +5084,7 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     });
     if form.strategy.speeds_up_light_cuts() {
         let text = form.light_cuts_text(doc);
-        tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| ui_kit::checkbox(ui, &text, &mut form.speed_up_light_cuts));
+        tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| light_cuts_row(ui, &text, &mut form.speed_up_light_cuts));
     }
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), "")
