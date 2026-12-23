@@ -79,6 +79,8 @@ pub(crate) struct Why {
     material: Option<String>,
     /// How many of the shop's parts the row came from.
     parts: Option<u64>,
+    /// The speed typed on the form that the feed was moved to, as shown; `None` at the answer's own.
+    pub(crate) moved_to: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +148,7 @@ impl ShopFeeds {
                 diameter: positive(&why["diameter"]),
                 material: words(&why["material"]).or_else(|| words(&v["from"]["material"])),
                 parts: why["parts"].as_u64().filter(|n| *n > 0),
+                moved_to: None,
             };
             Some(ShopValue { value: positive(&v["value"])?, from, why })
         };
@@ -278,6 +281,9 @@ pub(crate) fn read_once(
             ctx.request_repaint();
         });
         if started.is_ok() {
+            // The last answer was for something else: nothing is marked as the shop's until this
+            // one is in.
+            held.answer = None;
             held.waiting = Some(Waiting { asked, slot, since: web_time::Instant::now() });
             return false;
         }
@@ -295,19 +301,23 @@ pub(crate) fn why_text(doc: &Document, v: &ShopValue) -> String {
     let source = match v.from {
         Source::ShopTable => tr!("ui.cam_shop_feeds_table"),
         Source::NearestSize => tr!("ui.cam_shop_feeds_nearest"),
-        Source::ToolPreset => return tr!("ui.cam_shop_feeds_preset").to_string(),
+        Source::ToolPreset => tr!("ui.cam_shop_feeds_preset"),
         Source::MaterialsFile => tr!("ui.cam_shop_feeds_materials"),
-        Source::BuiltIn => return tr!("ui.cam_shop_feeds_built_in").to_string(),
+        Source::BuiltIn => tr!("ui.cam_shop_feeds_built_in"),
     };
     let mut lines = vec![source.to_string()];
+    let own = matches!(v.from, Source::ToolPreset | Source::BuiltIn);
     let size = v.why.diameter.map(|d| length_input::shown(doc, d));
     let tool = [v.why.kind.map(|k| crate::manufacture_tools::kind_label(k).to_string()), size];
     let row: Vec<String> = tool.into_iter().chain([v.why.material.clone()]).flatten().collect();
-    if !row.is_empty() {
+    if !row.is_empty() && !own {
         lines.push(row.join(" · "));
     }
-    if let Some(n) = v.why.parts {
+    if let Some(n) = v.why.parts.filter(|_| !own) {
         lines.push(tr!("ui.cam_shop_feeds_parts", count = &n.to_string()).to_string());
+    }
+    if let Some(rpm) = &v.why.moved_to {
+        lines.push(tr!("ui.cam_shop_feeds_moved", rpm = rpm).to_string());
     }
     lines.join("\n")
 }

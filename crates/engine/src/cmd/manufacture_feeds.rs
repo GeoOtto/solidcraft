@@ -279,6 +279,15 @@ fn words(text: &str) -> String {
     text.chars().take(mfg::MAX_FEED_WORDS).collect()
 }
 
+/// The cutting and plunge feeds of `tool`'s preset `p`. A tap with a pitch feeds one pitch a turn,
+/// whatever its preset says: any other feed strips the thread.
+fn preset_feeds(tool: &Tool, p: &model::Preset) -> (f64, f64) {
+    match tool.thread_pitch.filter(|x| tool.kind == model::ToolKind::Tap && x.is_finite() && *x > 0.0) {
+        Some(pitch) => (p.spindle_rpm * pitch, p.spindle_rpm * pitch),
+        None => (p.cutting_feed, p.plunge_feed),
+    }
+}
+
 /// Fills `fields` of `op` for its tool, its kind of cut and `setup`'s material, and lists each with
 /// where it came from. A speed already typed keeps its place: the feeds filled beside it follow it.
 /// The tool's preset brings its coolant with all three speeds, unless `keep_coolant`.
@@ -310,10 +319,11 @@ pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool,
             }
             // Beside a speed typed by hand the feeds keep the preset's feed for each turn.
             let turns = if asked(FeedField::SpindleRpm) { 1.0 } else { op.spindle_rpm / p.spindle_rpm };
+            let (cutting, plunge) = preset_feeds(tool, p);
             for (field, at, v) in [
                 (FeedField::SpindleRpm, &mut op.spindle_rpm, p.spindle_rpm),
-                (FeedField::CuttingFeed, &mut op.cutting_feed, p.cutting_feed * turns),
-                (FeedField::PlungeFeed, &mut op.plunge_feed, p.plunge_feed * turns),
+                (FeedField::CuttingFeed, &mut op.cutting_feed, cutting * turns),
+                (FeedField::PlungeFeed, &mut op.plunge_feed, plunge * turns),
             ] {
                 if asked(field) {
                     *at = v;
@@ -519,7 +529,7 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
     let mut values: Vec<Value> = match preset {
         Some(p) => SPEEDS
             .into_iter()
-            .zip([p.spindle_rpm, p.cutting_feed, p.plunge_feed])
+            .zip([p.spindle_rpm, preset_feeds(tool, p).0, preset_feeds(tool, p).1])
             .map(|(f, v)| json!({ "field": f, "value": v, "from": FeedFrom::ToolPreset { name: p.name.clone() } }))
             .collect(),
         None => speeds.into_iter().map(|(f, v)| said(f, v)).collect(),
@@ -528,7 +538,7 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut surface_speed, mut feed_per_rev, mut chip) = (g.surface_speed, g.feed_per_rev, g.chip);
     if let Some(p) = preset {
         surface_speed = p.spindle_rpm * std::f64::consts::PI * tool.diameter / 1000.0;
-        feed_per_rev = p.cutting_feed / p.spindle_rpm;
+        feed_per_rev = preset_feeds(tool, p).0 / p.spindle_rpm;
         chip = if g.chip_is == ChipIs::PerTooth { feed_per_rev / f64::from(tool.flutes.max(1)) } else { feed_per_rev };
     }
     let mut notes = g.notes;
