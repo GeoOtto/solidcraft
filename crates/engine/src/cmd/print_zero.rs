@@ -177,7 +177,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     let translate: Vec<String> = t.iter().map(|v| format!("{v} mm")).collect();
     s.execute("solid.move", &json!({"bodies": bodies, "translate": translate}))?;
 
-    // The print's places and its waiting notes go with the part.
+    // The print's places, its waiting notes and its views laid over the part go with the part.
     let shift = |a: &mut [f64; 3]| {
         for k in 0..3 {
             a[k] += t[k];
@@ -198,6 +198,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
             note.anchor.z += t[2];
         }
     }
+    super::print_views::carry(s, &moved.laid, t);
     let mfg = super::manufacture::manufacture(s);
     mfg.prints[index] = moved;
     for (setup, carry) in mfg.setups.iter_mut().zip(&carried) {

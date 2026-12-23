@@ -1,0 +1,547 @@
+//! The print over the model (George, 2026-12-22: "add the print to the 3d model to scale with
+//! each view kind of on top of the part"). `print.lay_views` finds each outside view of the part
+//! on the print (the model's own visible lines from its six sides laid over the print's line work,
+//! `solidcraft_io::print_views`), cuts it out with its dimensions and lays it on that side of the
+//! part at true size, as a canvas. `print.edit_views` slides the views off the part or back on,
+//! shows and hides them and takes them off. `print.laid_rows` says where each callout of the list
+//! landed over the model.
+//!
+//! The views are pictures for a person: nothing here changes the model, a row or a tolerance. The
+//! PDF is only read. A section, a detail at its own scale, a 3D picture and a scanned page have no
+//! side of the part to lie on; they stay on the sheet and the reply says so.
+
+use serde_json::Value;
+use solidcraft_doc::PlaneRef;
+use solidcraft_doc::manufacture_print::{LaidView, PrintRecord};
+use solidcraft_geom::prelude::*;
+
+use super::CommandSpec;
+use crate::params::bad;
+use crate::schema::print_features::{
+    PrintEditViewsParams, PrintLaidRow, PrintLaidRows, PrintLaidRowsParams, PrintLaidView, PrintLayViewsParams, PrintViewsEdited, PrintViewsLaid,
+};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const LAY: &str = "print.lay_views";
+const LAY_CONTRACT: TypedContract<PrintLayViewsParams> = TypedContract::new();
+const EDIT: &str = "print.edit_views";
+const EDIT_CONTRACT: TypedContract<PrintEditViewsParams> = TypedContract::new();
+const ROWS: &str = "print.laid_rows";
+const ROWS_CONTRACT: TypedContract<PrintLaidRowsParams> = TypedContract::new();
+/// The furthest the views slide off the part, mm.
+const MAX_STAND_OFF_MM: f64 = 10_000.0;
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new(LAY, "Lay Print on Part", crate::checked!("print.lay_views", lay_views))
+        .begins_edit()
+        .icon("canvas")
+        .contract(&LAY_CONTRACT)
+        .output(output_schema_for::<PrintViewsLaid>)
+        .params(
+            "plane (the print's), pdf (the print it was read from: the same bytes), stand_off_mm? (0: right on the part; the default is \
+             where the views stand now), bodies? (default: every solid shown) → views: [{canvas, name, side, page, scale, fit, shown}], \
+             left: [why a page or view stays on the sheet], replaced. Lays each outside view of the part the print shows, with its \
+             dimensions, on that side of the part at true size, as a canvas; the views laid before are replaced. Only pictures: \
+             nothing on the model changes. One undo step.",
+        ),
+    CommandSpec::new(EDIT, "Move Print Views", crate::checked!("print.edit_views", edit_views))
+        .begins_edit()
+        .icon("canvas")
+        .contract(&EDIT_CONTRACT)
+        .output(output_schema_for::<PrintViewsEdited>)
+        .params(
+            "plane (the print's), canvases? (the views to change; default all), stand_off_mm? (how far off the part they stand, 0 on \
+             it), visible?, remove? (true takes them off) → views, removed. Slides the print views laid on the part, shows or hides \
+             them, or takes them off. One undo step.",
+        ),
+    CommandSpec::new(ROWS, "Print Callouts on Part", crate::checked!("print.laid_rows", laid_rows))
+        .icon("canvas")
+        .contract(&ROWS_CONTRACT)
+        .output(output_schema_for::<PrintLaidRows>)
+        .noundo()
+        .read_only()
+        .params(
+            "plane (the print's) → rows: [{number, canvas, shown, corners: [[x, y, z] x4]}]: where each callout of the list landed on the \
+             views laid over the part, mm. A callout on no laid view is left out.",
+        ),
+];
+
+fn lay_views(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintLayViewsParams = crate::schema::read(LAY, p)?;
+    reply(lay(s, &request)?)
+}
+
+fn reply(r: impl serde::Serialize) -> Result<Value> {
+    serde_json::to_value(r).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn print_at(s: &Session, plane: u64, cmd: &str) -> Result<usize> {
+    s.doc.manufacture.prints.iter().position(|r| r.plane == plane).ok_or_else(|| bad(cmd, format!("no print is on plane {plane}")))
+}
+
+fn stand_off(mm: f64, cmd: &str) -> Result<f64> {
+    if (0.0..=MAX_STAND_OFF_MM).contains(&mm) {
+        Ok(mm)
+    } else {
+        Err(bad(cmd, format!("stand_off_mm must be from 0 to {MAX_STAND_OFF_MM}")))
+    }
+}
+
+/// How far off the part a laid view's canvas stands, mm; none when its plane was changed by hand.
+pub fn stands_off(plane: &PlaneRef) -> Option<f64> {
+    match plane {
+        PlaneRef::Offset { base, distance } if matches!(**base, PlaneRef::Custom { .. }) => {
+            distance.as_str().trim().strip_suffix("mm")?.trim().parse().ok().filter(|v: &f64| v.is_finite())
+        }
+        _ => None,
+    }
+}
+
+/// How far a laid view's canvas moves to stand `mm` off the part, for the app to show while a
+/// slider is dragged; none when its plane was changed by hand.
+pub fn slid(plane: &PlaneRef, mm: f64) -> Option<cad_values::Vec3> {
+    let now = stands_off(plane)?;
+    match plane {
+        PlaneRef::Offset { base, .. } => match base.as_ref() {
+            PlaneRef::Custom { plane } => Some(plane.normal() * (mm - now)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn off_part(plane: cad_values::Plane, mm: f64) -> PlaneRef {
+    PlaneRef::Offset { base: Box::new(PlaneRef::Custom { plane }), distance: format!("{mm} mm").as_str().into() }
+}
+
+/// Carry the laid views with the part they lie on (`print.zero_move`).
+pub(super) fn carry(s: &mut Session, laid: &[LaidView], by: [f64; 3]) {
+    for c in s.doc_mut().canvases.iter_mut().filter(|c| laid.iter().any(|v| c.id.number() == Some(v.canvas))) {
+        if let PlaneRef::Offset { base, .. } = &mut c.plane
+            && let PlaneRef::Custom { plane } = base.as_mut()
+        {
+            plane.origin = plane.origin + cad_values::Vec3::from(by);
+        }
+    }
+}
+
+fn edit_views(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintEditViewsParams = crate::schema::read(EDIT, p)?;
+    let index = print_at(s, request.plane, EDIT)?;
+    let to = request.stand_off_mm.map(|mm| stand_off(mm, EDIT)).transpose()?;
+    let laid = s.doc.manufacture.prints[index].laid.clone();
+    if let Some(other) = request.canvases.iter().flatten().find(|id| laid.iter().all(|v| v.canvas != **id)) {
+        return Err(bad(EDIT, format!("canvas {other} is not a view of this print")));
+    }
+    let wanted = |id: Option<u64>| id.is_some_and(|id| laid.iter().any(|v| v.canvas == id) && request.canvases.as_ref().is_none_or(|c| c.contains(&id)));
+    let mut views = 0;
+    if request.remove == Some(true) {
+        let before = s.doc.canvases.len();
+        s.doc_mut().canvases.retain(|c| !wanted(c.id.number()));
+        let removed = before - s.doc.canvases.len();
+        super::manufacture::manufacture(s).prints[index].laid.retain(|v| !wanted(Some(v.canvas)));
+        return reply(PrintViewsEdited { views, removed });
+    }
+    for c in s.doc_mut().canvases.iter_mut().filter(|c| wanted(c.id.number())) {
+        if let Some(mm) = to
+            && let PlaneRef::Offset { base, .. } = &c.plane
+            && let PlaneRef::Custom { plane } = base.as_ref()
+        {
+            c.plane = off_part(*plane, mm);
+        }
+        if let Some(v) = request.visible {
+            c.visible = v;
+        }
+        views += 1;
+    }
+    reply(PrintViewsEdited { views, removed: 0 })
+}
+
+fn laid_rows(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintLaidRowsParams = crate::schema::read(ROWS, p)?;
+    let record = &s.doc.manufacture.prints[print_at(s, request.plane, ROWS)?];
+    reply(PrintLaidRows { rows: rows_on(s, record) })
+}
+
+/// Where a print's callouts landed over the model.
+fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
+    // Each view's canvas corners in the model: bottom left, bottom right, top right, top left.
+    let vals = s.doc.evaluation_values();
+    let state = s.model.state();
+    let views: Vec<_> = record
+        .laid
+        .iter()
+        .filter_map(|v| {
+            let c = s.doc.canvases.iter().find(|c| c.id.number() == Some(v.canvas))?;
+            Some((v, c.visible, s.doc.canvas_corners(&vals, c, &state).ok()?))
+        })
+        .collect();
+    let place = |row: &solidcraft_doc::manufacture_print::PrintRow| {
+        let (page, [x0, y0, x1, y1]) = (row.page?, row.area?);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        // A callout in two pieces' reach is the smaller one's: the view it sits closest round.
+        let size = |a: &[f64; 4]| (a[2] - a[0]) * (a[3] - a[1]);
+        let holds = |a: &[f64; 4]| cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3];
+        let (v, shown, corners) =
+            views.iter().filter(|(v, _, _)| v.page == page && holds(&v.area)).min_by(|a, b| size(&a.0.area).total_cmp(&size(&b.0.area)))?;
+        let a = v.area;
+        let at = |x: f64, y: f64| {
+            let (u, w) = ((x - a[0]) / (a[2] - a[0]), (a[3] - y) / (a[3] - a[1]));
+            let along = corners[0].lerp(corners[1], u) + (corners[3] - corners[0]) * w;
+            <[f64; 3]>::from(along)
+        };
+        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners: [at(x0, y1), at(x1, y1), at(x1, y0), at(x0, y0)] })
+    };
+    record.rows.iter().filter_map(place).collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lay(_s: &mut Session, _request: &PrintLayViewsParams) -> Result<PrintViewsLaid> {
+    Err(bad(LAY, "a print is laid on the part in the desktop app"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use desktop::{LayInput, lay_ahead, lay_input};
+#[cfg(not(target_arch = "wasm32"))]
+use desktop::lay;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop {
+    use std::sync::{Arc, Mutex};
+
+    use cad_values::{Plane, Seg2, Vec2, Vec3};
+    use solidcraft_doc::ModelState;
+    use solidcraft_doc::canvas::Canvas;
+    use solidcraft_io::print_cut::{Cut, cut_view};
+    use solidcraft_io::print_lines::read_page_lines;
+    use solidcraft_io::print_views::{FoundView, ModelView, Side, find_views, stated_scales, toward_reader};
+    use solidcraft_kernel::hlr::{self, Visibility};
+
+    use super::*;
+
+    /// Most pages looked through for views, and most bodies and edges a side is drawn from.
+    const MAX_PAGES: usize = 12;
+    const MAX_BODIES: usize = 500;
+    const MAX_EDGES: usize = 20_000;
+    /// How closely a curve's points follow it, mm, and the points an edge is taken at.
+    const CHORD_MM: f64 = 0.02;
+    const EDGE_POINTS: u32 = 24;
+    /// How far off the part's outermost face a view lies when it is "right on" it, as a share of the
+    /// part's size, so the picture is not half in the face.
+    const LIFT: f64 = 5e-4;
+
+    /// What laying a print's views needs, taken from the session so the slow part can run on a
+    /// worker thread.
+    #[derive(Clone)]
+    pub struct LayInput {
+        state: Arc<ModelState>,
+        /// The solids the views are found by.
+        bodies: Vec<String>,
+        pdf: String,
+        /// The print the list was read from.
+        sha256: Option<String>,
+    }
+
+    /// A view found and cut out, ready to lay.
+    #[derive(Clone)]
+    struct Ready {
+        page: u32,
+        view: FoundView,
+        cut: Cut,
+        /// The page's size, mm.
+        sheet: [f64; 2],
+        /// The model's outermost point toward the view's reader, along its axis, mm.
+        reach: f64,
+    }
+
+    struct Made {
+        ready: Vec<Ready>,
+        left: Vec<String>,
+    }
+
+    /// The last views made ahead ([`lay_ahead`]), and what for.
+    static AHEAD: Mutex<Option<(LayInput, Arc<Made>)>> = Mutex::new(None);
+
+    /// The input for [`lay_ahead`] as the session holds it now.
+    pub fn lay_input(s: &Session, plane: u64, pdf: &str) -> Result<LayInput> {
+        input(s, print_at(s, plane, LAY)?, pdf, None)
+    }
+
+    fn input(s: &Session, index: usize, pdf: &str, asked: Option<&[String]>) -> Result<LayInput> {
+        let state = s.world_state()?;
+        if let Some(missing) = asked.into_iter().flatten().find(|n| state.bodies.iter().all(|b| b.name != **n)) {
+            return Err(bad(LAY, format!("no body `{missing}`")));
+        }
+        let wanted = |name: &str| asked.map_or_else(|| s.body_visible(name), |a| a.iter().any(|n| n == name));
+        let bodies: Vec<String> = state.bodies.iter().filter(|b| !b.body.is_mesh() && wanted(&b.name)).map(|b| b.name.clone()).collect();
+        if bodies.is_empty() {
+            return Err(bad(LAY, "no solid is shown to lay the print on"));
+        }
+        if bodies.len() > MAX_BODIES {
+            return Err(bad(LAY, format!("more than {MAX_BODIES} bodies are shown: show only the part the print is of")));
+        }
+        Ok(LayInput { state, bodies, pdf: pdf.to_owned(), sha256: s.doc.manufacture.prints[index].sha256.clone() })
+    }
+
+    /// Finds and cuts out the print's views without the session, so the app can do it on a worker
+    /// thread while the window keeps drawing; a `print.lay_views` of the same print on the same
+    /// model right after takes them. The error is the one the command would give.
+    pub fn lay_ahead(input: LayInput) -> std::result::Result<(), String> {
+        let keep = |made| {
+            if let Ok(mut last) = AHEAD.lock() {
+                *last = made;
+            }
+        };
+        keep(None);
+        let made = make(&input)?;
+        keep(Some((input, Arc::new(made))));
+        Ok(())
+    }
+
+    /// The views made ahead for this very model and print, else made now.
+    fn made(input: &LayInput) -> std::result::Result<Arc<Made>, String> {
+        let ahead = AHEAD.lock().ok().and_then(|mut last| last.take());
+        if let Some((was, made)) = ahead
+            && Arc::ptr_eq(&was.state, &input.state)
+            && (&was.bodies, &was.pdf) == (&input.bodies, &input.pdf)
+            && was.sha256.is_some()
+            && was.sha256 == input.sha256
+        {
+            return Ok(made);
+        }
+        make(input).map(Arc::new)
+    }
+
+    fn make(input: &LayInput) -> std::result::Result<Made, String> {
+        let (bytes, _) = super::super::print_read::read_files(&input.pdf, None)?;
+        if input.sha256.as_deref().is_some_and(|sha| super::super::print_read::sha256(&bytes) != sha) {
+            return Err("that PDF is not the print the list was read from: pick the print it was read from".into());
+        }
+        let text = solidcraft_io::print_read::read_print_text(&bytes).map_err(|e| e.to_string())?;
+        let bodies: Vec<_> = input.state.bodies.iter().filter(|b| input.bodies.contains(&b.name)).map(|b| &b.body).collect();
+        let models = model_views(&bodies);
+        let mut out = Made { ready: Vec::new(), left: Vec::new() };
+        if text.pages.len() > MAX_PAGES {
+            out.left.push(format!("only the first {MAX_PAGES} pages were looked at"));
+        }
+        for page in text.pages.iter().take(MAX_PAGES) {
+            let n = page.number;
+            let lines = match read_page_lines(&bytes, n) {
+                Ok(l) => l,
+                Err(e) => {
+                    out.left.push(format!("page {n}: {e}"));
+                    continue;
+                }
+            };
+            if lines.lines.is_empty() && lines.curves.is_empty() {
+                out.left.push(format!("page {n} is a scan or a picture: its views can't be lined up yet"));
+                continue;
+            }
+            let found = find_views(&lines, &page.spans, &models, &stated_scales(&page.spans));
+            if found.is_empty() {
+                out.left.push(format!("page {n}: no view of the outside of this part was found"));
+                continue;
+            }
+            let picture = solidcraft_io::print_render::render_page(&bytes, n, solidcraft_io::print_render::MAX_SIDE_PX).map_err(|e| e.to_string())?;
+            for (k, view) in found.iter().enumerate() {
+                let cut = cut_view(&picture, &lines, &page.spans, &found, k).map_err(|e| e.to_string())?;
+                let Some(reach) = reach(&bodies, toward_reader(view.axes)) else {
+                    out.left.push(format!("page {n}: the size of the part could not be measured"));
+                    continue;
+                };
+                out.ready.push(Ready { page: n, view: view.clone(), cut, sheet: [lines.width_mm, lines.height_mm], reach });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The model direction of a signed axis (`3` is +z, `-1` is -x).
+    fn direction(axis: i8) -> Vec3 {
+        let mut d = [0.0; 3];
+        if let Some(v) = d.get_mut(usize::from(axis.unsigned_abs()).wrapping_sub(1)) {
+            *v = f64::from(axis.signum());
+        }
+        Vec3::from(d)
+    }
+
+    /// How far a point is along a signed axis.
+    fn along(p: Vec3, axis: i8) -> f64 {
+        <[f64; 3]>::from(p).get(usize::from(axis.unsigned_abs()).wrapping_sub(1)).map_or(0.0, |v| v * f64::from(axis.signum()))
+    }
+
+    /// The bodies' outermost point along a signed axis, on their exact box, with the lift.
+    fn reach(bodies: &[&solidcraft_kernel::Body], axis: i8) -> Option<f64> {
+        let mut furthest = f64::NEG_INFINITY;
+        let mut size = 0.0f64;
+        for b in bodies {
+            let bx = b.exact_bounds().ok()?;
+            furthest = furthest.max(along(bx.min, axis)).max(along(bx.max, axis));
+            for k in 1..=3 {
+                size = size.max(along(bx.max, k) - along(bx.min, k));
+            }
+        }
+        furthest.is_finite().then_some(furthest + (size * LIFT).clamp(0.02, 0.5))
+    }
+
+    /// The bodies' visible lines from each of the six sides, from their exact curves. A body with a
+    /// freeform face gives its edges instead, seen or not: a print draws the unseen ones dashed.
+    fn model_views(bodies: &[&solidcraft_kernel::Body]) -> Vec<ModelView> {
+        let opts = hlr::Options { tangent_edges: false, freeform: false, threads: 1, ..hlr::Options::default() };
+        let never = || false;
+        let mut defs = Vec::new();
+        let mut loose: Vec<&solidcraft_kernel::Body> = Vec::new();
+        for b in bodies {
+            match hlr::prepare_body_unless_freeform(b, &opts, &never) {
+                Ok(Some(def)) => defs.push(def),
+                _ => loose.push(b),
+            }
+        }
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let scene: Vec<hlr::Placement> =
+            (0..defs.len()).map(|body| hlr::Placement { body, rotation: axes, translation: Vec3::ZERO }).collect();
+        let edges = edge_points(&loose);
+        let one = |side: Side| {
+            let [right, up] = side.axes();
+            let mut out = ModelView { side, lines: Vec::new(), curves: Vec::new(), circles: Vec::new() };
+            let view = hlr::View { x: direction(right), y: direction(up), d: direction(-toward_reader([right, up])) };
+            if !defs.is_empty()
+                && let Ok(drawing) = hlr::hidden_lines(&defs, &scene, &view, &opts, &never)
+            {
+                for line in &drawing.lines {
+                    let mut run: Vec<Seg2> = Vec::new();
+                    for piece in line.pieces.iter().filter(|p| p.visibility != Visibility::Hidden && !p.covered) {
+                        run.extend(piece.geometry.iter().copied());
+                    }
+                    add(&mut out, &run);
+                }
+            }
+            for points in &edges {
+                let flat: Vec<[f64; 2]> = points.iter().map(|p| [along(*p, right), along(*p, up)]).collect();
+                match flat.as_slice() {
+                    [a, b] => out.lines.push([*a, *b]),
+                    _ => out.curves.push(flat),
+                }
+            }
+            out
+        };
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = Side::ALL.into_iter().map(|side| scope.spawn(move || one(side))).collect();
+            runs.into_iter().filter_map(|r| r.join().ok()).collect()
+        })
+    }
+
+    /// One edge's visible run onto a side: straight pieces that meet end to end joined into one
+    /// line, as the print draws them.
+    fn add(out: &mut ModelView, run: &[Seg2]) {
+        let mut open: Option<[[f64; 2]; 2]> = None;
+        for seg in run {
+            if let Seg2::Line { a, b } = seg {
+                let (a, b) = (<[f64; 2]>::from(*a), <[f64; 2]>::from(*b));
+                match &mut open {
+                    Some([_, end]) if (end[0] - a[0]).abs() < 1e-6 && (end[1] - a[1]).abs() < 1e-6 => *end = b,
+                    _ => out.lines.extend(open.replace([a, b])),
+                }
+                continue;
+            }
+            out.lines.extend(open.take());
+            if let Seg2::Arc { center, radius, .. } = seg {
+                let c = <[f64; 2]>::from(*center);
+                if !out.circles.iter().any(|(d, r)| (d[0] - c[0]).abs() < 1e-4 && (d[1] - c[1]).abs() < 1e-4 && (r - radius).abs() < 1e-4) {
+                    out.circles.push((c, *radius));
+                }
+            }
+            out.curves.push(seg.polyline(CHORD_MM).into_iter().map(<[f64; 2]>::from).collect());
+        }
+        out.lines.extend(open);
+    }
+
+    /// The bodies' edges as points on their exact curves; a straight one as its two ends.
+    fn edge_points(bodies: &[&solidcraft_kernel::Body]) -> Vec<Vec<Vec3>> {
+        let mut out = Vec::new();
+        for body in bodies {
+            for e in 0..body.edge_count().min(MAX_EDGES.saturating_sub(out.len())) {
+                let Some(curve) = body.edge_curve(e) else { continue };
+                let [from, to] = curve.interval();
+                let straight = matches!(curve.kind(), solidcraft_kernel::EdgeCurveKind::Line);
+                let n = if straight { 1 } else { EDGE_POINTS };
+                let points: Vec<Vec3> = (0..=n).filter_map(|k| curve.point(from + (to - from) * f64::from(k) / f64::from(n))).collect();
+                if points.len() > 1 {
+                    out.push(points);
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn lay(s: &mut Session, request: &PrintLayViewsParams) -> Result<PrintViewsLaid> {
+        let index = print_at(s, request.plane, LAY)?;
+        let old: Vec<u64> = s.doc.manufacture.prints[index].laid.iter().map(|v| v.canvas).collect();
+        let now = s.doc.canvases.iter().filter(|c| c.id.number().is_some_and(|id| old.contains(&id))).find_map(|c| stands_off(&c.plane));
+        let off = stand_off(request.stand_off_mm.or(now).unwrap_or(0.0), LAY)?;
+        let input = input(s, index, &request.pdf, request.bodies.as_deref())?;
+        let made = made(&input).map_err(|e| bad(LAY, e))?;
+        if made.ready.is_empty() {
+            let why = made.left.join("; ");
+            return Err(bad(LAY, if why.is_empty() { "no view of this part was found on the print".to_owned() } else { why }));
+        }
+        let before = s.doc.canvases.len();
+        s.doc_mut().canvases.retain(|c| !c.id.number().is_some_and(|id| old.contains(&id)));
+        let replaced = before - s.doc.canvases.len();
+        let (mut laid, mut views): (Vec<LaidView>, Vec<PrintLaidView>) = (Vec::new(), Vec::new());
+        for r in &made.ready {
+            let v = &r.view;
+            // A side another page already shows is laid but off, so two pictures don't lie on one face.
+            let shown = views.iter().all(|w| w.side != v.side.word().to_lowercase());
+            let [x0, y0, x1, y1] = r.cut.rect;
+            let plane = Plane {
+                origin: direction(toward_reader(v.axes)) * r.reach,
+                x: direction(v.axes[0]),
+                y: direction(v.axes[1]),
+            };
+            let center = Vec2::from([((x0 + x1) / 2.0 - v.origin[0]) / v.scale, ((y0 + y1) / 2.0 - v.origin[1]) / v.scale]);
+            let name = name_for(s, v.side, r.page, made.ready.iter().any(|o| o.page != r.page));
+            let doc = s.doc_mut();
+            let id = doc.new_object_id()?;
+            let canvas = id.number().ok_or_else(|| bad(LAY, "the view got no id"))?;
+            doc.canvases.push(Canvas {
+                id,
+                name: name.clone(),
+                format: "png".into(),
+                data: r.cut.png.clone().into(),
+                pixels: r.cut.pixels,
+                orientation: 1,
+                plane: off_part(plane, off),
+                center,
+                width: (x1 - x0) / v.scale,
+                angle: 0.0,
+                opacity: 1.0,
+                flip: false,
+                visible: shown,
+                locked: false,
+                // World places: the root component's.
+                component: 0,
+                anchor: None,
+            });
+            let [w, h] = r.sheet;
+            let share = |a: f64, of: f64| (a / of).clamp(0.0, 1.0);
+            let side = v.side.word().to_lowercase();
+            laid.push(LaidView {
+                canvas,
+                side: side.clone(),
+                page: r.page,
+                area: [share(x0, w), share(h - y1, h), share(x1, w), share(h - y0, h)],
+            });
+            views.push(PrintLaidView { canvas, name, side, page: r.page, scale: v.scale, fit: v.fit, shown });
+        }
+        super::super::manufacture::manufacture(s).prints[index].laid = laid;
+        Ok(PrintViewsLaid { views, left: made.left.clone(), replaced })
+    }
+
+    /// `Print: Top`, with the page when the views are on several, and a number when the name is taken.
+    fn name_for(s: &Session, side: Side, page: u32, pages: bool) -> String {
+        let base = if pages { format!("Print: {} (page {page})", side.word()) } else { format!("Print: {}", side.word()) };
+        let taken = |name: &str| s.doc.canvases.iter().any(|c| c.name == name);
+        (1u32..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| !taken(n)).unwrap_or(base)
+    }
+}

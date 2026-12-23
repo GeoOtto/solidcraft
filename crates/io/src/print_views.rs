@@ -1,0 +1,762 @@
+//! The views of the part on a print's page: which side of the model each one shows, where it sits
+//! on the sheet and at what scale, found by laying the model's own outline (its exact visible lines
+//! from each of the six sides, [`ModelView`]) over the page's line work ([`PageLines`]).
+//!
+//! - **Scale.** The scales the sheet names, 1:1, and the ratios most of the long lines and circles
+//!   agree on are tried; the whole sheet is taken at the one whose views explain the most line work.
+//!   A view at a scale of its own (a detail) and a view that is not an outside view of the part (a
+//!   section, a 3D picture) is not found and stays on the sheet.
+//! - **Which side.** Several sides of a plain part look alike. Of the sides that fit a place equally
+//!   well, the set that fits together as a third-angle (else a first-angle) drawing is taken.
+//! - **What belongs to a view.** The lines and text joined to its outline or near it (its dimensions
+//!   and callouts), nearest view first; the border, the title block and the notes are left.
+//!
+//! Nothing here changes the model or a tolerance: the answer places a picture for a person to look
+//! at. Lengths are millimetres on the sheet or the model as named.
+
+use crate::print_lines::PageLines;
+use crate::print_read::{TextSpan, sheet_length};
+
+/// A side of the part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    Front,
+    Back,
+    Top,
+    Bottom,
+    Right,
+    Left,
+}
+
+impl Side {
+    /// Every side, the ones a drawing shows most first.
+    pub const ALL: [Side; 6] = [Side::Front, Side::Top, Side::Right, Side::Left, Side::Back, Side::Bottom];
+
+    /// The model directions to the right and up on the view, as signed axes (`3` is +z, `-1` is -x).
+    /// The model is z up with its front looking along +y, as the app's view cube has it.
+    #[must_use]
+    pub fn axes(self) -> [i8; 2] {
+        match self {
+            Side::Front => [1, 3],
+            Side::Back => [-1, 3],
+            Side::Top => [1, 2],
+            Side::Bottom => [1, -2],
+            Side::Right => [2, 3],
+            Side::Left => [-2, 3],
+        }
+    }
+
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Side::Front => "Front",
+            Side::Back => "Back",
+            Side::Top => "Top",
+            Side::Bottom => "Bottom",
+            Side::Right => "Right",
+            Side::Left => "Left",
+        }
+    }
+}
+
+/// The signed axis square to two others, right-handed: the way out of the page to the reader.
+#[must_use]
+pub fn toward_reader([right, up]: [i8; 2]) -> i8 {
+    let third = 6 - right.abs() - up.abs();
+    let turns = matches!((right.abs(), up.abs()), (1, 2) | (2, 3) | (3, 1));
+    let sign = right.signum() * up.signum() * if turns { 1 } else { -1 };
+    third * sign
+}
+
+/// The model's visible lines from one side: millimetres in the view's own plane (x right, y up).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelView {
+    pub side: Side,
+    pub lines: Vec<[[f64; 2]; 2]>,
+    /// Curved pieces, as points along them.
+    pub curves: Vec<Vec<[f64; 2]>>,
+    /// The circles and arcs seen square on: centre and radius.
+    pub circles: Vec<([f64; 2], f64)>,
+}
+
+/// A view found on the sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundView {
+    pub side: Side,
+    /// The model directions the sheet's right and up show, as signed axes: the side's own, turned
+    /// with the view when it is drawn turned on the sheet.
+    pub axes: [i8; 2],
+    /// Sheet millimetres to a model millimetre: 0.5 for a 1:2 view.
+    pub scale: f64,
+    /// Where the model's origin falls on the sheet.
+    pub origin: [f64; 2],
+    /// The part's outline on the sheet: `[x0, y0, x1, y1]`.
+    pub outline: [f64; 4],
+    /// The outline with the dimensions and callouts that belong to the view.
+    pub area: [f64; 4],
+    /// The share of the part's visible lines from this side that the print draws here, 0 to 1.
+    pub fit: f64,
+    /// The page's lines, curves and text spans that belong to the view.
+    pub owned: Owned,
+}
+
+/// Indices into the page's lines and curves, and the text spans given with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Owned {
+    pub lines: Vec<usize>,
+    pub curves: Vec<usize>,
+    pub spans: Vec<usize>,
+}
+
+/// A print line may be this far off the model's, millimetres on the sheet.
+const NEAR_MM: f64 = 0.4;
+/// The size of a cell of the page's line map, millimetres.
+const CELL_MM: f64 = 0.25;
+/// How far apart the model's lines are tested, millimetres on the sheet.
+const STEP_MM: f64 = 0.5;
+/// Most points one view is tested at.
+const MAX_TESTS: usize = 6_000;
+/// The least share of a view's visible lines the print must draw.
+const LEAST_FIT: f64 = 0.7;
+/// The same at a scale only guessed from the lengths, where a plain box fits much that is not it.
+const LEAST_GUESSED_FIT: f64 = 0.85;
+/// The least a view may measure on the sheet, millimetres of outline drawn.
+const LEAST_DRAWN_MM: f64 = 20.0;
+/// Fits this close are one fit: the sides look alike there.
+const ALIKE: f64 = 0.04;
+/// Lines shorter than this on the sheet are not matched end to end (text strokes, arrowheads).
+const LEAST_LINE_MM: f64 = 2.5;
+/// Most of the longest lines, and most circles, matched end to end: the page's, and a view's.
+const MAX_PAGE_LINES: usize = 1_500;
+const MAX_VIEW_LINES: usize = 120;
+const MAX_PAGE_CIRCLES: usize = 500;
+const MAX_VIEW_CIRCLES: usize = 60;
+/// Scales tried besides the ones the sheet names.
+const VOTED_SCALES: usize = 5;
+/// Places tried for each side, turn and scale.
+const PLACES: usize = 4;
+/// A dimension or callout further than this from a view's outline is not the view's, millimetres.
+const REACH_MM: f64 = 60.0;
+/// Lines this close on the sheet are joined, millimetres.
+const JOINED_MM: f64 = 2.0;
+/// The most an extension line stops short of the part it measures, whole millimetres.
+const GAP_MM: u32 = 5;
+/// A line this share of the sheet's side is the border.
+const BORDER_SHARE: f64 = 0.8;
+/// Largest sheet mapped, millimetres a side (an E-size roll print is 1.2 m by 3 m).
+const MAX_SHEET_MM: f64 = 4_000.0;
+
+/// The views of the part on `page`. `stated` are the scales the sheet names ([`stated_scales`]).
+#[must_use]
+pub fn find_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView], stated: &[f64]) -> Vec<FoundView> {
+    let sides = [page.width_mm, page.height_mm];
+    if !sides.iter().all(|v| (1.0..=MAX_SHEET_MM).contains(v)) {
+        return Vec::new();
+    }
+    let map = LineMap::of(page);
+    let long = Long::of(&page.lines, &page.circles, LEAST_LINE_MM, MAX_PAGE_LINES, MAX_PAGE_CIRCLES);
+    let turned: Vec<Turned> = models.iter().flat_map(|m| (0..4).map(move |quarter| Turned::of(m, quarter))).collect();
+    let mut scales: Vec<(f64, f64)> = Vec::new();
+    let named = stated.iter().copied().chain([1.0]).map(|s| (s, LEAST_FIT));
+    for (s, least) in named.chain(voted_scales(&long, &turned).into_iter().map(|s| (s, LEAST_GUESSED_FIT))) {
+        if (1e-3..=1e3).contains(&s) && !scales.iter().any(|(t, _)| (t / s - 1.0).abs() < 2e-3) {
+            scales.push((s, least));
+        }
+    }
+    let mut best: Option<(f64, Vec<Slot>)> = None;
+    for (scale, least) in scales {
+        let slots = slots_at(scale, least, &turned, &long, &map);
+        let explained: f64 = slots.iter().filter_map(|s| s.fits.first()).map(|p| p.fit * p.drawn_mm).sum();
+        if explained > 0.0 && best.as_ref().is_none_or(|(b, _)| explained > b * 1.02) {
+            best = Some((explained, slots));
+        }
+    }
+    let Some((_, slots)) = best else { return Vec::new() };
+    let mut found: Vec<FoundView> = settle(&slots)
+        .into_iter()
+        .filter_map(|p| {
+            let t = turned.get(p.view)?;
+            Some(FoundView {
+                side: t.side,
+                axes: t.axes,
+                scale: p.scale,
+                origin: p.origin,
+                outline: p.outline,
+                area: p.outline,
+                fit: p.fit,
+                owned: Owned::default(),
+            })
+        })
+        .collect();
+    share_out(page, spans, &mut found);
+    found
+}
+
+/// The scales written on a sheet (`SCALE 1:2`, `SCALE: 2/1`, a bare `1:2`), as sheet to model.
+#[must_use]
+pub fn stated_scales(spans: &[TextSpan]) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    for span in spans {
+        let text = span.text.to_ascii_uppercase();
+        let after = text.split("SCALE").nth(1);
+        for word in after.unwrap_or(&text).split_whitespace() {
+            let word = word.trim_matches(|c: char| !c.is_ascii_digit());
+            let pair = word.split_once(':').or_else(|| after.and_then(|_| word.split_once('/')));
+            let Some((a, b)) = pair else { continue };
+            let (Ok(a), Ok(b)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) else { continue };
+            let s = a / b;
+            if s.is_finite() && (0.01..=100.0).contains(&s) && !out.contains(&s) && out.len() < 16 {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+fn minus(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn middle([a, b]: [[f64; 2]; 2]) -> [f64; 2] {
+    [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+}
+
+/// The longest lines and biggest circles, with each line's length and unit direction (pointing
+/// right, or up when upright, so a line and its reverse are one).
+struct Long {
+    lines: Vec<([[f64; 2]; 2], f64, [f64; 2])>,
+    circles: Vec<([f64; 2], f64)>,
+}
+
+impl Long {
+    fn of(lines: &[[[f64; 2]; 2]], circles: &[([f64; 2], f64)], least: f64, most: usize, most_circles: usize) -> Long {
+        let mut kept: Vec<_> = lines
+            .iter()
+            .filter_map(|l| {
+                let d = minus(l[1], l[0]);
+                let length = sheet_length(d);
+                (length >= least && length.is_finite()).then(|| {
+                    let sign = if d[0] < -1e-6 * length || (d[0].abs() <= 1e-6 * length && d[1] < 0.0) { -1.0 } else { 1.0 };
+                    (*l, length, [sign * d[0] / length, sign * d[1] / length])
+                })
+            })
+            .collect();
+        kept.sort_by(|a, b| b.1.total_cmp(&a.1));
+        kept.truncate(most);
+        let mut circles = circles.to_vec();
+        circles.sort_by(|a, b| b.1.total_cmp(&a.1));
+        circles.truncate(most_circles);
+        Long { lines: kept, circles }
+    }
+}
+
+/// A model view turned by quarter turns on the sheet.
+struct Turned {
+    side: Side,
+    axes: [i8; 2],
+    long: Long,
+    /// Every visible piece, for the test against the page.
+    pieces: Vec<Vec<[f64; 2]>>,
+    /// Its box, model millimetres on the turned view.
+    bounds: [f64; 4],
+}
+
+impl Turned {
+    fn of(m: &ModelView, quarter: usize) -> Turned {
+        let turn = |p: [f64; 2]| match quarter {
+            1 => [-p[1], p[0]],
+            2 => [-p[0], -p[1]],
+            3 => [p[1], -p[0]],
+            _ => p,
+        };
+        let [r, u] = m.side.axes();
+        // What the sheet's right and up show once the view is turned counter-clockwise.
+        let axes = match quarter {
+            1 => [-u, r],
+            2 => [-r, -u],
+            3 => [u, -r],
+            _ => [r, u],
+        };
+        let lines: Vec<[[f64; 2]; 2]> = m.lines.iter().map(|l| l.map(turn)).collect();
+        let circles: Vec<([f64; 2], f64)> = m.circles.iter().map(|(c, r)| (turn(*c), *r)).collect();
+        let curves = m.curves.iter().map(|c| c.iter().map(|p| turn(*p)).collect::<Vec<_>>());
+        let pieces: Vec<Vec<[f64; 2]>> = lines.iter().map(|l| l.to_vec()).chain(curves).collect();
+        let bounds = pieces.iter().flatten().fold(EMPTY, |b, p| with_point(b, *p));
+        Turned { side: m.side, axes, long: Long::of(&lines, &circles, 1e-6, MAX_VIEW_LINES, MAX_VIEW_CIRCLES), pieces, bounds }
+    }
+}
+
+const EMPTY: [f64; 4] = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+
+fn with_point(b: [f64; 4], p: [f64; 2]) -> [f64; 4] {
+    [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+}
+
+fn same_way(a: [f64; 2], b: [f64; 2]) -> bool {
+    a[0] * b[0] + a[1] * b[1] > 0.9999
+}
+
+/// The page-to-model ratios most line lengths and circle radii agree on.
+fn voted_scales(page: &Long, views: &[Turned]) -> Vec<f64> {
+    use cad_geom::det::DetMath;
+    // Half-percent steps of the ratio's logarithm.
+    const STEP: f64 = 0.005;
+    let mut votes: std::collections::BTreeMap<i64, (f64, f64)> = std::collections::BTreeMap::new();
+    let mut vote = |ratio: f64, weight: f64| {
+        if (1e-3..=1e3).contains(&ratio) {
+            let bin = (ratio.det_ln() / STEP).round() as i64;
+            let slot = votes.entry(bin).or_insert((0.0, 0.0));
+            slot.0 += weight;
+            slot.1 += weight * ratio;
+        }
+    };
+    for view in views {
+        for (_, model, way) in &view.long.lines {
+            for (_, length, along) in page.lines.iter().take(400) {
+                if same_way(*way, *along) {
+                    vote(length / model, 1.0);
+                }
+            }
+        }
+        for (_, model) in &view.long.circles {
+            for (_, radius) in page.circles.iter().take(200) {
+                vote(radius / model, 2.0);
+            }
+        }
+    }
+    let mut votes: Vec<(f64, f64)> = votes.into_values().collect();
+    votes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    votes.iter().take(VOTED_SCALES).map(|(weight, sum)| plain(sum / weight)).collect()
+}
+
+/// A ratio within a third of a percent of a drawing scale (`n:1`, `1:n`, `3:2`) is that scale.
+fn plain(ratio: f64) -> f64 {
+    for a in 1..=20 {
+        for b in 1..=20 {
+            let s = f64::from(a) / f64::from(b);
+            if (a == 1 || b == 1 || b == 2 || a == 2) && (ratio / s - 1.0).abs() < 3e-3 {
+                return s;
+            }
+        }
+    }
+    ratio
+}
+
+/// Which way the page's lines run through each small square of the sheet, a bit a direction.
+struct LineMap {
+    across: usize,
+    up: usize,
+    cells: Vec<u8>,
+}
+
+impl LineMap {
+    fn of(page: &PageLines) -> LineMap {
+        let (across, up) = ((page.width_mm / CELL_MM) as usize + 1, (page.height_mm / CELL_MM) as usize + 1);
+        let mut map = LineMap { across, up, cells: vec![0; across.saturating_mul(up)] };
+        for [a, b] in &page.lines {
+            map.stamp(*a, *b);
+        }
+        for w in page.curves.iter().flat_map(|c| c.windows(2)) {
+            if let [a, b] = w {
+                map.stamp(*a, *b);
+            }
+        }
+        map
+    }
+
+    fn cell(&self, p: [f64; 2]) -> Option<(usize, usize)> {
+        let (x, y) = (p[0] / CELL_MM, p[1] / CELL_MM);
+        (x >= 0.0 && y >= 0.0 && x < self.across as f64 && y < self.up as f64).then_some((x as usize, y as usize))
+    }
+
+    fn stamp(&mut self, a: [f64; 2], b: [f64; 2]) {
+        let d = minus(b, a);
+        let length = sheet_length(d);
+        let Some(bits) = way_bits(d) else { return };
+        let steps = ((length / CELL_MM).ceil() as usize).clamp(1, 40_000);
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            if let Some((x, y)) = self.cell([a[0] + d[0] * t, a[1] + d[1] * t])
+                && let Some(cell) = self.cells.get_mut(y * self.across + x)
+            {
+                *cell |= bits;
+            }
+        }
+    }
+
+    /// Whether a line running along `bits` passes within [`NEAR_MM`] of `p`.
+    fn drawn(&self, p: [f64; 2], bits: u8) -> bool {
+        const REACH: usize = (NEAR_MM / CELL_MM) as usize;
+        let Some((x, y)) = self.cell(p) else { return false };
+        let rows = y.saturating_sub(REACH)..=(y + REACH).min(self.up - 1);
+        rows.into_iter().any(|row| {
+            let (from, to) = (x.saturating_sub(REACH), (x + REACH).min(self.across - 1));
+            self.cells.get(row * self.across + from..=row * self.across + to).is_some_and(|c| c.iter().any(|v| v & bits != 0))
+        })
+    }
+}
+
+/// The eighth-of-a-half-turn directions a run along `d` counts as: its own and the nearer
+/// neighbour, so two lines a few degrees apart always share one.
+fn way_bits(d: [f64; 2]) -> Option<u8> {
+    let length = sheet_length(d);
+    if !(length > 1e-9) {
+        return None;
+    }
+    let turn = cad_geom::det::atan2(d[1], d[0]).rem_euclid(std::f64::consts::PI) / std::f64::consts::PI * 8.0;
+    let own = turn.floor();
+    let other = if turn - own < 0.5 { own + 7.0 } else { own + 1.0 };
+    Some(1 << (own as u32 % 8) | 1 << (other as u32 % 8))
+}
+
+/// A turned view (by index) laid on the sheet, and how well the print draws it there.
+#[derive(Clone, Debug)]
+struct Laid {
+    view: usize,
+    side: Side,
+    axes: [i8; 2],
+    scale: f64,
+    origin: [f64; 2],
+    outline: [f64; 4],
+    fit: f64,
+    drawn_mm: f64,
+}
+
+/// A place on the sheet holding a view, and the sides that fit it about equally, best first.
+struct Slot {
+    fits: Vec<Laid>,
+}
+
+fn slots_at(scale: f64, least: f64, views: &[Turned], page: &Long, map: &LineMap) -> Vec<Slot> {
+    let mut laid: Vec<Laid> = Vec::new();
+    for (index, view) in views.iter().enumerate() {
+        for origin in places(view, scale, page) {
+            if let Some(l) = lay(index, view, scale, origin, map).filter(|l| l.fit >= least) {
+                laid.push(l);
+            }
+        }
+    }
+    // The most line work explained first; a fit alone would put a plain box before the real view.
+    laid.sort_by(|a, b| (b.fit * b.drawn_mm).total_cmp(&(a.fit * a.drawn_mm)));
+    let mut slots: Vec<Slot> = Vec::new();
+    for l in laid {
+        let mut hit = false;
+        for slot in &mut slots {
+            let Some(first) = slot.fits.first() else { continue };
+            if overlap_share(first.outline, l.outline) > 0.2 {
+                hit = true;
+                let same = first.outline.iter().zip(&l.outline).all(|(a, b)| (a - b).abs() < 2.0);
+                if same && l.fit >= first.fit - ALIKE && !slot.fits.iter().any(|f| f.view == l.view) {
+                    slot.fits.push(l.clone());
+                }
+                break;
+            }
+        }
+        if !hit && slots.len() < 24 {
+            slots.push(Slot { fits: vec![l] });
+        }
+    }
+    slots
+}
+
+/// The part of the smaller box that two boxes share.
+fn overlap_share(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let w = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
+    let h = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+    let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    w * h / area(a).min(area(b)).max(1e-9)
+}
+
+/// Where the model's origin may fall on the sheet: where the most of the view's lines and circles
+/// land on a line or circle of their own size.
+fn places(view: &Turned, scale: f64, page: &Long) -> Vec<[f64; 2]> {
+    let mut votes: std::collections::BTreeMap<(i64, i64), (f64, [f64; 2])> = std::collections::BTreeMap::new();
+    let mut vote = |sheet: [f64; 2], model: [f64; 2], weight: f64| {
+        let o = [sheet[0] - scale * model[0], sheet[1] - scale * model[1]];
+        // Half-millimetre squares, counted twice (the second grid shifted half a square), so a true
+        // place never splits its votes over an edge.
+        for (grid, shift) in [(0, 0.0), (1, 0.5)] {
+            let key = |v: f64| 2 * ((v / 0.5 + shift).floor() as i64) + grid;
+            let slot = votes.entry((key(o[0]), key(o[1]))).or_insert((0.0, [0.0, 0.0]));
+            slot.0 += weight;
+            slot.1 = [slot.1[0] + weight * o[0], slot.1[1] + weight * o[1]];
+        }
+    };
+    for (line, length, way) in &view.long.lines {
+        let wanted = length * scale;
+        if wanted < LEAST_LINE_MM {
+            continue;
+        }
+        // The page's lines are longest first.
+        let from = page.lines.partition_point(|l| l.1 > wanted + NEAR_MM);
+        for (seen, _, along) in page.lines[from..].iter().take_while(|l| l.1 >= wanted - NEAR_MM) {
+            if same_way(*way, *along) {
+                vote(middle(*seen), middle(*line), wanted);
+            }
+        }
+    }
+    for (center, radius) in &view.long.circles {
+        let wanted = radius * scale;
+        for (seen, r) in &page.circles {
+            if (r - wanted).abs() <= NEAR_MM / 2.0 {
+                vote(*seen, *center, 4.0 * wanted);
+            }
+        }
+    }
+    let mut votes: Vec<(f64, [f64; 2])> = votes.into_values().collect();
+    votes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for (weight, sum) in votes {
+        let o = [sum[0] / weight, sum[1] / weight];
+        if out.iter().all(|p| sheet_length(minus(*p, o)) > 0.5) {
+            out.push(o);
+            if out.len() >= PLACES {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn lay(index: usize, view: &Turned, scale: f64, origin: [f64; 2], map: &LineMap) -> Option<Laid> {
+    let on = |p: [f64; 2]| [origin[0] + scale * p[0], origin[1] + scale * p[1]];
+    let total: f64 = view.pieces.iter().flat_map(|p| p.windows(2)).map(|w| scale * sheet_length(minus(w[1], w[0]))).sum();
+    if !(total.is_finite() && total >= LEAST_DRAWN_MM) {
+        return None;
+    }
+    let step = STEP_MM.max(total / MAX_TESTS as f64);
+    let (mut tests, mut hits) = (0usize, 0usize);
+    let mut carried = step / 2.0;
+    for piece in &view.pieces {
+        for w in piece.windows(2) {
+            let [a, b] = [on(w[0]), on(w[1])];
+            let d = minus(b, a);
+            let length = sheet_length(d);
+            let Some(bits) = way_bits(d) else { continue };
+            while carried < length {
+                let t = carried / length;
+                tests += 1;
+                hits += usize::from(map.drawn([a[0] + d[0] * t, a[1] + d[1] * t], bits));
+                carried += step;
+            }
+            carried -= length;
+        }
+    }
+    let fit = hits as f64 / tests.max(1) as f64;
+    let [x0, y0, x1, y1] = view.bounds;
+    let (lo, hi) = (on([x0, y0]), on([x1, y1]));
+    (fit >= LEAST_FIT).then_some(Laid {
+        view: index,
+        side: view.side,
+        axes: view.axes,
+        scale,
+        origin,
+        outline: [lo[0], lo[1], hi[0], hi[1]],
+        fit,
+        drawn_mm: total,
+    })
+}
+
+/// One side for each place, no side twice: the set that fits together as a drawing.
+fn settle(slots: &[Slot]) -> Vec<Laid> {
+    /// How much fitting the drawing's layout counts, against a fit from 0 to 1.
+    const LAYOUT: f64 = 0.3;
+    let rank = |s: Side| Side::ALL.iter().position(|a| *a == s).unwrap_or(0) as f64 * 1e-3;
+    let mut best: Option<(f64, Vec<Laid>)> = None;
+    for (at, slot) in slots.iter().enumerate() {
+        for anchor in &slot.fits {
+            for third_angle in [true, false] {
+                // A drawing is third-angle unless first-angle fits better.
+                let mut total = anchor.fit - rank(anchor.side) + if third_angle { 0.01 } else { 0.0 };
+                // An anchor drawn upright, before one lying on its side.
+                total += if anchor.axes == anchor.side.axes() { 0.02 } else { 0.0 };
+                let mut chosen = vec![anchor.clone()];
+                for (_, other) in slots.iter().enumerate().filter(|(k, _)| *k != at) {
+                    let worth = |l: &Laid| l.fit - rank(l.side) + if follows(anchor, l, third_angle) { LAYOUT } else { 0.0 };
+                    let pick = other.fits.iter().filter(|l| chosen.iter().all(|c| c.side != l.side)).max_by(|a, b| worth(a).total_cmp(&worth(b)));
+                    if let Some(l) = pick {
+                        total += worth(l);
+                        chosen.push(l.clone());
+                    }
+                }
+                if best.as_ref().is_none_or(|(b, _)| total > b + 1e-9) {
+                    best = Some((total, chosen));
+                }
+            }
+        }
+    }
+    best.map(|(_, chosen)| chosen).unwrap_or_default()
+}
+
+/// Whether `other` shows the side, turned the way, that a drawing puts there beside `anchor`.
+fn follows(anchor: &Laid, other: &Laid, third_angle: bool) -> bool {
+    let center = |b: [f64; 4]| middle([[b[0], b[1]], [b[2], b[3]]]);
+    let d = minus(center(other.outline), center(anchor.outline));
+    let [r, u] = anchor.axes;
+    let n = toward_reader(anchor.axes);
+    // In line with the anchor: its projection along the row or column.
+    let in_line = |a: usize| (anchor.outline[a] - other.outline[a]).abs() < 1.0 && (anchor.outline[a + 2] - other.outline[a + 2]).abs() < 1.0;
+    let side = if third_angle { 1 } else { -1 };
+    let wanted = if in_line(1) {
+        let toward = if d[0] > 0.0 { side } else { -side };
+        [-n * toward, u]
+    } else if in_line(0) {
+        let toward = if d[1] > 0.0 { side } else { -side };
+        [r, -n * toward]
+    } else {
+        return false;
+    };
+    other.axes == wanted
+}
+
+/// Give each view the lines, curves and text that belong to it, and grow its area round them.
+fn share_out(page: &PageLines, spans: &[TextSpan], views: &mut [FoundView]) {
+    let border = |l: &[[f64; 2]; 2]| {
+        let d = minus(l[1], l[0]);
+        d[0].abs() > BORDER_SHARE * page.width_mm || d[1].abs() > BORDER_SHARE * page.height_mm
+    };
+    let mut joined = Joined::of(page.width_mm, page.height_mm);
+    for l in page.lines.iter().filter(|l| !border(l)) {
+        joined.stamp(l[0], l[1]);
+    }
+    for w in page.curves.iter().flat_map(|c| c.windows(2)) {
+        joined.stamp(w[0], w[1]);
+    }
+    for s in spans {
+        for k in 0..4 {
+            joined.stamp(s.corners[k], s.corners[(k + 1) % 4]);
+        }
+        joined.stamp(s.corners[0], s.corners[2]);
+    }
+    joined.join();
+    // What touches the outline, or starts a dimension's gap outside it.
+    let groups: Vec<std::collections::BTreeSet<u32>> = views
+        .iter()
+        .map(|v| {
+            let outline = v.outline;
+            let rings = (0..=GAP_MM).map(f64::from).map(move |g| [outline[0] - g, outline[1] - g, outline[2] + g, outline[3] + g]);
+            rings.fold(std::collections::BTreeSet::new(), |set, [x0, y0, x1, y1]| {
+                let c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+                // A point a millimetre, so no extension line slips between two.
+                let steps = (x1 - x0).max(y1 - y0).clamp(1.0, MAX_SHEET_MM) as u32 + 1;
+                (0..4).flat_map(|k| (0..=steps).map(move |i| (k, f64::from(i) / f64::from(steps)))).fold(set, |mut set, (k, t)| {
+                    let (a, b): ([f64; 2], [f64; 2]) = (c[k], c[(k + 1) % 4]);
+                    if let Some(g) = joined.group([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]) {
+                        set.insert(g);
+                    }
+                    set
+                })
+            })
+        })
+        .collect();
+    let outlines: Vec<[f64; 4]> = views.iter().map(|v| v.outline).collect();
+    // The view an item belongs to: of those it is joined to, the one its middle is nearest.
+    let owner = |points: &[[f64; 2]]| -> Option<usize> {
+        let first = *points.first()?;
+        let bounds = points.iter().fold(EMPTY, |b, p| with_point(b, *p));
+        let center = middle([[bounds[0], bounds[1]], [bounds[2], bounds[3]]]);
+        let group = joined.group(first);
+        let away = |b: &[f64; 4], p: [f64; 2]| sheet_length([(b[0] - p[0]).max(p[0] - b[2]).max(0.0), (b[1] - p[1]).max(p[1] - b[3]).max(0.0)]);
+        outlines
+            .iter()
+            .enumerate()
+            .filter(|(k, b)| {
+                let inside = away(b, center) == 0.0;
+                let of_group = group.is_some_and(|g| groups.get(*k).is_some_and(|s| s.contains(&g)));
+                (inside || of_group) && points.iter().all(|p| away(b, *p) <= REACH_MM)
+            })
+            .map(|(k, b)| (k, away(b, center)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
+    };
+    let mut give = |points: &[[f64; 2]], put: fn(&mut Owned) -> &mut Vec<usize>, index: usize| {
+        if let Some(v) = owner(points).and_then(|k| views.get_mut(k)) {
+            put(&mut v.owned).push(index);
+            v.area = points.iter().fold(v.area, |b, p| with_point(b, *p));
+        }
+    };
+    for (i, l) in page.lines.iter().enumerate().filter(|(_, l)| !border(l)) {
+        give(l, |o| &mut o.lines, i);
+    }
+    for (i, c) in page.curves.iter().enumerate() {
+        give(c, |o| &mut o.curves, i);
+    }
+    for (i, s) in spans.iter().enumerate() {
+        give(&s.corners, |o| &mut o.spans, i);
+    }
+}
+
+/// Which of the sheet's line work hangs together, on a millimetre grid.
+struct Joined {
+    across: usize,
+    up: usize,
+    /// 0 for blank, else the group.
+    cells: Vec<u32>,
+}
+
+impl Joined {
+    const REACH: usize = (JOINED_MM / 2.0) as usize;
+
+    fn of(width: f64, height: f64) -> Joined {
+        let (across, up) = (width as usize + 2, height as usize + 2);
+        Joined { across, up, cells: vec![0; across * up] }
+    }
+
+    fn at(&self, p: [f64; 2]) -> Option<usize> {
+        (p[0] >= 0.0 && p[1] >= 0.0 && p[0] < self.across as f64 && p[1] < self.up as f64).then(|| p[1] as usize * self.across + p[0] as usize)
+    }
+
+    fn stamp(&mut self, a: [f64; 2], b: [f64; 2]) {
+        let d = minus(b, a);
+        let steps = ((sheet_length(d) * 2.0).ceil() as usize).clamp(1, 20_000);
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            let p = [a[0] + d[0] * t, a[1] + d[1] * t];
+            let Some(i) = self.at(p) else { continue };
+            let (x, y) = (i % self.across, i / self.across);
+            for row in y.saturating_sub(Self::REACH)..=(y + Self::REACH).min(self.up - 1) {
+                let (from, to) = (x.saturating_sub(Self::REACH), (x + Self::REACH).min(self.across - 1));
+                if let Some(cells) = self.cells.get_mut(row * self.across + from..=row * self.across + to) {
+                    cells.fill(u32::MAX);
+                }
+            }
+        }
+    }
+
+    /// Number the groups.
+    fn join(&mut self) {
+        let mut next = 1;
+        let mut stack = Vec::new();
+        for start in 0..self.cells.len() {
+            if self.cells[start] != u32::MAX {
+                continue;
+            }
+            self.cells[start] = next;
+            stack.push(start);
+            while let Some(i) = stack.pop() {
+                let (x, y) = (i % self.across, i / self.across);
+                let near = [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < self.across).then_some(i + 1),
+                    (y > 0).then(|| i - self.across),
+                    (y + 1 < self.up).then_some(i + self.across),
+                ];
+                for n in near.into_iter().flatten() {
+                    if self.cells[n] == u32::MAX {
+                        self.cells[n] = next;
+                        stack.push(n);
+                    }
+                }
+            }
+            next += 1;
+        }
+    }
+
+    fn group(&self, p: [f64; 2]) -> Option<u32> {
+        self.at(p).and_then(|i| self.cells.get(i).copied()).filter(|g| *g != 0)
+    }
+}
+
+#[cfg(test)]
+#[path = "print_views_tests.rs"]
+mod tests;

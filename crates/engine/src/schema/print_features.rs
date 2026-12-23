@@ -578,3 +578,106 @@ pub struct PrintTaggedCopy {
     /// Why a row has no tag, one line each.
     pub skipped: Vec<String>,
 }
+
+/// `print.lay_views`'s input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintLayViewsParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The print PDF the list was read from (it must be the same bytes).
+    pub pdf: String,
+    /// How far off the part the views stand, mm: 0 lays them right on it. The default is where the
+    /// print's views stand now, else 0.
+    #[serde(default)]
+    pub stand_off_mm: Option<f64>,
+    /// The bodies the print is of (default: every solid shown).
+    #[serde(default)]
+    pub bodies: Option<Vec<String>>,
+}
+
+/// What `print.lay_views` laid on the part.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintViewsLaid {
+    pub views: Vec<PrintLaidView>,
+    /// Why a page or a view stays on the sheet, one line each.
+    pub left: Vec<String>,
+    /// How many views laid before came off.
+    pub replaced: usize,
+}
+
+/// A view of the print on a side of the part.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintLaidView {
+    /// The canvas showing it.
+    pub canvas: u64,
+    pub name: String,
+    /// `front`, `back`, `top`, `bottom`, `right` or `left`.
+    pub side: String,
+    /// The print's page, from 1.
+    pub page: u32,
+    /// Its scale on the print: 0.5 for 1:2.
+    pub scale: f64,
+    /// The share of the part's visible lines from that side the print draws there, 0 to 1.
+    pub fit: f64,
+    /// Whether it shows (a side shown by an earlier page is laid, but off).
+    pub shown: bool,
+}
+
+/// `print.edit_views`'s input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintEditViewsParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The views to change, by canvas (default: all of the print's).
+    #[serde(default)]
+    pub canvases: Option<Vec<u64>>,
+    /// How far off the part they stand, mm: 0 is right on it.
+    #[serde(default)]
+    pub stand_off_mm: Option<f64>,
+    #[serde(default)]
+    pub visible: Option<bool>,
+    /// Take them off the part.
+    #[serde(default)]
+    pub remove: Option<bool>,
+}
+
+/// What `print.edit_views` changed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintViewsEdited {
+    /// How many views were changed.
+    pub views: usize,
+    /// How many came off.
+    pub removed: usize,
+}
+
+/// `print.laid_rows`'s input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintLaidRowsParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+}
+
+/// Where the print's callouts landed over the part.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintLaidRows {
+    pub rows: Vec<PrintLaidRow>,
+}
+
+/// One callout over the part.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintLaidRow {
+    /// The balloon number.
+    pub number: u32,
+    /// The view (canvas) it is on.
+    pub canvas: u64,
+    /// Whether that view shows.
+    pub shown: bool,
+    /// The callout's box in the model, mm: lower left, lower right, upper right, upper left as read.
+    pub corners: [[f64; 3]; 4],
+}
