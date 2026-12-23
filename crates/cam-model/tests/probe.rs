@@ -310,8 +310,9 @@ fn a_tool_offset_update_is_for_one_measured_size_and_names_a_tool() {
     assert!(tool(" ", 0.0).check(ProbeKind::Bore).is_err());
     assert!(tool("t6", -0.01).check(ProbeKind::Bore).is_err());
     assert!(tool("t6", f64::NAN).check(ProbeKind::Bore).is_err());
-    // The limit is past the null band, or no error is ever corrected.
-    for limit in [0.0, 0.01, -1.0, f64::NAN, f64::INFINITY] {
+    // The limit is past the null band, or no error is ever corrected, and under the straight that
+    // cutter comp comes on over.
+    for limit in [0.0, 0.01, -1.0, f64::NAN, f64::INFINITY, 2.54, 25.4] {
         let u = ProbeUpdate::ToolOffset { tool: "t6".into(), null_band: 0.01, limit };
         assert!(u.check(ProbeKind::Bore).is_err(), "{limit}");
     }
