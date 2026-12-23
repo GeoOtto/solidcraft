@@ -72,7 +72,7 @@ fn a_new_plate_is_in_the_library_under_its_own_name_and_one_it_can_not_hold_is_r
     let def: FixtureDef = serde_json::from_value(made["fixture"].clone()).unwrap();
     assert_eq!((def.id.as_str(), def.model.path.as_str()), ("bronze-ring-plate", "plates/Bronze ring plate.step"));
     let library = solidcraft_cam_fixture::read(&std::fs::read(dir.path().join(LIBRARY_FILE)).unwrap()).unwrap().library;
-    assert_eq!(library.fixtures, [def.clone()]);
+    assert_eq!(library.fixtures, std::slice::from_ref(&def));
     // The file reads back as the one body the entry names, as big as asked.
     let (read, sha) = super::super::manufacture_fixture_edit::model(dir.path(), &def.model.path).unwrap();
     assert_eq!((sha.as_str(), read.bodies.len(), read.bodies[0].name.as_str()), (def.model.sha256.as_str(), 1, BODY));
