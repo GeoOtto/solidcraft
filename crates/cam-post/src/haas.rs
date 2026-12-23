@@ -72,7 +72,7 @@ struct Engraving<'m> {
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
-pub use crate::haas_read::{CYCLE_DELTA_Z_IN, read_back, read_back_probed};
+pub use crate::haas_read::{CYCLE_DELTA_Z_IN, operation_comment, read_back, read_back_probed};
 
 /// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
 /// Why `tp` is left out, as the warning says it: for a Manual NC stop or optional stop, also that
@@ -734,7 +734,7 @@ impl<'a> Haas<'a> {
                 }
                 // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
                 if is_manual(tp) {
-                    order.push(validate(tp).and_then(|()| break_check_tool(job.tools, tp)).map(|()| None));
+                    order.push(validate(tp).and_then(|()| break_check_tool(job.machine, job.tools, tp)).map(|()| None));
                     continue;
                 }
                 let Ok(tool) = find_tool(job.tools, tp) else {
@@ -1064,6 +1064,15 @@ impl<'a> Haas<'a> {
         self.plane_code = "G17";
     }
 
+    /// Back to `G17` when an upright arc left `G18` or `G19` on. Every operation starts in it, and
+    /// canned cycles, engraved text, `G68`, macros and typed lines are never run in another plane.
+    fn flat_plane(&mut self) {
+        if self.plane_code != "G17" {
+            self.w.block(&["G17"]);
+            self.plane_code = "G17";
+        }
+    }
+
     fn end(&mut self) {
         self.cancel_cycle();
         self.coolant_off();
@@ -1102,6 +1111,7 @@ impl<'a> Haas<'a> {
                 self.w.comment(&format!("PUT T{n} BACK BEFORE THE NEXT PROGRAM"));
             }
         }
+        self.flat_plane();
         self.w.block(&["M30"]);
         self.w.raw("%");
     }
@@ -1160,6 +1170,7 @@ impl<'a> Haas<'a> {
             _ => None,
         });
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.flat_plane();
         self.rotation_on(offset);
         self.approach(tp, tool, &frame, first_move, offset, !changed_tool, lead_finishing.unwrap_or(false))?;
 
@@ -1346,6 +1357,9 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        if matches!(action, ManualAction::PassThrough { .. } | ManualAction::BreakCheck { .. }) {
+            self.flat_plane();
+        }
         match action {
             ManualAction::Comment { .. } => {}
             ManualAction::Stop { text } => {
@@ -1369,6 +1383,13 @@ impl<'a> Haas<'a> {
                 // "Probe cycles cannot be used while co-ordinate rotation is in force"
                 // (H-2000-6222, as for P9843): the next operation turns again from #520.
                 self.rotation_off();
+                if solidcraft_cam_kinematics::tool_setter(self.job.machine).is_none() {
+                    let text = format!(
+                        "nothing says whether {} has a tool setter on its table: without one, take the tool break check out",
+                        self.job.machine.name
+                    );
+                    self.warnings.push(crate::PostWarning::about(operation, text));
+                }
                 // O9850 homes only Z and Y (H-2000-6223 p. 5-9): the table stays where the last
                 // operation left it, and a tilted table or part can be in the tool's way to the
                 // setter. Said, never moved on our own guess (Vera on #604).
@@ -1708,6 +1729,7 @@ impl<'a> Haas<'a> {
             self.retract_z();
             self.w.comment(self.name(tp));
         }
+        self.flat_plane();
         self.rpm = 0.0;
         self.clamp_noted = false;
 
@@ -2023,6 +2045,7 @@ impl<'a> Haas<'a> {
             MoveKind::Manual { .. } => return Err(err("a Manual NC entry inside a toolpath that cuts".into())),
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
+                self.flat_plane();
                 let e = Engraving {
                     content,
                     height: *height,
@@ -2052,7 +2075,9 @@ impl<'a> Haas<'a> {
                 let start = self.pos.ok_or_else(|| err("an arc follows a drilling cycle or nothing; its start is unknown".into()))?;
                 let arc = Arc::new(start, to, Vec3::from(*center), Vec3::from(*normal), *ccw).map_err(err)?;
                 let n_out = self.map(frame, arc.normal, false);
-                match principal_plane(n_out) {
+                // Haas G68 page: the plane must not change while a rotation is in force, so an
+                // upright arc is cut as short lines then.
+                match principal_plane(n_out).filter(|(code, _)| *code == "G17" || !self.g68) {
                     Some((code, sign)) => {
                         let pieces = match self.job.options.max_arc_sweep {
                             Some(max) if max.is_finite() && max > 1.0e-3 => {
@@ -2119,6 +2144,7 @@ impl<'a> Haas<'a> {
                         ),
                     );
                 }
+                self.flat_plane();
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
                 let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));
@@ -2672,13 +2698,17 @@ pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3
 /// Until the post writes G41/G42 (cam-plan "Plan - Cutter compensation", next PR), a toolpath
 /// that asks for it is refused whole.
 const COMP_NOT_YET: &str = "this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set the operation's compensation to Computer";
-/// A tool break check's tool, as the job has it: why it is left out when it names none (no tool
+/// A tool break check's tool, as the job has it: why it is left out when the machine has no tool
+/// setter, or when it names none (no tool
 /// before it, plan "Manual NC finish"), one the job doesn't have, a probe (never sent to the
 /// tool setter) or a hand-loaded tool (the cycle's O9850 takes the tool from the changer,
 /// H-2000-6223 p. 5-9). Any other toolpath passes.
-pub(crate) fn break_check_tool(tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
+pub(crate) fn break_check_tool(machine: &Machine, tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
     for m in &tp.moves {
         if let MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } = &m.kind {
+            if solidcraft_cam_kinematics::tool_setter(machine) == Some(false) {
+                return Err(format!("the tool break check needs a tool setter on the table, and {} has none", machine.name));
+            }
             match tool {
                 None => return Err("the tool break check has no tool before it to check".into()),
                 Some(id) => match tools.iter().find(|t| &t.id == id) {

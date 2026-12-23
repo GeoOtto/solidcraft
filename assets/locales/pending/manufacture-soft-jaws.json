@@ -1,0 +1,58 @@
+{
+  "en": {
+    "ui.cam.fix_cut": "Cut the jaws to the part",
+    "ui.cam.fix_cut_clearance": "Clearance",
+    "ui.cam.fix_cut_depth": "Grip depth",
+    "ui.cam.fix_cut_into": "Into each jaw",
+    "ui.cam.fix_cut_tip": "Soft jaws: the pocket is the part itself and follows it when it changes. The blank jaws in the library stay blank."
+  },
+  "ar": {
+    "ui.cam.fix_cut": "قص الفكين على شكل القطعة",
+    "ui.cam.fix_cut_clearance": "الخلوص",
+    "ui.cam.fix_cut_depth": "عمق المسك",
+    "ui.cam.fix_cut_into": "داخل كل فك",
+    "ui.cam.fix_cut_tip": "فكوك لينة: الجيب هو شكل القطعة نفسها ويتبعها عند تغييرها. تبقى الفكوك الخام في المكتبة كما هي."
+  },
+  "de": {
+    "ui.cam.fix_cut": "Backen nach dem Teil ausfräsen",
+    "ui.cam.fix_cut_clearance": "Spiel",
+    "ui.cam.fix_cut_depth": "Spanntiefe",
+    "ui.cam.fix_cut_into": "In jede Backe",
+    "ui.cam.fix_cut_tip": "Weiche Backen: Die Tasche ist das Teil selbst und folgt ihm bei Änderungen. Die Rohbacken in der Bibliothek bleiben unbearbeitet."
+  },
+  "he": {
+    "ui.cam.fix_cut": "חיתוך הלסתות לפי החלק",
+    "ui.cam.fix_cut_clearance": "מרווח",
+    "ui.cam.fix_cut_depth": "עומק אחיזה",
+    "ui.cam.fix_cut_into": "לתוך כל לסת",
+    "ui.cam.fix_cut_tip": "לסתות רכות: הכיס הוא החלק עצמו ומשתנה איתו. הלסתות הגולמיות בספרייה נשארות גולמיות."
+  },
+  "ja": {
+    "ui.cam.fix_cut": "ジョーをパーツに合わせて削る",
+    "ui.cam.fix_cut_clearance": "すきま",
+    "ui.cam.fix_cut_depth": "つかみ深さ",
+    "ui.cam.fix_cut_into": "各ジョーへの食い込み",
+    "ui.cam.fix_cut_tip": "ソフトジョー: ポケットはパーツそのものの形で、パーツを変更すると追従します。ライブラリの素材ジョーはそのまま残ります。"
+  },
+  "ko": {
+    "ui.cam.fix_cut": "조를 부품 모양대로 깎기",
+    "ui.cam.fix_cut_clearance": "틈새",
+    "ui.cam.fix_cut_depth": "물림 깊이",
+    "ui.cam.fix_cut_into": "각 조 안쪽으로",
+    "ui.cam.fix_cut_tip": "소프트 조: 포켓은 부품 모양 그대로이며 부품이 바뀌면 따라 바뀝니다. 라이브러리의 소재 조는 그대로 남습니다."
+  },
+  "vi": {
+    "ui.cam.fix_cut": "Cắt má kẹp theo chi tiết",
+    "ui.cam.fix_cut_clearance": "Khe hở",
+    "ui.cam.fix_cut_depth": "Chiều sâu kẹp",
+    "ui.cam.fix_cut_into": "Vào mỗi má kẹp",
+    "ui.cam.fix_cut_tip": "Má kẹp mềm: hốc chính là hình của chi tiết và thay đổi theo chi tiết. Má phôi trong thư viện vẫn giữ nguyên."
+  },
+  "zh": {
+    "ui.cam.fix_cut": "按零件加工钳口",
+    "ui.cam.fix_cut_clearance": "间隙",
+    "ui.cam.fix_cut_depth": "夹持深度",
+    "ui.cam.fix_cut_into": "嵌入每个钳口",
+    "ui.cam.fix_cut_tip": "软钳口：型腔就是零件本身的形状，并随零件更改。库中的毛坯钳口保持不变。"
+  }
+}

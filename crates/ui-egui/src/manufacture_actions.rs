@@ -222,6 +222,66 @@ pub(crate) struct Outcome {
     pub(crate) alerts: Vec<String>,
     /// The answer's other warnings, listed under it.
     pub(crate) notes: Vec<String>,
+    /// The posted program's time (a post only).
+    pub(crate) time: Option<PostedTime>,
+}
+
+/// How long a posted program runs, as `cam.post` answered it. Never the whole time on the
+/// machine, so it reads "at least", with what it does not count.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PostedTime {
+    /// Seconds.
+    pub(crate) total: f64,
+    /// What `total` does not count, in the engine's plain words.
+    pub(crate) leaves_out: Vec<String>,
+    /// Each operation's (id, parts), in program order; empty when the program was not read back.
+    pub(crate) operations: Vec<(String, TimeParts)>,
+}
+
+/// One operation's time, seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TimeParts {
+    pub(crate) feed: f64,
+    pub(crate) rapid: f64,
+    pub(crate) rotary: f64,
+    pub(crate) tool_change: f64,
+    pub(crate) dwell: f64,
+}
+
+impl TimeParts {
+    fn total(&self) -> f64 {
+        self.feed + self.rapid + self.rotary + self.tool_change + self.dwell
+    }
+}
+
+/// The time in `cam.post`'s answer, or `None` when it gives none.
+fn posted_time(v: &Value) -> Option<PostedTime> {
+    let seconds = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64).filter(|t| t.is_finite() && *t >= 0.0);
+    let total = seconds(v, "cycle_time")?;
+    let operations = v.get("operation_times").and_then(Value::as_array).into_iter().flatten().map(|o| {
+        let part = |key: &str| seconds(o, key).unwrap_or(0.0);
+        let parts =
+            TimeParts { feed: part("feed"), rapid: part("rapid"), rotary: part("rotary"), tool_change: part("tool_change"), dwell: part("dwell") };
+        (text(o, "operation"), parts)
+    });
+    Some(PostedTime { total, leaves_out: strings(v, "cycle_time_leaves_out"), operations: operations.collect() })
+}
+
+/// One operation's time as a line: its whole time, then the parts that take any.
+pub(crate) fn operation_time_line(name: &str, t: &TimeParts) -> String {
+    let parts: Vec<String> = [
+        (t.feed, tr!("manufacture.output.time_cutting")),
+        (t.rapid, tr!("manufacture.output.time_rapids")),
+        (t.rotary, tr!("manufacture.output.time_table")),
+        (t.tool_change, tr!("manufacture.output.time_tool_change")),
+        (t.dwell, tr!("manufacture.output.time_dwell")),
+    ]
+    .iter()
+    .filter(|(s, _)| *s >= 0.5)
+    .map(|(s, what)| format!("{what} {}", clock(*s)))
+    .collect();
+    let line = format!("{name}: {}", clock(t.total()));
+    if parts.len() < 2 { line } else { format!("{line} ({})", parts.join(", ")) }
 }
 
 /// One place a tool meets the part or a fixture (`gouge`, `part_collision`, `fixture`).
@@ -345,7 +405,7 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     }
     // The red lines say what was not checked; the notes keep only what they don't.
     let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
-    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
+    Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes, time: None }
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -365,7 +425,7 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
         // Stopped: nothing written.
         let text = tr!("manufacture.output.post_stopped").to_string();
-        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, notes: warnings };
+        return Outcome { setup: setup.into(), text, tone: Tone::Error, held: true, hits, alerts, notes: warnings, time: None };
     }
     let (text, tone) = match v.get("program").and_then(Value::as_str) {
         Some(program) => (
@@ -380,11 +440,11 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
         ),
         None => (tr!("manufacture.output.sheet_only", sheet = &sheet), Tone::Warning),
     };
-    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, notes: warnings }
+    Outcome { setup: setup.into(), text, tone, hits, held: false, alerts, notes: warnings, time: posted_time(v) }
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
-    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() }
+    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new(), time: None }
 }
 
 /// The ending a program for `setup`'s machine is saved with: the shop standard (ProShop issue
@@ -1064,6 +1124,27 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) -> Option<Out
     None
 }
 
+/// A posted program's time: one total, what it does not count, and each operation's behind a fold.
+fn time_lines(app: &SolveApp, ui: &mut egui::Ui, setup: &str, time: &PostedTime) {
+    ui_kit::status_line(ui, &tr!("manufacture.output.at_least", time = &clock(time.total)), ui_kit::StatusTone::Dim);
+    if !time.leaves_out.is_empty() {
+        ui_kit::status_line(ui, &tr!("manufacture.output.time_leaves_out", list = &time.leaves_out.join(", ")), ui_kit::StatusTone::Dim);
+    }
+    if time.operations.is_empty() {
+        return;
+    }
+    let found = app.session.doc.manufacture.setup(setup);
+    ui_kit::section(ui, "cam_output_times", tr!("manufacture.output.time_by_operation"), false, |ui| {
+        for (id, parts) in &time.operations {
+            // An operation deleted since the post keeps its line.
+            let name = found
+                .and_then(|s| s.operations.iter().find(|o| o.id == *id))
+                .map_or_else(|| tr!("manufacture.output.deleted_operation").to_string(), |o| o.name.clone());
+            ui_kit::status_line(ui, &operation_time_line(&name, parts), ui_kit::StatusTone::Dim);
+        }
+    });
+}
+
 /// An answer's lines: its red lines at the top, its words, its warnings and where a tool meets
 /// the part or a fixture.
 fn outcome_lines(app: &mut SolveApp, ui: &mut egui::Ui, last: &Outcome) {
@@ -1084,6 +1165,9 @@ fn outcome_lines(app: &mut SolveApp, ui: &mut egui::Ui, last: &Outcome) {
         ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_alerts.to_string()), ui_kit::StatusTone::Error);
     }
     ui_kit::status_line(ui, &last.text, tone);
+    if let Some(time) = &last.time {
+        time_lines(app, ui, &last.setup, time);
+    }
     for note in last.notes.iter().take(SHOWN_NOTES) {
         ui_kit::status_line(ui, note, note_tone);
     }

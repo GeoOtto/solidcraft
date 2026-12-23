@@ -21,7 +21,7 @@
 //! holds each machine's ProShop work cell number (the part of the resource name before the first
 //! `_`: `VM-05_VF2A_Haas` is `VM-05`), from the shop's ProShop resource list.
 
-use solidcraft_cam_model::{Axis, AxisKind, Machine, PostOptions, RotaryLimits};
+use solidcraft_cam_model::{Axis, AxisKind, Machine, MachineTiming, PostOptions, RotaryLimits};
 
 const INCH: f64 = 25.4;
 
@@ -37,8 +37,21 @@ fn linear(address: char, direction: [f64; 3], travel_mm: f64) -> Axis {
     }
 }
 
-/// One Haas vertical: travel in inches, spindle rpm, rapid and cutting feed in inches a minute.
-fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64, rapid_ipm: f64, max_feed_ipm: f64) -> Machine {
+/// One Haas vertical: travel in inches, spindle rpm, rapid and cutting feed in inches a minute, and
+/// whether it has a tool setter on its table (George, 2026-12-22: the VF-2SS, VM-6 and Super Mini
+/// Mill 2 do; the VF-9 and both VM-3s don't).
+#[allow(clippy::too_many_arguments)]
+fn vertical(
+    id: &str,
+    name: &str,
+    resource: &str,
+    travel_in: [f64; 3],
+    rpm: f64,
+    rapid_ipm: f64,
+    max_feed_ipm: f64,
+    tool_setter: bool,
+    tool_change_s: Option<f64>,
+) -> Machine {
     let [x, y, z] = travel_in.map(|t| t * INCH);
     Machine {
         id: id.into(),
@@ -67,6 +80,8 @@ fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64,
         home_centre: None,
         proshop_resources: vec![resource.into()],
         tool_library: None,
+        tool_setter: Some(tool_setter),
+        timing: haas_timing(tool_change_s, false),
     }
 }
 
@@ -95,7 +110,7 @@ pub fn haas_shop_post_defaults() -> PostOptions {
 /// tool changer.
 #[must_use]
 pub fn vf_2ss() -> Machine {
-    vertical("haas-vf-2ss", "Haas VF-2SS", "VM-05", [30.0, 16.0, 20.0], 12_000.0, 1400.0, 833.0)
+    vertical("haas-vf-2ss", "Haas VF-2SS", "VM-05", [30.0, 16.0, 20.0], 12_000.0, 1400.0, 833.0, true, Some(1.6))
 }
 
 /// Haas VM-3 2013 (ProShop VM-01), on the Classic Haas control (posted by the NGC post, which
@@ -103,34 +118,70 @@ pub fn vf_2ss() -> Machine {
 /// 30+1 side-mount tool changer.
 #[must_use]
 pub fn vm_3_2013() -> Machine {
-    vertical("haas-vm-3-2013", "Haas VM-3 (2013)", "VM-01", [40.0, 26.0, 25.0], 12_000.0, 710.0, 500.0)
+    vertical("haas-vm-3-2013", "Haas VM-3 (2013)", "VM-01", [40.0, 26.0, 25.0], 12_000.0, 710.0, 500.0, false, Some(2.8))
 }
 
 /// Haas VM-3 2017 (ProShop VM-03): as the 2013 one, on the NGC control.
 #[must_use]
 pub fn vm_3_2017() -> Machine {
-    vertical("haas-vm-3-2017", "Haas VM-3 (2017)", "VM-03", [40.0, 26.0, 25.0], 12_000.0, 710.0, 500.0)
+    vertical("haas-vm-3-2017", "Haas VM-3 (2017)", "VM-03", [40.0, 26.0, 25.0], 12_000.0, 710.0, 500.0, false, Some(2.8))
 }
 
 /// Haas VF-9 (ProShop VM-02): travel 84 x 40 x 30 in, 8,100 rpm 40-taper, 600 ipm rapids,
 /// 500 ipm cutting, 30+1 side-mount tool changer.
 #[must_use]
 pub fn vf_9() -> Machine {
-    vertical("haas-vf-9", "Haas VF-9", "VM-02", [84.0, 40.0, 30.0], 8100.0, 600.0, 500.0)
+    vertical("haas-vf-9", "Haas VF-9", "VM-02", [84.0, 40.0, 30.0], 8100.0, 600.0, 500.0, false, Some(2.8))
 }
 
 /// Haas VM-6 (ProShop VM-04): travel 64 x 32 x 30 in, 12,000 rpm 40-taper, 600 ipm rapids,
 /// 500 ipm cutting, 30+1 side-mount tool changer.
 #[must_use]
 pub fn vm_6() -> Machine {
-    vertical("haas-vm-6", "Haas VM-6", "VM-04", [64.0, 32.0, 30.0], 12_000.0, 600.0, 500.0)
+    vertical("haas-vm-6", "Haas VM-6", "VM-04", [64.0, 32.0, 30.0], 12_000.0, 600.0, 500.0, true, Some(2.8))
 }
 
 /// Haas Super Mini Mill 2 (ProShop VM-06, the shop's SMM2SS): travel 20 x 16 x 14 in,
 /// 10,000 rpm 40-taper, 1,200 ipm rapids, 833 ipm cutting, 20-pocket carousel.
 #[must_use]
 pub fn super_mini_mill_2() -> Machine {
-    vertical("haas-smm2", "Haas Super Mini Mill 2", "VM-06", [20.0, 16.0, 14.0], 10_000.0, 1200.0, 833.0)
+    vertical("haas-smm2", "Haas Super Mini Mill 2", "VM-06", [20.0, 16.0, 14.0], 10_000.0, 1200.0, 833.0, true, None)
+}
+
+/// The shop's own machine with this id.
+fn shop_machine(id: &str) -> Option<Machine> {
+    haas_verticals().into_iter().chain([crate::umc_750(), crate::umc_500(), crate::mazak_vc_ez_16x()]).find(|m| m.id == id)
+}
+
+/// The times Haas publishes for the models it sells today (so 2.8 s is today's VM-3, not a figure
+/// for the shop's 2013 one, and so for the other older machines): tool to tool from the specification table on each
+/// machine's page (haas.co.uk/machines: VF-2SS 1.6 s; VM-3, VM-6, VF-9/40 and UMC-500 2.8 s;
+/// haascnc.com's UMC-750 page 2.8 s). The Super Mini Mill 2 has none: Haas lists only the Super
+/// Mini Mill, with a different time for each kind of tool changer. B and C 50 degrees a second
+/// from both UMC pages. One block takes no less than 1 ms ("up to 1000 blocks per second",
+/// haas.co.uk, "How does the Haas High Speed Machining option work?"): that is with the High Speed
+/// Machining option, so a control without it is slower on very short moves. Haas publishes no acceleration, look-ahead depth or spindle start time that
+/// was found (2026-12-23), so there is no field for them and the estimate says so.
+pub(crate) fn haas_timing(tool_change_s: Option<f64>, rotary: bool) -> MachineTiming {
+    MachineTiming { tool_change_s, rotary_rate: rotary.then(|| 50.0_f64.to_radians()), block_s: Some(0.001) }
+}
+
+/// `machine`'s own times; a job saved before they were kept carries a copy with none, so then the
+/// shop's own machine of the same id gives them. Empty: nobody has said.
+#[must_use]
+pub fn timing(machine: &Machine) -> MachineTiming {
+    if !machine.timing.is_empty() {
+        return machine.timing;
+    }
+    shop_machine(&machine.id).map(|m| m.timing).unwrap_or_default()
+}
+
+/// Whether `machine` has a tool setter on its table: what it says itself, else what the shop's own
+/// machine of the same id says, since a job saved before the field carries a copy with nothing in
+/// it (Verify Vera on #693). `None`: nobody has said.
+#[must_use]
+pub fn tool_setter(machine: &Machine) -> Option<bool> {
+    machine.tool_setter.or_else(|| shop_machine(&machine.id)?.tool_setter)
 }
 
 /// The six verticals, the VF-2SS first.

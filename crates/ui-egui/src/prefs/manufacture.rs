@@ -40,6 +40,15 @@ fn unit(app: &SolveApp) -> (&'static str, f64) {
     }
 }
 
+/// [`unit`]'s name as the language writes it.
+fn unit_text(unit: &'static str) -> &'static str {
+    match unit {
+        "mm" => tr!("unit.mm.short"),
+        "in" => tr!("unit.inch.short"),
+        other => other,
+    }
+}
+
 /// Read the file again when the folder changed since it was read.
 fn refresh(app: &mut SolveApp) {
     let folder = app.preferences.cam_tool_library.trim().to_string();
@@ -99,6 +108,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_form(ui, labels, |ui| {
                 folder_row(ui, app, "prefs.manufacture.tool_library", "cam_tool_library", |p| &mut p.cam_tool_library);
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
+                folder_row(ui, app, "prefs.manufacture.customers_folder", "cam_customers_folder", |p| &mut p.cam_customers_folder);
             });
         });
         ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {
@@ -261,7 +271,7 @@ fn length_row_by(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, 
             *field(&mut app.prefs_window.cam_defaults.edit) = shown * k;
         }
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
-        ui_kit::text(ui, suffix, ui_kit::Text::Inline);
+        ui_kit::text(ui, unit_text(suffix), ui_kit::Text::Inline);
     });
 }
 

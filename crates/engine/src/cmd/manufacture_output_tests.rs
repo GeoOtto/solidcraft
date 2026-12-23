@@ -122,11 +122,11 @@ fn the_job_is_set_read_and_checked_like_the_command_line() {
 }
 
 #[test]
-fn the_job_stays_when_another_design_is_opened() {
+fn the_job_goes_with_its_design_when_a_new_one_is_started() {
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.job.set", json!({"work_order": "26-1177"}));
     run(&mut s, "file.new", json!({}));
-    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], Value::Null);
 }
 
 #[test]
@@ -629,6 +629,8 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         home_centre: None,
         proshop_resources: vec![],
         tool_library: None,
+        tool_setter: None,
+        timing: Default::default(),
     }
 }
 
@@ -785,6 +787,7 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
     assert!((r["cutting_distance"].as_f64().unwrap() - cut).abs() < 1e-6, "{r}");
     assert!(r["cycle_time"].as_f64().unwrap() > 0.0, "{r}");
+    assert!(r["cycle_time_leaves_out"].as_array().unwrap().iter().any(|w| w == "speeding up and slowing down"), "{r}");
     assert!(r["issues"].as_array().unwrap().iter().all(|i| i["kind"] != json!("not_generated")), "{r}");
     // Post writes the program beside its sheet, and the sheet names it.
     let dir = scratch("generated");
@@ -795,6 +798,23 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     assert!(text.contains("O02001") && text.contains("G54") && text.contains("S9000"), "{text}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP20.sheet.json")).unwrap();
     assert!(sheet.contains("OP20.nc"), "{sheet}");
+    // The posted time is the program's own, the same on the sheet, split by operation. This
+    // machine's tool change time is not known, so it is named and not counted.
+    let sheet: Value = serde_json::from_str(&sheet).unwrap();
+    let time = &sheet["setups"][0]["program_time"];
+    let parts = |v: &Value| ["feed_s", "rapid_s", "rotary_s", "tool_change_s", "dwell_s"].iter().map(|k| v[*k].as_f64().unwrap()).sum::<f64>();
+    let posted = p["cycle_time"].as_f64().unwrap();
+    assert!(posted > 0.0 && (parts(&time["total"]) - posted).abs() < 1e-6, "{p}");
+    assert_eq!(sheet["setups"][0]["cycle_time"], p["cycle_time"]);
+    assert!(time["sections"].as_array().unwrap().iter().any(|x| x["operation"] == json!(op)), "{time}");
+    assert_eq!(p["operation_times"][0]["operation"], json!(op), "{p}");
+    assert!(p["operation_times"][0]["feed"].as_f64().unwrap() > 0.0, "{p}");
+    // The cutting is the toolpath's own, to the program's rounding.
+    let (feed, made) = (time["total"]["feed_s"].as_f64().unwrap(), r["feed_time"].as_f64().unwrap());
+    assert!((feed - made).abs() < 0.02 * made, "{feed} against {made}");
+    assert_eq!(time["total"]["tool_change_s"], json!(0.0));
+    let left_out = p["cycle_time_leaves_out"].as_array().unwrap();
+    assert!(left_out.iter().any(|w| w.as_str().unwrap().starts_with("1 tool change (time not known")), "{left_out:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -879,16 +899,11 @@ fn a_mazak_program_is_filed_as_eia_and_a_haas_one_as_nc() {
     assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "eia");
 }
 
-/// A setup with a library fixture: its operations were checked against the part, so Simulate
-/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
-/// #439); with no part body at all it still says "not checked against the part".
-#[test]
-fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
+/// A vise from a fixture library that is not given, on `setup`'s table: nothing can read its shape.
+fn with_library_vise(s: &mut Session, setup: &str) {
     use solidcraft_doc::manufacture::model::{
         FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, QuarterTurn,
     };
-    let (mut s, setup, _) = session_with_part("OP20");
-    with_machine(&mut s, &setup);
     let def = FixtureDef {
         id: "vise".into(),
         name: "vise".into(),
@@ -917,9 +932,20 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
         parallels: None,
         gripper: false,
         plain_jaws: false,
+        cut: None,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None });
+}
+
+/// A setup with a library fixture: its operations were checked against the part, so Simulate
+/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
+/// #439); with no part body at all it still says "not checked against the part".
+#[test]
+fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    with_library_vise(&mut s, &setup);
     // Placed on the table (it has no seat): what stops the check is the missing library folder.
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -933,6 +959,37 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(lines.iter().any(|w| w.contains("is not checked against the part: no part body")), "{r}");
+}
+
+/// Simulate and Post say in plain words what a probe's moves were and weren't checked against; a
+/// library vise they could not be checked against stays in red (Verify Vera on #716).
+#[test]
+fn a_library_vise_a_probe_was_not_checked_against_stays_in_red_in_simulate_and_post() {
+    use solidcraft_kernel::FaceSurface;
+
+    use crate::cmd::manufacture_toolpath::tests::{face_named, plate, probe_tool};
+    let (mut s, setup) = plate();
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = json!({"setup": setup, "tool": "P", "name": "Probe side", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    run(&mut s, "cam.operation.create", probe);
+    let dir = scratch("probe-vise");
+    let path = dir.join("a.nc").to_string_lossy().to_string();
+    let words = |r: &Value, key: &str| -> Vec<String> { r[key].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect() };
+    for vise in [false, true] {
+        if vise {
+            with_library_vise(&mut s, &setup);
+        }
+        for r in [run(&mut s, "cam.simulate", json!({"setup": setup})), run(&mut s, "cam.post", json!({"setup": setup, "path": path}))] {
+            let red = words(&r, "alerts").iter().any(|w| w.contains("Probe side") && w.contains("vise"));
+            assert_eq!(red, vise, "{r}");
+            let said = words(&r, "warnings");
+            assert_eq!(said.iter().filter(|w| w.contains("Probing (Probe side)") && w.contains("not against the stock left")).count(), 1, "{r}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1169,8 +1226,8 @@ fn a_cancelled_client_command_stops_the_post_and_writes_nothing() {
     let params = json!({"setup": setup, "path": path.to_string_lossy()});
     let progress = std::sync::Arc::new(solidcraft_doc::progress::Progress::default());
     progress.cancel();
-    let r = solidcraft_doc::progress::watch(progress, || run(&mut s, "cam.post", params.clone()));
-    assert_eq!(r["held"], json!(true), "{r}");
+    let r = solidcraft_doc::progress::watch(progress, || refused(&mut s, "cam.post", params.clone()));
+    assert!(r.contains("cancelled"), "{r}");
     assert!(!path.exists(), "nothing written");
     // Watched and not cancelled, it is written.
     let r = solidcraft_doc::progress::watch(Default::default(), || run(&mut s, "cam.post", params));
@@ -1635,7 +1692,7 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
         "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4, "rough_tolerance": 0.2,
-        "finish_tolerance": 0.02, "thread_radial_passes": 2
+        "finish_tolerance": 0.02, "thread_radial_passes": 2, "face_run_out": 5.0, "face_arc_of_diameter": 0.25
     });
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.shop_defaults.save", json!({"folder": folder, "defaults": changed, "base": null}));
@@ -1757,7 +1814,7 @@ fn a_post_that_leaves_the_checks_out_writes_at_once_and_carries_what_was_found()
     let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert_eq!(alerts.iter().filter(|a| **a == found).count(), 1, "said once: {alerts:?}");
     assert!(r["part_hits"].as_array().unwrap().is_empty() && r["stock_hits"].as_array().unwrap().is_empty(), "{r}");
-    let sheet = std::fs::read_to_string(dir.join("a.sheet.json")).unwrap();
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
     assert!(sheet.contains(&format!("WARNING: {found}")), "{sheet}");
     // Nothing found by any check: said in red, and written all the same.
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true}));
@@ -1783,7 +1840,7 @@ fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_progra
         let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
         let red = |lines: Vec<String>| lines.iter().filter(|a| a.contains("H5 and D5 are not T9's own offsets")).count();
         let alerts = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect();
-        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap()).unwrap();
         (red(alerts), red(sheet.warnings), std::fs::read_to_string(&path).unwrap())
     };
     let (alerts, sheet, text) = post(5);

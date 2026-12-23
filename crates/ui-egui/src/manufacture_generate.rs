@@ -424,6 +424,38 @@ mod tests {
         assert!(made, "the worker made {op}");
     }
 
+    /// With the in-process stock shown, an operation with no toolpath stays without: the stock is
+    /// drawn uncut and says so (Bill, 2026-12-23: a stopped toolpath came out of the stock display
+    /// 30 seconds later). Once Generate makes it, the stock is cut with it.
+    #[test]
+    fn the_shown_stock_makes_no_toolpath_and_follows_generate() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        // Opens the panel; the Generate itself is taken back, as after Stop: nothing being made,
+        // nor waiting to be.
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.live_on = false;
+            w.queued_generate = None;
+        }
+        let until = |h: &mut Harness, done: &dyn Fn(&Harness) -> bool| {
+            for _ in 0..3000 {
+                h.frame();
+                if done(h) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+        let says_uncut = |h: &Harness| crate::manufacture_stock_view::status(&h.ctx).is_some_and(|s| s.contains("has no toolpath yet"));
+        assert!(until(&mut h, &says_uncut), "the stock is shown, uncut: {:?}", crate::manufacture_stock_view::status(&h.ctx));
+        assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "the stock made {op}");
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        assert!(until(&mut h, &|h| crate::manufacture_stock_view::status(&h.ctx).is_none()), "the stock follows the toolpath");
+        assert_eq!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).len(), 1);
+    }
+
     #[test]
     fn generate_is_made_beside_the_window_and_shows_when_done() {
         let mut h = Harness::new();

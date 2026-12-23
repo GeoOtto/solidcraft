@@ -197,6 +197,9 @@ fn an_operation_ignores_a_fixture_by_name_and_brings_its_avoid_distances() {
     assert!(notes.is_empty());
     let (taken, notes) = k.ignoring(near_avoid, &["Clamp".into(), "vise".into(), "Gone".into()]);
     assert!(taken.boxes.is_empty() && taken.unchecked.is_empty(), "{taken:?}");
+    // Its links still go over or past them.
+    let over = taken.ignored.as_deref().unwrap();
+    assert_eq!((over.boxes.len(), over.unchecked.len(), over.top(), over.avoid), (1, 1, Some(25.0), near_avoid));
     // One note for each fixture there was, the clamp's on its top: a name the setup lacks says nothing.
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(near(notes[0].at, [110.0, 15.0, 25.0]) && near(notes[1].at, [0.0; 3]), "{notes:?}");
@@ -213,4 +216,20 @@ fn a_work_planes_frame_is_the_inverse_of_its_axes() {
     assert_eq!(wcs_to_work_plane([0.0; 3], [1.0, 0.0, 0.0], [0.0; 3]), None);
     assert_eq!(wcs_to_work_plane([0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]), None, "parallel axes");
     assert_eq!(wcs_to_work_plane([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), None);
+}
+
+#[test]
+fn a_fixture_drawn_under_the_stock_as_a_guess_is_kept_clear_of_and_said() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut bare = vise(&hash);
+    bare.seat = None;
+    let mut st = setup(stock(), bare, plain());
+    let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert_eq!(k.boxes.len(), 3, "still kept clear of");
+    assert_eq!(k.unchecked, [("vise".to_string(), PLACE_GUESSED.to_string())]);
+    // A typed place is no guess.
+    st.workholding[0].at = Some(Frame { origin: [0.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert!(k.unchecked.is_empty() && k.boxes.len() == 3, "{:?}", k.unchecked);
 }

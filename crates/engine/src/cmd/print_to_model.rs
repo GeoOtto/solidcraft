@@ -70,12 +70,18 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     // A row a person decided on (accepted, or left off) stays as they left it.
     let decided = |n: u32| old_rows.iter().any(|r| r.number == n && (r.accepted || r.left_off));
     // A note a person pointed at a face ("Point at face") goes back on that face.
+    // A face that is gone: the note goes where it would unpointed, and the person is told (Vera).
     let mut pointed: Vec<(u32, PrintFace, Vec3)> = Vec::new();
+    let mut warnings = Vec::new();
     for r in old_rows.iter().filter(|r| !(r.accepted || r.left_off)) {
-        if let Some(f) = &r.pointed
-            && let Some(at) = face_point(s, &f.body, f.index)?
-        {
-            pointed.push((r.number, f.clone(), at));
+        let Some(f) = &r.pointed else { continue };
+        match face_point(s, &f.body, f.index)? {
+            Some(at) => pointed.push((r.number, f.clone(), at)),
+            None => warnings.push(format!(
+                "F{}: the face its note was pointed at ({}) is gone, so the note went back to where it goes unpointed: point it again",
+                r.number,
+                f.name.clone().unwrap_or_else(|| format!("face {} of {}", f.index, f.body))
+            )),
         }
     }
     let pointed_at = |n: u32| pointed.iter().find(|(m, ..)| *m == n);
@@ -269,13 +275,15 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
-    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units) };
+    // The same print's views laid over the part stay where they are.
+    let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
+    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units), laid };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
         Some(i) => prints[i] = record,
         None => prints.push(record),
     }
-    let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print };
+    let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print, warnings };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -370,7 +378,10 @@ fn note_text(f: &Feature, inch: bool) -> String {
         && f.in_tolerance == Some(false)
         && let Some(v) = f.model_value
     {
-        text.push_str(&format!("  model {}, outside", number(v, inch)));
+        // All its places, as the panel shows it: "model 2" says nothing of how far out it is.
+        let model = if inch { format!("{v:.4}") } else { format!("{v:.3}") };
+        let model = model.strip_prefix('0').filter(|_| inch).unwrap_or(&model);
+        text.push_str(&format!("  model {model}, outside"));
     }
     text.push_str("  ");
     text.push_str(NOT_OKD);

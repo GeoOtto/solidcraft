@@ -39,7 +39,8 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
     if distance.abs() <= TOL || regions.is_empty() {
         return Ok(regions.to_vec());
     }
-    let quick = if distance > 0.0 { grown_quickly(regions, distance) } else { shrunk_quickly(regions, -distance) };
+    let quick = if distance > 0.0 { grown_quickly(regions, distance, stop) } else { shrunk_quickly(regions, -distance, stop) };
+    stop.check()?;
     if let Some(q) = quick {
         return Ok(q);
     }
@@ -63,8 +64,8 @@ pub(crate) fn offset_by_booleans<K: Regions>(kernel: &K, regions: &[Region2], di
 /// `regions` grown by `d` (> 0) without booleans ([`crate::grow`], then [`crate::dilate`]), or
 /// `None` where neither is sure of its answer. One kernel boolean per side made a contour round a
 /// part outline of a few dozen sides take about a second; this takes milliseconds.
-fn grown_quickly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
-    crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d)).filter(|g| clear_of_itself(g))
+fn grown_quickly(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
+    crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d, stop)).filter(|g| clear_of_itself(g))
 }
 
 /// Two sides nearer than this (mm), and not neighbours, make a pinch the quick offsets leave to
@@ -108,7 +109,7 @@ fn clear_of_itself(regions: &[Region2]) -> bool {
 /// the holes of the grown box are the shrunk regions, and a grown island lying in one is a hole
 /// of it. A region inside another's hole is left to the booleans, as is anything the pieces
 /// don't say plainly (an island in no piece or in two, a grown island with a hole).
-fn shrunk_quickly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+fn shrunk_quickly(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
     use crate::grow::winding;
     let first = |l: &Loop2| l.segs.first().map(|s| s.start());
     for (i, a) in regions.iter().enumerate() {
@@ -132,7 +133,7 @@ fn shrunk_quickly(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
     let frame = Loop2::polygon(&[lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]);
     let mut outside = vec![Region2 { outer: frame, holes: regions.iter().map(|r| r.outer.reversed()).collect() }];
     outside.extend(regions.iter().flat_map(|r| r.holes.iter()).map(|h| Region2 { outer: h.reversed(), holes: Vec::new() }));
-    let grown = grown_quickly(&outside, d)?;
+    let grown = grown_quickly(&outside, d, stop)?;
     // The grown box is the one region reaching past the box's own corner.
     let mut boxes = grown.iter().enumerate().filter(|(_, r)| winding(&r.outer, lo) != 0);
     let (at, frame) = boxes.next()?;
@@ -298,14 +299,14 @@ mod tests {
         let b = [bar()];
         for d in [0.5, 1.5875, 3.175, 6.35] {
             for dist in [d, -d] {
-                let quick = if dist > 0.0 { grown_quickly(&b, d) } else { shrunk_quickly(&b, d) };
+                let quick = if dist > 0.0 { grown_quickly(&b, d, Stop::NEVER) } else { shrunk_quickly(&b, d, Stop::NEVER) };
                 let quick = quick.unwrap_or_else(|| panic!("offset {dist} not made quickly"));
                 let slow = offset_by_booleans(&k, &b, dist, Stop::NEVER).expect("booleans");
                 same_region(&k, &quick, &slow, &format!("offset {dist}"));
             }
         }
         // Shrunk till the holes meet the walls, then gone.
-        let deep = shrunk_quickly(&b, 5.0).expect("shrunk quickly");
+        let deep = shrunk_quickly(&b, 5.0, Stop::NEVER).expect("shrunk quickly");
         same_region(&k, &deep, &offset_by_booleans(&k, &b, -5.0, Stop::NEVER).expect("booleans"), "deep");
         let gone = offset_regions(&k, &b, -20.0).expect("gone");
         assert!(area(&gone).abs() < 1e-9, "{}", area(&gone));
@@ -338,13 +339,13 @@ mod tests {
             ],
         };
         let plate = [Region2 { outer, holes: Vec::new() }];
-        assert!(shrunk_quickly(&plate, 3.175).is_none());
+        assert!(shrunk_quickly(&plate, 3.175, Stop::NEVER).is_none());
         let shrunk = offset_regions(&k, &plate, -3.175).expect("shrunk");
         let slow = offset_by_booleans(&k, &plate, -3.175, Stop::NEVER).expect("booleans");
         assert_eq!(shrunk.len(), slow.len());
         same_region(&k, &shrunk, &slow, "pinched");
         // A hair less and the neck is real: still the booleans' one region, made quickly.
-        let quick = shrunk_quickly(&plate, 3.1).expect("a neck shrinks quickly");
+        let quick = shrunk_quickly(&plate, 3.1, Stop::NEVER).expect("a neck shrinks quickly");
         same_region(&k, &quick, &offset_by_booleans(&k, &plate, -3.1, Stop::NEVER).expect("booleans"), "neck");
     }
 
@@ -391,12 +392,12 @@ mod tests {
             }
             tried += 1;
             let d = 0.3 + next() * 4.0;
-            if let Some(g) = grown_quickly(&shape, d) {
+            if let Some(g) = grown_quickly(&shape, d, Stop::NEVER) {
                 quick_grow += 1;
                 let b = offset_by_booleans(&k, &shape, d, Stop::NEVER).expect("booleans");
                 same_region(&k, &g, &b, &format!("shape {tried} grown {d}"));
             }
-            if let Some(s) = shrunk_quickly(&shape, d) {
+            if let Some(s) = shrunk_quickly(&shape, d, Stop::NEVER) {
                 quick_shrink += 1;
                 let b = offset_by_booleans(&k, &shape, -d, Stop::NEVER).expect("booleans");
                 same_region(&k, &s, &b, &format!("shape {tried} shrunk {d}"));

@@ -31,6 +31,12 @@ pub struct Operation {
     /// note, never silent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixtures_ignored: Vec<String>,
+    /// 2D and 3D Adaptive: a cut lighter than the side load asked runs faster than the typed
+    /// feed, up to 1.5 times it, so the chip keeps its thickness (George, 2026-12-16: vary the
+    /// feed with the load). Off: nothing cuts faster than the typed feed. A heavier cut slows
+    /// down either way.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub speed_up_light_cuts: bool,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -40,6 +46,12 @@ pub struct Operation {
     /// is set. Older designs read `Typed`.
     #[serde(default)]
     pub feeds_source: FeedsSource,
+    /// The speeds, feeds and steps the shop's speeds-and-feeds table filled in, and where each
+    /// came from. A field not listed was typed (or came from a preset) and is never filled again;
+    /// a field listed is filled afresh when the tool or the setup's material changes, and leaves
+    /// the list once a person types it. Empty for an operation never filled, and older designs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_filled: Vec<FilledFeed>,
     /// Set when the operation was rebuilt from another CAM program's job (plan
     /// `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`): where it came from, the
     /// source's own toolpath kept beside it, and what did not carry over. `None` for an operation
@@ -112,6 +124,49 @@ pub struct ImportCompare {
     pub leaves_at_least: bool,
 }
 
+fn is_yes(v: &bool) -> bool {
+    *v
+}
+
+/// One value the shop's speeds-and-feeds table filled in on an operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FilledFeed {
+    pub field: FeedField,
+    pub from: FeedFrom,
+}
+
+/// The operation values the speeds-and-feeds table fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedField {
+    SpindleRpm,
+    CuttingFeed,
+    PlungeFeed,
+    /// `Passes::stepover`.
+    Stepover,
+    /// `Passes::stepdown`.
+    Stepdown,
+}
+
+/// Where a filled value came from, said in words on the form and the setup sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FeedFrom {
+    /// A row of the shop's table for this material, tool, cut and size. `row` is the row's own
+    /// words ("Aluminum · as supplied · end mill · adaptive · 1/4\"").
+    ShopRow { row: String },
+    /// The shop's row for the nearest tool size the table has (`row_diameter`, mm); a chip load
+    /// is scaled to this tool's size.
+    NearestDiameter { row: String, row_diameter: f64 },
+    /// The tool's own preset, used before a built-in value when the table has no row.
+    ToolPreset { name: String },
+    /// Worked out from the shop's materials file for `material` and what the tool is made of, when
+    /// the table has no row and the tool no preset for it.
+    MaterialsFile { material: String },
+    /// Built-in starting values: the table has no row for this material, tool or cut.
+    BuiltIn { why: String },
+}
+
 /// Where an operation's speeds and feeds came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,7 +176,8 @@ pub enum FeedsSource {
     Typed,
     /// The tool's preset named by `Operation::preset`.
     Preset,
-    /// Worked out from the materials file for the setup's material.
+    /// Worked out for the setup's material: from the shop's speeds-and-feeds table
+    /// ([`Operation::feeds_filled`] says which row) or the materials file.
     Calculated,
 }
 
@@ -142,8 +198,12 @@ pub enum OperationKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum Strategy {
+    /// `ends`: how far each pass runs past the stock and the arcs down onto it and up off it.
+    /// `None` (older files, or not chosen) is [`FaceEnds::for_tool`].
     Face {
         passes: Passes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<FaceEnds>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
@@ -333,6 +393,10 @@ pub enum Strategy {
     /// then a flat circle at `passes.bottom`, in radial rings `passes.stepover` apart from the
     /// drilled hole (or from solid) out to the wall less `passes.radial_stock_to_leave`.
     /// `finishing_passes` more turns at the full radius, `spring_pass` one repeat there.
+    /// `radial_passes` cuts only that many rings inside a round hole, counted in from the wall
+    /// `passes.stepover` apart (at least 1; None = as many as clear everything from the hole
+    /// already there); a middle left standing is named (`FindingKind::CoreLeft`). Decided
+    /// 2026-12-23 (integrator, comparison part 7).
     /// `direction` is Climb or Conventional (Both is refused). Plan
     /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
     Bore {
@@ -342,6 +406,8 @@ pub enum Strategy {
         passes: Passes,
         #[serde(default)]
         pitch: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radial_passes: Option<u32>,
         #[serde(default = "one_pass")]
         finishing_passes: u32,
         #[serde(default)]
@@ -454,6 +520,10 @@ pub enum Strategy {
         /// fantastic"). 0 stops at the outline.
         #[serde(default)]
         extension: f64,
+        /// Two curves along the picked faces' edges for the passes to run between, from `start` to
+        /// `end`. `None`: they step in from the faces' outline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curves: Option<BlendCurves>,
         #[serde(default)]
         order: BlendOrder,
         /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
@@ -742,11 +812,19 @@ pub enum FlowLines {
     V,
 }
 
+/// The two curves Blend's passes run between: edges of the picked faces, by name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlendCurves {
+    pub start: Vec<String>,
+    pub end: Vec<String>,
+}
+
 /// Which of Blend's passes are cut first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendOrder {
-    /// From the faces' outline to the middle.
+    /// From the faces' outline to the middle, or from the start curve to the end curve.
     #[default]
     OutsideIn,
     InsideOut,
@@ -1010,6 +1088,64 @@ impl Leads {
     pub fn for_tool(diameter: f64) -> Self {
         let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
         Self { radius: 0.25 * d, sweep: std::f64::consts::FRAC_PI_2, straight: 0.1 * d, lead_out: true }
+    }
+}
+
+/// The ends of a facing pass, in mm: how far it runs past the stock and the upright arcs it comes
+/// down and goes up on, out in the air past that.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceEnds {
+    /// How far the tool's centre runs past the stock (or the picked face) at both ends. Half the
+    /// tool's diameter is the edge of the cutter just leaving it.
+    pub extension: f64,
+    /// Radius of the arc down onto each depth and up off it; 0 goes straight down and up.
+    pub arc_radius: f64,
+}
+
+/// How far past the stock a facing cutter's edge runs when nobody chose (mm).
+pub const FACE_RUN_OUT: f64 = 2.0;
+
+/// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
+pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
+
+impl FaceEnds {
+    /// What a facing operation starts with for a tool of this diameter: the cutter runs clear of
+    /// the stock by [`FACE_RUN_OUT`], on arcs [`FACE_ARC_OF_DIAMETER`] of it. The form and the
+    /// strategy both read this, so they never disagree. A diameter that isn't finite or above 0
+    /// counts as 0.
+    #[must_use]
+    pub fn for_tool(diameter: f64) -> Self {
+        Self::of(diameter, FACE_RUN_OUT, FACE_ARC_OF_DIAMETER)
+    }
+
+    /// [`Self::for_tool`] with the shop's own run-out (mm) and arc share.
+    #[must_use]
+    pub fn of(diameter: f64, run_out: f64, arc_of_diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { extension: 0.5 * d + run_out, arc_radius: arc_of_diameter * d }
+    }
+
+    /// The same run past the stock and the same share of an arc with a tool of diameter `new`
+    /// in place of `old`: kept as lengths, a bigger cutter would come down with its edge over
+    /// the stock. Unchanged unless both diameters are finite and above 0.
+    #[must_use]
+    pub fn for_another_tool(self, old: f64, new: f64) -> Self {
+        let sized = |d: f64| d.is_finite() && d > 0.0;
+        if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
+            return self;
+        }
+        Self { extension: (self.extension + 0.5 * (new - old)).max(0.0), arc_radius: self.arc_radius / old * new }
+    }
+}
+
+impl OperationKind {
+    /// What is saved as lengths worked out from the tool follows a tool of diameter `new` in
+    /// place of `old`: a facing's [`FaceEnds::for_another_tool`].
+    pub fn tool_diameter_changed(&mut self, old: f64, new: f64) {
+        let (Self::ThreeAxis(strategy) | Self::Positional { strategy, .. }) = self else { return };
+        if let Strategy::Face { ends: Some(ends), .. } = strategy {
+            *ends = ends.for_another_tool(old, new);
+        }
     }
 }
 

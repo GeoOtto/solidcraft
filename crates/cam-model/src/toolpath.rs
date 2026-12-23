@@ -90,6 +90,11 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// A bore's passes, counted in from the wall, stop short of the middle: a core `diameter`
+    /// across (mm) is left standing at `at`, cut round in solid. `loose`: nothing of the part
+    /// holds it from below (a through hole), so it can come loose. Red. Decided 2026-12-23
+    /// (integrator, Verify Vera).
+    CoreLeft { diameter: f64, loose: bool },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -156,6 +161,10 @@ pub enum FindingKind {
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
     /// opened, its Width checked and saved; it still posts.
     ChamferWidthUnconfirmed { width: f64, modelled: f64 },
+    /// A thread mill comes down in a hole nothing before it has opened: `stands` (mm) of
+    /// material may still stand where it comes down, which it feeds through and can't cut. `at`
+    /// is the hole, at the material's top.
+    HoleNotOpen { stands: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -314,7 +323,9 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
+            | Self::HoleNotOpen { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::Other => true,

@@ -72,7 +72,9 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
+        speed_up_light_cuts: true,
     }
 }
 
@@ -373,13 +375,15 @@ fn machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        tool_setter: None,
+        timing: Default::default(),
     }
 }
 
 /// A setup with a face (T1), a pocket (T2), a contour (T2 again) and an op not generated yet.
 fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
     let ops = vec![
-        op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
+        op("face", "Face top", "t1", Strategy::Face { passes: passes(), ends: None }),
         op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
         op(
             "contour",
@@ -397,7 +401,20 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 open_chain: false,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }),
+        op(
+            "drill",
+            "Drill holes",
+            "t9",
+            Strategy::Drill {
+                holes: vec!["h1".into()],
+                cycle: DrillCycle::Peck { peck: 2.0 },
+                chamfer: None,
+                tip_through: false,
+                break_through: 0.0,
+                to_stock_bottom: false,
+                feed_height: None,
+            },
+        ),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
@@ -464,6 +481,10 @@ fn a_setup_sheet_from_a_document() {
     // Each toolpath's first move only places the tool, so no rapid is counted: 0 s.
     assert_eq!(s.rapid_time, Some(0.0));
     assert_eq!(s.cycle_time, Some(22.5));
+    // Worked out from the toolpaths alone, so the sheet says what that leaves out.
+    assert!(s.program_time.is_none());
+    assert!(s.cycle_time_leaves_out.iter().any(|w| w == "speeding up and slowing down"));
+    assert!(s.cycle_time_leaves_out.iter().any(|w| w.contains("tool changes")));
     assert_eq!(s.tool_changes, 1, "T1 then T2, the contour stays on T2");
     let numbers: Vec<u32> = s.tools.iter().map(|t| t.number).collect();
     assert_eq!(numbers, [1, 2]);
@@ -888,6 +909,8 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
+        Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 1.4757, loose: true } },
+        Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 25.4, loose: false } },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
@@ -913,7 +936,7 @@ fn findings_are_listed_in_shop_words() {
     };
     let sheet = build_in(DisplayUnits::Millimetres);
     let ops = &sheet.setups[0].operations;
-    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 5, 1, 0));
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 7, 1, 0));
     let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(
         texts,
@@ -923,6 +946,8 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
+            "A core 1.476 mm [0.0581\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000: it can come loose",
+            "A core 25.400 mm [1.0000\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);
@@ -1149,11 +1174,49 @@ fn dimensions_are_said_in_both_units_and_positions_in_one() {
             "Kurt: the stock sits only 0.1000\" [2.540 mm] in the jaws (at least 0.2000\" [5.080 mm])".to_string()
         )
     );
-    assert_eq!(texts(&sheet_in(DisplayUnits::Millimetres, true)).1, "Kurt: the stock sits only 2.540 mm [0.1000\"] in the jaws (at least 5.080 mm [0.2000\"])");
+    assert_eq!(
+        texts(&sheet_in(DisplayUnits::Millimetres, true)).1,
+        "Kurt: the stock sits only 2.540 mm [0.1000\"] in the jaws (at least 5.080 mm [0.2000\"])"
+    );
     let one = sheet_in(DisplayUnits::Inches, false);
     assert_eq!(texts(&one).1, "Kurt: the stock sits only 0.1000\" in the jaws (at least 0.2000\")");
     assert_eq!(from_json(&to_json(&one).unwrap_or_default()).map(|s| s.dual_units), Ok(false));
     let older = to_json(&inch).unwrap_or_default().replace("\"dual_units\": true,", "");
     assert!(!older.contains("dual_units"));
     assert_eq!(from_json(&older).map(|s| s.dual_units), Ok(true));
+}
+
+#[test]
+fn a_posted_programs_time_is_the_cycle_time_and_says_what_it_leaves_out() {
+    use solidcraft_cam_model::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
+    let parts = NcTimeParts { feed_s: 60.0, rapid_s: 5.0, rotary_s: 0.0, tool_change_s: 2.8, dwell_s: 1.0 };
+    let program_time = NcTime {
+        total: parts,
+        sections: vec![NcTimeSection { name: Some("FACE".into()), operation: Some("face-1".into()), parts }],
+        tool_changes: 1,
+        not_timed: vec![NotTimed { kind: NotTimedKind::Acceleration, count: 0 }, NotTimed { kind: NotTimedKind::SpindleStart, count: 2 }],
+    };
+    let setups = [setup("OP50", vec![])];
+    let extras = BTreeMap::from([("s1".to_string(), SetupExtras { program_time: Some(program_time.clone()), ..SetupExtras::default() })]);
+    let sheet = build(&SheetInput {
+        generator: "SolidCraft test",
+        display_units: DisplayUnits::Inches,
+        dual_units: false,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &[],
+        toolpaths: &[],
+        machines: &[],
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &BTreeMap::new(),
+    });
+    let s = &sheet.setups[0];
+    assert!((s.cycle_time.unwrap() - 68.8).abs() < 1e-9);
+    assert_eq!(s.cycle_time_leaves_out, ["speeding up and slowing down", "2 spindle starts"]);
+    let back: solidcraft_cam_sheet::SetupSheet = serde_json::from_str(&to_json(&sheet).unwrap()).unwrap();
+    assert_eq!(back.setups[0].program_time.as_ref(), Some(&program_time));
 }

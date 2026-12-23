@@ -21,7 +21,9 @@ fn op(action: ManualAction) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        feeds_filled: Vec::new(),
         imported: None,
+        speed_up_light_cuts: true,
     }
 }
 

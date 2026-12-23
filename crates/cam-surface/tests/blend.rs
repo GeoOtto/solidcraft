@@ -3,7 +3,7 @@
 
 use solidcraft_cam_model::{Coolant, CutDirection, MoveKind, Tool, ToolKind};
 use solidcraft_cam_par::with_threads;
-use solidcraft_cam_surface::blend::{Blend, BlendOrder, GuideFacet, blend, lines_of};
+use solidcraft_cam_surface::blend::{Blend, BlendOrder, GuideFacet, OFF_FACES_NOTE, UNJOINED_NOTE, blend, lines_of};
 use solidcraft_cam_surface::facets::Facets;
 use solidcraft_cam_surface::flow::{Cutters, cutter_of};
 use solidcraft_cam_surface::search::Surface;
@@ -60,6 +60,7 @@ fn settings(stepover: f64) -> Blend {
     Blend {
         stepover,
         cusp: None,
+        between: None,
         extension: 0.0,
         order: BlendOrder::OutsideIn,
         floor: -100.0,
@@ -416,4 +417,118 @@ fn a_sharp_corner_is_filled_between_the_passes() {
     let far = farthest(&guide, &passes);
     assert!(far <= 0.5 * s.stepover * 1.22, "{far}");
     cut(&part, &guide, &stack, &s);
+}
+
+/// A block 10 high whose top is a strip along x, `wide[0]` across at x 0 and `wide[1]` at x 40.
+fn strip(wide: [f64; 2]) -> solidcraft_kernel::Body {
+    let c = [Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, wide[1]), Vec2::new(0.0, wide[0])];
+    let outer = Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() };
+    ok(solidcraft_kernel::extrude(&Plane::named("XY").unwrap(), &[solidcraft_kernel_api::record::Region2 { outer, holes: vec![] }], 0.0, 10.0))
+        .remove(0)
+}
+
+#[test]
+fn between_two_curves_the_passes_turn_from_one_into_the_other() {
+    let (part, guide) = read(&strip([20.0, 12.0]), &|lo, _| lo[2] > 9.9);
+    let sides = [vec![vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]]], vec![vec![[0.0, 20.0, 10.0], [40.0, 12.0, 10.0]]]];
+    let stack = ball(3.0);
+    let cutters = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let s = Blend { between: Some(sides.clone()), ..settings(1.0) };
+    let passes = lines_of(&guide, &s, &cutters);
+    // Every one goes end to end; the first along one side, the last along the other.
+    assert!((20..=23).contains(&passes.len()), "{} passes", passes.len());
+    for (l, closed) in &passes {
+        let (lo, hi) = l.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p[0]), a.1.max(p[0])));
+        assert!(!closed && lo < 0.01 && hi > 39.99, "a pass from {lo} to {hi}");
+    }
+    let (first, last) = (&passes[0].0, &passes[passes.len() - 1].0);
+    assert!(first.iter().all(|p| p[1].abs() < 0.02));
+    assert!(last.iter().all(|p| (p[1] - (20.0 - 0.2 * p[0])).abs() < 0.02));
+    let far = farthest(&guide, &passes);
+    assert!(far <= 0.5 * s.stepover * 1.01, "{far}");
+    let got = cut(&part, &guide, &stack, &s);
+    assert!(got.findings.is_empty(), "{:?}", got.findings);
+    // With an extension the ends run past, and the sides stay where they were.
+    let got = cut(&part, &guide, &stack, &Blend { extension: 5.0, ..s });
+    let cuts: Vec<_> = got.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| m.to).collect();
+    let most = |k: usize, sign: f64| cuts.iter().map(|p| sign * p[k]).fold(f64::NEG_INFINITY, f64::max);
+    assert!((44.0..45.1).contains(&most(0, 1.0)) && (4.0..5.1).contains(&most(0, -1.0)), "{} {}", most(0, 1.0), most(0, -1.0));
+    assert!(most(1, -1.0) < 0.1 && most(1, 1.0) < 21.2);
+}
+
+#[test]
+fn between_the_two_ends_of_a_boss_side_the_passes_close() {
+    // The flat ring round a hole: from its rim out to a round edge.
+    let disk = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 10.0));
+    let hole = ok(solidcraft_kernel::cylinder(Vec3::new(4.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 8.0, 12.0));
+    let body = ok(solidcraft_kernel::ops::boolean(&disk, &hole, solidcraft_kernel::BoolOp::Cut)).expect("a ring");
+    let (part, guide) = read(&body, &|lo, _| lo[2] > 9.9);
+    let round = |x: f64, r: f64| {
+        vec![(0..=2000).map(|k| (k as f64 * std::f64::consts::TAU / 2000.0).sin_cos()).map(|(s, c)| [x + r * c, r * s, 10.0]).collect()]
+    };
+    let s = Blend { between: Some([round(4.0, 8.0), round(0.0, 20.0)]), direction: CutDirection::Climb, ..settings(1.0) };
+    let stack = ball(3.0);
+    let passes = lines_of(&guide, &s, &Cutters::one(cutter_of(&stack, 0).unwrap()));
+    assert!(passes.iter().all(|p| p.1), "every pass goes right round");
+    let far = farthest(&guide, &passes);
+    assert!(far <= 0.5 * s.stepover * 1.03, "{far}");
+    cut(&part, &guide, &stack, &s);
+}
+
+#[test]
+fn a_picked_face_the_two_curves_do_not_join_is_named_red() {
+    let low = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 20.0, 0.0), Vec3::new(40.0, 40.0, 4.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&strip([20.0, 20.0]), &low, solidcraft_kernel::BoolOp::Union)).expect("a step");
+    let (part, guide) = read(&body, &|lo, hi| lo[2] > 9.9 || (lo[2] > 3.9 && hi[2] < 4.1));
+    let sides = [vec![vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]]], vec![vec![[0.0, 20.0, 10.0], [40.0, 20.0, 10.0]]]];
+    let got = cut(&part, &guide, &ball(3.0), &Blend { between: Some(sides), ..settings(1.0) });
+    assert!(got.findings.iter().any(|f| format!("{:?}", f.kind).contains(UNJOINED_NOTE)), "{:?}", got.findings);
+    let cutters = Cutters::one(cutter_of(&ball(3.0), 0).unwrap());
+    let nowhere = Blend { between: Some([vec![vec![[0.0, 9.0, 10.0], [40.0, 9.0, 10.0]]], vec![]]), ..settings(1.0) };
+    assert!(blend(&part, &guide, &ball(3.0), &cutters, &nowhere, Stop::NEVER).is_err());
+}
+
+#[test]
+fn a_picked_edge_that_is_not_on_the_faces_is_named_red() {
+    let (part, guide) = read(&strip([20.0, 20.0]), &|lo, _| lo[2] > 9.9);
+    let good = vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]];
+    // The strip's bottom edge, on the wall under the picked top.
+    let under = vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]];
+    let end = vec![vec![[0.0, 20.0, 10.0], [40.0, 20.0, 10.0]]];
+    let named = |start| {
+        let got = cut(&part, &guide, &ball(3.0), &Blend { between: Some([start, end.clone()]), ..settings(1.0) });
+        got.findings.iter().any(|f| format!("{:?}", f.kind).contains(OFF_FACES_NOTE))
+    };
+    assert!(named(vec![good.clone(), under]));
+    assert!(!named(vec![good]));
+}
+
+#[test]
+fn the_same_edge_for_both_curves_is_refused_in_plain_words() {
+    let (part, guide) = read(&strip([20.0, 20.0]), &|lo, _| lo[2] > 9.9);
+    let edge = vec![vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]]];
+    let cutters = Cutters::one(cutter_of(&ball(3.0), 0).unwrap());
+    let s = Blend { between: Some([edge.clone(), edge]), ..settings(1.0) };
+    let got = blend(&part, &guide, &ball(3.0), &cutters, &s, Stop::NEVER);
+    assert!(matches!(got, Err(solidcraft_cam_surface::SurfaceError::SameCurve)));
+}
+
+#[test]
+fn two_curves_that_share_a_corner_fan_out_of_it() {
+    // Two sides of a flat top that meet at the origin: the passes turn from one to the other
+    // about that corner.
+    let (part, guide) = read(&strip([20.0, 20.0]), &|lo, _| lo[2] > 9.9);
+    let sides = [vec![vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]]], vec![vec![[0.0, 0.0, 10.0], [0.0, 20.0, 10.0]]]];
+    let stack = ball(3.0);
+    let s = Blend { between: Some(sides), ..settings(1.0) };
+    let cutters = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let passes = lines_of(&guide, &s, &cutters);
+    assert!(passes.len() >= 20, "{} passes", passes.len());
+    // Everywhere but within two passes of the corner, half a stepover holds.
+    let places = (0..=80).flat_map(|i| (0..=40).map(move |j| [0.5 * f64::from(i), 0.5 * f64::from(j), 10.0]));
+    let far = places.filter(|p| p[0].hypot(p[1]) > 2.0).map(|p| off(p, &passes)).fold(0.0, f64::max);
+    assert!(far <= 0.5 * s.stepover * 1.01, "{far} in {} passes; {} with the corner", passes.len(), farthest(&guide, &passes));
+    let got = cut(&part, &guide, &stack, &s);
+    let cuts = got.moves.iter().filter(|m| m.kind == MoveKind::Linear);
+    assert!(cuts.map(|m| m.to[2]).fold(f64::INFINITY, f64::min) > 9.99, "cut into the top");
 }

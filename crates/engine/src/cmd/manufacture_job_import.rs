@@ -357,6 +357,7 @@ fn rebuilt_op(
     let mut live = model::Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        speed_up_light_cuts: true,
         id,
         name: locked.name.clone(),
         tool: locked.tool.clone(),
@@ -370,6 +371,7 @@ fn rebuilt_op(
         suppressed: false,
         edits: Vec::new(),
         feeds_source: model::FeedsSource::Typed,
+        feeds_filled: Vec::new(),
         imported: Some(model::ImportedFrom {
             source: words.chars().take(model::ImportedFrom::MAX_TEXT_CHARS).collect(),
             original: Some(locked.id.clone()),

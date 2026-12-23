@@ -483,7 +483,8 @@ pub fn open_chain_passes<K: Regions>(
     if rough_paths.is_empty() {
         return Ok((Vec::new(), notes));
     }
-    let fences = levels.iter().map(|&z| keep.map(|k| k.at(kernel, z)).transpose()).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut path = Path::new(*feeds);
     let mut findings = notes;
     let last = levels.len();
@@ -496,7 +497,7 @@ pub fn open_chain_passes<K: Regions>(
         stop.check()?;
         let segs = &cp.segs[..];
         let runs: Vec<clip::Run> = match fence {
-            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f)?,
+            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f, stop)?,
             _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None, air: false, blocked_from: None }],
         };
         for r in runs {

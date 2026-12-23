@@ -855,7 +855,9 @@ fn operation(
         suppressed: op.suppressed,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        feeds_filled: Vec::new(),
         imported: None,
+        speed_up_light_cuts: true,
     };
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
         None => None,

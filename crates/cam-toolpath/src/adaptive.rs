@@ -41,7 +41,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
-use crate::engagement::{engagement, side_cut_angle, uncut_area};
+use crate::engagement::{engagement, side_cut_angle, uncut_area, uncut_area_near};
 use crate::geom2::{TOL, arc_meets_seg, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
 use crate::pocket::{link_inside, stay_down_within};
@@ -80,6 +80,17 @@ pub struct Front {
     /// radius, so no link runs along the band with stock beside it (a routed link's first and last
     /// legs may cross `region`). `None`: all of `region`.
     pub links: Option<Vec<Region2>>,
+    /// A post of stock this front leaves standing between it and the one before, however narrow it
+    /// was made ([`leaves_post`]); named by [`findings`].
+    pub post: Option<Post>,
+}
+
+/// Where a front leaves a post of stock, by a point near it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Post {
+    Standing(Vec2),
+    /// The kernel could not measure what is left there.
+    Unmeasured(Vec2),
 }
 
 impl Front {
@@ -228,7 +239,7 @@ pub fn plan_with<K: Regions>(
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
     }
-    if !(ae.is_finite() && ae > 0.0 && ae <= r) {
+    if !(ae.is_finite() && ae > 0.0 && ae <= most_load(style) * r) {
         return Err(ToolpathError::Parameter { name: "radial width of cut", value: ae });
     }
     if !(radial_stock.is_finite() && r + radial_stock > 0.0) {
@@ -495,7 +506,7 @@ fn banded<K: Regions>(
             from_walls.push(filled(lp));
         }
     }
-    let grown = crate::offset::offset_regions(kernel, &from_walls, w)?;
+    let grown = crate::offset::offset_regions_until(kernel, &from_walls, w, stop)?;
     let one = std::slice::from_ref(piece);
     let zone = kernel.region_boolean(one, &grown, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     let zone: Vec<Region2> = zone.into_iter().filter(|g| area_of(g) > AIR_MIN_AREA * r * r).collect();
@@ -503,7 +514,7 @@ fn banded<K: Regions>(
         return Ok(Err(NOT_BLENDED_NO_ROOM));
     }
     // Clear of the band by the tool's radius: where links in the open stock may run.
-    let grown_more = crate::offset::offset_regions(kernel, &from_walls, w + r)?;
+    let grown_more = crate::offset::offset_regions_until(kernel, &from_walls, w + r, stop)?;
     let clear = kernel.region_boolean(one, &grown_more, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     // And the air beside the stock, where the tool touches no stock at all.
     let clear = match seed {
@@ -535,7 +546,7 @@ fn banded<K: Regions>(
     let mut fronts = Vec::with_capacity(zp.fronts.len());
     for f in zp.fronts {
         stop.check()?;
-        let chains = out_of_air(kernel, f.chains, &band)?;
+        let chains = out_of_air(kernel, f.chains, &band, stop)?;
         if chains.is_empty() {
             continue;
         }
@@ -564,20 +575,20 @@ fn banded<K: Regions>(
             // uncut) is on its left, so it runs the other way.
             let chains: Vec<Chain> = loops.iter().map(|lp| Chain { segs: lp.reversed().segs, closed: true }).collect();
             let chains = match seed {
-                Some(sd) => out_of_air(kernel, chains, sd)?,
+                Some(sd) => out_of_air(kernel, chains, sd, stop)?,
                 None => chains,
             };
             if chains.is_empty() {
                 continue;
             }
             let chains = order(chains, &mut pos);
-            fronts.push(Front { region, chains, width: ae, rounding: 0.0, links: None });
+            fronts.push(Front { region, chains, width: ae, rounding: 0.0, links: None, post: None });
         }
     }
     let whole = |lp: &Loop2| Chain { segs: lp.segs.clone(), closed: true };
     let ring: Vec<Chain> = piece.loops().map(whole).collect();
     let ring = match seed {
-        Some(sd) => out_of_air(kernel, ring, sd)?,
+        Some(sd) => out_of_air(kernel, ring, sd, stop)?,
         None => ring,
     };
     let ring = order(ring, &mut pos);
@@ -634,7 +645,7 @@ fn blended_fronts<K: Regions>(
     let as_hole = |c: Loop2| if c.is_ccw() == outer_ccw { c.reversed() } else { c };
     let rings = |loops: Vec<Chain>| -> Result<Vec<Chain>, ToolpathError> {
         match seed {
-            Some(s) => out_of_air(kernel, loops, s),
+            Some(s) => out_of_air(kernel, loops, s, stop),
             None => Ok(loops),
         }
     };
@@ -712,7 +723,7 @@ fn blended_fronts<K: Regions>(
         };
         // Nor do the stretches of a pass out in the air beside the stock (George 2026-12-16):
         // the pass starts and ends at the stock's edge.
-        let chains = out_of_air(kernel, chains, sd)?;
+        let chains = out_of_air(kernel, chains, sd, stop)?;
         if chains.is_empty() {
             continue;
         }
@@ -1069,27 +1080,43 @@ fn long_axis(g: &Region2) -> Axis {
     Axis { mu, u, lo, hi, across }
 }
 
-/// Whether a narrow region is open to the air along a side, so no slot: the strip of stock past a
-/// part's edge, with the air beside it, is cut in one pass along it. (A clamp's end, .1 in of stock
-/// past it: 78 circles were worked out up each strip, 2026-12-23.)
-fn open_sided<K: Regions>(kernel: &K, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
+/// How many places along a narrow region [`open_sided`] looks beside.
+const SIDE_STATIONS: usize = 9;
+
+/// The fewest of those places that can say: with only one or two in the stock it stays a slot.
+const SIDE_LOOKED: usize = 3;
+
+/// How much of a narrow region's length has air along one side of it before it is no slot.
+const SIDE_OPEN: f64 = 0.8;
+
+/// Whether the narrow region `g` is open to the air along one side, so no slot: the strip of stock
+/// past a part's edge, with the air beside it, is cut in one pass along it. (A clamp's end, .1 in
+/// of stock past it: 78 circles were worked out up each strip, 2026-12-23.) Looked at every tenth
+/// of its length where its long axis is in the stock at all, and open only when nearly all of
+/// those have air on the same side: a slot whose one wall ends part way, or whose mouth is open
+/// left and right, is still a slot (Verify Vera, 2026-12-23).
+fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
+    let outside =
+        |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
     let side = Vec2::new(-axis.u.y, axis.u.x) * (0.9 * axis.across);
-    for way in [side, side * -1.0] {
-        let mut open = 0;
-        for f in [0.3, 0.5, 0.7] {
-            let q = axis.mu + axis.u * (axis.lo + f * (axis.hi - axis.lo)) + way;
+    let (mut looked, mut open) = (0usize, [0usize; 2]);
+    for k in 1..=SIDE_STATIONS {
+        let f = k as f64 / (SIDE_STATIONS + 1) as f64;
+        let on = axis.mu + axis.u * (axis.lo + f * (axis.hi - axis.lo));
+        if outside(g, on)? {
+            continue;
+        }
+        looked += 1;
+        for (n, way) in open.iter_mut().zip([side, side * -1.0]) {
             for a in air {
-                if kernel.region_place(a, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
-                    open += 1;
+                if !outside(a, on + way)? {
+                    *n += 1;
                     break;
                 }
             }
         }
-        if open >= 2 {
-            return Ok(true);
-        }
     }
-    Ok(false)
+    Ok(looked >= SIDE_LOOKED && open.iter().any(|n| *n as f64 >= SIDE_OPEN * looked as f64))
 }
 
 /// `piece` cut like Fusion where it has narrow straight channels (George 2026-12-16): the fronts
@@ -1124,7 +1151,7 @@ fn with_channels<K: Regions>(
         }
         let axis = long_axis(&g);
         if let Some(a) = air
-            && open_sided(kernel, &axis, a)?
+            && open_sided(kernel, &g, &axis, a)?
         {
             continue;
         }
@@ -1178,7 +1205,7 @@ fn with_channels<K: Regions>(
     for sg in chans.iter().flat_map(|(ch, _)| ch.outer.segs.iter()) {
         for i in 0..=8 {
             let q = sg.point_at(i as f64 / 8.0);
-            if wall_distance(q) <= 1e-6 && !circles.iter().any(|(c, rho, _)| q.dist(*c) <= rho + ae) {
+            if wall_distance(q) <= 1e-6 && !circles.iter().any(|(c, rho, _)| q.dist(*c) <= rho + ae.min(r)) {
                 return Ok(None);
             }
         }
@@ -1208,12 +1235,12 @@ fn with_channels<K: Regions>(
             Chain { segs: split_full_circles(vec![Seg2::Arc { center: c, radius: rho, start: back, sweep: std::f64::consts::TAU }]), closed: true };
         let Some(end) = circle.segs.last().map(|s| s.end()) else { continue };
         pos = end;
-        fronts.push(Front { region: next.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None });
+        fronts.push(Front { region: next.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None, post: None });
         prev = next;
     }
     let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
     let loops = match &p.seed {
-        Some(s) => out_of_air(kernel, loops, s)?,
+        Some(s) => out_of_air(kernel, loops, s, stop)?,
         None => loops,
     };
     let ring = order(loops, &mut pos);
@@ -1339,7 +1366,7 @@ fn island_rings<K: Regions>(
         cleared = region.clone();
         // Only where it cuts: a stretch on floor already cut (or in the air beside the stock)
         // is left out.
-        let chains = out_of_air(kernel, vec![Chain { segs, closed: true }], prev)?;
+        let chains = out_of_air(kernel, vec![Chain { segs, closed: true }], prev, stop)?;
         if !chains.is_empty() {
             rings.push((region, chains));
         }
@@ -1417,7 +1444,7 @@ fn piece_plan_rounding<K: Regions>(
     };
     let push = |fronts: &mut Vec<Front>, pos: &mut Vec2, region: Vec<Region2>, chains: Vec<Chain>, width: f64, rounding: f64| {
         let chains = order(chains, pos);
-        fronts.push(Front { region, chains, width, rounding, links: None });
+        fronts.push(Front { region, chains, width, rounding, links: None, post: None });
     };
 
     // Blended (George 2026-12-16: "the blended passes should be the only way it cuts"): whole
@@ -1620,8 +1647,11 @@ fn piece_plan_rounding<K: Regions>(
     let mut rounder = air_round;
     let mut met = !grow_round;
     let limit_angle = side_cut_angle(ae, r);
+    // The widest the next front may be: narrower after one that would leave a post standing.
+    let mut widest = f64::INFINITY;
     while fronts.len() < MAX_LEVELS {
         stop.check()?;
+        let (was_rounder, was_met) = (rounder, met);
         // After rounded fronts, what is left is the corners' rests beyond the smallest blends:
         // their width keeps to the blends' (the blends' arcs are too short for `front_width`).
         // (Not when the kernel refused the rounded fronts early: then much may be left.)
@@ -1629,7 +1659,8 @@ fn piece_plan_rounding<K: Regions>(
         let w0 = match last_rho {
             Some(rho) => width_from(&fronts).min(concave_width(rho, r, ae).max(MIN_WIDTH_FRACTION * ae)),
             None => width_from(&fronts),
-        };
+        }
+        .min(widest);
         let mut built = None;
         let mut last_err = None;
         // Where two fronts close round an island they can meet at a point, and the kernel
@@ -1727,6 +1758,29 @@ fn piece_plan_rounding<K: Regions>(
             let more = next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + 1e-6;
             if more || rounder <= air_round { ((next, chains), w, plain) } else { ((prev.clone(), Vec::new()), w, None) }
         });
+        // Reaching farther than the tool's radius (its load, the thin walls it took, or a gap its
+        // round closed), a front can leave a post between it and the last: again, narrower where
+        // its width did it, else less round.
+        let mut post = None;
+        if let Some(((next, chains), w, plain)) = &built
+            && !chains.is_empty()
+            && (*w > r + TOL || plain.is_some() && *w + rounder.max(air_round) > r + TOL)
+        {
+            let plain = if *w <= r + TOL { plain.as_ref().map(|p| p.1.as_slice()) } else { None };
+            post = leaves_post(kernel, &piece, &prev, next, chains, plain, r, stop)?;
+            if post.is_some() && *w <= r + TOL && rounder > air_round {
+                rounder = stalled_round(rounder, air_round, ae);
+                met = true;
+                base = None;
+                continue;
+            }
+            if post.is_some() && w0 > r / 2.0 {
+                widest = w0 * POST_NARROWER;
+                (rounder, met) = (was_rounder, was_met);
+                continue;
+            }
+        }
+        widest = f64::INFINITY;
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
@@ -1743,7 +1797,7 @@ fn piece_plan_rounding<K: Regions>(
             Some((at, region, chains, width)) => {
                 fronts.truncate(at);
                 let mut from = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map(|s| s.end()).unwrap_or(centre);
-                fronts.push(Front { region: region.clone(), chains: order(chains, &mut from), width, rounding: 0.0, links: None });
+                fronts.push(Front { region: region.clone(), chains: order(chains, &mut from), width, rounding: 0.0, links: None, post: None });
                 pos = from;
                 *prev = region;
                 *settling = false;
@@ -1770,7 +1824,7 @@ fn piece_plan_rounding<K: Regions>(
                 None => {
                     let loops: Vec<Chain> = piece.loops().map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
                     let loops = match &seed {
-                        Some(s) => out_of_air(kernel, loops, s)?,
+                        Some(s) => out_of_air(kernel, loops, s, stop)?,
                         None => loops,
                     };
                     order(loops, &mut pos)
@@ -1780,19 +1834,24 @@ fn piece_plan_rounding<K: Regions>(
             return Ok(Piece { region: piece, centre, helix, fronts, ring, unreached, seed, blended: false, not_blended });
         }
         base = plain.as_ref().map(|p| p.0.clone());
+        // (Going back must not leave a post either: such a front is no place to go back to.)
         if undo.is_none()
             && let Some((region, chains, width)) = plain
+            && (width <= r + TOL || leaves_post(kernel, &piece, &prev, &region, &chains, None, r, stop)?.is_none())
         {
             undo = Some((fronts.len(), region, chains, width));
         }
         push(&mut fronts, &mut pos, next.clone(), chains, w, 0.0);
+        if let Some(front) = fronts.last_mut() {
+            front.post = post;
+        }
         prev = next;
         reached(prev.iter().map(area_of).sum());
         // Stock left only round one island, and not far from it: whole rings round the island
         // from here (George 2026-12-16, "cut like Fusion"; the fronts would be chopped into short
         // pieces against it).
         if style == FrontStyle::Sharp && !piece.holes.is_empty() {
-            match island_rings(kernel, &piece, &prev, r, ae, stop) {
+            match rings_whole(kernel, &piece, &prev, r, ae, stop) {
                 Ok(Some(rings)) => {
                     for (region, chains) in rings {
                         push(&mut fronts, &mut pos, region, chains, ae, 0.0);
@@ -1810,6 +1869,142 @@ fn piece_plan_rounding<K: Regions>(
         }
     }
     Err(ToolpathError::TooManyPasses)
+}
+
+/// The most side load [`plan`] takes, as a multiple of the tool radius: George's .600 in on a .75 in
+/// tool. Only the [`FrontStyle::Sharp`] passes are checked for posts, so the others keep to the radius.
+pub fn most_load(style: FrontStyle) -> f64 {
+    if style == FrontStyle::Sharp { MOST_LOAD } else { 1.0 }
+}
+
+/// See [`most_load`].
+pub const MOST_LOAD: f64 = 1.6;
+
+/// How much narrower a front is tried again when it would leave a post standing.
+const POST_NARROWER: f64 = 0.9;
+
+/// Said where what a pass leaves could not be measured ([`Post::Unmeasured`]).
+pub const POST_UNMEASURED_NOTE: &str =
+    "Stock may be left standing here: what this pass leaves could not be checked. A smaller optimal load may cut it all";
+
+/// The least area (mm²) of stock standing between two passes that counts as a post, not rounding.
+const POST_LEAST: f64 = 0.01;
+
+/// The first post of stock found that cutting `chains`, from the front `prev` to the front `next`,
+/// leaves standing between them, that no pass reaches: possible once a front reaches farther than the tool's radius
+/// `r` (two passes meeting at a corner cover less of it than a straight pair). A post lies in
+/// `next`, farther than `r` from `prev` and from every chain: past a chain the tool's own radius
+/// covers it, and by the piece's edge the finish ring does. Exact ([`uncut_area_near`]), looked for
+/// round points a radius apart along the chains and along `prev`'s edge off the walls; for a front no
+/// wider than the radius only where its round closed a gap, along the chains `plain` it had there.
+#[allow(clippy::too_many_arguments)]
+fn leaves_post<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    prev: &[Region2],
+    next: &[Region2],
+    chains: &[Chain],
+    plain: Option<&[Chain]>,
+    r: f64,
+    stop: Stop,
+) -> Result<Option<Post>, ToolpathError> {
+    let walls: Vec<Seg2> = piece.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let mut swept = boundary_segs(prev);
+    swept.extend(chains.iter().flat_map(|c| c.segs.iter().copied()));
+    let along = plain.unwrap_or(chains).iter().map(|c| c.segs.as_slice());
+    let before = prev.iter().filter(|_| plain.is_none()).flat_map(|g| g.loops()).map(|l| l.segs.as_slice());
+    let mut looks: Vec<Vec2> = Vec::new();
+    for path in along.chain(before) {
+        // How far on the next point to look round is.
+        let mut to_go = 0.0;
+        for s in path {
+            let len = s.length();
+            while to_go <= len {
+                looks.push(s.point_at(if len > TOL { to_go / len } else { 0.0 }));
+                to_go += r;
+            }
+            to_go -= len;
+        }
+    }
+    looks.retain(|p| walls.iter().all(|w| w.distance_to(*p) > TOL));
+    if plain.is_some() {
+        looks.retain(|p| chains.iter().flat_map(|c| &c.segs).all(|s| s.distance_to(*p) > TOL));
+    }
+    swept.extend(walls);
+    let edges: Vec<Seg2> = [prev, next].into_iter().flat_map(boundary_segs).collect();
+    for at in looks {
+        stop.check()?;
+        if plainly_cut(prev, next, &edges, &swept, at, r) {
+            continue;
+        }
+        match uncut_area_near(kernel, next, prev, &swept, at, r, 2.0 * r) {
+            Ok(area) if area <= POST_LEAST => {}
+            Ok(_) => return Ok(Some(Post::Standing(at))),
+            // What the kernel can't measure is taken as a post: a narrower front, never a refusal.
+            Err(ToolpathError::Kernel(_)) => return Ok(Some(Post::Unmeasured(at))),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// The most times a square of [`plainly_cut`] is quartered: a side of 1/16 of the tool's radius.
+const QUARTERED: u32 = 6;
+
+/// Whether every point within `2 r` of `at` is certain to be cut or no stock, quickly: squares
+/// quartered until each lies wholly within `r` of one of `swept`, or crosses none of `edges` (the
+/// boundaries of `prev` and `next`) with its middle outside `next` or inside `prev`. `false` only
+/// says it is not certain, for the exact measure to settle.
+fn plainly_cut(prev: &[Region2], next: &[Region2], edges: &[Seg2], swept: &[Seg2], at: Vec2, r: f64) -> bool {
+    let near = |segs: &[Seg2], within: f64| -> Vec<Seg2> { segs.iter().filter(|s| s.distance_to(at) < within).copied().collect() };
+    let swept = near(swept, 4.0 * r);
+    let edges = near(edges, 4.0 * r);
+    let mut squares = vec![(at, 2.0 * r, 0)];
+    while let Some((c, half, depth)) = squares.pop() {
+        let corner = half * std::f64::consts::SQRT_2;
+        if c.dist(at) - corner > 2.0 * r || swept.iter().any(|s| s.distance_to(c) + corner <= r) {
+            continue;
+        }
+        let whole = edges.iter().all(|s| s.distance_to(c) > corner + TOL);
+        if whole && (prev.iter().any(|g| g.contains(c)) || !next.iter().any(|g| g.contains(c))) {
+            continue;
+        }
+        if whole && swept.iter().all(|s| s.distance_to(c) > r) || depth == QUARTERED {
+            return false;
+        }
+        let q = half / 2.0;
+        squares.extend([(q, q), (q, -q), (-q, q), (-q, -q)].map(|(x, y)| (c + Vec2::new(x, y), q, depth + 1)));
+    }
+    true
+}
+
+/// [`island_rings`] no wider apart than leaves no post between them.
+fn rings_whole<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    prev: &[Region2],
+    r: f64,
+    ae: f64,
+    stop: Stop,
+) -> Result<Option<Vec<(Vec<Region2>, Vec<Chain>)>>, ToolpathError> {
+    let mut width = ae;
+    loop {
+        let rings = island_rings(kernel, piece, prev, r, width, stop)?;
+        let Some(made) = rings.as_ref().filter(|_| width > r + TOL) else { return Ok(rings) };
+        let mut last = prev;
+        let mut post = false;
+        for (region, chains) in made {
+            if leaves_post(kernel, piece, last, region, chains, None, r, stop)?.is_some() {
+                post = true;
+                break;
+            }
+            last = region;
+        }
+        if !post {
+            return Ok(rings);
+        }
+        width = (width * POST_NARROWER).max(r);
+    }
 }
 
 /// The radius of the arcs a pass eases out of the cut on and the next eases in on, as a multiple
@@ -2024,26 +2219,41 @@ const HUG_DETOUR: f64 = 6.0;
 /// The most of an island's outline a way round it may follow.
 const HUG_SHARE: f64 = 0.75;
 
-/// The way from `a` to `b` along one of `region`'s holes (an island's wall) when both lie on it,
-/// the shorter way round whose every stretch lies on floor in `cleared`, no longer than `most`;
-/// `None` otherwise.
-/// Whether a way round an island lies wholly in `swept` (sampled along each piece), so it may
-/// run at the link feed.
-fn hug_swept<K: Regions>(kernel: &K, swept: &[Region2], way: &[Seg2]) -> Result<bool, ToolpathError> {
-    for seg in way {
-        for q in [seg.start(), seg.mid(), seg.end()] {
-            let mut inside = false;
-            for region in swept {
-                inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
+/// How far apart a way round an island is looked at, in mm.
+const HUG_LOOK: f64 = 0.5;
+
+/// Whether every point looked at on `seg`, no more than [`HUG_LOOK`] apart, lies in `swept`.
+fn seg_in<K: Regions>(kernel: &K, swept: &[Region2], seg: &Seg2) -> Result<bool, ToolpathError> {
+    let n = (seg.length() / HUG_LOOK).ceil().clamp(4.0, 4096.0) as usize;
+    for i in 0..=n {
+        let q = seg.point_at(i as f64 / n as f64);
+        let mut inside = false;
+        for region in swept {
+            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                inside = true;
+                break;
             }
-            if !inside {
-                return Ok(false);
-            }
+        }
+        if !inside {
+            return Ok(false);
         }
     }
     Ok(true)
 }
 
+/// Whether a way round an island lies wholly in `swept`, so it may run at the link feed.
+fn hug_swept<K: Regions>(kernel: &K, swept: &[Region2], way: &[Seg2]) -> Result<bool, ToolpathError> {
+    for seg in way {
+        if !seg_in(kernel, swept, seg)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The way from `a` to `b` along one of `region`'s holes (an island's wall) when both lie on it,
+/// the shorter way round whose every stretch lies on floor in `cleared`, no longer than `most`;
+/// `None` otherwise.
 fn round_the_island<K: Regions>(
     kernel: &K,
     region: &Region2,
@@ -2087,20 +2297,7 @@ fn round_the_island<K: Regions>(
             if len > most || len > HUG_DETOUR * a.dist(b) || len > HUG_SHARE * whole || best.as_ref().is_some_and(|w| w.0 <= len) {
                 continue;
             }
-            let mut fits = true;
-            'check: for s in &way {
-                for f in [0.25, 0.5, 0.75] {
-                    let p = s.point_at(f);
-                    let mut any = false;
-                    for c in cleared {
-                        any |= kernel.region_place(c, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
-                    }
-                    if !any {
-                        fits = false;
-                        break 'check;
-                    }
-                }
-            }
+            let fits = hug_swept(kernel, cleared, &way)?;
             if fits {
                 best = Some((len, way));
             }
@@ -2108,6 +2305,108 @@ fn round_the_island<K: Regions>(
         return Ok(best.map(|b| b.1));
     }
     Ok(None)
+}
+
+/// `slowed` (as [`slow_stretches`] gives it) with its stretches faster than a light cut kept so
+/// only while the tool's centre is on floor `swept` before. The engagement is measured with each
+/// front after the whole one before it; the passes run in another order where that saves lifts
+/// ([`pass_order`]), and then a stretch measured clear can still have stock before it.
+fn clear_on_swept<K: Regions>(
+    kernel: &K,
+    swept: &[Region2],
+    segs: &[Seg2],
+    slowed: &[(f64, f64, f64)],
+    up_to: f64,
+) -> Result<Vec<(f64, f64, f64)>, ToolpathError> {
+    if slowed.iter().all(|s| s.2 <= FEED_UP_MAX) {
+        return Ok(slowed.to_vec());
+    }
+    let point = |along: f64| {
+        let mut left = along;
+        for (i, s) in segs.iter().enumerate() {
+            let len = s.length();
+            if left <= len || i + 1 == segs.len() {
+                return Some(s.point_at((left / len.max(TOL)).clamp(0.0, 1.0)));
+            }
+            left -= len;
+        }
+        None
+    };
+    let on = |along: f64| -> Result<bool, ToolpathError> {
+        let Some(q) = point(along) else { return Ok(false) };
+        for region in swept {
+            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut out: Vec<(f64, f64, f64)> = Vec::new();
+    for &(from, to, factor) in slowed {
+        if factor <= FEED_UP_MAX {
+            out.push((from, to, factor));
+            continue;
+        }
+        let n = ((to - from) / HUG_LOOK).ceil().clamp(1.0, 4096.0) as usize;
+        let at = |k: usize| from + (to - from) * k as f64 / n as f64;
+        let first = out.len();
+        let mut before = on(from)?;
+        for k in 1..=n {
+            let here = on(at(k))?;
+            let f = if before && here { factor } else { up_to };
+            match out.get_mut(first..).and_then(|o| o.last_mut()) {
+                Some(last) if last.2 == f => last.1 = at(k),
+                _ => out.push((at(k - 1), at(k), f)),
+            }
+            before = here;
+        }
+    }
+    Ok(out)
+}
+
+/// The arcs easing out of a pass or into the next at `z`: at the link feed while the tool's centre
+/// is on floor swept before (its whole disc then over cut floor, as on a link), at the cutting
+/// feed for the rest. On a step cut across its width (George's clamp, 2026-12-23) these arcs over
+/// cut floor were a quarter of the time.
+fn lead_moves<K: Regions>(
+    kernel: &K,
+    path: &mut Path,
+    role: solidcraft_cam_model::MoveRole,
+    arcs: &[Seg2],
+    z: f64,
+    split: crate::pocket::SweptSplit<'_>,
+) -> Result<(), ToolpathError> {
+    let swept = |q: Vec2| -> Result<bool, ToolpathError> {
+        for region in split.swept {
+            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    for a in arcs {
+        let n = (a.length() / HUG_LOOK).ceil().clamp(4.0, 256.0) as usize;
+        let at = |k: usize| k as f64 / n as f64;
+        // Stretches between two points looked at, fast where both are on swept floor.
+        let mut runs: Vec<(usize, bool)> = Vec::new();
+        let mut before = swept(a.point_at(0.0))?;
+        for k in 1..=n {
+            let here = swept(a.point_at(at(k)))?;
+            let fast = before && here;
+            match runs.last_mut() {
+                Some(r) if r.1 == fast => r.0 = k,
+                _ => runs.push((k, fast)),
+            }
+            before = here;
+        }
+        let mut from = 0;
+        for (to, fast) in runs {
+            let part = if from == 0 && to == n { *a } else { a.part(at(from), at(to)) };
+            path.tagged(role, |p| p.seg(&part, z, z, if fast { split.fast } else { split.cut }));
+            from = to;
+        }
+    }
+    Ok(())
 }
 
 /// The lead radii tried at a pass end, largest first, as multiples of the tool radius: the wide
@@ -2452,7 +2751,7 @@ pub fn next_front<K: Regions>(
     // thousandths of the time. It is given only when it holds every side of the last front's
     // region (so the front never shrinks). Where the kernel refuses that front, the bands build
     // it as before.
-    if let Some(grown) = crate::dilate::grow_any(prev, ae) {
+    if let Some(grown) = crate::dilate::grow_any(prev, ae, stop) {
         match front_from(kernel, &grown, prev, piece) {
             Err(ToolpathError::Kernel(_)) => {}
             other => return other,
@@ -2721,12 +3020,12 @@ const AIR_EDGE: f64 = 1e-3;
 /// (George, 2026-12-09: no wasted circles when the cut is open). What is kept runs along the
 /// part's walls and the stock's; a loop cut by the air becomes open chains, each starting and
 /// ending on floor the fronts have cleared. Unchanged when the air cannot be grown exactly.
-fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2]) -> Result<Vec<Chain>, ToolpathError> {
+fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2], stop: Stop) -> Result<Vec<Chain>, ToolpathError> {
     let Some(grown) = crate::grow::grow_exactly(air, AIR_EDGE) else { return Ok(loops) };
     let keep = [(String::new(), grown)];
     let mut out = Vec::new();
     for lp in loops {
-        let runs = crate::clip::runs(kernel, &lp.segs, lp.closed, &keep)?;
+        let runs = crate::clip::runs(kernel, &lp.segs, lp.closed, &keep, stop)?;
         if runs.len() == 1 && runs[0].dropped.is_none() {
             out.push(lp);
             continue;
@@ -3188,22 +3487,7 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
     Ok(Some((steps, areas)))
 }
 
-/// The rapid rate a lift is timed at against a link (mm/min): 1000 in/min, at or under every
-/// machine in the shop.
-pub const LIFT_RAPID: f64 = 25_400.0;
-
-/// How many times the cutting feed a link over cut floor runs (George 2026-12-22, beside Fusion:
-/// his links fed at the cutting feed took minutes).
-pub const LINK_FEED_TIMES: f64 = 3.0;
-
-/// The fastest link feed (mm/min): 200 in/min.
-pub const LINK_FEED_MOST: f64 = 5080.0;
-
-/// The feed of a link over cut floor for a cutting feed `cutting`: [`LINK_FEED_TIMES`] as fast,
-/// at most [`LINK_FEED_MOST`], never slower than the cut.
-pub fn link_feed(cutting: f64) -> f64 {
-    (cutting * LINK_FEED_TIMES).min(LINK_FEED_MOST).max(cutting)
-}
+pub use solidcraft_cam_surface::hop::{LIFT_RAPID, LINK_FEED_MOST, LINK_FEED_TIMES, link_feed};
 
 /// The longest link worth staying down for instead of a lift `drop` above the floor and back,
 /// the link at `feeds.cutting`: a lift rapids up and across `d` at [`LIFT_RAPID`] and feeds back
@@ -3211,6 +3495,19 @@ pub fn link_feed(cutting: f64) -> f64 {
 fn stay_down_reach(d: f64, drop: f64, feeds: &Feeds, r: f64) -> f64 {
     let lift = if drop > 0.0 && feeds.plunge > 0.0 { drop / feeds.plunge + (drop + d) / LIFT_RAPID } else { 0.0 };
     (feeds.cutting * lift).max(r * 2.0 * STAY_DOWN_DIAMETERS)
+}
+
+/// When a part of a level's clearing starts, if stage times are on (see
+/// [`solidcraft_cam_surface::stage_times`]).
+fn slow_start() -> Option<std::time::Instant> {
+    solidcraft_cam_surface::stage_times::on().then(std::time::Instant::now)
+}
+
+/// Prints what a level's clearing spent its time on, where that was slow.
+fn slow_end(began: Option<std::time::Instant>, what: &str) {
+    if let Some(secs) = began.map(|t| t.elapsed().as_secs_f64()).filter(|s| *s >= crate::rough3d::SLOW_STAGE) {
+        solidcraft_cam_surface::stage_times::print(&format!("3D adaptive: slow: {what}"), secs);
+    }
 }
 
 fn cut_plan_spread<K: Regions>(
@@ -3225,6 +3522,7 @@ fn cut_plan_spread<K: Regions>(
     stop: Stop,
     spread: Option<Spread<'_>>,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let t = slow_start();
     let regions = material;
     let pieces = &plan.pieces;
     // One piece: its fronts are measured at once instead (several pieces already fill the threads).
@@ -3235,8 +3533,11 @@ fn cut_plan_spread<K: Regions>(
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+    slow_end(t, "clearing: measuring the load");
+    let t = slow_start();
     let limit = side_cut_angle(ae, cutter.radius);
-    let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
+    let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> =
+        pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit, link_feed(feeds.cutting) / feeds.cutting, feeds.light_cuts)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
     let mut path = Path::new(*feeds);
@@ -3258,7 +3559,7 @@ fn cut_plan_spread<K: Regions>(
                 // Entered from outside the stock: straight down in the air beside it, at the
                 // plunge feed from the retract height (the whole column is air, see
                 // `clear_level_air`).
-                path.retract_and_enter(hs, z, passes.retract_height, passes.clearance_height);
+                path.retract_and_land(hs, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
             }
             let linked = piece.seed.is_none()
                 && match path.pos() {
@@ -3286,7 +3587,7 @@ fn cut_plan_spread<K: Regions>(
                     None,
                 )?)
             {
-                path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
+                enter_above(&mut path, hs, z_above, i > 0, passes, &link_feeds);
             }
             if piece.seed.is_none() {
                 descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
@@ -3294,7 +3595,9 @@ fn cut_plan_spread<K: Regions>(
             // Where the last chain ended at this level, and its direction there.
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
+            let t = slow_start();
             let (steps, areas) = pass_order(kernel, piece, stop)?;
+            slow_end(t, "clearing: order of the passes");
             {
                 for step in &steps {
                     let (k, c) = (step.k, step.c);
@@ -3306,7 +3609,7 @@ fn cut_plan_spread<K: Regions>(
                     // region, wider than where its links may run.
                     let arcs_in: &[Region2] = if front.links.is_some() { &front.region } else { cleared };
                     stop.check()?;
-                    let slowed = slow_of(pi, k, c);
+                    let slowed = &clear_on_swept(kernel, before, &chain.segs, slow_of(pi, k, c), feeds.light_cuts)?;
                     // The pass without its short runs along the wall: see [`off_the_wall`].
                     let short = if piece.ring.is_empty() || chain.closed { None } else { off_the_wall(&piece.region, &chain.segs, WALL_RUN * ae) };
                     let ended: &[Seg2] = short.as_ref().map_or(&chain.segs, |s| s.ended.as_slice());
@@ -3343,7 +3646,7 @@ fn cut_plan_spread<K: Regions>(
                         && let Some(end) = out_arcs.last().map(|a| a.end())
                         && link_inside(kernel, cleared, end, in_arc.start())?
                     {
-                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&out_arcs, z));
+                        lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &out_arcs, z, split)?;
                         start_arc = Some(in_arc);
                         started = Some(sh);
                     }
@@ -3365,15 +3668,14 @@ fn cut_plan_spread<K: Regions>(
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
                         && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, q, t1, cutter.radius)?
                     {
-                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&out_arcs, z));
+                        lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &out_arcs, z, split)?;
                         start_arc = Some(in_arc);
                     }
                     let q = start_arc.map(|a| a.start()).unwrap_or(q);
                     let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
-                    let lead_in = |path: &mut Path| {
-                        if let Some(a) = start_arc {
-                            path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[a], z));
-                        }
+                    let lead_in = |path: &mut Path| match start_arc {
+                        Some(a) => lead_moves(kernel, path, solidcraft_cam_model::MoveRole::LeadIn, &[a], z, split),
+                        None => Ok(()),
                     };
                     let prev_end = last_end;
                     last_end = segs.last().map(|s| (s.end(), s.end_tangent()));
@@ -3391,7 +3693,7 @@ fn cut_plan_spread<K: Regions>(
                         && link_inside(kernel, cleared, h, q)?
                     {
                         crate::pocket::link_to(kernel, &mut path, split, q, z)?;
-                        lead_in(&mut path);
+                        lead_in(&mut path)?;
                         path.segs_at_slowed(segs, z, slowed);
                     } else if down
                         && let far = reach(path.pos(), q, z)
@@ -3412,7 +3714,7 @@ fn cut_plan_spread<K: Regions>(
                         // Routed through the front before (all swept), its first and last legs
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.
-                        lead_in(&mut path);
+                        lead_in(&mut path)?;
                         path.segs_at_slowed(segs, z, slowed);
                     } else if !chain.closed {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
@@ -3424,16 +3726,28 @@ fn cut_plan_spread<K: Regions>(
                             && h.dist(e) <= TOL
                             && let Some(a) = ease_arc_any(kernel, arcs_in, air, e, t, cutter.radius)?
                         {
-                            path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[a], z));
+                            lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &[a], z, split)?;
                         }
                         // An open chain starts on floor an earlier front cut at this level: the tool
                         // comes down there, not at the start of an easing arc, which may lie over
                         // floor the tool's centre has not crossed.
-                        path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
+                        path.retract_and_land(q, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
                         path.segs_at_slowed(segs, z, slowed);
+                    } else if let Some(floor) =
+                        floor_beside(kernel, before, arcs_in, chain.segs.first().map_or(q, |s| s.start()), BESIDE_STEPOVERS * ae)?
+                    {
+                        // Straight down on floor already cut (or in the air beside the stock) next
+                        // to the pass, and across into it at the cutting feed. Ramped down along the
+                        // pass, a round about the part was fed its whole way down outside the stock.
+                        let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
+                        path.retract_and_land(floor, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        if floor.dist(q) > TOL {
+                            path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(q, z), feeds.cutting));
+                        }
+                        path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
-                        path.retract_and_enter(q, z_above, passes.retract_height, passes.clearance_height);
+                        enter_above(&mut path, q, z_above, i > 0, passes, &link_feeds);
                         descend_on_loop(&mut path, &chain.segs, z_above, z, passes, feeds, slowed);
                     }
                 }
@@ -3445,7 +3759,7 @@ fn cut_plan_spread<K: Regions>(
             let ring_split = crate::pocket::SweptSplit { swept: &swept_all, fast: link_feeds.cutting, cut: feeds.cutting };
             for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
-                let slowed = slow_of(pi, piece.fronts.len(), c);
+                let slowed = &clear_on_swept(kernel, &swept_all, &chain.segs, slow_of(pi, piece.fronts.len(), c), feeds.light_cuts)?;
                 let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
                 match here {
@@ -3467,7 +3781,7 @@ fn cut_plan_spread<K: Regions>(
                             false,
                             Some(ring_split),
                         )? {
-                            path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
+                            path.retract_and_land(q, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
                         }
                     }
                 }
@@ -3478,7 +3792,10 @@ fn cut_plan_spread<K: Regions>(
     }
     let moves = path.finish(passes.clearance_height);
     let bottom = levels.last().copied().unwrap_or(passes.bottom);
+    slow_end(t, "clearing: linking the passes");
+    let t = slow_start();
     let found = grouped(findings_of(kernel, regions, plan, &measured, cutter.radius, ae, bottom, stop)?);
+    slow_end(t, "clearing: notes on the load");
     Ok((moves, found))
 }
 
@@ -3609,7 +3926,7 @@ pub fn clear_level_air<K: Regions>(
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
     }
-    if !(ae.is_finite() && ae > 0.0 && ae <= r) {
+    if !(ae.is_finite() && ae > 0.0 && ae <= most_load(style) * r) {
         return Err(ToolpathError::Parameter { name: "radial width of cut", value: ae });
     }
     if !(z.is_finite() && entry.from.is_finite() && entry.from >= z) {
@@ -3660,6 +3977,7 @@ pub fn clear_level_air<K: Regions>(
             if let Some(a) = air {
                 check_regions(a)?;
             }
+            let began = slow_start();
             let mut plan = plan_centres(
                 kernel,
                 t.to_vec(),
@@ -3672,6 +3990,7 @@ pub fn clear_level_air<K: Regions>(
                 spread,
                 air,
             )?;
+            slow_end(began, "clearing: planning the passes");
             plan.asked_helix = helix;
             // The floor is only read when no material is given.
             (plan, if material.is_some() { Vec::new() } else { grow(kernel, t, r, stop)? })
@@ -3688,6 +4007,44 @@ pub fn clear_level_air<K: Regions>(
     let made = cut_plan_spread(kernel, &plan, &material, cutter, &passes, &[z], ae, feeds, stop, spread)?;
     progress(1.0);
     Ok(made)
+}
+
+/// Up and down over `p` to `z_above`, the floor of the level above: fast where the level before was
+/// cut in this same plan, so its column is open. Over the first level the column is not known to be
+/// (the stock can stand higher than the operation's top): the plunge feed from over the stock.
+fn enter_above(path: &mut Path, p: Vec2, z_above: f64, cut_before: bool, passes: &Passes, links: &Feeds) {
+    if cut_before {
+        path.retract_and_land(p, z_above, passes.retract_height, passes.clearance_height, links.cutting);
+    } else {
+        path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
+    }
+}
+
+/// How far (in stepovers) the floor a tool comes down on may be from the pass beside it
+/// ([`floor_beside`]): the pass before lies a stepover off, and farther than that the way across
+/// would be a cut of its own.
+const BESIDE_STEPOVERS: f64 = 1.5;
+
+/// Where the tool may come straight down beside a pass that starts at `q`: `q` itself where it lies
+/// in `cut` (floor the tool has cleared, or air), else the nearest point of `cut`, from which the
+/// straight way to `q` stays inside `within` and is no longer than `reach`. `None` when there is no
+/// such point.
+fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: Vec2, reach: f64) -> Result<Option<Vec2>, ToolpathError> {
+    let on = |p: Vec2| -> Result<bool, ToolpathError> {
+        for region in cut {
+            if kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if on(q)? {
+        return Ok(Some(q));
+    }
+    match crate::link::nearest_inside(cut, q) {
+        Some(p) if p.dist(q) <= reach && on(p)? && link_inside(kernel, within, p, q)? => Ok(Some(p)),
+        _ => Ok(None),
+    }
 }
 
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
@@ -3767,8 +4124,12 @@ pub const FEED_UP_MAX: f64 = 1.5;
 /// `(from, to, factor)` in mm along the chain. A stretch runs from the sample before an
 /// over-limit sample to the one after it (each interval between two samples takes the worse of
 /// its ends), so the rise between samples is inside it. Where a closed loop is entered by a
-/// ramp, the ramp's share runs at the ramp feed, unslowed, at partial depth.
-pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<Vec<(f64, f64, f64)>>> {
+/// ramp, the ramp's share runs at the ramp feed, unslowed, at partial depth. A stretch that
+/// touches nothing at either sample (the back half of a loop up a slot, over floor the one
+/// before it cut) runs `clear` times the cutting feed, as a link over that floor does; the
+/// stretch that meets the stock again is a light cut's. A light cut runs up to `up_to` times the
+/// cutting feed (at most [`FEED_UP_MAX`]).
+pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64, clear: f64, up_to: f64) -> Vec<Vec<Vec<(f64, f64, f64)>>> {
     let mut out: Vec<Vec<Vec<(f64, f64, f64)>>> = passes_of(piece).map(|(chains, _)| vec![Vec::new(); chains.len()]).collect();
     let mut i = 0;
     while i < samples.len() {
@@ -3784,11 +4145,13 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64) -> Vec<Vec<
             let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
             let factor = if worst > limit + slow_tolerance(limit) {
                 ((limit / worst / SLOW_STEP).floor() * SLOW_STEP).max(SLOW_MIN)
+            } else if m > 0 && worst <= 1e-9 && clear > FEED_UP_MAX {
+                clear
             } else if worst < limit && worst < std::f64::consts::FRAC_PI_2 {
                 // A light cut goes faster, so the chip stays as thick as at the
                 // full stepover (George 2026-12-16: "vary the feed with the load"): the chip
                 // thins as the sine of the engagement angle.
-                let up = (limit.min(std::f64::consts::FRAC_PI_2).sin() / worst.max(1e-3).sin()).min(FEED_UP_MAX);
+                let up = (limit.min(std::f64::consts::FRAC_PI_2).det_sin() / worst.max(1e-3).det_sin()).min(up_to.min(FEED_UP_MAX));
                 let up = (up / SLOW_STEP).floor() * SLOW_STEP;
                 if up <= 1.0 + 1e-9 {
                     continue;
@@ -3897,6 +4260,10 @@ fn measure_front<K: Regions>(
     spacing: f64,
     stop: Stop,
 ) -> Result<Vec<Sample>, ToolpathError> {
+    check_regions(prev)?;
+    if !(r.is_finite() && r > 0.0) {
+        return Err(ToolpathError::Parameter { name: "tool radius", value: r });
+    }
     let mut out = Vec::new();
     // Cleared before this front: the previous front region grown by r, as that region plus the
     // sweep of its boundary.
@@ -4071,6 +4438,12 @@ fn findings_of<K: Regions>(
         if let Some(p) = piece.unreached {
             out.push(Finding { at: at3(p), kind: FindingKind::Unreached });
         }
+        for post in piece.fronts.iter().filter_map(|f| f.post) {
+            out.push(match post {
+                Post::Standing(p) => Finding { at: at3(p), kind: FindingKind::Unreached },
+                Post::Unmeasured(p) => Finding { at: at3(p), kind: FindingKind::note(POST_UNMEASURED_NOTE, &[]) },
+            });
+        }
         if let Some(why) = piece.not_blended {
             out.push(Finding {
                 at: at3(piece.centre),
@@ -4231,6 +4604,28 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_look_for_a_post_never_calls_standing_stock_cut() {
+        // Stock from x 10 to 10 + w, cut to its far edge by one pass there, by a tool of radius 5:
+        // past w = 10 a strip w - 10 wide stands down the middle.
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let (prev, r) = ([Region2 { outer: rect(0.0, 0.0, 10.0, 60.0), holes: vec![] }], 5.0);
+        let mut quick = 0;
+        for (w, stands) in [(4.0, false), (8.0, false), (9.9, false), (10.1, true), (12.0, true)] {
+            let next = [Region2 { outer: rect(0.0, 0.0, 10.0 + w, 60.0), holes: vec![] }];
+            let swept = boundary_segs(&[prev[0].clone(), next[0].clone()]);
+            for at in (0..13).flat_map(|i| (0..5).map(move |j| Vec2::new(10.0 + w * f64::from(j) / 4.0, 5.0 * f64::from(i)))) {
+                let exact = uncut_area_near(&kernel, &next, &prev, &swept, at, r, 2.0 * r).unwrap();
+                let cut = plainly_cut(&prev, &next, &swept, &swept, at, r);
+                assert!(!cut || exact <= POST_LEAST, "{w} at {at:?}: {exact} mm2 stands");
+                quick += usize::from(cut);
+                assert!(stands || exact <= POST_LEAST, "{w} at {at:?}: {exact} mm2 stands");
+            }
+        }
+        // And it is of use: it settles every look at 4 and 8, all but the closest fit.
+        assert!(quick >= 130, "{quick} settled");
+    }
+
+    #[test]
     fn a_left_turn_between_passes_moves_is_rounded_to_the_radius_asked() {
         // A square corner: the rounding touches each line one radius back from the corner.
         let a = Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) };
@@ -4254,6 +4649,59 @@ mod tests {
         assert!(arc.start().dist(w2.end()) < 1e-9 && arc.end().dist(s2.start()) < 1e-9);
         let (ta, tb) = (arc.end_tangent().normalized().unwrap(), s2.start_tangent().normalized().unwrap());
         assert!(ta.dot(tb) > 1.0 - 1e-9, "the rounding runs on into the arc");
+    }
+
+    /// A strip of stock with the air all along one side is no slot; a slot whose one wall ends part
+    /// way, or with air on the left at one end and the right at the other, still is.
+    #[test]
+    fn a_narrow_strip_is_open_only_with_air_along_nearly_all_of_the_same_side() {
+        let one = |outer: Loop2| Region2 { outer, holes: vec![] };
+        let strip = one(rect(0.0, 0.0, 40.0, 2.0));
+        let axis = long_axis(&strip);
+        let below = |x0: f64, x1: f64| one(rect(x0, -5.0, x1, 0.2));
+        let above = |x0: f64, x1: f64| one(rect(x0, 1.8, x1, 7.0));
+        let open = |air: &[Region2]| open_sided(&solidcraft_kernel::backend::Solidcore, &strip, &axis, air).unwrap();
+        assert!(open(&[below(-1.0, 41.0)]));
+        assert!(open(&[above(-1.0, 41.0)]));
+        assert!(open(&[below(6.0, 41.0)]), "nearly all of it");
+        assert!(!open(&[below(-1.0, 25.0)]), "one wall ends part way");
+        assert!(!open(&[below(-1.0, 21.0), above(19.0, 41.0)]), "half on either side");
+        assert!(!open(&[]));
+        // The axis in the stock at two of the places only: too few to say.
+        let ring = Region2 { outer: rect(0.0, 0.0, 40.0, 2.0), holes: vec![rect(10.0, 0.5, 38.0, 1.5).reversed()] };
+        assert!(!open_sided(&solidcraft_kernel::backend::Solidcore, &ring, &axis, &[below(-1.0, 41.0)]).unwrap());
+    }
+
+    /// A way round an island between its ends and middle can cross a strip of stock not cut yet:
+    /// it was looked at in three places and run at the link feed through it (row 39 of the SurfCAM
+    /// comparison).
+    #[test]
+    fn a_way_over_a_strip_of_stock_between_its_middle_and_its_end_is_not_a_fast_one() {
+        let swept = |strip: f64| [rect(-1.0, -1.0, 24.0, 1.0), rect(24.0 + strip, -1.0, 41.0, 1.0)].map(|outer| Region2 { outer, holes: vec![] });
+        let way = [Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(40.0, 0.0) }];
+        assert!(!hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(2.0), &way).unwrap());
+        assert!(!hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(0.6), &way).unwrap());
+        assert!(hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(0.0), &way).unwrap());
+    }
+
+    /// The way down beside a pass: on the pass's start where that is over cut floor, else on the cut
+    /// floor nearest it, straight across from there; never through what the way must stay out of.
+    #[test]
+    fn a_pass_beside_cut_floor_is_entered_from_that_floor() {
+        let k = solidcraft_kernel::backend::Solidcore;
+        let one = |x0: f64, x1: f64| [Region2 { outer: rect(x0, -10.0, x1, 10.0), holes: vec![] }];
+        let (cut, all) = (one(0.0, 10.0), one(0.0, 30.0));
+        let on = Vec2::new(5.0, 1.0);
+        assert_eq!(floor_beside(&k, &cut, &all, on, 5.0).unwrap(), Some(on));
+        let beside = floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0), 5.0).unwrap().unwrap();
+        // A hair inside the cut floor's edge (`nearest_inside`), not on it.
+        assert!(beside.x <= 10.0 && beside.dist(Vec2::new(10.0, 3.0)) < 0.05, "{beside:?}");
+        // A gap the way across would leave the area through: no way down there.
+        let apart = [one(0.0, 11.0), one(11.5, 30.0)].concat();
+        assert_eq!(floor_beside(&k, &cut, &apart, Vec2::new(12.0, 3.0), 5.0).unwrap(), None);
+        assert_eq!(floor_beside(&k, &[], &all, on, 5.0).unwrap(), None);
+        // Farther across than asked: the way there would be a cut of its own.
+        assert_eq!(floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0), 1.5).unwrap(), None);
     }
 
     #[test]

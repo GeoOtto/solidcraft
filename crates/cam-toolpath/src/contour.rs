@@ -25,21 +25,6 @@ pub fn contour<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
-    every_depth(kernel, regions, cutter, side, passes, feeds, ROUND_AND_DOWN, stop)
-}
-
-/// [`contour`], going from one depth to the next round the lead circle when `round` ([`round_and_down`]).
-#[allow(clippy::too_many_arguments)]
-fn every_depth<K: Regions>(
-    kernel: &K,
-    regions: &[Region2],
-    cutter: Cutter,
-    side: Side,
-    passes: &Passes,
-    feeds: &Feeds,
-    round: bool,
-    stop: Stop,
-) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -62,7 +47,7 @@ fn every_depth<K: Regions>(
                     path.segs_at(&rest, z);
                 }
                 (None, Some((lead_in, lead_out))) => {
-                    if !(round && round_and_down(&mut path, &paths, &lead_in, &lead_out, z)) {
+                    if !round_and_down(&mut path, &paths, &lead_in, &lead_out, z) {
                         path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                     }
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -128,11 +113,12 @@ pub fn contour_passes<K: Regions>(
 /// [`FindingKind::FixtureBlocked`] with its length, per fixture and place.
 ///
 /// With `remaining`, the stock before the operation (a superset of what is there), each roughing
-/// pass is cut only where the tool could touch it at that depth, and a pass that touches none is
-/// left out ([`stock_reach`]). A pass is cut wherever a full lap of it would cut anything, so
-/// nothing is left that full laps would take. A stretch starts and ends off the stock: the tool
-/// goes straight down there, never on a ramp, which would leave a wedge under it. A gap so short
-/// that feeding across it is quicker than lifting and feeding down again is fed across. The passes
+/// pass is cut only where the tool could touch it at that depth and [`STOCK_MARGIN`] past there,
+/// and a pass that touches none, however near it goes, is left out ([`stock_reach`]). A pass is
+/// cut wherever a full lap of it would cut anything, so nothing is left that full laps would
+/// take. A stretch starts and ends off the stock: the tool goes straight down there, never on a
+/// ramp, which would leave a wedge under it. A gap so short that feeding across it is quicker
+/// than lifting and feeding down again is fed across. The passes
 /// that make the wall stay whole: every finishing pass, or with none the last roughing pass. Stock
 /// that can't be read leaves full laps, and a note says so.
 #[allow(clippy::too_many_arguments)]
@@ -277,7 +263,7 @@ pub fn contour_passes_around<K: Regions>(
         // The stock from this depth up to the one above: what stood higher went at the depths
         // above, whose passes are the same.
         let band_top = if i == 0 { remaining.and_then(|r| r.top()).map_or(z_above, |t| t.max(z_above)) } else { z_above };
-        let reach = match remaining.map(|r| stock_reach(kernel, r, z, band_top.max(z), cutter.radius)).transpose() {
+        let reach = match remaining.map(|r| stock_reach(kernel, r, z, band_top.max(z), cutter.radius, stop)).transpose() {
             Ok(reach) => reach,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             Err(why) => {
@@ -301,7 +287,7 @@ pub fn contour_passes_around<K: Regions>(
                 let Some(paths) = paths else { continue };
                 let wall = finish.is_empty() && k + 1 == rough.len();
                 let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-                let stock = reach.as_deref().filter(|_| !wall).map(|r| (r, short));
+                let stock = reach.as_ref().filter(|_| !wall).map(|(touch, reach)| clip::InStock { touch, reach, short });
                 let round = Round {
                     lead_radius: passes.lead_radius,
                     z_above,
@@ -520,11 +506,23 @@ const STOCK_TOL: f64 = 0.1;
 /// depth is not stock: a tenth of what a machine can hold.
 const FLOOR_CUT: f64 = 1e-3;
 
-/// The tool centres that could touch `remaining` in the band `low..=high`, and
-/// [`STOCK_MARGIN`] more: outside them a tool of radius `radius` cuts air.
-fn stock_reach<K: Regions>(kernel: &K, remaining: &dyn Remaining, low: f64, high: f64, radius: f64) -> Result<Vec<Region2>, ToolpathError> {
+/// The tool centres where a tool of radius `radius` could touch `remaining` in the band
+/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more.
+fn stock_reach<K: Regions>(
+    kernel: &K,
+    remaining: &dyn Remaining,
+    low: f64,
+    high: f64,
+    radius: f64,
+    stop: Stop,
+) -> Result<(Vec<Region2>, Vec<Region2>), ToolpathError> {
     let section = section_of(remaining, (low + FLOOR_CUT).min(high), high, STOCK_TOL)?;
-    if section.is_empty() { Ok(section) } else { grown(kernel, &section, radius + STOCK_MARGIN) }
+    if section.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let touch = grown(kernel, &section, radius)?;
+    stop.check()?;
+    Ok((touch, grown(kernel, &section, radius + STOCK_MARGIN)?))
 }
 
 /// Most roughing (or finishing) passes a contour takes (as `doc` caps them).
@@ -568,9 +566,8 @@ struct Round<'a> {
     z: f64,
     lead_first: bool,
     fence: Option<&'a Fence>,
-    /// The tool centres that could touch stock, and the longest stretch of air fed across rather
-    /// than lifted over; `None` cuts full laps.
-    stock: Option<(&'a [Region2], f64)>,
+    /// Where the stock is; `None` cuts full laps.
+    stock: Option<clip::InStock<'a>>,
     /// The one loop to go round, stepping in from the pass before it ([`step_in`]) where that
     /// fits. `None` goes round every loop, each entered from above.
     only: Option<usize>,
@@ -610,8 +607,8 @@ fn pass_round<K: Regions>(
         if fence.is_some_and(|f| !f.is_empty()) || stock.is_some() {
             let f = fence.unwrap_or(&[]);
             let runs = match stock {
-                Some((reach, short)) => clip::runs_in_stock(kernel, &segs, f, reach, short)?,
-                None => clip::runs(kernel, &segs, true, f)?,
+                Some(stock) => clip::runs_in_stock(kernel, &segs, f, stock, stop)?,
+                None => clip::runs(kernel, &segs, true, f, stop)?,
             };
             if runs.iter().any(|r| !r.kept()) {
                 let centres = tabs.as_mut().map(|(t, dropped)| (*t, t.centres(&paths.loops, k, &segs, dropped)));
@@ -619,7 +616,7 @@ fn pass_round<K: Regions>(
                 continue;
             }
             if let Some((a, b)) = lead
-                && !clip::clear_of(kernel, &[a, b], f)?
+                && !clip::clear_of(kernel, &[a, b], f, stop)?
             {
                 lead = None;
                 if passes.ramp_angle.is_none() {
@@ -632,7 +629,7 @@ fn pass_round<K: Regions>(
             && only.is_some()
             && let Some((mark, dir)) = ended
             && let Some((over, segs)) =
-                step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, STEP_IN_MOST * passes.stepover, fence.unwrap_or(&[]))?
+                step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, STEP_IN_MOST * passes.stepover, fence.unwrap_or(&[]), stop)?
         {
             path.back_to(mark);
             path.segs_at(&over, z);
@@ -641,7 +638,7 @@ fn pass_round<K: Regions>(
             if let Some((keep, place)) = &paths.keep
                 && lead_radius > MIN_LEAD
                 && let Some((_, out)) = lead_at(kernel, &segs, keep, *place, lead_radius)?
-                && clip::clear_of(kernel, &[out], fence.unwrap_or(&[]))?
+                && clip::clear_of(kernel, &[out], fence.unwrap_or(&[]), stop)?
             {
                 path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out], z));
             }
@@ -688,10 +685,10 @@ fn pass_round<K: Regions>(
             (None, Some((lead_in, lead_out))) => {
                 // Among fixtures the way round is kept out of them as the leads are.
                 let clear = match fence.filter(|f| !f.is_empty()) {
-                    Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f)?,
+                    Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f, stop)?,
                     None => true,
                 };
-                if !(ROUND_AND_DOWN && clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
+                if !(clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                 }
                 path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -736,6 +733,7 @@ fn step_in<K: Regions>(
     tool_radius: f64,
     most: f64,
     fence: &Fence,
+    stop: Stop,
 ) -> Result<Option<(Vec<Seg2>, Vec<Seg2>)>, ToolpathError> {
     let (Some((keep, place)), Some(at)) = (&paths.keep, mark.checked_sub(1).and_then(|i| path.moves.get(i)).map(|m| m.to)) else {
         return Ok(None);
@@ -778,7 +776,7 @@ fn step_in<K: Regions>(
         for region in keep {
             inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
         }
-        if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence)? {
+        if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence, stop)? {
             return Ok(Some((over, segs)));
         }
     }
@@ -812,11 +810,6 @@ fn two_arcs(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Option<Vec<Seg2>> {
     Some(vec![one, two])
 }
 
-/// Whether a contour goes from one depth to the next round its lead circle, without lifting
-/// ([`round_and_down`]). Off: it can come down into stock on the way, which George ruled out by
-/// default for ramps (2026-12-08); on again when he says so (asked 2026-12-23).
-const ROUND_AND_DOWN: bool = false;
-
 /// The half of the lead circle between the end of the lead-out and the start of `lead_in`, on the
 /// free side: the lead-in and lead-out are its other two quarters.
 fn rest_of_lead_circle(lead_in: &Seg2) -> Seg2 {
@@ -830,10 +823,11 @@ fn rest_of_lead_circle(lead_in: &Seg2) -> Seg2 {
 
 /// From the end of a pass's lead-out down to `z` at the start of the next pass's `lead_in`,
 /// round the rest of the lead circle: off the part, without lifting and going straight down
-/// beside it. At the cutting
-/// feed, slowed where that would go down faster than the plunge feed. Returns whether it was
-/// done: only from right above, a depth down, and where the circle meets the kept-out region
-/// nowhere but where the pass touches it.
+/// beside it (George, 2026-12-23: "Go round and down"). It can come down through stock no pass
+/// has cut, so it is fed all the way: at the cutting feed, slowed where that would go down faster
+/// than the plunge feed. Returns whether it was done: only from right above, a depth down, and
+/// where the circle meets the kept-out region nowhere but where the pass touches it. A pass that
+/// is not whole, one on a ramp and an open chain lift.
 fn round_and_down(path: &mut Path, paths: &CentreLoops, lead_in: &Seg2, lead_out: &Seg2, z: f64) -> bool {
     let Some([x, y, from]) = path.pos() else { return false };
     let (end, touch) = (lead_out.end(), lead_in.end());
@@ -985,7 +979,7 @@ fn lead_on_run<K: Regions>(
         }
         let rest = clip::from_distance(run, d);
         if let Some((arc, _)) = lead_at(kernel, &rest, keep, *place, radius)?
-            && clip::clear_of(kernel, &[arc], fence)?
+            && clip::clear_of(kernel, &[arc], fence, Stop::NEVER)?
         {
             return Ok(Some((d, arc)));
         }
@@ -1210,7 +1204,7 @@ mod tests {
         path.segs_at(&out, -3.0);
         let (mark, dir) = (path.moves.len(), out.last().unwrap().end_tangent().normalized().unwrap());
         let into = |paths: &CentreLoops| {
-            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[]).unwrap().is_some()
+            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[], Stop::NEVER).unwrap().is_some()
         };
         assert!(into(&ring(0.0, 4.0)), "the pass beside it");
         assert!(!into(&ring(0.0, 0.0)), "over a pass left out");
@@ -1218,7 +1212,7 @@ mod tests {
     }
 
     fn feeds() -> Feeds {
-        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Off, feed_plane: None }
+        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Off, feed_plane: None, light_cuts: 1.0 }
     }
 
     fn box_of(w: f64, h: f64) -> Region2 {
@@ -1247,8 +1241,7 @@ mod tests {
             height_refs: None,
             leads: None,
         };
-        let moves =
-            every_depth(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), true, Stop::NEVER).unwrap();
+        let moves = contour(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), Stop::NEVER).unwrap();
         let cut: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
         let last = cut.iter().rposition(|m| (m.to[2] + 0.25 * INCH).abs() < 1e-9).unwrap();
         let next = (last + 1..cut.len()).find(|&i| (cut[i].to[2] + 0.5 * INCH).abs() < 1e-9).unwrap();

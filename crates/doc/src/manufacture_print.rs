@@ -40,7 +40,27 @@ pub struct PrintRecord {
     /// The print's own units, which the rows' `listed` numbers are in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<PrintUnits>,
+    /// The print's views laid over the model (`print.lay_views`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub laid: Vec<LaidView>,
 }
+
+/// One view of the print laid over the side of the model it shows, as a canvas: the piece of the
+/// sheet it was cut from, so a row's place on the print has a place on the model. The canvas
+/// holds the size and place; one the design no longer has means the view was taken off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LaidView {
+    pub canvas: u64,
+    /// `front`, `back`, `top`, `bottom`, `right` or `left`.
+    pub side: String,
+    /// The print's page, from 1.
+    pub page: u32,
+    /// The piece cut from it, as page fractions from the top-left (as [`PrintRow::area`] is).
+    pub area: [f64; 4],
+}
+
+/// Most views of one print laid over the model.
+pub const MAX_LAID: usize = 24;
 
 /// One balloon of a print, as it stands on the model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -108,8 +128,13 @@ pub struct PrintRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckOp {
-    Setup { id: String },
+    Setup {
+        id: String,
+    },
     FinalInspection,
+    /// A pick a newer build saved: read as no pick, with a warning on the feature list (Vera).
+    #[serde(other)]
+    Unknown,
 }
 
 /// A scan row's crop of its page's picture.
@@ -196,10 +221,23 @@ pub enum ToleranceFrom {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PrintAnnotation {
-    Dimension { plane: u64, constraint: String },
-    Frame { id: u64 },
-    Datum { id: u64 },
-    Note { id: u64 },
+    Dimension {
+        plane: u64,
+        constraint: String,
+    },
+    Frame {
+        id: u64,
+    },
+    Datum {
+        id: u64,
+    },
+    Note {
+        id: u64,
+    },
+    /// A kind a newer build saved: read as nothing standing on the model, so the row asks to be
+    /// accepted again (Vera: a design from a newer build still opens).
+    #[serde(other)]
+    Unknown,
 }
 
 /// Keeps what a design read from elsewhere may hold within bounds: past [`MAX_PRINTS`] prints or
@@ -227,6 +265,9 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             p.rows.truncate(MAX_PRINT_ROWS);
         }
         p.views.truncate(4);
+        p.laid.truncate(MAX_LAID);
+        p.laid.retain(|v| v.area.iter().all(|a| (0.0..=1.0).contains(a)) && v.area[2] > v.area[0] && v.area[3] > v.area[1]);
+        p.laid.iter_mut().for_each(|v| cut(&mut v.side, &mut changed));
         for row in &mut p.rows {
             cut(&mut row.text, &mut changed);
             if let Some(why) = row.why.as_mut() {
@@ -333,7 +374,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
         let older: PrintRow = serde_json::from_str(r#"{"number":4}"#).expect("read");
         assert_eq!(older.check_op, None);
+        let newer: PrintRow = serde_json::from_str(r#"{"number":4,"check_op":{"kind":"cmm"}}"#).expect("read");
+        assert_eq!(newer.check_op, Some(CheckOp::Unknown));
         assert!(!serde_json::to_string(&older).expect("written").contains("check_op"));
+    }
+
+    #[test]
+    fn a_note_annotation_reads_back_and_a_newer_kind_still_opens() {
+        let row = PrintRow { number: 3, accepted: true, annotation: Some(PrintAnnotation::Note { id: 9 }), ..PrintRow::default() };
+        let text = serde_json::to_string(&row).expect("written");
+        assert!(text.contains(r#""annotation":{"kind":"note","id":9}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        let newer: PrintRow = serde_json::from_str(r#"{"number":3,"accepted":true,"annotation":{"kind":"glued","id":9}}"#).expect("read");
+        assert_eq!(newer.annotation, Some(PrintAnnotation::Unknown));
     }
 
     #[test]

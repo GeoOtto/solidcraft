@@ -462,6 +462,10 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
         assert!(m.max_feed <= m.rapid_feed && m.max_spindle_rpm > 0.0);
         assert_eq!(m.proshop_resources.len(), 1);
     }
+    // Only these have a tool setter on the table (George, 2026-12-22); both UMCs do too.
+    let with: Vec<&str> = all.iter().filter(|m| m.tool_setter == Some(true)).map(|m| m.id.as_str()).collect();
+    assert_eq!(with, ["haas-vf-2ss", "haas-vm-6", "haas-smm2"]);
+    assert!(all.iter().all(|m| m.tool_setter.is_some()));
     let vf2 = vf_2ss();
     let travel = |m: &Machine, a: char| m.head_axes.iter().chain(&m.table_axes).find(|x| x.address == a).and_then(|x| x.limits.min).unwrap();
     assert!((travel(&vf2, 'X') + 762.0).abs() < 1e-9);
@@ -470,4 +474,27 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
     assert!((vf2.rapid_feed - 1400.0 * 25.4).abs() < 1e-9);
     assert_eq!(vf2.proshop_resources, ["VM-05"]);
     assert!((travel(&vf_9(), 'X') + 84.0 * 25.4).abs() < 1e-9);
+}
+
+#[test]
+fn the_shop_machines_carry_haass_published_times_and_only_those() {
+    use solidcraft_cam_kinematics::timing;
+    let change = |id: &str| {
+        let m = haas_verticals().into_iter().chain([umc_750(), umc_500()]).find(|m| m.id == id).unwrap();
+        m.timing.tool_change_s
+    };
+    assert_eq!(change("haas-vf-2ss"), Some(1.6));
+    for id in ["haas-vm-3-2013", "haas-vm-3-2017", "haas-vm-6", "haas-vf-9", "haas-umc-750", "haas-umc-500"] {
+        assert_eq!(change(id), Some(2.8), "{id}");
+    }
+    // Haas publishes none for the Super Mini Mill 2 with its tool changer, so nothing is claimed.
+    assert_eq!(change("haas-smm2"), None);
+    assert!((umc_750().timing.rotary_rate.unwrap().to_degrees() - 50.0).abs() < 1e-9);
+    assert_eq!(haas_verticals()[0].timing.rotary_rate, None);
+    // A job saved before the times were kept carries a copy with none: the shop's machine says.
+    let mut old = umc_750();
+    old.timing = Default::default();
+    assert_eq!(timing(&old), umc_750().timing);
+    old.id = "someone-elses".into();
+    assert!(timing(&old).is_empty());
 }

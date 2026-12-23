@@ -38,6 +38,7 @@ pub(super) enum Product {
     Manufacture,
     ManufactureForm,
     ManufactureTools,
+    PrintCallouts,
 }
 impl Product {
     const ALL: &[Self] = &[
@@ -57,6 +58,7 @@ impl Product {
         Self::Manufacture,
         Self::ManufactureForm,
         Self::ManufactureTools,
+        Self::PrintCallouts,
     ];
     const NEW_RENDER: [Self; 3] = [Self::RenderLibrary, Self::RenderInspector, Self::RenderShots];
 
@@ -83,6 +85,7 @@ impl Product {
             Self::Manufacture => 13,
             Self::ManufactureForm => 14,
             Self::ManufactureTools => 15,
+            Self::PrintCallouts => 16,
         }
     }
     fn visible(self, app: &crate::SolveApp) -> bool {
@@ -103,6 +106,7 @@ impl Product {
             Self::Manufacture => crate::manufacture_window::panel_available(app),
             Self::ManufactureForm => crate::manufacture_window::form_open(app),
             Self::ManufactureTools => crate::manufacture_tools::panel_open(app),
+            Self::PrintCallouts => crate::manufacture_print_rows::open(app),
         }
     }
     fn set_visible(self, app: &mut crate::SolveApp, open: bool) {
@@ -127,6 +131,8 @@ impl Product {
             Self::ManufactureForm => {}
             Self::ManufactureTools if !open => crate::manufacture_tools::close(app),
             Self::ManufactureTools => crate::manufacture_tools::open(app),
+            Self::PrintCallouts if !open => crate::manufacture_print_rows::close(app),
+            Self::PrintCallouts => {}
             Self::Bom | Self::SketchOptions => {}
         }
     }
@@ -149,6 +155,7 @@ impl Product {
             Self::Manufacture => "manufacture",
             Self::ManufactureForm => "manufacture-form",
             Self::ManufactureTools => "manufacture-tools",
+            Self::PrintCallouts => "print-callouts",
         }
     }
     fn kind(self) -> &'static str {
@@ -169,6 +176,7 @@ impl Product {
             Self::Manufacture => "solidcraft.manufacture",
             Self::ManufactureForm => "solidcraft.manufacture_form",
             Self::ManufactureTools => "solidcraft.manufacture_tools",
+            Self::PrintCallouts => "solidcraft.print_callouts",
         }
     }
     fn title_key(self) -> &'static str {
@@ -188,6 +196,7 @@ impl Product {
             Self::Manufacture => "ui.cam.window_title",
             Self::ManufactureForm => "ui.cam.form_panel_title",
             Self::ManufactureTools => "ui.cam_tools_window",
+            Self::PrintCallouts => "cmd.print_rows",
         }
     }
     fn icon(self) -> &'static str {
@@ -197,6 +206,7 @@ impl Product {
             Self::DrawingSheets => "ws_drawing",
             Self::DrawingInspector | Self::ManufactureForm => "settings",
             Self::ManufactureTools => "cam_tool",
+            Self::PrintCallouts => "drawing_print",
             Self::PartsLibrary => "folder",
             _ => "list",
         }
@@ -231,6 +241,7 @@ impl Product {
             Self::Manufacture => !render && crate::manufacture_window::panel_available(app),
             Self::ManufactureForm => !render && crate::manufacture_window::form_open(app),
             Self::ManufactureTools => !render && crate::manufacture_tools::panel_open(app),
+            Self::PrintCallouts => !render && crate::manufacture_print_rows::open(app),
         }
     }
     fn default_zone(self, placement: &crate::prefs::Prefs) -> Zone {
@@ -240,7 +251,7 @@ impl Product {
             Self::RenderBrowser | Self::RenderLibrary if placement.render_browser_side == "right" => Zone::Right,
             Self::RenderShots | Self::Timeline2d => Zone::Bottom,
             Self::RenderInspector if placement.render_inspector_side != "left" => Zone::Right,
-            Self::SketchOptions | Self::Bom | Self::ManufactureForm | Self::ManufactureTools => Zone::Right,
+            Self::SketchOptions | Self::Bom | Self::ManufactureForm | Self::ManufactureTools | Self::PrintCallouts => Zone::Right,
             Self::DrawingInspector if placement.drawing_panel_side != "left" => Zone::Right,
             _ => Zone::Left,
         }
@@ -305,7 +316,8 @@ impl Product {
             | Self::DrawingInspector
             | Self::Manufacture
             | Self::ManufactureForm
-            | Self::ManufactureTools => Vec::new(),
+            | Self::ManufactureTools
+            | Self::PrintCallouts => Vec::new(),
         };
         entries.into_iter().map(|(id, key, icon)| HeaderActionSpec { id: ControlId(id.into()), label_key: key.into(), icon: icon.into() }).collect()
     }
@@ -499,7 +511,8 @@ impl Product {
             | Self::DrawingInspector
             | Self::Manufacture
             | Self::ManufactureForm
-            | Self::ManufactureTools => Vec::new(),
+            | Self::ManufactureTools
+            | Self::PrintCallouts => Vec::new(),
         };
         presentation
     }
@@ -835,7 +848,8 @@ pub(crate) fn drain_production_actions(app: &mut crate::SolveApp) -> PanelResult
             | Product::DrawingInspector
             | Product::Manufacture
             | Product::ManufactureForm
-            | Product::ManufactureTools => {}
+            | Product::ManufactureTools
+            | Product::PrintCallouts => {}
         }
     }
     Ok(())
@@ -1098,6 +1112,7 @@ pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResu
                         | Product::Manufacture
                         | Product::ManufactureForm
                         | Product::ManufactureTools
+                        | Product::PrintCallouts
                 ))
             && visible
             && product.available(app)
@@ -1470,7 +1485,7 @@ fn registry() -> PanelResult<PanelRegistry> {
         }
         // The Manufacture tree and form live with the design's MANUFACTURE tab: a pop-out window
         // lost them (George, 2026-12-07), so they dock only, like the tab's own column.
-        let manufacture = matches!(product, Product::Manufacture | Product::ManufactureForm | Product::ManufactureTools);
+        let manufacture = matches!(product, Product::Manufacture | Product::ManufactureForm | Product::ManufactureTools | Product::PrintCallouts);
         if !manufacture {
             allowed_zones.insert(Zone::Window);
         }
@@ -1486,11 +1501,19 @@ fn registry() -> PanelResult<PanelRegistry> {
                 | Product::Bom
                 | Product::DrawingInspector
                 | Product::ManufactureForm
-                | Product::ManufactureTools => Zone::Right,
+                | Product::ManufactureTools
+                | Product::PrintCallouts => Zone::Right,
                 _ => Zone::Left,
             },
             min_size: Size {
-                width: if history { crate::ui_kit::history_width(false) } else { 240.0 },
+                width: match product {
+                    Product::History => crate::ui_kit::history_width(false),
+                    // Every row keeps its check and its X.
+                    Product::PrintCallouts => 340.0,
+                    // Narrower than this cuts off its buttons and the tools' diameters.
+                    Product::ManufactureTools => 320.0,
+                    _ => 240.0,
+                },
                 height: match product {
                     Product::RenderLibrary => 180.0,
                     Product::Bom => 200.0,
@@ -1508,6 +1531,8 @@ fn registry() -> PanelResult<PanelRegistry> {
                     Product::PartsLibrary => crate::parts_library::CARD_WIDTH,
                     // A tool's name, its two sizes and how many operations use it on one line.
                     Product::ManufactureTools => 460.0,
+                    // A callout, its size and its two buttons on one line, under buttons with words.
+                    Product::PrintCallouts => 430.0,
                     _ => crate::prefs::DEFAULT_BROWSER_WIDTH,
                 },
                 height: if two_d {
@@ -1524,7 +1549,10 @@ fn registry() -> PanelResult<PanelRegistry> {
             // The 2D Timeline needs the full width and its own height; a tab beside the Browser cramps it.
             features: PanelFeatures {
                 popout: !library && !manufacture,
-                hot_closable: assistant || bom || library || matches!(product, Product::DrawingInspector | Product::ManufactureForm | Product::ManufactureTools),
+                hot_closable: assistant
+                    || bom
+                    || library
+                    || matches!(product, Product::DrawingInspector | Product::ManufactureForm | Product::ManufactureTools | Product::PrintCallouts),
                 closable: !sketch,
                 tabbable: !two_d,
                 collapse_keeps_bottom: two_d,
@@ -2096,6 +2124,7 @@ impl FramePanelContent for ProductionFrame<'_> {
             Product::Manufacture => crate::manufacture_window::panel_content(self.app, ui),
             Product::ManufactureForm => crate::manufacture_window::form_content(self.app, ui),
             Product::ManufactureTools => crate::manufacture_tools::panel_content(self.app, ui),
+            Product::PrintCallouts => crate::manufacture_print_rows::panel_content(self.app, ui),
             Product::RenderLibrary => crate::render_workspace::library::shared_library(self.app, ui),
             Product::RenderInspector => crate::render_workspace::inspector_panel::shared_body(self.app, ui),
             Product::RenderShots => crate::render_workspace::shots::shared_shots(self.app, ui, context.flow, slot == ContentSlot::Inline),

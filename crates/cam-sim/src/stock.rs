@@ -14,7 +14,7 @@ use solidcraft_cam_model::Stock;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::SimError;
-use crate::cutter::{Cutter, ToolPart};
+use crate::cutter::{Cutter, Sweep, ToolPart};
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
 
@@ -36,6 +36,23 @@ pub struct DexelStock {
 }
 
 impl DexelStock {
+    /// The grid and every column's material, bit for bit, as one number.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        for v in [self.x0, self.y0, self.cell, self.top] {
+            v.to_bits().hash(&mut h);
+        }
+        (self.nx, self.ny).hash(&mut h);
+        for column in &self.columns {
+            column.len().hash(&mut h);
+            for (lo, hi) in column {
+                (lo.to_bits(), hi.to_bits()).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     /// The stock of a setup at a grid of `cell` mm.
     ///
     /// # Errors
@@ -547,9 +564,10 @@ fn overlap_in(
         for i in i0..=i1 {
             let Some(col) = columns.get((j - j0) * g.nx + i) else { continue };
             // A column whose material all lies at or below the lowest the pieces reach meets
-            // nothing (an overlap counts past 1e-9): passed over before solving for it.
-            match col.last() {
-                Some(&(_, top)) if top > low => {}
+            // nothing (an overlap counts past 1e-9), nor does one that all lies at or above the
+            // highest (a tool coming from below): passed over before solving for it.
+            match (col.first(), col.last()) {
+                (Some(&(bottom, _)), Some(&(_, top))) if top > low && bottom < hi.z => {}
                 _ => continue,
             }
             let (x, y) = g.center(i, j);
@@ -654,9 +672,17 @@ impl Strip<'_> {
     /// Cuts the flutes swept along a feed span out of the strip; returns the length removed, summed
     /// over its columns, mm.
     pub(crate) fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
-        let vertical = span.fixed_axis() && (span.axis_from - Vec3::Z).len2() < 1e-18 && cutter.flutes_widen();
-        if vertical {
-            return self.cut_vertical(cutter, span);
+        if span.fixed_axis() && cutter.flutes_widen() {
+            if (span.axis_from - Vec3::Z).len2() < 1e-18 {
+                return self.cut_vertical(cutter, span, false);
+            }
+            // A setup turned over cuts the stock from below: the same sweep, upside down.
+            if (span.axis_from + Vec3::Z).len2() < 1e-18 {
+                return self.cut_vertical(cutter, span, true);
+            }
+        }
+        if span.fixed_axis() {
+            return self.cut_straight(cutter, span);
         }
         let reach = cutter.flute_length();
         let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
@@ -668,11 +694,43 @@ impl Strip<'_> {
         removed
     }
 
-    /// The exact sweep of a vertical tool along a straight span.
-    fn cut_vertical(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+    /// The exact sweep along a straight span of a tool that does not turn, at any tilt and of
+    /// any shape ([`Sweep`]).
+    fn cut_straight(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+        let flutes = |k: ToolPart| k == ToolPart::Flutes;
+        let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) =
+            (cutter.bounds(span.from, span.axis_from, flutes), cutter.bounds(span.to, span.axis_from, flutes))
+        else {
+            return 0.0;
+        };
+        let (lo, hi) = (lo_a.min(lo_b), hi_a.max(hi_b));
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
+        let sweep = Sweep::new(cutter, span.from, span.to, span.axis_from, flutes);
+        let mut cut = Vec::new();
+        let mut removed = 0.0;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                // Nothing to take from a column wholly above or below the whole move.
+                match self.column(i, j).and_then(|c| Some((c.first()?.0, c.last()?.1))) {
+                    Some((bottom, top)) if top > lo.z && bottom < hi.z => {}
+                    _ => continue,
+                }
+                let (x, y) = self.g.center(i, j);
+                sweep.column(x, y, &mut cut);
+                removed += self.subtract(i, j, &mut cut);
+            }
+        }
+        removed
+    }
+
+    /// The exact sweep of a vertical tool along a straight span: the tool pointing down, or up
+    /// from below with `from_below`. From below everything is worked out in a stock turned upside
+    /// down (every height with its sign changed), where the tool points down.
+    fn cut_vertical(&mut self, cutter: &Cutter, span: &Span, from_below: bool) -> f64 {
         let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
         let flute = cutter.flute_length();
-        let (a, b) = (span.from, span.to);
+        let turned = |v: Vec3| if from_below { Vec3::new(v.x, v.y, -v.z) } else { v };
+        let (a, b) = (turned(span.from), turned(span.to));
         let lo = a.min(b) - Vec3::new(radius, radius, 0.0);
         let hi = a.max(b) + Vec3::new(radius, radius, 0.0);
         let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
@@ -711,10 +769,9 @@ impl Strip<'_> {
                 // could reach over it: no lower than the span's lower end plus the flutes' bottom
                 // at the column's nearest distance (the profile widens, so its bottom only rises
                 // with distance). The answer is then the same as cutting it: nothing is removed.
-                let top = match self.column(i, j).and_then(|c| c.last()) {
-                    Some(&(_, top)) => top,
-                    None => continue,
-                };
+                let Some(column) = self.column(i, j) else { continue };
+                let top = if from_below { column.first().map(|iv| -iv.0) } else { column.last().map(|iv| iv.1) };
+                let Some(top) = top else { continue };
                 let nearest = if l2 < 1e-24 { t0 } else { (-(ex * dx + ey * dy) / l2).clamp(t0, t1) };
                 let floor = a.z.min(b.z) + crate::cutter::bottom_in(&profile, dist(nearest).min(radius)).unwrap_or(flute);
                 if top <= floor {
@@ -738,9 +795,11 @@ impl Strip<'_> {
                         }
                     }
                 }
-                let z_high = a.z.max(b.z) + flute;
+                // The flutes' top is highest at one end of the part of the span that passes over
+                // this column.
+                let z_high = (a.z + (b.z - a.z) * t0).max(a.z + (b.z - a.z) * t1) + flute;
                 cut.clear();
-                cut.push((z_low, z_high));
+                cut.push(if from_below { (-z_high, -z_low) } else { (z_low, z_high) });
                 removed += self.subtract(i, j, &mut cut);
             }
         }
@@ -883,6 +942,10 @@ const MAX_COLUMN_STEPS: usize = 100_000;
 
 /// The solid's material up one column at `at`, between the heights `span` of the stock's frame:
 /// the signed distance stepped, never by less than `eps`. `None` once `stop` is set.
+///
+/// Where a boss stands on a plate the walk can land on the face they share (distance 0, not
+/// inside) and leave the material for one step: runs no more than two steps apart are one, so
+/// the column is not split there. It only ever adds material.
 fn solid_column(
     solid: &dyn Obstacle,
     to_solid: &Rigid3,
@@ -893,7 +956,11 @@ fn solid_column(
 ) -> Result<Option<Vec<(f64, f64)>>, SimError> {
     let sd = |z: f64| solid.signed_distance(to_solid.point(Vec3::new(at[0], at[1], z)));
     let (mut z, end) = span;
-    let mut col = Vec::new();
+    let mut col: Vec<(f64, f64)> = Vec::new();
+    let add = |col: &mut Vec<(f64, f64)>, a: f64, b: f64| match col.last_mut() {
+        Some(last) if a - last.1 <= 2.0 * eps => last.1 = b,
+        _ => col.push((a, b)),
+    };
     let mut d = sd(z)?;
     let mut start = (d < 0.0).then_some(z);
     let mut steps = 0usize;
@@ -913,7 +980,7 @@ fn solid_column(
         match (start, d < 0.0) {
             (None, true) => start = Some(z),
             (Some(a), false) => {
-                col.push((a, z));
+                add(&mut col, a, z);
                 start = None;
             }
             _ => {}
@@ -922,7 +989,7 @@ fn solid_column(
     if let Some(a) = start
         && end > a
     {
-        col.push((a, end));
+        add(&mut col, a, end);
     }
     Ok(Some(col))
 }

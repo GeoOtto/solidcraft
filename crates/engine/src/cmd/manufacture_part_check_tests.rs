@@ -3,14 +3,16 @@ use std::sync::Arc;
 use serde_json::json;
 use solidcraft_cam_sim::EventKind;
 use solidcraft_doc::manufacture::model::{
-    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn, Toolpath,
+    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, OperationKind,
+    PartRole, QuarterTurn, Strategy, Toolpath,
 };
+use solidcraft_kernel::FaceSurface;
 
 use solidcraft_cam_sim::PartCheckOptions;
 
 use super::{PartCheck, check_with, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
-use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, floor_face, hole_face, mv, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, face_named, floor_face, hole_face, mv, passes, plate, run};
 
 fn never() -> bool {
     false
@@ -244,6 +246,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         turn: QuarterTurn::R0,
         on: None,
         parallels: None,
+        cut: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None });
@@ -382,12 +385,29 @@ fn a_chamfer_low_in_a_pocket_whose_tool_meets_the_walls_is_found() {
         .as_str()
         .unwrap()
         .to_string();
+    // Generate keeps the tool out of the wall over the edge: nothing is cut, and it says so.
     let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
-    // The cut is at the floor's height, not the top's.
-    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
-    let low = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    assert!(low < 15.0 && low > 13.0, "cut at {low}");
-    let check = coarse(&s, &setup, &toolpaths, &never);
+    let (_, made) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    assert!(!made.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })), "{made:?}");
+    assert!(made.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. })), "{:?}", made.findings);
+    // The check doesn't lean on that. The same operation with a cut written by hand (as an edited
+    // or imported one can have): the tip just over the floor, the axis 3 off the wall at y = 10,
+    // so the 90 degree cone is in the wall from 3 over the tip up.
+    let by_hand = Arc::new(Toolpath {
+        operation: op.clone(),
+        tool: "T2".into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: vec![
+            mv(MoveKind::Rapid, [20.0, 20.0, 40.0]),
+            mv(MoveKind::Linear, [20.0, 20.0, 15.1]),
+            mv(MoveKind::Linear, [20.0, 13.0, 15.1]),
+        ],
+        findings: Vec::new(),
+        control_profile: None,
+    });
+    let check = coarse(&s, &setup, &[(op.clone(), by_hand)], &never);
     let hits: Vec<_> =
         check.hits.iter().filter(|h| h.operation == op && matches!(h.kind, EventKind::Gouge | EventKind::PartCollision { .. })).collect();
     assert!(!hits.is_empty(), "{check:?}");
@@ -699,4 +719,74 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     let (made, deeper) = as_made_and_shifted(&mut s, &setup, &chamfered, [0.0, 0.0, -0.5]);
     assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
     assert!(gouges(&deeper) > 0, "half a millimetre deeper than the chamfer asked for: {deeper:?}");
+}
+
+/// A 6-32 given only by its name is cut, and checked, at its own .138 major: not at the .1329 a
+/// .099 hole and two thread depths come to, which reads its .113 tap drill as a gouge.
+#[test]
+fn a_thread_given_only_by_its_name_is_cut_and_checked_at_its_own_size() {
+    const IN: f64 = 25.4;
+    let (mut s, setup) = plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.0495 * IN, "height": 0.35 * IN, "base": [45, 8, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 0.0495 * IN).abs() < 1e-9));
+    let mut drill = end_mill("T2");
+    drill["number"] = json!(2);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(0.113 * IN);
+    drill["shaft_diameter"] = json!(0.113 * IN);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    let mut mill = end_mill("T3");
+    mill["number"] = json!(3);
+    mill["kind"] = json!("thread_mill");
+    mill["diameter"] = json!(0.09 * IN);
+    mill["shaft_diameter"] = json!(0.09 * IN);
+    mill["thread_teeth"] = json!(1);
+    run(&mut s, "cam.tools.add", json!({"tools": [drill, mill]}));
+    let op = |s: &mut crate::Session, tool: &str, kind: serde_json::Value| {
+        let made = run(
+            s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": tool, "spindle_rpm": 3000.0, "cutting_feed": 5.0 * IN, "plunge_feed": 5.0 * IN, "kind": kind}),
+        );
+        made["operation"].as_str().unwrap().to_string()
+    };
+    let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
+    let drilled = op(&mut s, "T2", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    let milled = op(
+        &mut s,
+        "T3",
+        json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "thread": "6-32 UNC-2B"}),
+    );
+
+    // Cut at .138: the tool's middle runs round at half that less its own half.
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == milled).expect("the thread's toolpath");
+    let round = t
+        .moves
+        .iter()
+        .filter_map(|m| match m.kind {
+            MoveKind::Arc { center, .. } => Some((m.to[0] - center[0]).hypot(m.to[1] - center[1])),
+            _ => None,
+        })
+        .fold(0.0, f64::max);
+    assert!((2.0 * round / IN + 0.09 - 0.138).abs() < 1e-5, "cut at {} in", 2.0 * round / IN + 0.09);
+    // Checked at it too, and wide of it still red.
+    let (made, across) = as_made_and_shifted(&mut s, &setup, &milled, [0.02 * IN, 0.0, 0.0]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    assert!(gouges(&across) > 0, ".020 in wide of the thread: {across:?}");
+    // Its tap drill, .007 in a side past the model, is fine for a 6-32.
+    let (made, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(made.hits.is_empty() && made.partly.is_empty(), "{made:?}");
+    // With no name the major is worked out from the hole: too small a thread for that drill.
+    let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+    for o in m.setups.iter_mut().flat_map(|x| &mut x.operations).filter(|o| o.id == milled) {
+        let OperationKind::ThreeAxis(Strategy::ThreadMill { thread, .. }) = &mut o.kind else { panic!("{:?}", o.kind) };
+        *thread = None;
+    }
+    let (made, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(gouges(&made) > 0, "the name is what told its size: {made:?}");
 }

@@ -22,6 +22,10 @@ pub(crate) struct Path {
     role: MoveRole,
 }
 
+/// How far above a floor already cut the plunge feed starts, mm (.1 in): the way down to there is
+/// through air.
+pub const LANDING: f64 = 2.54;
+
 /// The feed of a helix falling at `angle` that cuts all the way round: the cutting feed, held so
 /// that the tool never goes straight down faster than the plunge feed, and never under the ramp's.
 pub(crate) fn helix_feed(feeds: &Feeds, angle: f64) -> f64 {
@@ -123,6 +127,16 @@ impl Path {
         }
     }
 
+    /// The quarter turn, standing upright along X, down onto a pass that starts at `at` or
+    /// (`down` false) up off one that ends there. `out` is which way is away from the pass along
+    /// X (1 or -1): the arc's other end is `radius` that way and `radius` up.
+    pub fn upright_arc(&mut self, at: Vec3, out: f64, radius: f64, down: bool, feed: f64) {
+        let (to, role) = if down { (at, MoveRole::LeadIn) } else { ([at[0] + out * radius, at[1], at[2] + radius], MoveRole::LeadOut) };
+        let kind = MoveKind::Arc { center: [at[0], at[1], at[2] + radius], normal: [0.0, 1.0, 0.0], ccw: (out > 0.0) == down };
+        self.moves.push(Move { role, kind, to, axis: AXIS, feed });
+        self.pos = Some(to);
+    }
+
     /// Cuts `segs` at `z`.
     pub fn segs_at(&mut self, segs: &[Seg2], z: f64) {
         let f = self.feeds.cutting;
@@ -182,15 +196,37 @@ impl Path {
                 self.rapid([p.x, p.y, retract]);
             }
         }
-        // Rapid on down to the feed plane when it lies between the retract height and `z`.
+        self.down_from(p, retract, z);
+    }
+
+    /// Straight down over `p` from `from` to `z`: at rapid to the feed plane when it lies between
+    /// them, then at the plunge feed.
+    pub fn down_from(&mut self, p: Vec2, from: f64, z: f64) {
         if let Some(fp) = self.feeds.feed_plane
-            && fp < retract
+            && fp < from
             && fp > z
         {
             self.rapid([p.x, p.y, fp]);
         }
         let f = self.feeds.plunge;
         self.line([p.x, p.y, z], f);
+    }
+
+    /// [`Self::retract_and_enter`] where the tool's whole column is already cut (or air) down to
+    /// `z`: down at `fast` to [`LANDING`] above it, the plunge feed only from there.
+    pub fn retract_and_land(&mut self, p: Vec2, z: f64, retract: f64, clearance: f64, fast: f64) {
+        self.retract_and_enter(p, z, retract, clearance);
+        let above = z + LANDING;
+        let plunge = self.feeds.plunge;
+        if fast > plunge
+            && let [.., before, down] = self.moves.as_mut_slice()
+            && before.to[2] > above + TOL
+        {
+            down.to[2] = above;
+            down.feed = fast;
+            self.pos = Some([p.x, p.y, above]);
+            self.line([p.x, p.y, z], plunge);
+        }
     }
 
     /// Ramps down along `segs` (a closed loop starting at the current point) from `z_from` to

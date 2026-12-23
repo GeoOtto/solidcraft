@@ -22,6 +22,12 @@ pub enum SurfaceError {
     /// is handed on; this is a fault in the strategy, never a toolpath to run.
     #[error("the toolpath failed its last check at ({x:.3}, {y:.3}, {z:.3}): {why}")]
     Unsafe { x: f64, y: f64, z: f64, why: &'static str },
+    /// Blend's start or end curve runs along no edge of the picked faces.
+    #[error("Blend's {which} curve is not on the picked faces: pick edges of those faces")]
+    Curve { which: &'static str },
+    /// An edge is picked for both of Blend's curves, so there is nothing between them there.
+    #[error("the same edge is picked for Blend's start and end curves: pick a different edge for one of them")]
+    SameCurve,
     /// Stopped on request ([`crate::Stop`]).
     #[error("stopped")]
     Cancelled,
