@@ -2008,6 +2008,26 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     assert_eq!(form.lead_radius, "5 mm");
 }
 
+/// A new Face is saved with the shop's run-out and arc for the tool it has (Verify Vera); an
+/// operation saved before keeps what it has, and so does one made with no shop file.
+#[test]
+fn a_new_face_takes_the_shops_run_out_and_arc() {
+    const IN: f64 = 25.4;
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let new = || OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+    let ends = |form: &OperationForm| form.kind(doc).unwrap()["ends"].clone();
+    assert!(ends(&new()).is_null(), "no shop file: the strategy's own numbers");
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { face_run_out: 0.1 * IN, face_arc_of_diameter: 0.2, ..Default::default() };
+    let mut form = new().seeded(doc, &p, Some(shop));
+    // The job's 10 mm tool: half of it and .1 in past the stock, on an arc a fifth of it.
+    let saved = ends(&form);
+    assert!((saved["extension"].as_f64().unwrap() - (5.0 + 0.1 * IN)).abs() < 1e-9 && (saved["arc_radius"].as_f64().unwrap() - 2.0).abs() < 1e-9, "{saved}");
+    form.editing = Some("op-1".to_string());
+    assert!(ends(&form).is_null(), "a saved operation is left as it is");
+}
+
 /// Lean forms (plan #398, Verify Vera): the tool orientation waits in the More fold on a 3-axis
 /// machine, and stays on the form on a machine that can tilt, with no machine named, or for an
 /// operation already on a face.

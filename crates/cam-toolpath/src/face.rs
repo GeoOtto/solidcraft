@@ -165,6 +165,10 @@ fn checked(ends: FaceEnds) -> Result<FaceEnds, ToolpathError> {
     Ok(ends)
 }
 
+/// How far the last of several rows reaches past the area's far edge at least, as a share of the
+/// cutter's diameter. The first row's cut is wider than the stepover by no more than this.
+const FAR_EDGE_OVERLAP: f64 = 0.02;
+
 fn rows(area: Rect, cutter: Cutter, s: f64, ends: FaceEnds) -> Result<Rows, ToolpathError> {
     let ([x0, y0], [x1, y1]) = area;
     let r = cutter.radius;
@@ -179,7 +183,16 @@ fn rows(area: Rect, cutter: Cutter, s: f64, ends: FaceEnds) -> Result<Rows, Tool
     }
     // One row covers it all: down the middle, the same overhang on both sides, instead of a
     // cutter hanging over one side with its other edge on the stock's.
-    let first = if rows < 1.0 { 0.5 * (y0 + y1) } else { first };
+    // Several rows whose last one would end right on the far edge (a width of a whole number of
+    // stepovers) move over by a little of what hangs over the near side: stock a hair over size
+    // must not keep a thin fin there.
+    let first = if rows < 1.0 {
+        0.5 * (y0 + y1)
+    } else {
+        let far = first + rows * s + r - y1;
+        let near = 2.0 * r - s;
+        first + (FAR_EDGE_OVERLAP * 2.0 * r - far).min(0.5 * (near - far)).max(0.0)
+    };
     let past = checked(ends)?.extension;
     Ok(Rows { first, rows: rows as usize + 1, xa: x0 - past, xb: x1 + past })
 }
@@ -208,9 +221,9 @@ fn end_turn(x: f64, y0: f64, y1: f64, outward_plus: bool) -> Seg2 {
 }
 
 /// Facing moves over `area`: rows along X spaced by the stepover, the first one taking a full
-/// stepover of the area's low-Y edge and the last one's cutter reaching its high-Y edge (one row
-/// alone runs down its middle). Each depth is come down onto and gone up off on an arc past the
-/// rows' ends, so the tool never goes straight down to a depth or stops at one.
+/// stepover of the area's low-Y edge and the last one's cutter reaching a little past its high-Y
+/// edge (one row alone runs down its middle). Each depth is come down onto and gone up off on an
+/// arc past the rows' ends, so the tool never goes straight down to a depth or stops at one.
 ///
 /// # Errors
 /// Passes, a stepover or `ends` that can't be used, and too many rows or depths.

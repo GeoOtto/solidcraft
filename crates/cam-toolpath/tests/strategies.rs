@@ -1802,7 +1802,39 @@ fn a_face_comes_down_and_goes_up_on_arcs_clear_of_the_stock() {
     }
 }
 
+/// A typed run-out under half the tool brings it down over the stock: allowed, and said (Verify
+/// Vera). A face mill has no teeth in the middle.
+#[test]
+fn a_face_that_comes_down_over_the_stock_says_so() {
+    const IN: f64 = 25.4;
+    let said = |extension: Option<f64>| {
+        let ends = extension.map(|e| solidcraft_cam_model::FaceEnds { extension: e * IN, arc_radius: 0.1 * IN });
+        let tp = inch_face(3.0, ends, None);
+        assert!(!tp.moves.is_empty());
+        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("over the stock"))).count()
+    };
+    assert_eq!([said(None), said(Some(1.0)), said(Some(0.99)), said(Some(0.0))], [0, 0, 1, 1]);
+}
+
 /// One core or all of them, in rows or in rings round a clamp: the same Face.
+/// A width of a whole number of stepovers: the last row still hangs over the far edge, so stock
+/// a hair over size keeps no fin there, and no row is added. As wide as one stepover, one row.
+#[test]
+fn the_last_face_row_hangs_over_the_far_edge() {
+    let ends = solidcraft_cam_model::FaceEnds { extension: 30.0, arc_radius: 0.0 };
+    let cutter = Cutter { radius: 31.75, centre_cutting: None };
+    let rows = |width: f64| face::swept(([0.0, 0.0], [150.0, width]), cutter, 50.8, ends).unwrap();
+    for width in [101.6, 152.4, 101.0, 90.0] {
+        let (lo, hi) = rows(width);
+        let (near, far) = (31.75 - lo[1], hi[1] + 31.75 - width);
+        assert!(near >= 1.0 && far >= 1.0, "{width}: {near} {far}");
+        assert!(lo[1] + 31.75 <= 50.8 + 0.02 * 63.5 + 1e-9, "{width}: the first cut is {} wide", lo[1] + 31.75);
+        assert!(((hi[1] - lo[1]) / 50.8 - ((width / 50.8 - 1e-9).ceil() - 1.0)).abs() < 1e-9, "{width}: {lo:?} {hi:?}");
+    }
+    let (lo, hi) = rows(50.8);
+    assert!(lo[1] == hi[1] && (lo[1] - 25.4).abs() < 1e-9, "{lo:?} {hi:?}");
+}
+
 #[test]
 fn a_face_is_the_same_on_one_core_and_on_all() {
     const IN: f64 = 25.4;
@@ -2550,6 +2582,10 @@ fn hostile_params_never_panic() {
             let _ = pocket::pocket(&K, &r, c, &p, &feeds(), Stop::NEVER);
             let _ = contour::contour(&K, &r, c, Side::Outside, &p, &feeds(), Stop::NEVER);
             let _ = face::face(([0.0, 0.0], [10.0, 10.0]), c, &p, solidcraft_cam_model::FaceEnds::for_tool(10.0), &feeds());
+            for ends in [(x, 1.0), (1.0, x), (x, x)].map(|(extension, arc_radius)| solidcraft_cam_model::FaceEnds { extension, arc_radius }) {
+                let _ = face::face(([0.0, 0.0], [10.0, 10.0]), c, &p, ends, &feeds());
+                let _ = face::swept(([0.0, 0.0], [10.0, 10.0]), c, p.stepover, ends);
+            }
             let _ = slot::slot(&[vec![Seg2::Line { a: v(0.0, 0.0), b: v(x, 1.0) }]], &p, &feeds(), Stop::NEVER);
             let _ = adaptive::adaptive(&K, &r, c, &p, 0.3, &feeds(), Stop::NEVER);
         }

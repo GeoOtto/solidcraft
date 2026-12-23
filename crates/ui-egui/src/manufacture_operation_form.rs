@@ -26,7 +26,7 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
-    Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side,
+    Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side,
     Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -489,7 +489,7 @@ pub struct OperationForm {
     pub chamfer_cusp: f64,
     /// Face: the passes' run past the stock and the arcs at their ends, as the operation holds
     /// them (`None`: worked out from the tool).
-    pub face_ends: Option<solidcraft_engine::doc::manufacture::model::FaceEnds>,
+    pub face_ends: Option<FaceEnds>,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -992,6 +992,15 @@ impl OperationForm {
     pub(crate) fn with_shop(mut self, shop: Option<ShopDefaults>) -> OperationForm {
         self.shop = shop;
         self
+    }
+
+    /// The ends a new facing operation is saved with: the shop's run-out and arc for its tool,
+    /// worked out when it is saved so they follow a change of tool. `None` for a saved operation
+    /// (it keeps what it has) and with no shop file (the strategy's own numbers, the same ones).
+    fn new_face_ends(&self, doc: &Document) -> Option<FaceEnds> {
+        let shop = self.shop.as_ref().filter(|_| self.editing.is_none())?;
+        let tool = doc.manufacture.tool(&self.tool)?;
+        Some(FaceEnds::of(tool.diameter, shop.face_run_out, shop.face_arc_of_diameter))
     }
 
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
@@ -1571,7 +1580,7 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.face_ends },
+            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.face_ends.or_else(|| self.new_face_ends(doc)) },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))

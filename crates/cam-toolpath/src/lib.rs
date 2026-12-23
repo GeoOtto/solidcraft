@@ -554,6 +554,7 @@ fn made<K: Regions>(
                 }
                 (Some(area), None) => {
                     let moves = face::face(area, cutter, passes, ends, &feeds)?;
+                    findings.extend(over_stock(area, cutter, passes, ends));
                     findings.extend(face_steps_unchecked(&moves));
                     moves
                 }
@@ -1359,6 +1360,19 @@ fn clear_around<K: Regions>(
     Ok((moves, findings))
 }
 
+/// A finding when a facing pass's ends stop less than half the cutter past `area`: the tool comes
+/// down onto each depth with its edge over the metal there.
+fn over_stock(area: face::Rect, cutter: Cutter, passes: &Passes, ends: FaceEnds) -> Option<Finding> {
+    let ([x0, y0], _) = area;
+    (ends.extension < cutter.radius - geom2::TOL).then(|| Finding {
+        at: [x0, y0, passes.top],
+        kind: FindingKind::note(
+            "Passes end {} past the stock, less than half the tool: the tool comes down with its edge over the stock, which a face mill can't do",
+            &[ends.extension],
+        ),
+    })
+}
+
 /// Facing among fixtures: as [`face::face`] where no fixture reaches the face's tool centres
 /// (with the heights raised over the fixtures), otherwise rings round the fixtures over the same
 /// tool centres (the pocket of the area grown by the tool radius), with a note saying so.
@@ -1407,10 +1421,10 @@ fn face_around<K: Regions>(
                 }
             }
         }
-        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, Vec::new()));
+        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, cutter, passes, ends).into_iter().collect()));
     }
     if !keep.reaches(kernel, &sweep, &levels)? {
-        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, Vec::new()));
+        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, cutter, passes, ends).into_iter().collect()));
     }
     // Rows that only just leave the stock may still clear what the longer ones run into.
     let short = FaceEnds { extension: ends.extension.min(cutter.radius + face::RUN_OUT), arc_radius: 0.0 };
@@ -1419,7 +1433,8 @@ fn face_around<K: Regions>(
             "Passes end {} past the stock with no arc down or up: a fixture or another part body is just outside that",
             &[short.extension],
         );
-        return Ok((face::face(area, cutter, &lifted, short, feeds)?, vec![Finding { at: [x0, y0, passes.top], kind: note }]));
+        let found = [Finding { at: [x0, y0, passes.top], kind: note }].into_iter().chain(over_stock(area, cutter, passes, short)).collect();
+        return Ok((face::face(area, cutter, &lifted, short, feeds)?, found));
     }
     let floor = offset::offset_regions_until(kernel, &centres, cutter.radius + passes.radial_stock_to_leave, stop)?;
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
