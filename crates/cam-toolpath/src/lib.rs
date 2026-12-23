@@ -428,7 +428,7 @@ fn made<K: Regions>(
             if work_plane.is_some() {
                 return Err(ToolpathError::Unsupported("probing from the stock on a tilted work plane"));
             }
-            probe::onto_stock(&geometry.probe_targets, &geometry.obstacles, &setup.stock)?
+            probe::onto_stock(settings.probe, &geometry.probe_targets, &geometry.obstacles, &setup.stock)?
         } else {
             (geometry.probe_targets.clone(), geometry.obstacles.clone())
         };

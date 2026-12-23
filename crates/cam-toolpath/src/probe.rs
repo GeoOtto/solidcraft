@@ -43,11 +43,14 @@
 //! simulation's check draws too); the body above it, and every part against a fixture, all the
 //! way to the overtravel, the farthest the probe can go (the plan's vise case).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::probe::TOUCH_TOL;
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, Stock, Tool, Vec3};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
-use solidcraft_math::Vec2Geom;
+use solidcraft_math::{Seg2Geom, Vec2Geom};
 
 use crate::ToolpathError;
 use crate::offset::{offset_regions, segment_band};
@@ -504,30 +507,118 @@ fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc
     Ok(Step::Cycle(Planned { start: [cx + ox * off, cy + oy * off, tip], cycle: ProbeCycle::Corner { internal, x: cx, y: cy }, at, names }))
 }
 
-/// Whether any of `bands` (parts of the probe, heights above the tip) meets an obstacle of
-/// `kinds` anywhere on the straight move of the tip from `a` to `b`: a part's band round the move
-/// overlaps the obstacle's prism, and the heights the part sweeps meet the prism's. Undecided
-/// counts as a hit.
-fn hits<K: Regions>(kernel: &K, a: Vec3, b: Vec3, bands: &[ToolBand], obstacles: &[Obstacle], kinds: &[ObstacleKind]) -> Result<bool, ToolpathError> {
-    let (low, high) = (a[2].min(b[2]), a[2].max(b[2]));
-    let seg = Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) };
-    for band in bands {
-        let swept = segment_band(&seg, band.radius - CLEAR)?;
-        let (from, to) = (low + band.from, high + band.to);
-        for o in obstacles.iter().filter(|o| kinds.contains(&o.kind)) {
-            if o.top <= from + CLEAR / 2.0 || o.bottom >= to - CLEAR / 2.0 {
-                continue;
-            }
-            for region in &o.regions {
-                for piece in &swept {
-                    if kernel.regions_overlap(piece, region, 1e-9) != Some(false) {
+/// How deep, mm, the kernel's overlap has to be to count. It lays chords along every arc to a
+/// quarter of this and holds each piece of the other outline against all of them, so 1e-9 took
+/// hundreds of thousands of chords and seconds a move at a round wall.
+const OVERLAP_EPS: f64 = 1e-6;
+
+/// How far a side must reach into the band round a move to be a hit without asking the kernel, mm.
+const PLAIN_HIT: f64 = 1e-3;
+
+/// The most stretches a move is halved into to clear one region by distances alone; past it the
+/// kernel is asked.
+const MAX_STRETCHES: usize = 256;
+
+/// The obstacles a probing toolpath's moves are checked against, each region's sides ready to be
+/// measured to. The kernel answers whether two regions overlap in time that grows with their
+/// sides, and one cycle asks some hundred times: on a plate with a few hundred holes that was
+/// most of its time (2026-12-23), so a move is first judged by its distance to the sides.
+struct Surroundings<'a, K: Regions> {
+    kernel: &'a K,
+    obstacles: &'a [Obstacle],
+    /// Per obstacle and region, the points known to be inside (or outside) it, by their bits: the
+    /// end of a move clear of its sides, where the next move starts.
+    sides: RefCell<HashMap<(usize, usize, [u64; 2]), bool>>,
+}
+
+impl<'a, K: Regions> Surroundings<'a, K> {
+    fn new(kernel: &'a K, obstacles: &'a [Obstacle]) -> Self {
+        Surroundings { kernel, obstacles, sides: RefCell::default() }
+    }
+
+    /// Whether any of `bands` (parts of the probe, heights above the tip) meets an obstacle of
+    /// `kinds` anywhere on the straight move of the tip from `a` to `b`: a part's band round the
+    /// move overlaps the obstacle's prism, and the heights the part sweeps meet the prism's.
+    /// Undecided counts as a hit.
+    fn hits(&self, a: Vec3, b: Vec3, bands: &[ToolBand], kinds: &[ObstacleKind]) -> Result<bool, ToolpathError> {
+        let (low, high) = (a[2].min(b[2]), a[2].max(b[2]));
+        let (p, q) = (Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+        for band in bands {
+            let radius = band.radius - CLEAR;
+            let (from, to) = (low + band.from, high + band.to);
+            for (oi, o) in self.obstacles.iter().enumerate().filter(|(_, o)| kinds.contains(&o.kind)) {
+                if o.top <= from + CLEAR / 2.0 || o.bottom >= to - CLEAR / 2.0 {
+                    continue;
+                }
+                for (ri, region) in o.regions.iter().enumerate() {
+                    if self.meets((oi, ri), region, p, q, radius)? {
                         return Ok(true);
                     }
                 }
             }
         }
+        Ok(false)
     }
-    Ok(false)
+
+    /// Whether the band of `radius` round the line from `p` to `q` overlaps `region`.
+    fn meets(&self, id: (usize, usize), region: &Region2, p: Vec2, q: Vec2, radius: f64) -> Result<bool, ToolpathError> {
+        let key = |v: Vec2| (id.0, id.1, [v.x.to_bits(), v.y.to_bits()]);
+        match sides_in_band(region, p, q, radius) {
+            Some(true) => return Ok(true),
+            // No side reaches the band, so all of it is on one side of the region's edge: where
+            // either end already was, if a move before it found out.
+            Some(false) => {
+                let known = [p, q].iter().find_map(|v| self.sides.borrow().get(&key(*v)).copied());
+                let inside = match known {
+                    Some(inside) => inside,
+                    None => self.kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside,
+                };
+                self.sides.borrow_mut().extend([(key(p), inside), (key(q), inside)]);
+                return Ok(inside);
+            }
+            None => {}
+        }
+        self.overlaps(region, p, q, radius)
+    }
+
+    /// The kernel's own answer; undecided counts as an overlap.
+    fn overlaps(&self, region: &Region2, p: Vec2, q: Vec2, radius: f64) -> Result<bool, ToolpathError> {
+        let swept = segment_band(&Seg2::Line { a: p, b: q }, radius)?;
+        Ok(swept.iter().any(|piece| self.kernel.regions_overlap(piece, region, OVERLAP_EPS) != Some(false)))
+    }
+}
+
+/// Whether a side of `region` runs into the band of `radius` round the line from `p` to `q`, by
+/// distances: from a point of the line, no side is nearer to the rest of a stretch than its
+/// distance less the stretch's half length. `None` when that can't tell (a side that only just
+/// reaches the band, or a curve that is neither a line nor an arc, whose distance is not exact).
+fn sides_in_band(region: &Region2, p: Vec2, q: Vec2, radius: f64) -> Option<bool> {
+    let sides: Vec<&Seg2> = region.loops().flat_map(|lp| lp.segs.iter()).collect();
+    if !sides.iter().all(|s| matches!(s, Seg2::Line { .. } | Seg2::Arc { .. })) {
+        return None;
+    }
+    // Only the sides near the whole line matter to any stretch of it.
+    let mid = p.lerp(q, 0.5);
+    let half = p.dist(q) / 2.0;
+    let near: Vec<&Seg2> = sides.into_iter().filter(|s| s.distance_to(mid) < radius + half).collect();
+    let mut open = vec![(p, q)];
+    let mut seen = 0;
+    while let Some((a, b)) = open.pop() {
+        seen += 1;
+        let mid = a.lerp(b, 0.5);
+        let away = near.iter().map(|s| s.distance_to(mid)).fold(f64::INFINITY, f64::min);
+        if away < radius - PLAIN_HIT {
+            return Some(true);
+        }
+        if away - a.dist(b) / 2.0 >= radius {
+            continue;
+        }
+        if seen >= MAX_STRETCHES || away.is_nan() {
+            return None;
+        }
+        open.extend([(a, mid), (mid, b)]);
+    }
+    Some(false)
 }
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
@@ -539,14 +630,7 @@ fn same(a: Vec3, b: Vec3) -> bool {
 }
 
 /// Whether the expanded cycle meets anything but its own touches.
-fn cycle_hits<K: Regions>(
-    kernel: &K,
-    start: Vec3,
-    moves: &[Move],
-    bands: &[ToolBand],
-    q: f64,
-    obstacles: &[Obstacle],
-) -> Result<bool, ToolpathError> {
+fn cycle_hits<K: Regions>(around: &Surroundings<'_, K>, start: Vec3, moves: &[Move], bands: &[ToolBand], q: f64) -> Result<bool, ToolpathError> {
     let (stylus, body) = bands.split_at(1.min(bands.len()));
     let mut from = start;
     let mut retrace: Option<Vec3> = None;
@@ -567,13 +651,13 @@ fn cycle_hits<K: Regions>(
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             let back = (q + TOUCH_TOL) / len.max(f64::MIN_POSITIVE);
             let short = if back < 1.0 { [to[0] - d[0] * back, to[1] - d[1] * back, to[2] - d[2] * back] } else { from };
-            if hits(kernel, from, short, stylus, obstacles, &[ObstacleKind::Part])?
-                || hits(kernel, from, to, body, obstacles, &[ObstacleKind::Part])?
-                || hits(kernel, from, to, bands, obstacles, &[ObstacleKind::Fixture])?
+            if around.hits(from, short, stylus, &[ObstacleKind::Part])?
+                || around.hits(from, to, body, &[ObstacleKind::Part])?
+                || around.hits(from, to, bands, &[ObstacleKind::Fixture])?
             {
                 return Ok(true);
             }
-        } else if hits(kernel, from, to, bands, obstacles, &[ObstacleKind::Part, ObstacleKind::Fixture])? {
+        } else if around.hits(from, to, bands, &[ObstacleKind::Part, ObstacleKind::Fixture])? {
             return Ok(true);
         }
         from = to;
@@ -625,6 +709,7 @@ pub fn probe<K: Regions>(
     let mut moves: Vec<Move> = Vec::new();
     let mut findings = Vec::new();
     let mut here: Option<Vec3> = None;
+    let around = Surroundings::new(kernel, obstacles);
     for step in steps {
         let p = match step {
             Step::Cycle(p) => p,
@@ -633,18 +718,20 @@ pub fn probe<K: Regions>(
                 continue;
             }
         };
+        if settings.from_stock && rc < STOCK_ROOM && matches!(p.cycle, ProbeCycle::Web { .. } | ProbeCycle::Boss { .. }) {
+            findings.push(Finding { at: p.at, kind: FindingKind::note(STOCK_NOTE, &[rc]) });
+        }
         let over = [p.start[0], p.start[1], safe];
         let expanded = p.cycle.expanded(p.start, r, q, rc, feed).map_err(ToolpathError::Probe)?;
         let mut left_out =
             |why| findings.push(Finding { at: p.at, kind: FindingKind::ProbeCycleLeftOut { cycle: settings.probe, feature: p.names.clone(), why } });
         let all = [ObstacleKind::Part, ObstacleKind::Fixture];
-        let approach =
-            here.map_or(Ok(false), |h| hits(kernel, h, over, bands, obstacles, &all))? || hits(kernel, over, p.start, bands, obstacles, &all)?;
+        let approach = here.map_or(Ok(false), |h| around.hits(h, over, bands, &all))? || around.hits(over, p.start, bands, &all)?;
         if approach {
             left_out(ProbeLeftOut::NoClearApproach);
             continue;
         }
-        if cycle_hits(kernel, p.start, &expanded, bands, q, obstacles)? {
+        if cycle_hits(&around, p.start, &expanded, bands, q)? {
             left_out(ProbeLeftOut::Collision);
             continue;
         }
@@ -663,11 +750,74 @@ pub fn probe<K: Regions>(
     Ok((moves, findings))
 }
 
+/// The lowest height the tip reaches in the cycles `settings` asks for on `targets` (in the
+/// toolpath's frame): an obstacle all below it is never met. `None` when there is no cycle, or
+/// when they can't be planned ([`probe`] then says why).
+#[must_use]
+pub fn lowest_tip<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], bands: &[ToolBand]) -> Option<f64> {
+    let (moves, _) = probe(kernel, settings, targets, &[], bands, 0.0).ok()?;
+    let heights = moves.iter().flat_map(|m| {
+        let run = match &m.kind {
+            MoveKind::Probe { cycle, overtravel, clearance, stylus_radius, .. } => {
+                cycle.expanded(m.to, *stylus_radius, *overtravel, *clearance, m.feed).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        run.into_iter().map(|r| r.to[2]).chain([m.to[2]])
+    });
+    Some(heights.fold(f64::INFINITY, f64::min)).filter(|z| z.is_finite())
+}
+
+/// Clearance, mm (1/8 in), under which a width or a round blank measured on the stock says how
+/// much bigger the blank may be: saw-cut stock is rarely at its nominal size, and the stylus comes
+/// down this far outside it (Post Paul, 2026-12-23).
+pub const STOCK_ROOM: f64 = 3.175;
+
+/// The note on such a cycle; `{}` is the clearance.
+pub const STOCK_NOTE: &str =
+    "The probe comes down on the stock if it is more than {} oversize on a side; raise the probe clearance for rough-cut stock";
+
+/// The faces of the stock itself that `kind` touches, each only facing the right way:
+/// [`onto_stock`] gives them their places.
+fn stock_picks(kind: ProbeKind) -> Vec<ProbeTarget> {
+    let pick = |name: &str, feature| ProbeTarget { name: format!("stock {name}"), feature };
+    let side = |name, axis, outward| pick(name, ProbeFeature::Side { axis, outward, at: 0.0, along: (0.0, 0.0), bottom: 0.0, top: 0.0 });
+    let x = || [side("X-", ProbeAxis::X, -1.0), side("X+", ProbeAxis::X, 1.0)];
+    let y = || [side("Y-", ProbeAxis::Y, -1.0), side("Y+", ProbeAxis::Y, 1.0)];
+    match kind {
+        ProbeKind::SurfaceZ => vec![pick("top", ProbeFeature::Top { z: 0.0, outline: Vec::new() })],
+        ProbeKind::WebX => x().into(),
+        ProbeKind::WebY => y().into(),
+        ProbeKind::RectBoss => x().into_iter().chain(y()).collect(),
+        ProbeKind::Boss => {
+            let center = Vec2::new(0.0, 0.0);
+            vec![pick("round side", ProbeFeature::Cylinder { center, diameter: 0.0, internal: false, bottom: 0.0, top: 0.0 })]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The targets moved onto the setup's stock (`Probe::from_stock`): each picked face's place is
 /// taken from the stock face it faces the same way as, and the part obstacles become the stock.
 /// A box stock gives its top and four sides, a cylinder stock its top and its round side (a
-/// boss). In the WCS only (no tilted work plane): the stock is given in the WCS.
-pub fn onto_stock(targets: &[ProbeTarget], obstacles: &[Obstacle], stock: &Stock) -> Result<(Vec<ProbeTarget>, Vec<Obstacle>), ToolpathError> {
+/// boss). A type the stock answers alone ([`ProbeKind::found_on_stock`]) takes the stock's own
+/// faces and no picks: a part rarely has the flat walls its blank has. In the WCS only (no tilted
+/// work plane): the stock is given in the WCS.
+pub fn onto_stock(
+    kind: ProbeKind,
+    targets: &[ProbeTarget],
+    obstacles: &[Obstacle],
+    stock: &Stock,
+) -> Result<(Vec<ProbeTarget>, Vec<Obstacle>), ToolpathError> {
+    let own;
+    let targets = if kind.found_on_stock() {
+        own = stock_picks(kind);
+        own.as_slice()
+    } else if targets.is_empty() {
+        return Err(ToolpathError::Probe("pick a wall of the part facing each side of the stock to touch".into()));
+    } else {
+        targets
+    };
     let unsupported = || ToolpathError::Probe("probing from the stock takes a box or cylinder stock and the setup's top, sides or round side".into());
     let mut out = Vec::new();
     let (prism, bottom, top) = match *stock {
@@ -709,4 +859,42 @@ pub fn onto_stock(targets: &[ProbeTarget], obstacles: &[Obstacle], stock: &Stock
     let mut obs: Vec<Obstacle> = obstacles.iter().filter(|o| o.kind == ObstacleKind::Fixture).cloned().collect();
     obs.push(Obstacle { kind: ObstacleKind::Part, name: "stock".into(), regions: vec![prism], bottom, top });
     Ok((out, obs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_kernel::backend::Solidcore;
+    use solidcraft_math::Loop2Geom;
+
+    /// Every answer from distances is the kernel's: random moves over a plate with a slot, a round
+    /// hole and a boss-side notch, those that only just touch among them.
+    #[test]
+    fn a_move_judged_by_distances_is_judged_as_the_kernel_does() {
+        let poly = |pts: &[(f64, f64)]| Loop2::polygon(&pts.iter().map(|&(x, y)| Vec2::new(x, y)).collect::<Vec<_>>());
+        let plate = Region2 {
+            outer: poly(&[(0.0, 0.0), (60.0, 0.0), (60.0, 40.0), (35.0, 40.0), (35.0, 30.0), (25.0, 30.0), (25.0, 40.0), (0.0, 40.0)]),
+            holes: vec![Loop2::circle(Vec2::new(15.0, 15.0), 6.0).reversed(), poly(&[(35.0, 10.0), (35.0, 18.0), (50.0, 18.0), (50.0, 10.0)])],
+        };
+        let obstacles = [Obstacle { kind: ObstacleKind::Part, name: "part".into(), regions: vec![plate.clone()], bottom: -10.0, top: 0.0 }];
+        let around = Surroundings::new(&Solidcore, &obstacles);
+        let mut seed = 7_u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let (mut told, mut hit) = (0, 0);
+        for i in 0..400 {
+            // On a half-millimetre grid, so a band of 3 mm lands exactly on many sides.
+            let mut at = || Vec2::new(next(160) as f64 / 2.0 - 10.0, next(120) as f64 / 2.0 - 10.0);
+            let (p, q) = (at(), at());
+            let q = if i % 3 == 0 { p } else { q };
+            let kernel = around.overlaps(&plate, p, q, 3.0).unwrap();
+            assert_eq!(around.meets((0, 0), &plate, p, q, 3.0).unwrap(), kernel, "{p:?} to {q:?}");
+            told += usize::from(sides_in_band(&plate, p, q, 3.0).is_some());
+            hit += usize::from(kernel);
+        }
+        assert!(told > 380, "the kernel was still asked for {} of 400", 400 - told);
+        assert!((50..350).contains(&hit), "{hit}");
+    }
 }
