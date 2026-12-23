@@ -62,6 +62,9 @@ macro_rules! unpaged_preferences {
             /// one by one or all together; the page's Defaults, which is the shop's, leaves them.
             #[serde(deserialize_with = "crate::manufacture_my_defaults::that_read")]
             cam_my_defaults: crate::manufacture_my_defaults::Saved = Default::default();
+            /// The user pulled the Manufacture panels that shared one spot apart: they are left where they
+            /// were put, however small the window. Reset Layout clears it.
+            cam_panels_apart: bool = false;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.

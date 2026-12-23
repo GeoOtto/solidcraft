@@ -51,8 +51,9 @@ pub(crate) struct Read {
 impl ReadFrom {
     /// Read the folder's libraries, then the job files: a tool both hold shows from the shared
     /// one. The folder's are kept at `kept` on this PC: `first` gets those at once, before the
-    /// shared drive is looked at, and only the files changed since are read from it.
-    fn read(&self, kept: Option<&std::path::Path>, first: impl FnOnce(Read)) -> Read {
+    /// shared drive is looked at, and only the files changed since are read from it, or `every`
+    /// one of them.
+    fn read(&self, kept: Option<&std::path::Path>, every: bool, first: impl FnOnce(Read)) -> Read {
         let folder = &self.folder;
         if folder.is_empty() {
             return self.with_jobs(Read::default());
@@ -60,6 +61,9 @@ impl ReadFrom {
         let mut shop = ToolFiles::kept(folder, kept);
         if !shop.is_empty() {
             first(shared(&shop));
+        }
+        if every {
+            shop.read_all_again();
         }
         let looked = shop.look();
         if looked == Ok(true)
@@ -179,8 +183,9 @@ fn is_fresh(ctx: &egui::Context, from: &ReadFrom) -> bool {
 }
 
 /// Read the libraries on a thread, which wakes the window when they are in. Where no thread is to
-/// be had (the browser has none) they are read here, and the slot is full already.
-pub(crate) fn start(ctx: &egui::Context, from: ReadFrom) -> Slot {
+/// be had (the browser has none) they are read here, and the slot is full already. `every` reads
+/// also the files that look unchanged since the copy on this PC.
+pub(crate) fn start(ctx: &egui::Context, from: ReadFrom, every: bool) -> Slot {
     let slot = Slot::default();
     let show = |ctx: &egui::Context, from: ReadFrom, read: Read, at: Option<web_time::Instant>| {
         let read = Arc::new(read);
@@ -197,13 +202,13 @@ pub(crate) fn start(ctx: &egui::Context, from: ReadFrom) -> Slot {
             }
         };
         // A panic is a folder that could not be read, never a panel that waits for ever.
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| asked.read(kept_path().as_deref(), meanwhile)));
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| asked.read(kept_path().as_deref(), every, meanwhile)));
         let read = read.unwrap_or_else(|_| Read { no_folder: Some(asked.folder.clone()), ..Default::default() });
         let _ = put.set(show(&wake, asked, read, Some(web_time::Instant::now())));
         wake.request_repaint();
     });
     if started.is_err() {
-        let read = from.read(None, |_| {});
+        let read = from.read(None, every, |_| {});
         let _ = slot.set(show(ctx, from, read, Some(web_time::Instant::now())));
     }
     slot
@@ -283,7 +288,7 @@ impl Shelf {
             return;
         }
         self.tools = Arc::new(last(ctx, &from).map(|read| tools_of(&read)).unwrap_or_default());
-        self.waiting = (!is_fresh(ctx, &from) && !(from.folder.is_empty() && from.jobs.is_empty())).then(|| start(ctx, from.clone()));
+        self.waiting = (!is_fresh(ctx, &from) && !(from.folder.is_empty() && from.jobs.is_empty())).then(|| start(ctx, from.clone(), false));
         self.from = Some(from);
     }
 
