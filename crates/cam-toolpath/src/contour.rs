@@ -47,7 +47,9 @@ pub fn contour<K: Regions>(
                     path.segs_at(&rest, z);
                 }
                 (None, Some((lead_in, lead_out))) => {
-                    path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
+                    if !round_and_down(&mut path, &paths, &lead_in, &lead_out, z) {
+                        path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
+                    }
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                     path.segs_at(&segs, z);
                     path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
@@ -603,7 +605,14 @@ fn pass_round<K: Regions>(
                 path.segs_at(&rest, z);
             }
             (None, Some((lead_in, lead_out))) => {
-                path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
+                // Among fixtures the way round is kept out of them as the leads are.
+                let clear = match fence.filter(|f| !f.is_empty()) {
+                    Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f)?,
+                    None => true,
+                };
+                if !(clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
+                    path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
+                }
                 path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
                 path.segs_at(&segs, z);
                 path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
@@ -615,6 +624,48 @@ fn pass_round<K: Regions>(
         }
     }
     Ok(first)
+}
+
+/// The half of the lead circle between the end of the lead-out and the start of `lead_in`, on the
+/// free side: the lead-in and lead-out are its other two quarters.
+fn rest_of_lead_circle(lead_in: &Seg2) -> Seg2 {
+    match *lead_in {
+        Seg2::Arc { center, radius, start, sweep } => {
+            Seg2::Arc { center, radius, start: start - sweep.signum() * std::f64::consts::PI, sweep: sweep.signum() * std::f64::consts::PI }
+        }
+        other => other,
+    }
+}
+
+/// From the end of a pass's lead-out down to `z` at the start of the next pass's `lead_in`,
+/// round the rest of the lead circle: off the part, without lifting and going straight down
+/// beside it. At the cutting
+/// feed, slowed where that would go down faster than the plunge feed. Returns whether it was
+/// done: only from right above, a depth down, and where the circle meets the kept-out region
+/// nowhere but where the pass touches it.
+fn round_and_down(path: &mut Path, paths: &CentreLoops, lead_in: &Seg2, lead_out: &Seg2, z: f64) -> bool {
+    let Some([x, y, from]) = path.pos() else { return false };
+    let (end, touch) = (lead_out.end(), lead_in.end());
+    let drop = from - z;
+    if drop <= TOL || Vec2::new(x, y).dist(end) > 1e-6 {
+        return false;
+    }
+    let half = rest_of_lead_circle(lead_in);
+    let joins = half.start().dist(end) <= 1e-6 && half.end().dist(lead_in.start()) <= 1e-6;
+    let meets = paths
+        .keep
+        .iter()
+        .flat_map(|(regions, _)| regions.iter())
+        .flat_map(|r| r.loops())
+        .flat_map(|lp| lp.segs.iter())
+        .any(|seg| arc_meets_seg(&half, seg).into_iter().any(|q| q.dist(touch) > TOUCH));
+    if !joins || meets {
+        return false;
+    }
+    let feeds = path.feeds();
+    let feed = feeds.cutting.min(feeds.plunge * half.length().hypot(drop) / drop);
+    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.seg(&half, from, z, feed));
+    true
 }
 
 /// How a stretch of a pass among fixtures is entered.
