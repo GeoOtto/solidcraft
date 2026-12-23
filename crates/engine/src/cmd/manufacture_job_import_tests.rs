@@ -470,9 +470,6 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
 }
 
-/// Fusion migration step 3: a second setup's stock is the first one's in-process stock, pointed
-/// at the setup made here; an out-of-date operation with no top and bottom to rebuild from is
-/// named and left out, never stored with no moves.
 #[test]
 fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_again_unkeeps_it() {
     use crate::cmd::manufacture_toolpath::tests::plate;
@@ -516,15 +513,23 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
     assert!(shown.contains(&"import_not_compared") && !shown.contains(&"import_cuts_deeper"), "{shown:?}");
     let before = s.doc.manufacture.setups[si].operations[0].id.clone();
     assert!(s.execute("cam.toolpath", &json!({"operation": before})).is_err());
-    // Once made, the one before it is the same one at every ask, so its moves are read only once.
+    // A generate whose stop is set makes nothing before it either.
     let st = s.world_state().unwrap();
-    let made = |s: &Session| crate::cmd::manufacture_toolpath::toolpath_as_made(s, &st, &before).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let stopped = crate::cmd::manufacture_toolpath::toolpath_with(&s, &st, &op, Some(&stop));
+    assert_eq!(stopped.err().as_deref(), Some("stopped"));
+    assert!(crate::cmd::manufacture_toolpath::kept_toolpath(&s, &st, &before).is_none());
+    // Once made, the one before it is the same one at every ask, so its moves are read only once.
+    let made = |s: &Session| crate::cmd::manufacture_toolpath::toolpath_as_made(s, &st, &before, None).unwrap();
     assert!(std::sync::Arc::ptr_eq(&made(&s), &made(&s)));
     let after = kinds(&mut s);
     assert!(after.contains(&"import_not_compared".to_string()), "{after:?}");
     assert!(!after.iter().any(|k| k == "import_cuts_deeper" || k == "import_leaves_more"), "{after:?}");
 }
 
+/// Fusion migration step 3: a second setup's stock is the first one's in-process stock, pointed
+/// at the setup made here; an out-of-date operation with no top and bottom to rebuild from is
+/// named and left out, never stored with no moves.
 #[test]
 fn stock_from_the_preceding_setup_follows_it_and_an_out_of_date_toolpath_is_named() {
     let dir = folder(&[("o1", "em")], true);

@@ -19,7 +19,8 @@
 //! the note says why. Rapids and links are still checked against the part and the fixtures by
 //! the part check: the compare only judges whether the cut matches.
 
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::Value;
 use solidcraft_cam_sim::Obstacle;
@@ -235,8 +236,8 @@ fn cut_extent(t: &Toolpath) -> Option<([f64; 2], [f64; 2], f64, f64)> {
 /// those before it in its own setup. Suppressed operations cut nothing. `Err` says why.
 type Chain = Vec<(String, Vec<(String, Arc<Toolpath>)>)>;
 
-fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
-    chain_with(s, setup, op, |o| super::manufacture_toolpath::toolpath_as_made(s, st, o))
+fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation, stop: Option<&AtomicBool>) -> std::result::Result<Chain, String> {
+    chain_with(s, setup, op, |o| super::manufacture_toolpath::toolpath_as_made(s, st, o, stop))
 }
 
 /// [`chain_toolpaths`] from the toolpaths kept, making none.
@@ -267,20 +268,22 @@ fn chain_with(
     Ok(chain)
 }
 
-/// Kept digests of toolpaths' moves, by the toolpath kept (so a pointer is never reused).
-static MOVES_DIGESTS: Mutex<Vec<(Arc<Toolpath>, String)>> = Mutex::new(Vec::new());
+/// Kept digests of toolpaths' moves. A `Weak` lets a toolpath made again go, and while it stands
+/// its address is given to no other toolpath.
+static MOVES_DIGESTS: Mutex<Vec<(Weak<Toolpath>, String)>> = Mutex::new(Vec::new());
 const MOVES_DIGESTS_KEPT: usize = 256;
 
 fn moves_digest(t: &Arc<Toolpath>) -> String {
     let mut kept = MOVES_DIGESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, d)) = kept.iter().find(|(k, _)| Arc::ptr_eq(k, t)) {
+    if let Some((_, d)) = kept.iter().find(|(k, _)| std::ptr::eq(k.as_ptr(), Arc::as_ptr(t))) {
         return d.clone();
     }
     let d = locked::sha256_hex(&serde_json::to_vec(&(&t.tool, &t.work_plane, &t.moves)).unwrap_or_default());
+    kept.retain(|(k, _)| k.strong_count() > 0);
     if kept.len() >= MOVES_DIGESTS_KEPT {
         kept.remove(0);
     }
-    kept.push((t.clone(), d.clone()));
+    kept.push((Arc::downgrade(t), d.clone()));
     d
 }
 
@@ -303,9 +306,24 @@ fn stock_key(m: &Manufacture, chain: &Chain) -> String {
 /// `toolpath` (of operation `op_id`) as handed out, with its kept compare's findings taken back
 /// and "not yet compared" in their place when the stock it read air from has changed since: a
 /// toolpath before it made again, or a setup its stock comes from changed. Asked every time a
-/// toolpath is handed out, since none of that is in this operation's own toolpath key.
-pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
-    stock_checked(s, op_id, toolpath, |setup, op| chain_toolpaths(s, st, setup, op))
+/// toolpath is handed out, since none of that is in this operation's own toolpath key. The ones
+/// before it that aren't current are made; once `stop` is set that ends
+/// ([`super::manufacture_toolpath::STOPPED`]).
+pub(super) fn with_stock_check(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    toolpath: Arc<Toolpath>,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<Arc<Toolpath>, String> {
+    use super::manufacture_toolpath::{STOPPED, stopped};
+    let cut_short = std::cell::Cell::new(false);
+    let checked = stock_checked(s, op_id, toolpath, |setup, op| {
+        let chain = chain_toolpaths(s, st, setup, op, stop);
+        cut_short.set(chain.is_err() && stopped(stop));
+        chain
+    });
+    if cut_short.get() { Err(STOPPED.into()) } else { Ok(checked) }
 }
 
 /// [`with_stock_check`] for a command that only reads: no toolpath is made, so when one before it
@@ -509,7 +527,7 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     if theirs.moves.is_empty() {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
-    let chain = chain_toolpaths(s, &st, &setup, &op);
+    let chain = chain_toolpaths(s, &st, &setup, &op, None);
     let air = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| air_map(s, &st, chain, &setup, &tool, &original_tool, &rebuilt, &theirs));
     let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok()).map_err(|e| bad(CMD, e))?;
     match (air, &chain) {
