@@ -404,7 +404,8 @@ fn short_rows(app: &SolveApp, ui: &mut egui::Ui, f: &CastingFields) {
         // A bore's two halves are one hole.
         if !said.contains(&line) {
             let t = solidcraft_theme::Tokens::get();
-            ui.add(egui::Label::new(egui::RichText::new(&line).size(t.font_small).color(t.warning)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(&line).size(t.font_small).color(t.warning)).wrap())
+                .on_hover_text(tr!("ui.cam.casting_short_tip"));
             said.push(line);
         }
     }
