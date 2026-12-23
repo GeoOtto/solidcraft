@@ -14,6 +14,7 @@
 
 pub mod built;
 pub mod edit;
+pub mod holding;
 pub mod place;
 
 use serde_json::{Map, Value};

@@ -95,7 +95,7 @@ pub fn wcs_to_work_plane(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Option<[[f64;
 /// No change.
 pub const SAME_FRAME: [[f64; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
-fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]), String> {
+pub(crate) fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]), String> {
     let moved = solidcraft_kernel::transform_matrix(body, *to_frame).map_err(|e| e.to_string())?;
     let b = moved.exact_bounds().map_err(|e| e.to_string())?;
     Ok(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
