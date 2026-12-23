@@ -524,7 +524,7 @@ pub(crate) fn beside(a: &[Region2], b: &[Region2]) -> Option<Vec<Region2>> {
     kept.append(&mut from_b);
     // Whole sides again where the cut stretches run on in one line or arc, as the kernel gives.
     let whole = |l: Loop2| Loop2 { segs: crate::adaptive::merge_runs(&l.segs, true) };
-    let one = regions_of(join(kept)?.into_iter().map(whole).collect())?;
+    let one = regions_of(join(kept, JOINT)?.into_iter().map(whole).collect())?;
     // Tells that no stretch was lost or joined wrongly; an overlap it cannot tell (the crossings,
     // `held` and the one way to join do).
     let slack = 1e-5 * (1.0 + along);
