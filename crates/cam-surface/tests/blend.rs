@@ -3,7 +3,7 @@
 
 use solidcraft_cam_model::{Coolant, CutDirection, MoveKind, Tool, ToolKind};
 use solidcraft_cam_par::with_threads;
-use solidcraft_cam_surface::blend::{Blend, BlendOrder, GuideFacet, UNJOINED_NOTE, blend, lines_of};
+use solidcraft_cam_surface::blend::{Blend, BlendOrder, GuideFacet, OFF_FACES_NOTE, UNJOINED_NOTE, blend, lines_of};
 use solidcraft_cam_surface::facets::Facets;
 use solidcraft_cam_surface::flow::{Cutters, cutter_of};
 use solidcraft_cam_surface::search::Surface;
@@ -486,4 +486,49 @@ fn a_picked_face_the_two_curves_do_not_join_is_named_red() {
     let cutters = Cutters::one(cutter_of(&ball(3.0), 0).unwrap());
     let nowhere = Blend { between: Some([vec![vec![[0.0, 9.0, 10.0], [40.0, 9.0, 10.0]]], vec![]]), ..settings(1.0) };
     assert!(blend(&part, &guide, &ball(3.0), &cutters, &nowhere, Stop::NEVER).is_err());
+}
+
+#[test]
+fn a_picked_edge_that_is_not_on_the_faces_is_named_red() {
+    let (part, guide) = read(&strip([20.0, 20.0]), &|lo, _| lo[2] > 9.9);
+    let good = vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]];
+    // The strip's bottom edge, on the wall under the picked top.
+    let under = vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]];
+    let end = vec![vec![[0.0, 20.0, 10.0], [40.0, 20.0, 10.0]]];
+    let named = |start| {
+        let got = cut(&part, &guide, &ball(3.0), &Blend { between: Some([start, end.clone()]), ..settings(1.0) });
+        got.findings.iter().any(|f| format!("{:?}", f.kind).contains(OFF_FACES_NOTE))
+    };
+    assert!(named(vec![good.clone(), under]));
+    assert!(!named(vec![good]));
+}
+
+#[test]
+fn the_same_edge_for_both_curves_is_refused_in_plain_words() {
+    let (part, guide) = read(&strip([20.0, 20.0]), &|lo, _| lo[2] > 9.9);
+    let edge = vec![vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]]];
+    let cutters = Cutters::one(cutter_of(&ball(3.0), 0).unwrap());
+    let s = Blend { between: Some([edge.clone(), edge]), ..settings(1.0) };
+    let got = blend(&part, &guide, &ball(3.0), &cutters, &s, Stop::NEVER);
+    assert!(matches!(got, Err(solidcraft_cam_surface::SurfaceError::SameCurve)));
+}
+
+#[test]
+fn two_curves_that_share_a_corner_fan_out_of_it() {
+    // Two sides of a flat top that meet at the origin: the passes turn from one to the other
+    // about that corner.
+    let (part, guide) = read(&strip([20.0, 20.0]), &|lo, _| lo[2] > 9.9);
+    let sides = [vec![vec![[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]]], vec![vec![[0.0, 0.0, 10.0], [0.0, 20.0, 10.0]]]];
+    let stack = ball(3.0);
+    let s = Blend { between: Some(sides), ..settings(1.0) };
+    let cutters = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let passes = lines_of(&guide, &s, &cutters);
+    assert!(passes.len() >= 20, "{} passes", passes.len());
+    // Everywhere but within two passes of the corner, half a stepover holds.
+    let places = (0..=80).flat_map(|i| (0..=40).map(move |j| [0.5 * f64::from(i), 0.5 * f64::from(j), 10.0]));
+    let far = places.filter(|p| p[0].hypot(p[1]) > 2.0).map(|p| off(p, &passes)).fold(0.0, f64::max);
+    assert!(far <= 0.5 * s.stepover * 1.01, "{far} in {} passes; {} with the corner", passes.len(), farthest(&guide, &passes));
+    let got = cut(&part, &guide, &stack, &s);
+    let cuts = got.moves.iter().filter(|m| m.kind == MoveKind::Linear);
+    assert!(cuts.map(|m| m.to[2]).fold(f64::INFINITY, f64::min) > 9.99, "cut into the top");
 }
