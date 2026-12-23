@@ -612,6 +612,11 @@ pub enum SetupFinding {
     /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
     /// takes it off.
     ZeroFollowed { from: String, by: f64 },
+    /// Where the work offset sits on the machine came from a fixture (`OffsetFrom::Fixture`) and
+    /// could not be worked out again (`why`), so the setup no longer says it: the offset's range is
+    /// checked instead. A note, not red: nothing is wrong with the setup. Saving the setup again
+    /// takes it off.
+    OffsetPlaceDropped { why: String },
     /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
     /// time the jaws are cut, never stored.
     SoftJaws { fixture: String, what: SoftJawNote },
@@ -626,7 +631,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
