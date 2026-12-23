@@ -522,7 +522,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     if !whys.is_empty() {
         return Err(whys.join("; "));
     }
-    bore_starts(s, &st, setup, oi, &frame, strategy_of(o).unwrap(), &mut g);
+    bore_starts(s, &st, setup, oi, &frame, strategy_of(o).unwrap(), true, &mut g);
     Ok(g)
 }
 
@@ -609,7 +609,14 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     // A 2 mm drill before it: the bore starts from that hole, down to where the drill's point
     // begins (its whole diameter), read off the drill's own cycle.
     let drill = drill_op(&mut s, "T3");
+    // Not generated yet: the form's count makes nothing and tells no number (Verify Vera).
+    let made = |s: &Session| current_toolpath(s, &drill).is_some();
+    assert_eq!(told(&s, Some(&op), true), BorePasses { applies: true, all: None });
+    assert!(!made(&s), "the count made no toolpath");
+    let before = toolpaths_made();
     run(&mut s, "cam.operation.generate", json!({"operation": drill}));
+    assert!(made(&s) && toolpaths_made() > before, "what the form asks again on");
+    assert!(told(&s, Some(&op), true).all.is_some());
     let cycle = moves_of(&mut s, &drill)
         .into_iter()
         .find_map(|m| match m.kind {
@@ -683,7 +690,11 @@ fn a_bore_starts_from_a_hole_an_earlier_setup_drilled_from_the_other_side() {
     let op = add_op_with(&mut s, &second, "T2", kind.clone());
     let b = geometry_of(&s, &op).unwrap().bores[0];
     assert_eq!((b.start_diameter, b.start_top, b.start_bottom), (None, None, None), "nothing drilled yet: solid");
-    assert!(!b.floor, "a through hole has no floor");
+    assert!(b.floor, "bored 10 of the 20 mm through: what is under it holds a core");
+    let mut through = kind.clone();
+    through["passes"] = passes(0.0, -20.0);
+    let through = add_op_with(&mut s, &second, "T2", through);
+    assert!(!geometry_of(&s, &through).unwrap().bores[0].floor, "right through, nothing does");
     // Drilled with an end mill, full size to the plate's bottom: used, .010 in smaller all round,
     // open below and up to the bore's top.
     let key = key_of(&s, &op).unwrap();
@@ -694,7 +705,7 @@ fn a_bore_starts_from_a_hole_an_earlier_setup_drilled_from_the_other_side() {
     assert!(b.start_bottom.is_none() && b.start_top.is_some_and(|z| z.abs() < 1e-9), "{b:?}");
     let found = findings_of(&mut s, &op);
     assert!(!found.iter().any(|(k, _)| k == "core_left"), "open in the middle: {found:?}");
-    // Left out of the program, it made nothing: from solid, and one pass leaves a loose core.
+    // Left out of the program, it made nothing: from solid, and one pass leaves a core standing.
     run(&mut s, "cam.operation.update", json!({"operation": flat, "suppressed": true}));
     assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, None);
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));

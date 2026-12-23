@@ -719,14 +719,15 @@ fn geometry(
                 }
             }
         }
-        Strategy::Bore { holes, internal, .. } => {
+        Strategy::Bore { holes, internal, passes, .. } => {
+            let bottom = passes.bottom + passes.axial_stock_to_leave;
             // Walls on the part's outside, by the outline they are on: an open slot's.
             let mut outside: Vec<(Loop2, String, Vec<(String, Vec<Vec2>)>)> = Vec::new();
             for reference in holes {
                 let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
                     // A whole round hole is bored as before; inside, any other wall (a slot's
                     // side or round end, a pocket's) is bored round the loop of walls it is on.
-                    match bore_hole(frame, b, i, reference, *internal) {
+                    match bore_hole(frame, b, i, reference, *internal, bottom) {
                         Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
                         Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), b.name.clone())),
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
@@ -988,8 +989,9 @@ const UNDER_FLOOR: f64 = 0.01;
 
 /// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
 /// diameter in `frame`, whether it is a whole cylinder (a closed edge round it), and nothing yet
-/// of what is there before it ([`bore_starts`] fills that from the program).
-fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool) -> std::result::Result<BoreHole, String> {
+/// of what is there before it ([`bore_starts`] fills that from the program). `bottom`: how deep it
+/// is bored (absolute Z).
+fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool, bottom: f64) -> std::result::Result<BoreHole, String> {
     let (h, diameter) = hole(frame, b, face, reference)?;
     // The wall's edges, each read off its own exact curve (never points sampled along it).
     let edges: Vec<Vec<[f64; 3]>> = b
@@ -1023,10 +1025,13 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
         (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
         _ => false,
     });
-    // Part metal on the axis just under the wall's foot is the hole's floor.
-    let under = frame.point_out([h.at.x, h.at.y, h.top - h.depth - UNDER_FLOOR]);
-    let floor =
-        internal && matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside));
+    // Part metal on the axis just under the wall's foot is the hole's floor; so is the metal a bore
+    // that stops short of the foot leaves under it (a .005 in skin holds the core on a through hole).
+    let foot = h.top - h.depth;
+    let under = frame.point_out([h.at.x, h.at.y, foot - UNDER_FLOOR]);
+    let floor = internal
+        && (bottom > foot + UNDER_FLOOR
+            || matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside)));
     Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full })
 }
 
@@ -1100,13 +1105,15 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 /// no wider than the bore, that a drilling cycle of an earlier operation in the same frame, or of
 /// a setup the stock comes from (from either side, along the same axis), cut
 /// on the same centre with a drill, reamer or end mill, read from that operation's current
-/// toolpath (made now when missing): its diameter, and the depth it is that wide to. Anything
+/// toolpath (`make`: made now when missing): its diameter, and the depth it is that wide to. Anything
 /// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
 /// left stock) is bored from solid. Outside: the stock round the boss, as the circle round the
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
-fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, g: &mut Geometry) {
+/// `false` when a toolpath it needs is not made and `make` is off: what is there is not known.
+#[allow(clippy::too_many_arguments)]
+fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry) -> bool {
     let op = &setup.operations[oi];
-    let Strategy::Bore { internal, passes, .. } = strategy else { return };
+    let Strategy::Bore { internal, passes, .. } = strategy else { return true };
     let plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
@@ -1124,12 +1131,12 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     if !*internal {
-        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return };
+        let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()) else { return true };
         for b in &mut g.bores {
             let far = [lo[0], hi[0]].iter().flat_map(|x| [lo[1], hi[1]].map(|y| len([x - b.at.x, y - b.at.y, 0.0]))).fold(0.0_f64, f64::max);
             b.start_diameter = Some(2.0 * far).filter(|d| *d > b.diameter);
         }
-        return;
+        return true;
     }
     let program = &s.doc.manufacture;
     let mut made: Vec<Made> = Vec::new();
@@ -1150,7 +1157,13 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         if full_diameter_depth(tool, 1.0e3).is_none() {
             continue;
         }
-        let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+        let toolpath = if make {
+            let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+            toolpath
+        } else {
+            let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
+            toolpath
+        };
         for m in &toolpath.moves {
             if let MoveKind::Cycle { depth, .. } = &m.kind
                 && let Some(full) = full_diameter_depth(tool, *depth)
@@ -1189,6 +1202,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             b.start_top = m.top;
         }
     }
+    true
 }
 
 /// What [`bore_passes`] reads for a bore that may not be saved yet.
@@ -1197,13 +1211,16 @@ pub struct BorePasses {
     /// Whether a number of passes applies: inside, and not only slots' and pockets' walls picked.
     pub applies: bool,
     /// The fewest and the most passes that clear the picked round holes, spring pass left out;
-    /// `None` when no picked hole can be read or bored with this tool.
+    /// `None` when no picked hole can be read or bored with this tool, or an earlier drilling
+    /// operation is not generated yet.
     pub all: Option<(usize, usize)>,
 }
 
 /// How many passes clear the holes of the bore `kind`, cut in setup `setup` with tool `tool`, as
 /// operation `editing` or (`None`) as the setup's next one: counted by the toolpath's own ring
-/// code, from the holes earlier operations left. `None`: not a bore, or nothing to read it on.
+/// code, from the holes earlier operations left. Generates nothing: while a drilling operation
+/// before it has no current toolpath there is no number (ask again when [`toolpaths_made`] moves).
+/// `None`: not a bore, or nothing to read it on.
 pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<BorePasses> {
     let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
     let Strategy::Bore { internal, passes, pitch, finishing_passes, spring_pass, .. } = strategy else { return None };
@@ -1244,7 +1261,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
     }
     let st = s.world_state().ok()?;
     let (mut g, _, _) = geometry(&st, &setup, &frame, strategy).ok()?;
-    bore_starts(s, &st, &setup, oi, &frame, strategy, &mut g);
+    let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,
         pitch: *pitch,
@@ -1255,7 +1272,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         ae_limit: None,
     };
     let counts = || g.bores.iter().filter_map(|b| solidcraft_cam_toolpath::bore::passes_in(b, &spec, passes, tool));
-    Some(BorePasses { applies: !g.bores.is_empty() || (g.wall_loops.is_empty() && g.open_slots.is_empty()), all: counts().min().zip(counts().max()) })
+    Some(BorePasses { applies: !g.bores.is_empty() || (g.wall_loops.is_empty() && g.open_slots.is_empty()), all: counts().min().zip(counts().max()).filter(|_| known) })
 }
 
 fn strategy_of(op: &Operation) -> Option<&Strategy> {
@@ -1361,6 +1378,12 @@ static STORE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
 /// The next [`Entry::made`].
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many toolpaths have been made: it moves whenever one lands, which the design's revision
+/// does not.
+pub fn toolpaths_made() -> u64 {
+    MADE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1737,7 +1760,7 @@ fn strategy_toolpath(
             // A pick that can't be read is left out and named; the rest is cut.
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
-                bore_starts(s, st, setup, oi, frame, strategy, &mut geometry);
+                bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry);
             }
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
