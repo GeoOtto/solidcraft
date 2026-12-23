@@ -20,7 +20,7 @@ use crate::length_input;
 use crate::ui_kit;
 
 /// The stock types, in the picker's order, with their label ids.
-pub const STOCK_TYPES: [(StockType, &str); 11] = [
+pub const STOCK_TYPES: &[(StockType, &str)] = &[
     (StockType::RelativeBox, "ui.cam.stock_relative_box"),
     (StockType::FixedBox, "ui.cam.stock_fixed_box"),
     (StockType::RelativeDovetail, "ui.cam.stock_relative_dovetail"),
