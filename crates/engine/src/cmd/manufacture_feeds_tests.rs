@@ -445,6 +445,24 @@ fn a_folder_that_is_not_there_still_answers_and_says_so() {
     let o = op(&mut s, &id);
     assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"])), (8888.0, 700.0));
 
+    // A form's Save fills from the reading it shows, without looking at the drive again: with the
+    // folder just gone it is still the shop's row. One reading is kept for the whole program, so
+    // another test's folder may take its place in between: tried again then.
+    let from_reading = (0..50).any(|_| {
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(std::path::Path::new(&gone).join("shop-feeds.json"), MADE_UP).unwrap();
+        let read = create(&mut s, json!({"feeds_folder": gone.clone()}));
+        let shown = num(&op(&mut s, &read)["spindle_rpm"]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let id = create(
+            &mut s,
+            json!({"feeds_folder": gone.clone(), "feeds_folder_as_read": true, "spindle_rpm": shown, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all.clone()}),
+        );
+        let o = op(&mut s, &id);
+        num(&o["spindle_rpm"]) == shown && from(&o, "spindle_rpm").as_deref() == Some("shop_row")
+    });
+    assert!(from_reading);
+
     // A caller that says the folder is away gets the built-in values, marked, unread.
     let away =
         json!({"feeds_folder": gone, "feeds_folder_away": true, "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all});
@@ -453,4 +471,42 @@ fn a_folder_that_is_not_there_still_answers_and_says_so() {
     assert_ne!(num(&o["spindle_rpm"]), 7777.0);
     assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("built_in"));
     assert!(o["feeds_filled"][0]["from"]["why"].as_str().unwrap().contains("can't be reached"));
+}
+
+/// The setup changed while the shop's folder is away: another machine keeps the shop's numbers and
+/// their marks, another material takes built-in ones, marked (Verify Vera, 2026-12-23).
+#[test]
+fn a_setup_changed_with_the_folder_away_keeps_the_shops_numbers_for_the_same_material() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-feeds-setup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shop-feeds.json"), MADE_UP).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    for said in [true, false] {
+        let mut s = session();
+        let setup = setup_id(&s);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shop-feeds.json"), MADE_UP).unwrap();
+        let id = create(&mut s, json!({"feeds_folder": folder.clone()}));
+        let shops = op(&mut s, &id);
+        assert_eq!(from(&shops, "spindle_rpm").as_deref(), Some("shop_row"));
+        // The caller says it is away, though it is there; or it is found gone.
+        if !said {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": setup.clone(), "machine": "umc-750", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
+        );
+        assert_eq!(op(&mut s, &id), shops, "another machine, said: {said}");
+        let r = run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": setup, "material_text": "Steel 1018", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
+        );
+        assert_eq!(r["feeds_filled"][0], id.as_str());
+        let steel = op(&mut s, &id);
+        assert_eq!(from(&steel, "spindle_rpm").as_deref(), Some("built_in"));
+        assert_ne!(steel["spindle_rpm"], shops["spindle_rpm"]);
+    }
 }

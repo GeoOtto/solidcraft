@@ -57,7 +57,7 @@ fn config(grip: f64) -> FixtureConfig {
 }
 
 fn used(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
-    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None }
+    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None, joined: None }
 }
 
 /// 400 x 60 x 30, its top at Z 0.

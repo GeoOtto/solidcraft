@@ -313,6 +313,8 @@ pub fn contour_passes_around<K: Regions>(
     let last = levels.len();
     let mut z_above = passes.top;
     let mut log = FenceLog::default();
+    // Roughing passes over every depth, and those of them no stock was there for.
+    let (mut roughing, mut no_stock) = (0, 0);
     let fence_at = |z: f64| -> Result<Option<Vec<(String, Vec<Region2>)>>, ToolpathError> { keep.map(|k| k.at(kernel, z)).transpose() };
     // The passes of one depth run on into each other round each loop where every pass has the same
     // loops; else each pass goes round them all, lifting between.
@@ -352,6 +354,8 @@ pub fn contour_passes_around<K: Regions>(
         let fed_from = if i == 0 { fed_from } else { fed_from.min(z_above + crate::entry::ENTRY_GAP) };
         let down = (fed_from - z).max(0.0);
         let short = down * feeds.cutting / feeds.plunge;
+        // What each pass did at this depth, over all its loops.
+        let mut met = vec![Met::default(); rough.len()];
         for lap in &laps {
             log.ended = None;
             for (k, paths) in rough.iter().enumerate() {
@@ -374,11 +378,29 @@ pub fn contour_passes_around<K: Regions>(
                     only: *lap,
                     steps_in: !(wall && entry.is_some()),
                 };
+                log.met = Met::default();
                 pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
+                if let Some(m) = met.get_mut(k) {
+                    m.air |= log.met.air;
+                    m.cut |= log.met.cut;
+                }
             }
         }
         log.ended = None;
+        roughing += rough.iter().flatten().count();
+        no_stock += met.iter().filter(|m| m.air && !m.cut).count();
         z_above = z;
+    }
+    // Said once, so a block bigger than the setup's stock is noticed before the wall pass meets
+    // all of it.
+    if let Some(&z) = levels.last()
+        && no_stock > 0
+    {
+        let at = edge.loops.first().and_then(|l| l.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
+        let were = if roughing == 1 { "pass was" } else { "passes were" };
+        let text =
+            format!("{no_stock} of {roughing} roughing {were} left out: the setup's stock, less what the toolpaths before cut, doesn't reach there");
+        findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
     }
     if let Some(&z) = levels.last()
         && !finish.is_empty()
@@ -648,6 +670,14 @@ struct FenceLog {
     ended: Option<(usize, Vec2)>,
     /// The loops cut without compensation.
     comp: CompLog,
+    met: Met,
+}
+
+/// What a pass met: whether it left a stretch out for want of stock, and whether it cut any.
+#[derive(Clone, Copy, Default)]
+struct Met {
+    air: bool,
+    cut: bool,
 }
 
 /// How one pass is entered: from `z_above` to `z`, by a ramp, or a lead arc of at most
@@ -728,7 +758,9 @@ fn pass_round<K: Regions>(
                 Some(stock) => clip::runs_in_stock(kernel, &segs, f, stock, stop)?,
                 None => clip::runs(kernel, &segs, true, f, stop)?,
             };
+            log.met.air |= runs.iter().any(|r| r.air);
             if runs.iter().any(|r| !r.kept()) {
+                log.met.cut |= runs.iter().any(|r| r.kept());
                 let centres = tabs.as_mut().map(|(t, dropped)| (*t, t.centres(&paths.loops, k, &segs, dropped)));
                 cut_runs(kernel, path, paths, passes, round, &segs, &runs, centres, f, log)?;
                 continue;
@@ -742,6 +774,7 @@ fn pass_round<K: Regions>(
                 }
             }
         }
+        log.met.cut = true;
         // On from the pass before, staying down.
         if steps_in
             && only.is_some()

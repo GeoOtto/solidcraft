@@ -159,7 +159,8 @@ fn save_built(s: &Session, r: BuiltFixtureSaveParams, reads: bool) -> Result<Val
     let setup = match r.setup.as_str() {
         Some(id) => {
             let found = s.doc.manufacture.setups.iter().find(|x| x.id == id);
-            found.cloned().ok_or_else(|| bad(CMD, format!("no setup {id:?}")))?
+            let found = found.ok_or_else(|| bad(CMD, format!("no setup {id:?}")))?;
+            super::manufacture_stock_joint::follow(s, found).into_owned()
         }
         None => super::manufacture::setup_preview(s, &r.setup)?,
     };

@@ -35,7 +35,7 @@ pub mod zero;
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
     DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, HeldShape,
-    JawCut, JawGrip, JawSet, ModelRef, Mount, Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, Tenon,
+    JawCut, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Mount, Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
     holding_use,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, MachineTiming, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop, check_bodies};

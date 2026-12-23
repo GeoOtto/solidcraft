@@ -3623,6 +3623,167 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     }
 }
 
+/// The wheel turned far enough to reach any form's end.
+fn wheel_down() -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// With the form scrolled to its end on a small screen, the rows slid down one when the line over
+/// Save went away after a typed value, so the next value went in the box above (2026-12-23: 1.5 in
+/// typed into Stepdown). Nothing moves while a value is typed or its toolpath is made, with More
+/// open, the shop's defaults read and a contour deeper than the flutes.
+#[test]
+fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(8.0);
+    std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools = vec![serde_json::from_value(short).unwrap()];
+    open(&mut app);
+    let p = program(&mut app);
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut moved = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        // The tall screen shows every box; the small one scrolls as the cursor goes down the form.
+        // How it scrolls is the same for every form, so two are enough there.
+        let small = matches!(kind, StrategyChoice::Adaptive3d | StrategyChoice::Contour).then_some(420.0);
+        for height in std::iter::once(3000.0).chain(small) {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, height));
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let mut frame = |app: &mut SolveApp, generating: bool, events: Vec<egui::Event>| {
+                time += 0.5;
+                app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+            };
+            frame(&mut app, false, vec![]);
+            if height > 1000.0 {
+                let nodes = frame(&mut app, false, vec![]);
+                let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+                let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+                let button =
+                    |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                frame(&mut app, false, vec![egui::Event::PointerMoved(pos), button(true)]);
+                frame(&mut app, false, vec![button(false), egui::Event::PointerGone]);
+                (0..4).for_each(|_| drop(frame(&mut app, false, vec![])));
+            }
+            let mut boxes: Vec<egui::Id> = Vec::new();
+            let mut at_end = 0;
+            for _ in 0..120 {
+                frame(&mut app, true, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
+                (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                let Some(at) = ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some()) else { continue };
+                if boxes.contains(&at) {
+                    break;
+                }
+                boxes.push(at);
+                if height < 1000.0 {
+                    // Typing in a box half out of sight brings it into view, as it should.
+                    frame(&mut app, true, vec![egui::Event::Text("1".into())]);
+                    (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    // Then to the form's very end, as far as the box stays in sight.
+                    frame(&mut app, true, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+                    (0..12).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    if ctx.read_response(at).is_none_or(|r| r.rect.top() < 40.0) {
+                        continue;
+                    }
+                    at_end += 1;
+                }
+                let places = || boxes.iter().filter_map(|id| Some((*id, ctx.read_response(*id)?.rect.top()))).collect::<Vec<_>>();
+                let before = places();
+                for (step, generating, typed) in [("typed", true, "1"), ("nothing to say", false, ""), ("made again", true, "")] {
+                    let events = if typed.is_empty() { vec![] } else { vec![egui::Event::Text(typed.into())] };
+                    frame(&mut app, generating, events);
+                    (0..3).for_each(|_| drop(frame(&mut app, generating, vec![])));
+                    let now = places();
+                    let slid =
+                        |(id, was): &(egui::Id, f32)| now.iter().find(|n| n.0 == *id).map(|n| (*was, n.1)).filter(|(a, b)| (a - b).abs() > 0.5);
+                    if let Some((was, is)) = before.iter().find_map(slid) {
+                        moved.push(format!("{kind:?}, {height} high, box {}, {step}: {was} to {is}", boxes.len()));
+                    }
+                }
+            }
+            assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+            assert!(height > 1000.0 || at_end > 0, "{kind:?} has boxes in sight at its end");
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
+
+/// All the forms scroll in one place: after a long one is left scrolled to its end, the next one
+/// opens at its top, where it is with nothing opened before it.
+#[test]
+fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
+    use crate::manufacture_window::{form_content, open};
+    let (mut app, _) = job();
+    open(&mut app);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 420.0));
+    // The top of the open form's highest box, after `events`.
+    let first = |app: &mut SolveApp, ctx: &egui::Context, events: Vec<egui::Event>| {
+        let mut events = Some(events);
+        let mut nodes = Vec::new();
+        for _ in 0..20 {
+            let time = Some(ctx.input(|i| i.time) + 0.5);
+            let input = egui::RawInput { screen_rect: Some(screen), time, events: events.take().unwrap_or_default(), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+        }
+        let boxes = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput);
+        boxes.filter_map(|(_, n)| n.bounds()).map(|b| b.y0).fold(f64::INFINITY, f64::min)
+    };
+    let new = || {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx
+    };
+    for command in ["cam.operation.manual_nc", "cam.setup.create", "cam.operation.probe", "cam.operation.drill", "cam.operation.contour"] {
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let alone = first(&mut app, &new(), vec![]);
+        assert!((0.0..420.0).contains(&alone), "{command}: {alone}");
+        let ctx = new();
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start("cam.operation.adaptive3d");
+        let long = first(&mut app, &ctx, vec![]);
+        let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+        assert!(end < long, "scrolled: {long} to {end}");
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let after = first(&mut app, &ctx, vec![]);
+        assert!((after - alone).abs() < 0.5, "{command} opened at {after}, not {alone}");
+    }
+    // The same kind twice, the first one closed with the panel's X or replaced while open: the
+    // form is not drawn in between.
+    for command in ["cam.setup.create", "cam.operation.adaptive3d", "cam.operation.contour"] {
+        for close in [true, false] {
+            let ctx = new();
+            app.start(command);
+            let top = first(&mut app, &ctx, vec![]);
+            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+            assert!(end < top, "{command} scrolled: {top} to {end}");
+            if close {
+                crate::manufacture_window::close_form(&mut app);
+            }
+            app.start(command);
+            let again = first(&mut app, &ctx, vec![]);
+            assert!((again - top).abs() < 0.5, "{command} opened again at {again}, not {top} (closed: {close})");
+        }
+    }
+}
+
 /// George's screenshot (2026-12-23): "Add tools first" stayed under a form that had its tool.
 #[test]
 fn a_form_opens_without_what_was_said_before_it() {
@@ -3799,4 +3960,111 @@ fn enter_in_a_box_saves_what_follows_it() {
     // Its stepdown box follows to the full depth, saved as 0: one pass, or as few as the flutes reach.
     assert_eq!(form.stepdown, "19 mm");
     assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(0.0)), "{params}");
+}
+
+/// George, 2026-12-23: heights are set by the stock and the fixture, not only the part. A height
+/// nobody typed goes over what stands highest; a typed one stays, and says when it is below it.
+#[test]
+fn clearance_and_retract_go_over_the_stock_and_the_fixture() {
+    use crate::manufacture_clear_heights::{below, hover};
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Half an inch of stock over the part.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 12.7, "bottom": 0.0}}));
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+    let part = 20.0 / 25.4;
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 2e-4, "{a} is not {b}");
+    near(inch(&app, &form.top), part);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+    near(inch(&app, &form.clearance), part + 0.5 + 0.4);
+    // Another pick measures again, and the heights stay over the stock.
+    measure(&mut app, &mut form);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+
+    // A 3 in clamp beside it (the box in the design's inches): over that, and the hover names it.
+    run(&mut app, "solid.box", json!({"length": 0.4, "width": 1.2, "height": 3.0, "corner": [2.4, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    read_clear(&app, None, &mut form);
+    near(inch(&app, &form.retract), 3.2);
+    near(inch(&app, &form.clearance), 3.4);
+    let clear = form.clear.answer().cloned().unwrap();
+    let over = clear.retract.clone().unwrap();
+    assert!(hover("Tip.", Some(&over), Some(&clear)).contains("Clamp"));
+    assert_eq!(below(&app.session.doc, 25.4 * 3.2, &over), None);
+
+    // Typed under the clamp: it stays, and says by how much it is under.
+    form.retract = "2.9".into();
+    form.clear = Default::default();
+    read_clear(&app, None, &mut form);
+    assert_eq!(form.retract, "2.9");
+    near(inch(&app, &form.clearance), 3.4);
+    let line = below(&app.session.doc, 25.4 * 2.9, &over).unwrap();
+    assert!(line.contains("Clamp") && line.contains("0.1"), "{line}");
+}
+
+/// Asked beside the window, once: the box is filled when the answer comes, and nothing is asked
+/// again until what it depends on changes.
+#[test]
+fn what_stands_highest_is_worked_out_beside_the_window() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let ctx = egui::Context::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while form.clear.answer().is_none() {
+        assert!(std::time::Instant::now() < end, "no answer");
+        read_clear(&app, Some(&ctx), &mut form);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(form.retract, "26 mm", "1 mm of stock over the 20 mm part, and 5 over that");
+    // Set by hand to see whether it is asked again: it isn't.
+    let shown = form.clear.answer().cloned().unwrap();
+    form.clear.set_answer(solidcraft_engine::schema::manufacture_toolpath::ClearHeights { retract: None, ..shown });
+    read_clear(&app, Some(&ctx), &mut form);
+    assert!(form.clear.answer().unwrap().retract.is_none());
+}
+
+/// Saved and opened again: a height nobody typed is filled in from what stands there now, and a
+/// typed one is as it was typed.
+#[test]
+fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("31 mm", "26 mm"));
+    form.clearance = "40 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], refs["retract"]["offset"].as_f64()), (&json!(true), Some(26.0)), "{refs}");
+    assert_eq!((&refs["clearance"]["follows"], refs["clearance"]["offset"].as_f64()), (&Value::Null, Some(40.0)), "{refs}");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    // 5 mm of stock over the part instead of 1.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 5.0, "bottom": 0.0}}));
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "26 mm"), "as saved");
+    // Saved before the engine has said what stands highest, it goes on following.
+    assert!(edit.clear.answer().is_none());
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], &refs["clearance"]["follows"]), (&json!(true), &Value::Null), "{refs}");
+    read_clear(&app, None, &mut edit);
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "30 mm"));
+
+    // All typed: plain heights again, as an older build saves them.
+    edit.retract = "35 mm".into();
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["passes"].get("height_refs").is_none_or(Value::is_null), "{params}");
+
+    // A box cleared and left goes back to following.
+    edit.retract.clear();
+    edit.drive_defaults(&app.session.doc);
+    assert_eq!(edit.retract, "30 mm");
 }

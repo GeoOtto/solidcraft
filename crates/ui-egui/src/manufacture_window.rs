@@ -28,6 +28,8 @@ pub enum Pick {
 pub struct SetupForm {
     /// The setup being edited; a new one when `None`.
     pub editing: Option<String>,
+    /// Whether the shop's speeds and feeds can be read on Save.
+    pub(crate) shop_reach: crate::manufacture_shop_feeds::Reach,
     pub name: String,
     pub op_number: String,
     pub offset: String,
@@ -90,6 +92,8 @@ pub struct ManufactureWindow {
     pub feed_colours: bool,
     /// A Generate being made off the window's thread, with its progress and Stop.
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
+    /// Whether `form` was opened since it was last drawn: it then starts at its top.
+    opened: bool,
     /// How many operations the last Generate's Stop left unmade.
     stopped: usize,
     /// A Generate asked from a menu, started on the worker once none is being made.
@@ -141,6 +145,7 @@ impl ManufactureWindow {
     fn open_form(&mut self, form: Form) {
         self.error = None;
         self.form = Some(form);
+        self.opened = true;
     }
 }
 
@@ -186,6 +191,7 @@ pub fn open(app: &mut SolveApp) {
         drag: None,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
@@ -666,6 +672,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> Setup
     place.earlier = earlier_setups(program, None);
     SetupForm {
         editing: None,
+        shop_reach: Default::default(),
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
@@ -731,6 +738,7 @@ pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> Set
     let (bodies, setups) = stock_choices(app, program, Some(text(&s["id"])));
     SetupForm {
         editing: Some(text(&s["id"]).to_string()),
+        shop_reach: Default::default(),
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
         offset: offset_text(&s["wcs"]["offset"]),
@@ -922,7 +930,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
-        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        (Some(Form::Operation(f)), true) => {
+            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            Some(f.draft(&app.session.doc, &program))
+        }
         _ => None,
     };
     match draft {
@@ -1060,6 +1071,7 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
+    crate::manufacture_stock_joint::escape(app, ui.ctx());
     crate::frame_watch::step(app, "window up to the Manufacture form");
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
     crate::frame_watch::step(app, "Manufacture form");
@@ -1116,12 +1128,17 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             let line = crate::manufacture_generate::with_seconds(ui.ctx(), &line, job.seconds(op));
             checks = Some(Checks { line, then: Then::Nothing, tone: ui_kit::StatusTone::Dim });
         }
+        // Between a typed value and its toolpath there is nothing to say, and the line keeps its
+        // room: the form's rows moved under the pointer as it came and went (2026-12-23).
+        checks.get_or_insert_with(Checks::quiet);
         // An open list closes by itself once there is nothing left to check.
         if !lines.is_empty() {
             crate::manufacture_warnings::offer_draft(ui.ctx(), &f.name, std::sync::Arc::new(lines), ui.max_rect());
         }
     }
-    let pressed = with_pinned_checks(ui, "cam_form", error.as_deref().map(shop_error), checks.as_ref(), |ui| {
+    // Every form scrolls in the same place: another one opens at its top, not where the last was left.
+    let top = std::mem::take(&mut w.opened);
+    let pressed = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
         let icons = crate::manufacture_label_icons::for_label;
         // A box keeps the cursor and what is typed in it until the person leaves it, whatever
@@ -1174,6 +1191,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
+    crate::manufacture_stock_joint::escape(app, ui.ctx());
     in_shop_unit(app, |app| panel_content_in_unit(app, ui));
 }
 
@@ -1617,17 +1635,24 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             let shop = shop_defaults(app);
             w.error = None;
             // A Manual NC entry has its own short form.
-            w.form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
+            let form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
                 Some(f) => Some(Form::Manual(Box::new(f))),
                 None => crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id)
                     .map(|f| Form::Operation(Box::new(f.with_shop(shop)))),
             };
+            match form {
+                Some(form) => w.open_form(form),
+                None => w.form = None,
+            }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
         RowAction::Simulate { .. } => {}
     }
 }
+
+/// How strongly a line is drawn that tells of the check before the last change.
+const FADED: f32 = 0.45;
 
 fn program_view(
     app: &mut SolveApp,
@@ -1809,13 +1834,23 @@ fn program_view(
                 asked = Some(a);
             }
             // What the background check found in it, counted under the operation.
-            let problems = crate::manufacture_actions::operation_problems(app, &oid);
+            let now = crate::manufacture_actions::operation_problems(app, &oid);
+            // While it is checked again the last count keeps the line's place, faded.
+            let before = if now > 0 || suppressed { 0 } else { crate::manufacture_actions::problems_before(app, &oid) };
+            let problems = now.max(before);
             if problems > 0 {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 2.0);
+                    if before > 0 {
+                        ui.multiply_opacity(FADED);
+                    }
                     let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
                     let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
-                    if r.interact(egui::Sense::click()).clicked() {
+                    crate::scenario::publish_target(&format!("cam:problems:{oid}"), r.rect);
+                    if before > 0 {
+                        // The list holds only what is found now, so there is nothing to open yet.
+                        r.on_hover_text(tr!("ui.cam.check_not_yet"));
+                    } else if r.interact(egui::Sense::click()).clicked() {
                         w.pick = Some(Pick::Operation(oid.clone()));
                         crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
                     }
@@ -2342,6 +2377,7 @@ fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> (Check
     let mut items = crate::manufacture_workholding::missing(&f.workholding);
     if let Some((_, Some(drawn))) = f.preview.as_ref().filter(|(was, _)| !was.is_null()) {
         items.extend(crate::manufacture_workholding::jaws_above(doc, &f.workholding, &drawn.jaws_above));
+        items.extend(crate::manufacture_stock_joint::said(doc, &f.workholding, &drawn.joined));
     }
     // What Save would stop on comes first: the rest is only to look at.
     let line = if let Err(why) = setup_params(doc, f) {
@@ -2679,6 +2715,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         // Sizes the stock again around the part as it is now.
         *run = Some(("cam.setup.refit_stock", json!({ "setup": id })));
     }
+    let folder = app.preferences.cam_tool_library.trim();
+    let uses_folder = f.editing.is_some() && !folder.is_empty();
+    let away = uses_folder && f.shop_reach.away(Some(ui.ctx()), folder);
     form_buttons(
         ui,
         || {
@@ -2686,9 +2725,12 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
             setup_params(&app.session.doc, f).map(|mut p| {
                 // A changed material fills the shop's speeds and feeds afresh in the operations
                 // that took them.
-                let folder = app.preferences.cam_tool_library.trim();
-                if let (true, false, Some(p)) = (f.editing.is_some(), folder.is_empty(), p.as_object_mut()) {
+                if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
                     p.insert("feeds_folder".into(), json!(folder));
+                    // Save never waits on a shared drive that hangs.
+                    if away {
+                        p.insert("feeds_folder_away".into(), json!(true));
+                    }
                 }
                 (id, p)
             })
@@ -2710,7 +2752,7 @@ fn footer_id() -> egui::Id {
 /// `error` is why the last Save was refused. It shows in the same strip, over the buttons, so it
 /// is in view wherever the form is scrolled to.
 pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
-    with_pinned_checks(ui, salt, error, None, add);
+    with_pinned_checks(ui, salt, false, error, None, add);
 }
 
 /// What the button at the end of a form's [`Checks`] line does.
@@ -2732,12 +2774,20 @@ pub(crate) struct Checks {
     pub then: Then,
 }
 
+impl Checks {
+    /// The line's room with nothing in it.
+    fn quiet() -> Self {
+        Checks { line: String::new(), tone: ui_kit::StatusTone::Dim, then: Then::Nothing }
+    }
+}
+
 /// [`with_pinned_buttons`] with `checks` on one line over the buttons, so any number of things to
-/// check never pushes the form away or locks it (George, 2026-12-22). Returns what its button was
-/// pressed for.
+/// check never pushes the form away or locks it (George, 2026-12-22). `top` starts it at its top.
+/// Returns what its button was pressed for.
 pub(crate) fn with_pinned_checks(
     ui: &mut egui::Ui,
     salt: &str,
+    top: bool,
     error: Option<&str>,
     checks: Option<&Checks>,
     add: impl FnOnce(&mut egui::Ui),
@@ -2764,8 +2814,19 @@ pub(crate) fn with_pinned_checks(
     let fields = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), strip.top().max(full.top())));
     let area = fields.with_max_x(fields.right() + side);
     let mut scroll = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(*ui.layout()));
-    egui::ScrollArea::vertical().id_salt(salt).max_height(area.height()).auto_shrink([false, false]).show(&mut scroll, |ui| {
+    let mut rows = egui::ScrollArea::vertical().id_salt(salt).max_height(area.height()).auto_shrink([false, false]);
+    if top {
+        rows = rows.vertical_scroll_offset(0.0);
+    }
+    rows.show_viewport(&mut scroll, |ui, seen| {
         egui::Frame::NONE.inner_margin(egui::Margin { right: side as i8, ..egui::Margin::ZERO }).show(ui, add);
+        // Scrolled to its end, a form that gets shorter keeps its rows where they are, with room
+        // under the last one until the person scrolls up: they slid under the pointer otherwise.
+        // A few rows at most, so what is left is never out of sight.
+        let gone = (seen.bottom() - ui.min_rect().height()).min(ui_kit::row_height() * 4.0).min(seen.height() / 2.0);
+        if gone > 0.0 {
+            ui.allocate_exact_size(egui::vec2(0.0, (gone - ui.spacing().item_spacing.y).max(0.0)), egui::Sense::hover());
+        }
     });
     ui.allocate_rect(fields, egui::Sense::hover());
     ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
@@ -2784,6 +2845,9 @@ pub(crate) fn with_pinned_checks(
 
 /// The one line of [`Checks`] in `at`, with its button at the end; what the button was pressed for.
 fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks) -> Option<Then> {
+    if c.line.is_empty() {
+        return None;
+    }
     let button = match c.then {
         Then::Nothing => None,
         Then::Stop => Some((tr!("ui.cam.stop_generate"), "cam:draft-stop")),

@@ -10,7 +10,7 @@ use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::holding::stock_holding;
 pub use solidcraft_cam_fixture::holding::{JawsAbove, JawsOver};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::record::brep::Curve;
 
@@ -172,6 +172,9 @@ pub struct Preview {
     pub made: Option<Arc<(Setup, Option<StockBox>)>>,
     /// The vises whose jaws stand above the stock or the part, by the library's jaw heights.
     pub jaws_above: Vec<JawsAbove>,
+    /// What is wrong with where vises are joined to the part or stock: jaws that miss it, or a
+    /// point that is gone.
+    pub joined: Vec<SetupFinding>,
 }
 
 /// A joint point of a fixture in the setup, to draw and click.
@@ -194,6 +197,7 @@ const ROUND_SIDES: usize = 48;
 /// [`Preview`] draws it; nothing changes. Errors are the command's own words.
 pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
     let setup = setup_preview(s, p).map_err(|e| e.to_string())?;
+    let setup = super::manufacture_stock_joint::follow(s, &setup).into_owned();
     let w = &setup.wcs;
     let y = cross(w.z_axis, w.x_axis);
     let mut out = Preview { origin: w.origin, x: w.x_axis, y, z: w.z_axis, ..Preview::default() };
@@ -242,6 +246,7 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
             .into_iter()
             .map(|j| ShownJoint { on: j.on, station: j.station, at: from_wcs(w, j.frame.origin), holds: j.holds })
             .collect();
+        out.joined = setup.findings.iter().chain(&placed.findings).filter(|f| of_a_joint(f)).cloned().collect();
         let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
         if !held.holds.is_empty()
             && let Ok((_, top)) = solidcraft_cam_fixture::stock_bounds(&setup.stock, box_of)
@@ -252,6 +257,11 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
     }
     out.made = Some(Arc::new((setup, box_of)));
     Ok(out)
+}
+
+/// Whether `f` is about a vise joined to the part or stock.
+fn of_a_joint(f: &SetupFinding) -> bool {
+    matches!(f, SetupFinding::JointMisses { .. } | SetupFinding::JointLost { .. } | SetupFinding::JointOffStation { .. })
 }
 
 /// A box stock's dovetail tenon, in design coordinates: it runs the stock's length along

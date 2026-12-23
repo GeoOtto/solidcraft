@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
+    Compensation, Coolant, Finding, FindingKind, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
@@ -707,6 +707,23 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JawSetMissing { fixture, wanted, why } => (
             "jaw_set_missing",
             format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::JointMisses { fixture, miss } => (
+            "joint_misses",
+            match miss {
+                JointMiss::PastEnd { by } => format!("{fixture}: joined past the end of the stock, its jaws are {} clear of it", length(*by, units, true)),
+                JointMiss::Above { by } => format!("{fixture}: joined too low, the stock is {} above its jaws", length(*by, units, true)),
+                JointMiss::UnderFloor { by } => {
+                    format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
+                }
+            },
+        ),
+        SetupFinding::JointLost { fixture, why } => {
+            ("joint_lost", format!("{fixture}: what it is joined to can't be found ({why}), so it is where it last was: join it again"))
+        }
+        SetupFinding::JointOffStation { fixture, on, by } => (
+            "joint_off_station",
+            format!("{fixture}: joined to the part {} off its spot on {on}: move the joint, or stand it on something else", length(*by, units, true)),
         ),
         SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
             "opening_not_on_stock",

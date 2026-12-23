@@ -40,7 +40,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_setup")
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupUpdated>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears; the work offset follows a change of the fixture holding the stock) → setup: id, offset_changed?: text; followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds → feeds_filled?: [operation id])"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears; the work offset follows a change of the fixture holding the stock) → setup: id, offset_changed?: text; followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds → feeds_filled?: [operation id]); feeds_folder_away? (it can't be reached: don't look in it)"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .icon("cam_stock")
         .contract(&SETUP_REFIT)
@@ -55,12 +55,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
-        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed) → operation: id"),
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); feeds_folder_as_read? (fill from it as last read, without looking again); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed) → operation: id"),
     CommandSpec::new("cam.operation.update", "Edit Toolpath", crate::checked!("cam.operation.update", operation_update))
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; fill?: [field] (take from the shop's table again) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Toolpath", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
@@ -492,6 +492,9 @@ fn followed_words(setups: &[Setup], picks: &[model::ZeroPick], moved: &[String])
 /// Where `picks` put `setup`'s zero, in design coordinates, against the design and program as they
 /// stand, or why they do not, in words.
 fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick]) -> std::result::Result<[f64; 3], String> {
+    // A vise joined to the part stands where that is from this setup's zero, not from the one it was
+    // sent with.
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let st = s.world_state().map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
@@ -852,7 +855,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
     let holds = r.workholding.is_some();
-    let feeds_folder = r.feeds_folder.clone();
+    let (feeds_folder, away) = (r.feeds_folder.clone(), r.feeds_folder_away);
     let (i, mut setup, was) = updated_setup(CMD, s, r)?;
     if holds {
         super::manufacture_soft_jaws::remember(&mut setup, s);
@@ -867,9 +870,10 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         super::manufacture_machines::ensure(CMD, s, m)?;
     }
     let old = &s.doc.manufacture.setups[i];
-    let reads = (&setup.material, &setup.material_text, &setup.machine) != (&old.material, &old.material_text, &old.machine);
+    let new_material = (&setup.material, &setup.material_text) != (&old.material, &old.material_text);
+    let reads = new_material || setup.machine != old.machine;
     let (feeds_filled, feeds_kept) = match feeds_folder.filter(|_| reads) {
-        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, &s.doc.manufacture),
+        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, away, new_material, &s.doc.manufacture),
         None => Default::default(),
     };
     let id = setup.id.clone();
@@ -1343,7 +1347,8 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
         let mut fields = super::manufacture_feeds::untyped_of_new(typed, r.preset.is_some(), &r.fill);
-        let shop = super::manufacture_feeds::Shop::to_fill(folder, r.feeds_folder_away, &mut fields, typed, true);
+        let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
+        let shop = super::manufacture_feeds::Shop::to_fill(folder, look, &mut fields, typed, true);
         super::manufacture_feeds::fill(&mut op, &fields, r.coolant.is_some(), &shop, &s.doc.manufacture, &s.doc.manufacture.setups[si]);
     }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
@@ -1444,7 +1449,7 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
             kind: r.kind.is_some(),
             speeds: [r.spindle_rpm, r.cutting_feed, r.plunge_feed],
             folder: r.feeds_folder.as_deref(),
-            away: r.feeds_folder_away,
+            look: super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read),
             fill: &r.fill,
         },
         &s.doc.manufacture,

@@ -65,7 +65,7 @@ fn library() -> FixtureLibrary {
 fn used(id: &str, fixture: &str, config: FixtureConfig) -> FixtureUse {
     let def = library().fixtures.into_iter().find(|f| f.id == fixture).unwrap();
     let idle = def.seat.is_some();
-    FixtureUse { id: id.into(), def, config, at: None, offset: None, idle, group: None }
+    FixtureUse { id: id.into(), def, config, at: None, offset: None, idle, group: None, joined: None }
 }
 
 /// Two vises on a riser, the second with soft jaws, and a clamp standing loose on the table.

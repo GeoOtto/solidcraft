@@ -131,40 +131,69 @@ pub fn corner_heights(corner_radius: f64) -> Vec<f64> {
     heights
 }
 
-/// The cutter's own radius `h` over its tip: its corner or its cone, then its flutes. None over
-/// the flutes ([`shank_radius`]). None too for a cutter whose outline this does not draw (a
-/// dovetail under its overhang).
+/// The cutter's own radius `h` over its tip: its corner or its cone, then its sides, whatever its
+/// flute length. A dovetail narrows going up and a tapered mill widens. None for a cutter that
+/// doesn't cut along a wall (a drill, a tap, a probe).
 fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
-    use ToolKind::{BallEndMill, BullNoseEndMill, ChamferMill, CounterSink, FaceMill, FlatEndMill, SlotMill, SpotDrill};
+    use ToolKind::{BallEndMill, CenterDrill, ChamferMill, CounterSink, DovetailMill, Drill, LollipopMill, Probe, SpotDrill, Tap};
     let ok = |v: f64| v.is_finite() && v > 0.0;
-    if !ok(tool.diameter) || (ok(tool.flute_length) && h > tool.flute_length) {
+    if !ok(tool.diameter) {
         return None;
     }
-    let r = tool.diameter / 2.0;
+    let (r, h) = (tool.diameter / 2.0, h.max(0.0));
+    let slope = tool.taper_angle.filter(|a| ok(*a) && *a < std::f64::consts::FRAC_PI_2 - 1e-3).map_or(0.0, f64::tan);
     match tool.kind {
-        FlatEndMill | BallEndMill | BullNoseEndMill | FaceMill | SlotMill => {}
+        Drill | CenterDrill | Tap | Probe => return None,
         ChamferMill | CounterSink | SpotDrill => {
             let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3)?;
             let flat = tool.tip_diameter.filter(|d| ok(*d)).unwrap_or(0.0) / 2.0;
-            return Some((flat + h.max(0.0) * half.tan()).min(r));
+            return Some((flat + h * half.tan()).min(r));
         }
-        _ => return None,
+        // A ball on a neck: over its middle it narrows again.
+        LollipopMill => return Some((r * r - (h - r) * (h - r)).max(0.0).sqrt()),
+        _ => {}
     }
     let corner = if tool.kind == BallEndMill { r } else { tool.corner_radius.clamp(0.0, r) };
-    if h < corner {
-        let up = corner - h.max(0.0);
-        return Some(r - corner + (corner * corner - up * up).max(0.0).sqrt());
-    }
-    Some(r)
+    let up = (corner - h).max(0.0);
+    let side = if tool.kind == DovetailMill { -h * slope } else { h * slope };
+    Some((r - corner + (corner * corner - up * up).max(0.0).sqrt() + side).max(0.0))
 }
 
-/// The tool's radius over its flutes: its shank, or a face mill's body, as wide as the cutter where
-/// it is no thinner or not known. A holder wider than that is left to Simulate, as a contour down a
-/// tall wall is still made with it.
-fn shank_radius(tool: &Tool) -> Option<f64> {
+/// The widest the tool is anywhere from `low` to `high` over its tip: its cutter as far up as the
+/// flutes go, then its body ([`body_radius`]). None where neither is known.
+fn widest(tool: &Tool, low: f64, high: f64) -> Option<f64> {
+    let flutes = if tool.flute_length.is_finite() && tool.flute_length > 0.0 { tool.flute_length } else { f64::INFINITY };
+    let cutter = || {
+        // Every outline here is widest at one end of the stretch, but a lollipop's at its middle.
+        let end = high.min(flutes).max(low);
+        let middle = (tool.kind == ToolKind::LollipopMill).then(|| (tool.diameter / 2.0).clamp(low, end));
+        [Some(low), Some(end), middle].into_iter().flatten().filter_map(|h| cutter_radius_at(tool, h)).reduce(f64::max)
+    };
+    let cut = if low <= flutes { cutter() } else { None };
+    let body = if high > flutes { body_radius(tool, flutes, low) } else { None };
+    match (cut, body) {
+        // A cutter not drawn here: nothing says its body reaches the part where it doesn't.
+        (None, _) if low <= flutes => None,
+        (cut, body) => cut.into_iter().chain(body).reduce(f64::max),
+    }
+}
+
+/// The tool's radius over its flutes: the widest of its neck, what is drawn over it, and its shank,
+/// and no wider than the cutter, or as wide where that is not known. A holder wider than that is
+/// left to Simulate, as a contour down a tall wall is still made with it. A face mill's body is as
+/// wide as its cutter up to its shoulder, or all the way up where no shoulder is given: `low` is
+/// how far over the tip the stretch asked about starts.
+fn body_radius(tool: &Tool, flutes: f64, low: f64) -> Option<f64> {
     let ok = |d: &f64| d.is_finite() && *d > 0.0;
-    let cutter = Some(tool.diameter).filter(ok)?;
-    Some(Some(tool.shaft_diameter).filter(ok).map_or(cutter, |d| d.min(cutter)) / 2.0)
+    let cutter = Some(tool.diameter).filter(ok)? / 2.0;
+    let cutter = cutter_radius_at(tool, flutes).map_or(cutter, |r| r.max(cutter));
+    let shoulder = Some(tool.shoulder_length).filter(|s| s.is_finite() && *s > flutes);
+    if tool.kind == ToolKind::FaceMill && shoulder.is_none_or(|s| low < s) {
+        return Some(cutter);
+    }
+    let drawn = tool.shaft.iter().flat_map(|s| [s.lower_diameter, s.upper_diameter]);
+    let body = drawn.chain(tool.neck_diameter).chain([tool.shaft_diameter]).filter(ok).reduce(f64::max);
+    Some(body.map_or(cutter, |d| (d / 2.0).min(cutter)))
 }
 
 /// How far a cut may touch an other part body before it counts as in the way (mm): a wall flush
@@ -559,11 +588,7 @@ impl<'a> KeepOut<'a> {
             if s.top <= z + PART_TOUCH || s.over.is_some_and(|o| o != at || s.top <= o + PART_TOUCH) {
                 continue;
             }
-            // The widest the cutter is beside this slab: at its top, or as far up as the flutes go.
-            let low = (s.bottom - z).max(0.0);
-            let flutes = if self.tool.flute_length > 0.0 { self.tool.flute_length } else { f64::INFINITY };
-            let wide = if low > flutes { shank_radius(&self.tool) } else { cutter_radius_at(&self.tool, (s.top - z).min(flutes)) };
-            let Some(r) = wide else { continue };
+            let Some(r) = widest(&self.tool, (s.bottom - z).max(0.0), s.top - z) else { continue };
             let by = r + past - PART_TOUCH;
             if by <= 0.0 {
                 continue;
@@ -679,4 +704,73 @@ pub fn not_checked_by(fixtures: &dyn Fixtures, strategy: &str, at: [f64; 3]) -> 
             kind: FindingKind::FixtureUnchecked { fixture, reason: format!("the {strategy} toolpath does not keep out of fixtures yet") },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use solidcraft_cam_model::toolpath::Coolant;
+
+    use super::*;
+
+    /// A 10 mm flat end mill, 25 of flute.
+    fn end_mill() -> Tool {
+        Tool {
+            id: "t1".into(),
+            number: 1,
+            length_offset: 1,
+            diameter_offset: 1,
+            kind: ToolKind::FlatEndMill,
+            description: "10 mm flat end mill".into(),
+            vendor: None,
+            product_id: None,
+            diameter: 10.0,
+            corner_radius: 0.0,
+            tip_angle: None,
+            flute_length: 25.0,
+            shoulder_length: 30.0,
+            body_length: 40.0,
+            overall_length: 75.0,
+            shaft_diameter: 10.0,
+            neck_diameter: None,
+            shaft: Vec::new(),
+            taper_angle: None,
+            flutes: 3,
+            thread_pitch: None,
+            thread_teeth: None,
+            centre_cutting: None,
+            profile_angle: None,
+            tip_diameter: None,
+            material: None,
+            coolant: Coolant::Flood,
+            manual_tool_change: false,
+            holder: None,
+            presets: vec![],
+            extra: Default::default(),
+            source: None,
+        }
+    }
+
+    /// Verify Vera (2026-12-23): a dovetail narrows going up and a tapered mill widens, so beside a
+    /// slab of the part the one is widest at the slab's foot and the other at its top. The 2.5D
+    /// toolpaths take straight tools only so far ([`crate::Cutter::of`]): this is for when they don't.
+    #[test]
+    fn a_dovetail_is_widest_at_the_foot_of_a_wall_and_a_taper_at_its_top() {
+        let slope = |t: f64| Some(t.atan());
+        let dovetail = Tool { kind: ToolKind::DovetailMill, taper_angle: slope(0.5), flute_length: 8.0, shaft_diameter: 4.0, ..end_mill() };
+        let tapered = Tool { kind: ToolKind::TaperedMill, taper_angle: slope(0.2), ..end_mill() };
+        for (what, tool, low, high, r) in [
+            ("dovetail's foot", &dovetail, 0.0, 6.0, 5.0),
+            ("dovetail a way up", &dovetail, 4.0, 6.0, 3.0),
+            // A section of the undercut it cuts, leaning out as it narrows: exactly as wide there.
+            ("dovetail at one height", &dovetail, 2.0, 2.0, 4.0),
+            ("dovetail's shank", &dovetail, 7.8, 20.0, 2.0),
+            ("taper from the tip up", &tapered, 0.0, 10.0, 7.0),
+            ("taper past its flutes", &tapered, 20.0, 60.0, 10.0),
+            ("straight mill", &end_mill(), 0.0, 60.0, 5.0),
+        ] {
+            let got = widest(tool, low, high).unwrap();
+            assert!((got - r).abs() < 1e-9, "{what}: {got}, not {r}");
+        }
+        assert_eq!(widest(&Tool { kind: ToolKind::Drill, ..end_mill() }, 0.0, 10.0), None);
+    }
 }
