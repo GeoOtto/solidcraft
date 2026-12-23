@@ -299,6 +299,10 @@ pub enum Strategy {
         spring_pass: bool,
         #[serde(default)]
         direction: ThreadDirection,
+        /// Where the cutting feed is measured. Left out of the file at the default, the cutting
+        /// edge, which is how every older file reads (George's card, 2026-12-22).
+        #[serde(default, skip_serializing_if = "ThreadFeed::is_default")]
+        feed_at: ThreadFeed,
     },
     /// Helical boring of round holes (`internal`) or bosses, picked by their round wall face as
     /// for `Drill`: down on a helix at `pitch` per turn (mm; None = 10% of the tool's diameter),
@@ -655,6 +659,28 @@ pub enum ThreadDirection {
     #[default]
     Climb,
     Conventional,
+}
+
+/// Where a thread mill's cutting feed is measured. The tool orbits a circle smaller than the
+/// thread it cuts inside a hole (larger round a boss), so its center and its cutting edge move at
+/// different speeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadFeed {
+    /// The edge moves at the cutting feed: inside a hole the program's feed, the center's, is
+    /// slower.
+    #[default]
+    CuttingEdge,
+    /// The program's feed is the cutting feed as given: inside a hole the edge moves faster.
+    ToolCenter,
+}
+
+impl ThreadFeed {
+    /// Whether it is the default, which files leave out.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads

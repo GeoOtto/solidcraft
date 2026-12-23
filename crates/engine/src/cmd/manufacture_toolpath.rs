@@ -2672,6 +2672,9 @@ fn strategy_toolpath(
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
+                // A named thread gives the sizes the operation leaves blank.
+                let (named, named_notes) = super::manufacture_thread_name::sized(op);
+                let op = &*named;
                 let mut raw = match strategy {
                     // Engraving has its own crate: the text's font and the control's engraving cycle.
                     Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -2701,6 +2704,7 @@ fn strategy_toolpath(
                 };
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
+                raw.findings.extend(named_notes);
                 (raw, used)
             }
         };
