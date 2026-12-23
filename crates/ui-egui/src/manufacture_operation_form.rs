@@ -4980,8 +4980,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     shop_row(doc, ui, form, ShopField::Stepdown, tr!("ui.cam_op_stepdown"), &one_pass)
                 });
                 if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
-                    let said = tr!("ui.cam_op_flute_passes", count = count, flutes = &length_input::shown(doc, flutes));
-                    ui_kit::status_line(ui, said, ui_kit::StatusTone::Dim);
+                    let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
+                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
                 }
             }
             StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
