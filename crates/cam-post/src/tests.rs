@@ -1951,7 +1951,7 @@ fn wear_comp_stays_on_down_a_bore_s_helix_and_goes_off_level_at_the_bottom() {
     let text = post(Compensation::Wear, true, true);
     assert_block(
         &text,
-        &["G01 G41 D1 X1.5 Y1.", "G03 X0.5 Z-0.05 I-0.5 J0.", "X1.5 Z-0.1 I0.5 J0.", "X0.5 I-0.5 J0.", "X1.5 I0.5 J0.", "G01 G40 X1. Y1."],
+        &["G01 G41 D1 X1.5 Y1.", "G03 X0.5 Z-0.05 I-0.5 J0.", "G03 X1.5 Z-0.1 I0.5 J0.", "G03 X0.5 I-0.5 J0.", "G03 X1.5 I0.5 J0.", "G01 G40 X1. Y1."],
     );
     assert_eq!(text.matches("(CUTTER COMP ON A HELIX - SINGLE BLOCK THE FIRST RUN)").count(), 1, "{text}");
     // Round a boss climb is clockwise, still on the left; conventional is the other side; Inverse

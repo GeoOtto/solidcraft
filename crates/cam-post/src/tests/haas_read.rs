@@ -652,8 +652,10 @@ fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
 
 #[test]
 fn cutter_comp_down_a_helix_reads_back_to_the_moves_and_says_the_offset_is_not_followed() {
-    let tp = path("Contour", "em", 5000.0, super::comped_bore(true, true));
+    let mut tp = path("Contour", "em", 5000.0, super::comped_bore(true, true));
     let text = super::post_comp(solidcraft_cam_model::Compensation::Wear, tp.clone(), &vf2(), crate::PostOptions::default()).unwrap();
+    // The program names the operation, not its id.
+    tp.operation = "Contour name".into();
     let r = read(&vf2(), &text, std::slice::from_ref(&tp));
     assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
     assert!(matches!(&r.findings[0], NcFinding::NotFollowed { what, .. } if what.contains("G41 D1") && what.contains("until G40")));
