@@ -1501,6 +1501,12 @@ const THIN_SLAB: f64 = 1e-4;
 /// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
 /// is taken at its box, larger than it is, never smaller.
 fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
+    prisms_above(frame, b, kind, f64::NEG_INFINITY)
+}
+
+/// [`prisms`], without the slabs that end at `floor` or below it (a height in `frame`): each slab
+/// costs two sections of the body, and a tool that stays above `floor` never meets those.
+fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.body.edge_faces_and_points();
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
@@ -1559,9 +1565,10 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     }
     let levels = kept;
     let clear = section_clearance(b);
-    let mut out = Vec::new();
-    for w in levels.windows(2) {
-        let [bottom, top] = [w[0], w[1]];
+    let slabs: Vec<[f64; 2]> = levels.windows(2).map(|w| [w[0], w[1]]).filter(|[_, top]| *top > floor).collect();
+    // Each slab on its own, so they are read on every core.
+    let read = solidcraft_cam_par::try_map(slabs.len(), |i| -> std::result::Result<_, String> {
+        let Some(&[bottom, top]) = slabs.get(i) else { return Ok(None) };
         // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
         // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
         // body's section clearance when that is more (a STEP's tolerance, see
@@ -1586,11 +1593,9 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
             regions.extend(section_clear(frame, b, &inside).map_err(|_| e)?);
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
-        if !regions.is_empty() {
-            out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
-        }
-    }
-    Ok(out)
+        Ok((!regions.is_empty()).then(|| Obstacle { kind, name: b.name.clone(), regions, bottom, top }))
+    })?;
+    Ok(read.into_iter().flatten().collect())
 }
 
 /// The setup's part bodies that `picked` (the bodies an operation's picks are on) leaves out, as
@@ -2177,13 +2182,24 @@ fn geometry(
             // Every move of every cycle is checked against the part and the setup's fixture
             // bodies. Fixtures from the fixture library are not read here yet: the simulation
             // checks them on the program.
+            // Only what stands above the lowest the tip goes: the rest is never met. A cycle off
+            // the stock is checked against the stock, not the part, and planned later.
+            let floor = if p.from_stock {
+                None
+            } else {
+                let bands = solidcraft_cam_toolpath::probe::tool_bands(tool).ok();
+                bands.and_then(|bands| solidcraft_cam_toolpath::probe::lowest_tip(&Solidcore, p, &g.probe_targets, &bands))
+            };
+            let floor = floor.unwrap_or(f64::NEG_INFINITY);
             for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
                 for name in names {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
                     }
-                    g.obstacles.extend(prisms(frame, b, kind)?);
+                    if !(p.from_stock && kind == ObstacleKind::Part) {
+                        g.obstacles.extend(prisms_above(frame, b, kind, floor)?);
+                    }
                     used.push(b.name.clone());
                 }
             }
@@ -3297,7 +3313,33 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 /// has got.
 fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
-    Ok((with_original_finding(s, op_id, with_zero_finding(s, op_id, toolpath)), stats, reused))
+    Ok((with_findings_now(s, op_id, toolpath), stats, reused))
+}
+
+/// `toolpath` with the findings asked afresh every time one is handed out, which are never kept
+/// with it: a moved zero, a casting stock's change that no longer works, an original that is
+/// also on.
+fn with_findings_now(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    with_original_finding(s, op_id, with_stock_findings(s, op_id, with_zero_finding(s, op_id, toolpath)))
+}
+
+/// `toolpath` with a [`FindingKind::StockChangeBroken`] for each change of its setup's casting
+/// stock that no longer works. No toolpath's key notices: the copy may have the same shape as
+/// before the change was made.
+fn with_stock_findings(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let broken = mfg
+        .find_operation(op_id)
+        .and_then(|(si, _)| mfg.setups.get(si))
+        .map(|setup| super::manufacture_casting::broken_changes(s, setup))
+        .unwrap_or_default();
+    if broken.is_empty() {
+        return toolpath;
+    }
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    let mut held = (*toolpath).clone();
+    held.findings.extend(broken.into_iter().map(|(setup, change)| Finding { at, kind: FindingKind::StockChangeBroken { setup, change } }));
+    Arc::new(held)
 }
 
 /// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
@@ -4044,7 +4086,7 @@ pub(crate) fn asked_chamfer(
         OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
         OperationKind::MultiAxis(_) => return None,
     };
-    let Strategy::Chamfer2d { width, profile, .. } = strategy else { return None };
+    let Strategy::Chamfer2d { width, profile, past_model, tip_offset, cusp, .. } = strategy else { return None };
     Some((|| {
         let frame = Frame::of_operation(&setup.wcs, op)?;
         let (g, _, _) = geometry(st, setup, &frame, strategy, tool)?;
@@ -4055,7 +4097,7 @@ pub(crate) fn asked_chamfer(
         let pointed = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
         let one = |region: &Region2, opening: bool, z: f64, modelled: f64| -> std::result::Result<EdgeChamfer, String> {
             let z = if z.is_finite() { z } else { top };
-            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, if modelled.is_finite() { modelled } else { 0.0 }, *past_model);
             let (regions, openings) = if opening { (&[][..], std::slice::from_ref(region)) } else { (std::slice::from_ref(region), &[][..]) };
             match (profile.is_chamfer(), pointed) {
                 (true, Some(half)) => EdgeChamfer::new(regions, openings, z, whole, whole / half.tan()),
@@ -4078,13 +4120,24 @@ pub(crate) fn asked_chamfer(
         // the loop is still a gouge.
         for (i, oc) in g.open_chains.iter().enumerate() {
             let (z, modelled) = g.chain_levels.get(i).copied().unwrap_or((top, 0.0));
-            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, if modelled.is_finite() { modelled } else { 0.0 }, *past_model);
             let (down, round) = match (profile.is_chamfer(), pointed) {
                 (true, Some(half)) => (whole / half.tan(), false),
                 (true, None) => (whole, false),
                 (false, _) => (whole, true),
             };
-            let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round).map_err(|e| e.to_string())?;
+            // The tool as the strategy runs it, for its round where a run stops part way along a
+            // smooth edge.
+            use solidcraft_cam_toolpath::chamfer;
+            let radius = tool.diameter / 2.0;
+            let half_angle = tool.tip_angle.filter(|_| profile.is_chamfer()).map(|a| a / 2.0);
+            let passes = match half_angle {
+                Some(half) => chamfer::chamfer_geometry(whole, *tip_offset, half, radius).map(|(depth, offset)| vec![(offset, depth)]),
+                None => chamfer::edge_steps(*profile, whole, *cusp, radius, tool.corner_radius)
+                    .map(|(steps, _)| steps.iter().map(|s| (s.offset, s.depth)).collect()),
+            };
+            let run_tool = passes.ok().map(|passes| solidcraft_cam_sim::RunTool { radius, corner: tool.corner_radius.min(radius), half_angle, passes });
+            let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round, run_tool.as_ref()).map_err(|e| e.to_string())?;
             all = Some(match all {
                 Some(a) => a.join(c).map_err(|e| e.to_string())?,
                 None => c,
@@ -4092,6 +4145,235 @@ pub(crate) fn asked_chamfer(
         }
         all.ok_or_else(|| "no edge was read".to_string())
     })())
+}
+
+/// The least share of a full 60° thread's height a tap drill may leave, as the hole's diameter
+/// under the tap's in pitches: a full sharp thread is 1.299 pitches across, so a hole smaller
+/// than that under the tap is no tap drill for it, and the tap in it is a gouge.
+const DEEPEST_TAP_DRILL: f64 = 1.3;
+
+/// How far above the hole's wall a thread goes on being the thread's own cut, in thread depths
+/// (major less modelled radius): a hole's modelled countersink narrows onto its wall inside the
+/// major diameter, for one depth up at 90° and under two down to a 60° one.
+const THREAD_LEAD: f64 = 2.0;
+
+/// The material a tapping, thread milling or hole chamfering operation is asked to take off the
+/// part, in its toolpath's frame, at the holes it picked: the thread out to its major diameter
+/// between the hole's top and floor (or the thread's own heights), and a hole chamfer's own cone
+/// as [`drill::chamfer_holes`] sizes it. Holes are modelled at the tap drill size, so without
+/// this the thread itself reads as a gouge all the way down (Iggy, 2026-12-22, comparison parts).
+/// `None` for any other operation. Beside it, why a hole was given no thread: it is then checked
+/// as modelled, and said.
+/// A drill is asked to cut a hole out to its own size where another operation of the setup taps
+/// or thread mills that hole ([`tap_drilled`]).
+pub(crate) fn asked_hole_cuts(
+    st: &ModelState,
+    m: &solidcraft_doc::manufacture::Manufacture,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> Option<(solidcraft_cam_sim::HoleCuts, Vec<String>)> {
+    use solidcraft_doc::manufacture::model::DrillCycle;
+    // A thread's name gives the sizes left blank, as it does for the toolpath.
+    let (named, _) = super::manufacture_thread_name::sized(op);
+    let op = &*named;
+    let strategy = match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+        OperationKind::MultiAxis(_) => return None,
+    };
+    let (tap, chamfer) = match strategy {
+        Strategy::Drill { cycle: DrillCycle::Tap { .. }, chamfer: None, .. } => (true, None),
+        Strategy::Drill { chamfer: Some(c), .. } => (false, Some(*c)),
+        Strategy::ThreadMill { .. } => (false, None),
+        Strategy::Drill { .. } => return tap_drilled(st, m, setup, op, strategy, tool),
+        _ => return None,
+    };
+    let mut cuts = solidcraft_cam_sim::HoleCuts::default();
+    let mut why = Vec::new();
+    let g = match Frame::of_operation(&setup.wcs, op).and_then(|frame| geometry(st, setup, &frame, strategy, tool)) {
+        Ok((g, _, _)) => g,
+        Err(e) => {
+            why.push(format!("its holes could not be read ({e})"));
+            return Some((cuts, why));
+        }
+    };
+    if tap {
+        let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) else {
+            why.push("the tap has no pitch, so its thread could not be told from a gouge".into());
+            return Some((cuts, why));
+        };
+        let small = g.holes.iter().filter(|h| !h.diameter.is_some_and(|d| d >= tool.diameter - DEEPEST_TAP_DRILL * pitch)).count();
+        if small > 0 {
+            let are = if small == 1 { " is" } else { "s are" };
+            why.push(format!("{small} hole{are} too small for this tap, so the tap counts as cutting into the part there"));
+        }
+        for h in g.holes.iter().filter(|h| h.diameter.is_some_and(|d| d >= tool.diameter - DEEPEST_TAP_DRILL * pitch)) {
+            let lead = THREAD_LEAD * ((tool.diameter - h.diameter.unwrap_or(tool.diameter)) / 2.0).max(0.0);
+            if let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, h.top - h.depth, h.top + lead) {
+                why.push(e.to_string());
+            }
+        }
+    }
+    if let Some(chamfer) = chamfer {
+        let slope = tool.tip_angle.map(|a| (a / 2.0).tan());
+        let flat = tool.tip_diameter.filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0);
+        match (solidcraft_cam_toolpath::drill::chamfer_holes(&g.holes, tool, chamfer), slope) {
+            (Ok((holes, _)), Some(slope)) => {
+                for h in holes {
+                    if let Err(e) = cuts.countersink(h.at, flat / 2.0 + h.depth * slope, slope, h.top - h.depth, h.top) {
+                        why.push(e.to_string());
+                    }
+                }
+            }
+            (Err(e), _) => why.push(e.to_string()),
+            // A tool with no point: every hole was left out of the toolpath.
+            (Ok(_), None) => {}
+        }
+    }
+    if let Strategy::ThreadMill { internal, pitch, major_diameter, thread_depth, top, bottom, .. } = strategy {
+        use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH};
+        // The same diameters and heights `thread::thread_mill` cuts to.
+        let depth = thread_depth.unwrap_or(pitch * if *internal { INTERNAL_DEPTH_PER_PITCH } else { EXTERNAL_DEPTH_PER_PITCH });
+        for h in &g.threads {
+            let (high, low) = (top.unwrap_or(h.top), bottom.unwrap_or(h.top - h.depth));
+            let modelled = h.diameter / 2.0;
+            let made = if *internal {
+                let major = major_diameter.map_or(modelled + depth, |d| d / 2.0);
+                // Only a thread that starts at the hole's own top has a countersink over it.
+                let lead = if high >= h.top { THREAD_LEAD * (major - modelled).max(0.0) } else { 0.0 };
+                cuts.thread(h.at, major, low, high + lead)
+            } else {
+                cuts.boss_thread(h.at, major_diameter.map_or(modelled, |d| d / 2.0) - depth, modelled, low, high)
+            };
+            if let Err(e) = made {
+                why.push(e.to_string());
+            }
+        }
+    }
+    Some((cuts, why))
+}
+
+/// The least a tap drill may leave under its thread's major diameter, in pitches: 0.7 of one is
+/// about 54% of a full thread, less than a cutting tap's drill leaves. A form tap's drill leaves
+/// about 0.45, so past the model it stays a gouge: the safe side.
+const SHALLOWEST_TAP_DRILL: f64 = 0.7;
+
+/// The material a drill takes past the modelled hole, out to its own size, at the holes that
+/// another operation of `setup` threads: a hole modelled at its thread's minor diameter (6.647
+/// for an M8) is drilled at the tap drill's (6.75), and that read as a gouge .0021 in into the
+/// wall (comparison part 8, 2026-12-22). `None` where nothing is asked: the drill fits the model,
+/// or no operation threads the hole, or the drill leaves too little for the thread.
+fn tap_drilled(
+    st: &ModelState,
+    m: &solidcraft_doc::manufacture::Manufacture,
+    setup: &Setup,
+    op: &Operation,
+    strategy: &Strategy,
+    tool: &Tool,
+) -> Option<(solidcraft_cam_sim::HoleCuts, Vec<String>)> {
+    let frame = Frame::of_operation(&setup.wcs, op).ok()?;
+    let (g, _, _) = geometry(st, setup, &frame, strategy, tool).ok()?;
+    let wide: Vec<_> = g.holes.iter().filter(|h| h.diameter.is_some_and(|d| tool.diameter > d)).collect();
+    if wide.is_empty() {
+        return None;
+    }
+    let threads = threaded_holes(st, m, setup);
+    let mut cuts = solidcraft_cam_sim::HoleCuts::default();
+    let mut why = Vec::new();
+    for h in wide {
+        let top = [h.at.x, h.at.y, h.top];
+        let threaded = threads.iter().any(|t| {
+            let p = frame.point_in(t.at);
+            let axis = frame.dir_in(t.axis);
+            // The same hole: its axis stands on this one's and its top within the hole's depth.
+            let across = (p[0] - top[0]).powi(2) + (p[1] - top[1]).powi(2);
+            across < SAME_HOLE * SAME_HOLE
+                && axis[2].abs() > 1.0 - 1e-6
+                && (p[2] - top[2]).abs() <= h.depth.max(SAME_HOLE)
+                && tool.diameter <= t.major - SHALLOWEST_TAP_DRILL * t.pitch
+        });
+        if threaded && let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, h.top - h.depth, h.top) {
+            why.push(e.to_string());
+        }
+    }
+    (!cuts.is_empty() || !why.is_empty()).then_some((cuts, why))
+}
+
+/// What a drill's part check depends on besides itself ([`tap_drilled`]): the setup's threading
+/// operations and their tools, written out. Empty for any other operation, `None` when one can't
+/// be written (then nothing is kept).
+pub(crate) fn threads_key(m: &solidcraft_doc::manufacture::Manufacture, setup: &Setup, op: &Operation) -> Option<String> {
+    let strategy = |op: &Operation| match &op.kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s.clone()),
+        OperationKind::MultiAxis(_) => None,
+    };
+    if !matches!(strategy(op), Some(Strategy::Drill { chamfer: None, .. })) {
+        return Some(String::new());
+    }
+    let threads: Vec<_> = setup
+        .operations
+        .iter()
+        .filter(|o| !o.suppressed)
+        .filter(|o| match strategy(o) {
+            Some(Strategy::Drill { cycle, .. }) => matches!(cycle, solidcraft_doc::manufacture::model::DrillCycle::Tap { .. }),
+            Some(Strategy::ThreadMill { .. }) => true,
+            _ => false,
+        })
+        .map(|o| (&o.kind, m.tool(&o.tool)))
+        .collect();
+    serde_json::to_string(&threads).ok()
+}
+
+/// How near two holes' axes stand to be the same hole, mm.
+const SAME_HOLE: f64 = 0.01;
+
+/// A hole an operation threads, in design coordinates.
+struct ThreadedHole {
+    at: [f64; 3],
+    axis: [f64; 3],
+    major: f64,
+    pitch: f64,
+}
+
+/// The holes the tapping and internal thread milling operations of `setup` picked, those switched
+/// off left out: they thread nothing. An operation
+/// that cannot be read gives none: its holes are then checked as modelled.
+fn threaded_holes(st: &ModelState, m: &solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<ThreadedHole> {
+    use solidcraft_doc::manufacture::model::DrillCycle;
+    let mut out = Vec::new();
+    for op in setup.operations.iter().filter(|o| !o.suppressed) {
+        // A thread's name gives the sizes left blank, as it does for the toolpath.
+        let (named, _) = super::manufacture_thread_name::sized(op);
+        let op = &*named;
+        let strategy = match &op.kind {
+            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
+            OperationKind::MultiAxis(_) => continue,
+        };
+        let tap = matches!(strategy, Strategy::Drill { cycle: DrillCycle::Tap { .. }, .. });
+        let milled = match strategy {
+            Strategy::ThreadMill { internal: true, pitch, major_diameter, .. } => Some((*pitch, *major_diameter)),
+            _ => None,
+        };
+        if !tap && milled.is_none() {
+            continue;
+        }
+        let Some(tool) = m.tool(&op.tool) else { continue };
+        let Ok(frame) = Frame::of_operation(&setup.wcs, op) else { continue };
+        let Ok((g, _, _)) = geometry(st, setup, &frame, strategy, tool) else { continue };
+        let axis = frame.dir_out([0.0, 0.0, 1.0]);
+        if let Some((pitch, major)) = milled {
+            let depth = 2.0 * pitch * solidcraft_cam_toolpath::thread::INTERNAL_DEPTH_PER_PITCH;
+            out.extend(g.threads.iter().map(|h| ThreadedHole {
+                at: frame.point_out([h.at.x, h.at.y, h.top]),
+                axis,
+                major: major.unwrap_or(h.diameter + depth),
+                pitch,
+            }));
+        } else if let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) {
+            out.extend(g.holes.iter().map(|h| ThreadedHole { at: frame.point_out([h.at.x, h.at.y, h.top]), axis, major: tool.diameter, pitch }));
+        }
+    }
+    out
 }
 
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
@@ -4599,9 +4881,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let (t, stats) =
         cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
-    // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
-    // never kept with the toolpath, so they are added here as in `toolpath_of`.
-    let t = with_original_finding(s, &r.operation, with_zero_finding(s, &r.operation, t));
+    let t = with_findings_now(s, &r.operation, t);
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")

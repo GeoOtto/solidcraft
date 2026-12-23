@@ -730,7 +730,7 @@ fn a_stop_reaches_every_core_while_their_pieces_run() {
         crate::sim::check_part_in_pieces(
             &tp,
             &flat(10.0),
-            Some(&part_block()),
+            crate::sim::PartSeen { part: Some(&part_block()), to_flutes: None },
             None,
             &opts,
             &|| asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1,
@@ -3078,14 +3078,14 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
     let part = part_block();
     let jaw = Prism::new(&Region2 { outer: rect(50.0, 0.0, 60.0, 30.0), holes: vec![] }, 0.0, 22.0).unwrap();
+    let seen = crate::sim::PartSeen { part: Some(&part), to_flutes: None };
     for max_events in [1000, 5] {
         let opts = PartCheckOptions { max_events, ..PartCheckOptions::default() };
         let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
         assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
         assert_eq!(one.truncated, max_events == 5);
         for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
-            let r =
-                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece)).unwrap();
+            let r = with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap();
             assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
         }
         let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
@@ -4243,7 +4243,7 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     let block = part_block();
     let outline = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
     let front = |x0: f64, x1: f64| Seg2::Line { a: Vec2::new(x0, 0.0), b: Vec2::new(x1, 0.0) };
-    let along = |run: &[Seg2]| EdgeChamfer::along(&outline, run, true, 20.0, CHAMFER_W, CHAMFER_W, false).unwrap();
+    let along = |run: &[Seg2]| EdgeChamfer::along(&outline, run, true, 20.0, CHAMFER_W, CHAMFER_W, false, None).unwrap();
     let asked = along(&[front(0.0, 50.0)]);
     let less = Less { solid: &block, cut: &asked };
     let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
@@ -4260,10 +4260,22 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     let less = Less { solid: &block, cut: &half };
     let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
     assert!(!gouges(&r).is_empty(), "the unpicked half");
+    // A tool that stops there leaves its own round past the end, which is let through; the rest of
+    // the edge is not.
+    let half_angle = Some(std::f64::consts::FRAC_PI_4);
+    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, passes: vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)] };
+    let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
+    let less = Less { solid: &block, cut: &half };
+    let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
+    let stops = |x: f64| path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, z]), line([x, y, z]), rapid([x, y, 30.0])]);
+    let r = check_part(&stops(25.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    let r = check_part(&stops(26.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty(), "a tool that runs on past its end");
     // Past an open corner the face runs on until it leaves the part: a side leaning 45 degrees out.
     let pts = [(0.0, 0.0), (50.0, 0.0), (70.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
     let leaning = Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect() }, holes: vec![] };
-    let c = EdgeChamfer::along(&leaning, &[front(0.0, 50.0)], true, 20.0, w, w, false).unwrap();
+    let c = EdgeChamfer::along(&leaning, &[front(0.0, 50.0)], true, 20.0, w, w, false, None).unwrap();
     assert!(at(&c, 50.0 + 1.5 * q, 2.0 * q) < 0.0 && at(&c, 50.0 + 1.1 * w, w * 1.05) > 0.0);
 }
 
@@ -4320,6 +4332,15 @@ fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactl
     assert!(!gouges(&report).is_empty());
 }
 
+/// The sure hits ([`crate::sure_hits`]) of `ops` (each a toolpath and its tool) in a 100 × 40 × 10
+/// box with its top at z 0, every move asked about, at a coarse cell.
+fn sure_in_a_plate(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<(String, Vec<SimEvent>)> {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
+    let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
+    crate::sure_hits(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+}
+
 fn plate() -> SetupStockKind {
     SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: None }
 }
@@ -4328,6 +4349,88 @@ fn named(op: &str, moves: Vec<Move>) -> Toolpath {
     Toolpath { operation: op.into(), ..path(moves) }
 }
 
+#[test]
+fn a_rapid_into_a_plates_edge_less_than_the_skin_deep_is_a_sure_hit() {
+    // The home PC, 2026-12-22 (SurfCAM rows 236 and 188): a cutter .03 in into the edge of an
+    // uncut plate over its whole height read only "may touch", because the tool less the skin
+    // cleared it. Here 1.0 mm in, at a cell of 1.5 (a skin of 1.06).
+    let down = named("side", vec![rapid([-4.0, 20.0, 5.0]), rapid([-4.0, 20.0, -10.0])]);
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let tool = flat(10.0);
+    let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &down, tool: &tool }] };
+    let options = ProcessOptions { cell: Some(1.5), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let p = process::run(&[run], &[], &options, &|| false).unwrap();
+    let seen = &p.operation("op1", "side").unwrap().report.as_ref().unwrap().events;
+    assert!(seen.iter().any(|e| e.move_index == 1 && e.within_erosion), "{seen:?}");
+    let sure = sure_in_a_plate(plate(), 1.5, &[(down, tool)]);
+    assert_eq!(sure.len(), 1, "{sure:?}");
+    let e = &sure[0].1[0];
+    // Through the plate's whole height, less what the tool is drawn in by at its tip.
+    assert!(e.move_index == 1 && matches!(e.kind, EventKind::RapidIntoStock { part: ToolPart::Flutes }) && near(e.depth, 9.975, 1e-6), "{e:?}");
+}
+
+#[test]
+fn a_tool_back_in_its_own_cut_or_just_touching_is_no_sure_hit() {
+    let tool = flat(10.0);
+    for cell in [0.3, 0.7, 1.5] {
+        // Along the plate's side exactly on its face, down to its top exactly, a slot 5 deep and
+        // a rapid back along its floor and walls, and 0.02 mm past them (within the drawings'
+        // own tolerances).
+        let clear = named(
+            "slot",
+            vec![
+                rapid([-5.0, 20.0, 5.0]),
+                rapid([-5.0, 20.0, -10.0]),
+                rapid([-5.0, 20.0, 5.0]),
+                rapid([50.0, 20.0, 0.0]),
+                rapid([-10.0, 20.0, 0.0]),
+                rapid([-10.0, 20.0, -5.0]),
+                line([60.0, 20.0, -5.0]),
+                rapid([-10.0, 20.0, -5.0]),
+                rapid([60.0, 20.0, -5.0]),
+                rapid([60.0, 20.02, -5.0]),
+                rapid([60.0, 20.0, -5.02]),
+            ],
+        );
+        let sure = sure_in_a_plate(plate(), cell, &[(clear, tool.clone())]);
+        assert!(sure.is_empty(), "cell {cell}: {sure:?}");
+    }
+}
+
+#[test]
+fn a_hit_in_a_faced_plate_is_sure_and_one_in_stock_an_operation_took_is_not() {
+    let tool = flat(10.0);
+    // The whole top faced 1 deep: every column has now been cut.
+    let mut moves = vec![rapid([-10.0, 0.0, 5.0]), rapid([-10.0, 0.0, -1.0])];
+    for k in 0..=8 {
+        let y = 5.0 * f64::from(k);
+        moves.push(line([if k % 2 == 0 { 110.0 } else { -10.0 }, y, -1.0]));
+        moves.push(line([if k % 2 == 0 { 110.0 } else { -10.0 }, (y + 5.0).min(40.0), -1.0]));
+    }
+    moves.push(rapid([50.0, 20.0, 5.0]));
+    let face = named("face", moves);
+    // 0.8 deeper than the face, and back on the face.
+    let dip = named("dip", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -1.8]), rapid([50.0, 20.0, 5.0]), rapid([30.0, 20.0, -1.0])]);
+    let sure = sure_in_a_plate(plate(), 1.5, &[(face, tool.clone()), (dip, tool)]);
+    assert!(sure.len() == 1 && sure[0].0 == "dip", "{sure:?}");
+    // The dip and the way back up out of it, never the pass on the faced top.
+    let moves: Vec<usize> = sure[0].1.iter().map(|e| e.move_index).collect();
+    assert_eq!(moves, vec![1, 2], "{sure:?}");
+    assert!(near(sure[0].1[0].depth, 0.775, 1e-6), "{sure:?}");
+}
+
+#[test]
+fn nothing_is_sure_past_a_tilted_operation_or_on_another_setups_stock() {
+    let tool = flat(10.0);
+    let into = || named("into", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -4.0])]);
+    assert_eq!(sure_in_a_plate(plate(), 1.0, &[(into(), tool.clone())]).len(), 1);
+    // A cut in a side plane first: what it leaves is sampled.
+    let mut side = named("side", vec![rapid([0.0, 0.0, 20.0]), line([0.0, 0.0, -2.0])]);
+    side.work_plane = side_plane();
+    assert!(sure_in_a_plate(plate(), 1.0, &[(side, tool.clone()), (into(), tool.clone())]).is_empty());
+    let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new() };
+    assert!(sure_in_a_plate(from, 1.0, &[(into(), tool)]).is_empty());
+}
 #[test]
 fn a_drills_point_counts_in_how_deep_it_goes() {
     // The home PC, 2026-12-22 (SurfCAM row 196): a drill rapid .2559 below the plate's top read
@@ -4395,4 +4498,205 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
     for cores in [4, 8] {
         assert_eq!(run(cores), one, "{cores} cores");
     }
+}
+
+#[test]
+fn the_deepest_gouge_is_listed_however_many_came_before_it() {
+    // Twenty cuts 0.5 into the part's top, then one 6 deep, with room for five.
+    let mut moves = vec![rapid([5.0, 15.0, 30.0]), line([5.0, 15.0, 19.5])];
+    moves.extend((1..=20).map(|k| line([5.0 + f64::from(k), 15.0, 19.5])));
+    let last = moves.len();
+    moves.push(line([26.0, 15.0, 14.0]));
+    let opts = PartCheckOptions { max_events: 5, ..PartCheckOptions::default() };
+    let r = check_part(&path(moves), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    assert!(r.truncated && r.events.len() == 5, "{:?}", r.events);
+    assert!(r.events.iter().any(|e| e.move_index == last && near(e.depth, 6.0, 0.3)), "{:?}", r.events);
+}
+
+/// A 50 × 30 × 20 block with an M5's tap drill hole (4.234 across) at (25, 15), 12 deep, that
+/// can say which upright cylinders miss it, as the app's part can.
+struct TapDrilled(Difference);
+
+fn tap_drilled() -> TapDrilled {
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 2.117), holes: vec![] };
+    TapDrilled(Difference(Box::new(part_block()), Box::new(Prism::new(&hole, 8.0, 21.0).unwrap())))
+}
+
+impl Obstacle for TapDrilled {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        self.0.box_bounds(min, max)
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        assert_eq!(axis, Vec3::Z);
+        let off = (base.x - 25.0).hypot(base.y - 15.0);
+        let above = base.z + h0 >= 20.0 || base.z + h1 <= 0.0;
+        let in_hole = base.z + h0 >= 8.0 && off + radius <= 2.117;
+        Some(Ok(above || in_hole))
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+fn tap_cycle(x: f64, depth: f64) -> Toolpath {
+    path(vec![
+        rapid([x, 15.0, 30.0]),
+        mv(MoveKind::Cycle { cycle: DrillCycle::Tap { rigid: true }, depth, retract: 22.0 }, [x, 15.0, 20.0], 800.0),
+        rapid([x, 15.0, 30.0]),
+    ])
+}
+
+/// The M5 thread asked for in [`tap_drilled`]'s hole, down to its floor.
+fn m5_thread() -> HoleCuts {
+    let mut cuts = HoleCuts::default();
+    cuts.thread(Vec2::new(25.0, 15.0), 2.5, 8.0, 20.7).unwrap();
+    cuts
+}
+
+#[test]
+fn a_tap_is_a_gouge_only_past_its_own_threads_diameter_and_floor() {
+    // Gouges only, as the app asks.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let part = tap_drilled();
+    let tap = tool(ToolKind::Tap, 5.0, 0.0, 14.0, 30.0, 4.0);
+    // As modelled the thread itself is a gouge: (5 − 4.234) / 2 = 0.383 into the wall.
+    let r = check_part(&tap_cycle(25.0, 10.0), &tap, Some(&part), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.383, 0.02)), "{:?}", r.events);
+    let cuts = m5_thread();
+    let less = Less { solid: &part, cut: &cuts };
+    let r = check_part(&tap_cycle(25.0, 10.0), &tap, Some(&less), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    assert!(r.cells_searched < 20_000, "each pose is cleared whole, not searched: {}", r.cells_searched);
+    // 0.5 past the hole's floor.
+    let r = check_part(&tap_cycle(25.0, 12.5), &tap, Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.5, opts.resolution + 0.01)), "{:?}", r.events);
+    // The next size up, an M6: 0.5 past the M5's major diameter.
+    let m6 = tool(ToolKind::Tap, 6.0, 0.0, 14.0, 30.0, 4.0);
+    let r = check_part(&tap_cycle(25.0, 2.0), &m6, Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.5, opts.resolution + 0.01)), "{:?}", r.events);
+    // Where no hole was picked.
+    let r = check_part(&tap_cycle(10.0, 10.0), &tap, Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty());
+    // A shank wider than the thread, brought down onto the top face.
+    let wide = tool(ToolKind::Tap, 5.0, 0.0, 8.0, 30.0, 8.0);
+    let r = check_part(&tap_cycle(25.0, 10.0), &wide, Some(&less), None, &opts).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank })), "{:?}", r.events);
+    // The holder too.
+    let mut held = tool(ToolKind::Tap, 5.0, 0.0, 9.0, 9.0, 5.0);
+    held.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 20.0, lower_diameter: 20.0, upper_diameter: 20.0 }],
+    });
+    let r = check_part(&tap_cycle(25.0, 10.0), &held, Some(&less), None, &opts).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", r.events);
+}
+
+#[test]
+fn a_taps_shank_is_not_excused_by_its_thread() {
+    // Verify Vera, 2026-12-23: a tap 7 across on a 6.8 shank with 5 of flutes, in a 6 hole
+    // tapped 10 deep: the shank comes down between the drilled size and the major diameter.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let hole = Loop2::circle(Vec2::new(25.0, 15.0), 3.0);
+    let part = Prism::new(&Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![hole] }, 0.0, 20.0).unwrap();
+    let mut cuts = HoleCuts::default();
+    cuts.thread(Vec2::new(25.0, 15.0), 3.5, 10.0, 21.0).unwrap();
+    let run = |tap: &Tool, depth: f64| check_part_with_cuts(&tap_cycle(25.0, depth), tap, &part, &cuts, None, &opts, &|| false).unwrap();
+    let shank =
+        |r: &PartReport| r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank }) && near(e.depth, 0.4, 0.05));
+    let tap = tool(ToolKind::Tap, 7.0, 0.0, 5.0, 30.0, 6.8);
+    let deep = run(&tap, 9.5);
+    assert!(shank(&deep) && gouges(&deep).is_empty(), "{:?}", deep.events);
+    // No deeper than its flutes, or on a shank that fits the drilled hole: clear.
+    assert!(run(&tap, 4.9).events.is_empty());
+    assert!(run(&tool(ToolKind::Tap, 7.0, 0.0, 5.0, 30.0, 5.9), 9.5).events.is_empty());
+}
+
+#[test]
+fn a_hole_chamfer_and_a_boss_thread_are_measured_on_their_own_faces() {
+    let at = Vec2::new(0.0, 0.0);
+    let mut cuts = HoleCuts::default();
+    // A 90° countersink 6 across at Z10: its side passes through (2, Z9).
+    cuts.countersink(at, 3.0, 1.0, 7.5, 10.0).unwrap();
+    let d = |r: f64, z: f64| cuts.signed_distance(Vec3::new(r, 0.0, z)).unwrap();
+    assert!(near(d(2.0, 9.0), 0.0, 1e-12));
+    assert!(near(d(2.0 - 0.1, 9.0), -0.1 / 2f64.sqrt(), 1e-12) && near(d(2.0 + 0.1, 9.0), 0.1 / 2f64.sqrt(), 1e-12));
+    assert!(d(0.0, 7.4) > 0.0 && d(0.0, 10.1) > 0.0, "below the point and above the top face");
+    // A thread on a 10 boss cut in to 4.2: only the ring between.
+    let mut ring = HoleCuts::default();
+    ring.boss_thread(at, 4.2, 5.0, 0.0, 10.0).unwrap();
+    let d = |r: f64, z: f64| ring.signed_distance(Vec3::new(0.0, r, z)).unwrap();
+    assert!(d(4.6, 5.0) < 0.0 && d(4.1, 5.0) > 0.0 && d(5.1, 5.0) > 0.0 && d(4.6, -0.1) > 0.0);
+    // Sizes that are no thread are refused, never measured as nothing.
+    assert!(ring.boss_thread(at, 5.0, 5.0, 0.0, 10.0).is_err());
+    assert!(ring.thread(at, f64::NAN, 0.0, 10.0).is_err());
+    assert!(ring.thread(at, 2.0, 10.0, 10.0).is_err());
+    assert!(ring.countersink(at, 2.0, 0.0, 0.0, 10.0).is_err());
+}
+
+/// The DJD part's thread mill (Iggy, 2026-12-22): a 1.185 neck up to an 8.89 shoulder, a 4 shank.
+/// Its tip 7.27 down a 2.4 hole, the shank starts 1.62 above the part, so nothing is hit; the
+/// check used to draw the 4 shank right from the teeth.
+#[test]
+fn a_reduced_neck_is_checked_as_narrow_as_it_is_and_the_shank_above_it_in_full() {
+    // Gouges only, as the app asks.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 1.2), holes: vec![] };
+    let part = Difference(Box::new(part_block()), Box::new(Prism::new(&hole, 5.0, 21.0).unwrap()));
+    let mut mill = tool(ToolKind::ThreadMill, 1.7, 0.0, 0.8, 30.0, 4.0);
+    mill.shoulder_length = 8.89;
+    mill.neck_diameter = Some(1.185);
+    let down = |z: f64| path(vec![rapid([25.0, 15.0, 30.0]), line([25.0, 15.0, z]), rapid([25.0, 15.0, 30.0])]);
+    let shank = |r: &PartReport| r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank }));
+    let r = check_part(&down(20.0 - 7.27), &mill, Some(&part), None, &opts).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // The shoulder 0.61 under the top: the real shank is in the part.
+    let r = check_part(&down(20.0 - 9.5), &mill, Some(&part), None, &opts).unwrap();
+    assert!(shank(&r), "{:?}", r.events);
+    // The neck itself against a wall it is too wide for.
+    let mut fat = mill.clone();
+    fat.neck_diameter = Some(3.0);
+    let r = check_part(&down(20.0 - 7.27), &fat, Some(&part), None, &opts).unwrap();
+    assert!(shank(&r), "{:?}", r.events);
+    // With no shoulder given, or no neck, the shank goes on from the teeth: found, not missed.
+    for t in [Tool { shoulder_length: 0.0, ..mill.clone() }, Tool { neck_diameter: None, ..mill.clone() }] {
+        let r = check_part(&down(20.0 - 7.27), &t, Some(&part), None, &opts).unwrap();
+        assert!(shank(&r), "{:?}", r.events);
+    }
+}
+
+#[test]
+fn a_hit_beside_a_dovetail_tenon_is_not_sure_and_one_in_the_block_above_it_is() {
+    // A 100 x 40 block, its bottom 4 a tenon 20 wide along X: beside it is air.
+    let tenon = solidcraft_cam_model::Tenon { width: 20.0, height: 4.0, angle: 0.26, along: solidcraft_cam_model::StockAxis::X };
+    let stock = || SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: Some(tenon) };
+    // Into the side face at the tenon's heights from outside, never above its top.
+    let wedge = named("wedge", vec![rapid([50.0, -20.0, -30.0]), rapid([50.0, -20.0, -26.5]), rapid([50.0, -4.0, -26.5])]);
+    // The flutes are 20 long: their top at Z -6.5, under the block at Z -6.
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 20.0, 10.0);
+    assert!(sure_in_a_plate(stock(), 1.0, &[(wedge.clone(), short.clone())]).is_empty());
+    assert_eq!(sure_in_a_plate(plate(), 1.0, &[(wedge, short)]).len(), 1, "with no tenon it is metal");
+    let above = named("above", vec![rapid([50.0, -4.0, 5.0]), rapid([50.0, -4.0, -5.0])]);
+    assert_eq!(sure_in_a_plate(stock(), 1.0, &[(above, flat(10.0))]).len(), 1);
+}
+
+#[test]
+fn nothing_is_sure_after_a_move_that_could_not_be_followed() {
+    let lost = [f64::NAN, 20.0, -5.0];
+    let slot = |first: Vec<Move>| {
+        let mut moves = first;
+        moves.extend([rapid([-10.0, 20.0, 5.0]), rapid([-10.0, 20.0, -5.0]), line(lost), line([60.0, 20.0, 5.0]), rapid([50.0, 20.0, 5.0])]);
+        moves.push(rapid([50.0, 20.0, -5.0]));
+        named("slot", moves)
+    };
+    let sure = sure_in_a_plate(plate(), 1.0, &[(slot(Vec::new()), flat(10.0))]);
+    assert!(sure.is_empty(), "{sure:?}");
+    // One before it still counts, and a later operation is not looked at.
+    let into = vec![rapid([80.0, 20.0, 5.0]), rapid([80.0, 20.0, -3.0]), line([80.0, 20.0, 5.0])];
+    let next = named("next", vec![rapid([20.0, 20.0, 5.0]), rapid([20.0, 20.0, -4.0])]);
+    let sure = sure_in_a_plate(plate(), 1.0, &[(slot(into), flat(10.0)), (next, flat(10.0))]);
+    assert!(sure.len() == 1 && sure[0].1.iter().map(|e| e.move_index).eq([1]), "{sure:?}");
 }

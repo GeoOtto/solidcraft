@@ -367,6 +367,64 @@ fn a_setup_whose_stock_cannot_be_made_is_said_in_red_and_posted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A hole filled on the casting stock's copy, then taken off the part: the copy no longer has a
+/// hole to fill, and nobody can say the stock is the casting any more (Verify Vera, 2026-12-23).
+#[test]
+fn a_casting_change_that_no_longer_works_is_red_on_every_operation_that_starts_from_it() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": "3 in", "width": "2 in", "height": "0.75 in", "corner": [0, 0, 0], "body_name": "Part"}));
+    run(&mut s, "solid.hole", json!({"position": [1.5 * IN, IN, 0.75 * IN], "diameter": "0.8 in"}));
+    let hole = s.doc.features.last().unwrap().id;
+    let copy = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}))["bodies"][0].clone();
+    let wall = {
+        let st = s.model.state();
+        let b = st.body(copy.as_str().unwrap()).unwrap();
+        let i = (0..b.body.face_count())
+            .find(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(solidcraft_kernel::FaceSurface::Cylinder { .. })))
+            .unwrap();
+        format!("{}::{}", copy.as_str().unwrap(), solidcraft_doc::naming::face_names(b)[i])
+    };
+    run(&mut s, "cam.stock.fill_holes", json!({"faces": [wall]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let first = run(&mut s, "cam.setup.create", json!({"name": "OP50", "stock": {"kind": "body", "body": copy}}))["setup"].clone();
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP60", "stock": {"kind": "from_setup", "setup": first}}))["setup"].clone();
+    let mut ops = Vec::new();
+    for setup in [&first, &second] {
+        let made = json!({"setup": setup, "tool": "em10", "kind": face(), "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0});
+        ops.push(run(&mut s, "cam.operation.create", made)["operation"].clone());
+    }
+    for su in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups {
+        su.part_bodies.clear();
+    }
+    with_machine(&mut s, first.as_str().unwrap());
+    run(&mut s, "cam.setup.update", json!({"setup": second, "machine": "vf2ss"}));
+    let said = "OP50's stock: \"Filled 0.800 in hole\" no longer works";
+    let red = |s: &mut Session, op: &Value| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let t = run(s, "cam.toolpath", json!({"operation": op, "moves": false}));
+        t["toolpath"]["findings"].to_string().contains("stock_change_broken")
+    };
+    for op in &ops {
+        assert!(!red(&mut s, op), "the fill works");
+    }
+    run(&mut s, "timeline.delete", json!({"features": [hole]}));
+    let dir = scratch("casting-broken");
+    for (op, setup) in ops.iter().zip([&first, &second]) {
+        assert!(red(&mut s, op), "{op}");
+        let path = dir.join(format!("{}.nc", setup.as_str().unwrap()));
+        let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let simulated = run(&mut s, "cam.simulate", json!({"setup": setup}));
+        for v in [&posted, &simulated] {
+            let lines = v["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().unwrap().starts_with(said)).count();
+            assert_eq!(lines, 1, "{v}");
+        }
+        assert!(path.is_file(), "it still posts");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted() {
     use solidcraft_doc::manufacture::model::Compensation;
@@ -902,6 +960,27 @@ fn a_rapid_through_a_stock_corner_holds_and_the_same_rapid_above_the_top_does_no
     assert!(found.unchecked.is_empty(), "{found:?}");
     let found = stock_of(&s, &su, vec![corner(25.0)]);
     assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_rapid_a_little_into_an_uncut_plates_side_is_a_hit_not_a_may_touch() {
+    // The home PC, 2026-12-22 (SurfCAM rows 236 and 188): a cutter .03 in into a plate's edge
+    // over its whole height was only "may touch", no deeper than the stock check's thin layer.
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &setup);
+    // A 24 x 20 in plate: the check's cells are 1 mm or more.
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [609.6, 508.0, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let beside = |bite: f64| {
+        path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-5.0 + bite, 254.0, 5.0], 0.0), mv(MoveKind::Rapid, [-5.0 + bite, 254.0, -10.0], 0.0)])
+    };
+    let found = stock_of(&s, &su, vec![beside(0.762)]);
+    let held = holding(&found);
+    assert_eq!(held.len(), 1, "{found:?}");
+    assert!(!held[0].may_touch && !held[0].message.contains("may touch"), "{found:?}");
+    assert!(held[0].move_index == Some(1) && held[0].depth.is_some_and(|d| d > 9.9), "{found:?}");
+    // Just on the plate's side: nothing is called a hit.
+    assert!(holding(&stock_of(&s, &su, vec![beside(0.0)])).iter().all(|i| i.may_touch));
 }
 
 #[test]
