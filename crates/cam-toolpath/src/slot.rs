@@ -120,7 +120,8 @@ pub fn slot_around<K: Regions>(
         check_chain(chain)?;
     }
     let levels = depth_levels(passes)?;
-    let fences = levels.iter().map(|&z| keep.at(kernel, z)).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.at(kernel, z));
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut clear = true;
     for chain in paths {
         for fence in fences.iter().filter(|f| !f.is_empty()) {

@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, HeavyBite, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy,
-    Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Side,
+    Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::fixtures::Fixtures;
-use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Stop, ThreadHole, Vec2, generate_with};
+use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Stop, ThreadHole, ToolpathError, Vec2, generate_with};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_math::prelude::*;
 
@@ -206,9 +206,15 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
             let ended = Instant::now();
             (made, ended.saturating_duration_since(set.join().unwrap()), ended - begun)
         });
+        // Never an empty toolpath that says the geometry failed, which is what a boolean the stop
+        // ended part way answers (Priya, 2026-12-23).
+        if let Ok(t) = &made {
+            assert!(!t.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{name}, clamps {clamped}: {:?}", t.findings);
+        }
         match made {
-            // What a stopped boolean answers is the caller's to drop: the stop is what it asks.
-            Err(_) if flag.load(Ordering::Relaxed) => {}
+            Err(ToolpathError::Cancelled) if flag.load(Ordering::Relaxed) => {}
+            // Made to its end after the stop: how long that took counts.
+            Ok(_) if !waited.is_zero() => {}
             Ok(t) => {
                 println!(
                     "{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}",

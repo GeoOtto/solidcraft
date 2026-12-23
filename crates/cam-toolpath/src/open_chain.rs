@@ -470,7 +470,8 @@ pub fn open_chain_passes<K: Regions>(
     if rough_paths.is_empty() {
         return Ok((Vec::new(), notes));
     }
-    let fences = levels.iter().map(|&z| keep.map(|k| k.at(kernel, z)).transpose()).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut path = Path::new(*feeds);
     let mut findings = notes;
     let last = levels.len();

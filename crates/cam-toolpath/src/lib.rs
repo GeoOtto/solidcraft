@@ -337,7 +337,10 @@ pub fn generate_with<K: Regions>(
     fixtures: Option<&dyn fixtures::Fixtures>,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
-    match made(kernel, setup, op, tool, geometry, remaining, fixtures, stop) {
+    let made = made(kernel, setup, op, tool, geometry, remaining, fixtures, stop);
+    // The stop also ends a boolean part way, which then answers as one that failed.
+    stop.check()?;
+    match made {
         Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
         Err(e) => Ok(not_made(op, tool, geometry, &e)),
         Ok(t) => Ok(t),
@@ -1318,7 +1321,7 @@ fn made<K: Regions>(
         | Strategy::Adaptive2d { passes, .. } => {
             let outline = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
             match entry::ClearEntry::of(tool, stock_top, passes.top, passes.radial_stock_to_leave, outline) {
-                Some(e) => entry::rapids_down(&moves, &e),
+                Some(e) => entry::rapids_down(&moves, &e, stop)?,
                 None => moves,
             }
         }
