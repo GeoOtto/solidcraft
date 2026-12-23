@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{FeedField, Tool, ToolKind};
 
 use crate::{SolveApp, length_input, ui_kit};
@@ -70,6 +71,17 @@ impl Source {
     }
 }
 
+/// Whether the shop's folder could be read for an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Folder {
+    #[default]
+    Read,
+    /// No tool library folder is set in Preferences.
+    NotSet,
+    /// It is set, but it isn't there now or doesn't answer.
+    Unreachable,
+}
+
 /// The table row behind a value; what the answer leaves out is not shown.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Why {
@@ -81,6 +93,8 @@ pub(crate) struct Why {
     parts: Option<u64>,
     /// The speed typed on the form that the feed was moved to, as shown; `None` at the answer's own.
     pub(crate) moved_to: Option<String>,
+    /// Whether the shop had its say: a value of the tool's or the app's own names the reason.
+    folder: Folder,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +113,7 @@ pub(crate) struct ShopFeeds {
     pub surface_speed: Option<f64>,
     /// mm for each turn.
     pub feed_per_rev: Option<f64>,
+    folder: Folder,
     values: [Option<ShopValue>; 5],
 }
 
@@ -132,6 +147,11 @@ impl ShopFeeds {
     /// The command's answer. A value that is missing, not a positive number, or from a source
     /// this build doesn't know is left out rather than shown as the shop's.
     pub(crate) fn read(answer: &Value) -> ShopFeeds {
+        let folder = match answer["folder"].as_str() {
+            Some("not_set") => Folder::NotSet,
+            Some("unreachable") => Folder::Unreachable,
+            _ => Folder::Read,
+        };
         let value = |field: ShopField| {
             let v = answer["values"].as_array()?.iter().find(|v| v["field"] == field.key())?;
             let from = match v["from"]["kind"].as_str()? {
@@ -149,6 +169,7 @@ impl ShopFeeds {
                 material: words(&why["material"]).or_else(|| words(&v["from"]["material"])),
                 parts: why["parts"].as_u64().filter(|n| *n > 0),
                 moved_to: None,
+                folder,
             };
             Some(ShopValue { value: positive(&v["value"])?, from, why })
         };
@@ -156,8 +177,18 @@ impl ShopFeeds {
             material: words(&answer["material_group"]),
             surface_speed: positive(&answer["surface_speed"]),
             feed_per_rev: positive(&answer["feed_per_rev"]),
+            folder,
             values: ShopField::ALL.map(value),
         }
+    }
+
+    /// The answer for a folder that is set but didn't answer in time.
+    fn unreachable(mut self) -> ShopFeeds {
+        self.folder = Folder::Unreachable;
+        for v in self.values.iter_mut().flatten() {
+            v.why.folder = Folder::Unreachable;
+        }
+        self
     }
 
     pub(crate) fn value(&self, field: ShopField) -> Option<&ShopValue> {
@@ -182,7 +213,11 @@ pub(crate) struct Asked {
 pub(crate) struct Held {
     asked: Option<Asked>,
     answer: Option<ShopFeeds>,
+    /// The values shown for the same question until the shop's folder answered it.
+    before: Option<ShopFeeds>,
     waiting: Option<Waiting>,
+    /// When the folder was last asked.
+    tried: Option<web_time::Instant>,
 }
 
 /// A question on its way: a thread puts the answer in `slot`, `None` when there is none.
@@ -196,19 +231,56 @@ struct Waiting {
 /// How long a question may take before the form says it is reading the shop's table.
 const SAY_READING: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// How long the form waits for the shared drive before it fills in without it.
+const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How often a folder that can't be reached is tried again while the form is open.
+const TRY_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The most questions on their way at once, over every form: a drive that hangs keeps its thread,
+/// and opening more forms must not add one each.
+#[cfg(not(target_arch = "wasm32"))]
+const MOST_WAITING: usize = 4;
+
+#[cfg(not(target_arch = "wasm32"))]
+static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Held {
+    /// The shop's folder is set and can't be reached, so nothing shown is the shop's.
+    pub(crate) fn unreachable(&self) -> bool {
+        self.answer.as_ref().is_some_and(|a| a.folder == Folder::Unreachable)
+    }
+
+    /// Whether the answer took the place of values shown while the folder was away.
+    pub(crate) fn came_back(&self) -> bool {
+        self.before.is_some()
+    }
+
+    /// Whether the answer that just came may go in `field`'s box: over values shown while the
+    /// folder was away, only where one of the app's own stood (Verify Vera, 2026-12-23).
+    pub(crate) fn may_fill(&self, field: ShopField) -> bool {
+        self.before.as_ref().and_then(|b| b.value(field)).is_none_or(|v| v.from == Source::BuiltIn)
+    }
+
     pub(crate) fn answer(&self) -> Option<&ShopFeeds> {
         self.answer.as_ref()
     }
 
     /// The table is taking long enough to say so (a slow shared drive).
     pub(crate) fn reading(&self) -> bool {
-        self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_READING)
+        self.answer.is_none() && self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_READING)
     }
 
-    /// The folder the answer came from; `None` when there is no answer.
+    /// The folder the answer came from; `None` when there is no answer, or when the folder could not
+    /// be reached: what is shown then is saved as shown, never worked out again on OK.
     pub(crate) fn folder(&self) -> Option<&str> {
-        self.answer.as_ref().and(self.asked.as_ref()).map(|a| a.folder.as_str())
+        self.answer.as_ref().filter(|a| a.folder != Folder::Unreachable).and(self.asked.as_ref()).map(|a| a.folder.as_str())
+    }
+
+    /// Fill in from the tool's own speeds or the app's, reading nothing from the drive.
+    fn without_the_folder(&mut self, program: &Arc<Manufacture>, asked: Asked) {
+        self.answer = suggested(program.clone(), &asked, "").map(ShopFeeds::unreachable);
+        (self.asked, self.before) = (Some(asked), None);
     }
 
     #[cfg(test)]
@@ -226,8 +298,9 @@ fn sized(tool: &Tool) -> Tool {
 /// Ask for `tool` in `setup`, once each time something the answer depends on changes. The table is
 /// on the shared drive, so it is read beside the window: with `ctx`, a thread asks and wakes the
 /// form (one question at a time, the newest next); without it (and in the browser) the answer is
-/// there at once. Returns whether a new answer for these values came in. With no tool library
-/// folder there is no answer, and the forms keep their own starting values.
+/// there at once. Returns whether a new answer for these values came in. With no folder set, or
+/// one that is gone or doesn't answer in [`GIVE_UP`], the answer is the tool's own speeds or the
+/// app's, marked so, and a folder that is away is tried again every [`TRY_AGAIN`].
 pub(crate) fn read_once(
     app: &SolveApp,
     ctx: Option<&egui::Context>,
@@ -241,59 +314,108 @@ pub(crate) fn read_once(
     let material = program.setup(setup).map(|s| [s.material.clone(), s.material_text.clone(), s.machine.clone()]).unwrap_or_default();
     let asked = Asked { folder, setup: setup.to_owned(), material, strategy, tool: sized(tool) };
     let mut came = false;
+    let mut again = false;
     if let Some(w) = held.waiting.take() {
         let Some(answer) = w.slot.get().cloned() else {
+            let stuck = w.since.elapsed() > GIVE_UP;
             held.waiting = Some(w);
-            if let Some(ctx) = ctx {
-                ctx.request_repaint_after(SAY_READING);
+            if !stuck {
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint_after(SAY_READING);
+                }
+                return false;
             }
-            return false;
+            // The thread that hangs keeps waiting, alone, and wakes the form when it is through.
+            if held.asked.as_ref() == Some(&asked) && held.answer.is_some() {
+                return false;
+            }
+            held.without_the_folder(program, asked);
+            return true;
         };
-        came = w.asked == asked;
-        (held.asked, held.answer) = (Some(w.asked), answer);
+        if w.asked == asked && held.asked.as_ref() == Some(&asked) && held.unreachable() {
+            // The folder that was away: the values shown stay unless it is back.
+            if answer.as_ref().is_some_and(|a| a.folder == Folder::Read) {
+                held.before = std::mem::replace(&mut held.answer, answer);
+                came = true;
+            }
+        } else if w.asked == asked || !held.unreachable() {
+            came = w.asked == asked;
+            (held.asked, held.answer, held.before) = (Some(w.asked), answer, None);
+        } else {
+            // It answered for an older question; the one on the form can be asked now.
+            again = true;
+        }
     }
-    if held.asked.as_ref() == Some(&asked) {
-        return came;
+    if held.asked.as_ref() == Some(&asked) && !again {
+        let away = held.unreachable();
+        if !away || held.tried.is_some_and(|t| t.elapsed() < TRY_AGAIN) {
+            if let Some(ctx) = ctx.filter(|_| away) {
+                ctx.request_repaint_after(TRY_AGAIN);
+            }
+            return came;
+        }
     }
-    let mut p = json!({"folder": asked.folder, "setup": setup, "tool": tool});
-    if let (Some(word), Some(p)) = (strategy, p.as_object_mut()) {
-        p.insert("strategy".into(), json!(word));
-    }
-    if asked.folder.is_empty() {
-        (held.asked, held.answer) = (Some(asked), None);
-        return true;
-    }
+    held.tried = Some(web_time::Instant::now());
     // Only the program is read, so the question needs no design.
-    let program = program.clone();
-    let ask = move || {
-        let mut s = Session::default();
-        s.doc_mut().manufacture = program;
-        s.execute("cam.feeds.suggest", &p).ok().map(|v| ShopFeeds::read(&v))
-    };
+    let question = asked.clone();
+    let on_disk = !asked.folder.is_empty();
+    let copy = program.clone();
+    let ask = move || suggested(copy, &question, &question.folder);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(ctx) = ctx.cloned() {
+    if let Some(ctx) = ctx.filter(|_| on_disk).cloned() {
+        use std::sync::atomic::Ordering;
+        if WAITING.fetch_add(1, Ordering::SeqCst) >= MOST_WAITING {
+            WAITING.fetch_sub(1, Ordering::SeqCst);
+            ctx.request_repaint_after(TRY_AGAIN);
+            let new = held.asked.as_ref() != Some(&asked);
+            if new {
+                held.without_the_folder(program, asked);
+            }
+            return new;
+        }
         let slot = Arc::new(OnceLock::new());
         let put = Arc::clone(&slot);
         let started = std::thread::Builder::new().name("shop speeds and feeds".into()).spawn(move || {
             // A panic leaves no answer rather than a form that waits for ever.
             let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or(None);
             let _ = put.set(answer);
+            WAITING.fetch_sub(1, Ordering::SeqCst);
             ctx.request_repaint();
         });
         if started.is_ok() {
             // The last answer was for something else: nothing is marked as the shop's until this
-            // one is in.
-            held.answer = None;
+            // one is in. The same question asked again keeps what is shown.
+            if held.asked.as_ref() != Some(&asked) {
+                held.answer = None;
+            }
             held.waiting = Some(Waiting { asked, slot, since: web_time::Instant::now() });
             return false;
         }
-        (held.asked, held.answer) = (Some(asked), None);
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+        held.without_the_folder(program, asked);
         return true;
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = ctx;
-    (held.asked, held.answer) = (Some(asked), ask());
+    let _ = (ctx, on_disk);
+    let answer = ask();
+    let same = held.asked.as_ref() == Some(&asked) && held.unreachable();
+    if same && answer.as_ref().is_none_or(|a| a.folder != Folder::Read) {
+        return came;
+    }
+    held.before = held.answer.take().filter(|_| same);
+    (held.asked, held.answer) = (Some(asked), answer);
     true
+}
+
+/// What `cam.feeds.suggest` gives for the question, read from `folder`.
+fn suggested(program: Arc<Manufacture>, asked: &Asked, folder: &str) -> Option<ShopFeeds> {
+    let mut p = json!({"folder": folder, "setup": asked.setup, "tool": asked.tool});
+    if let (Some(word), Some(p)) = (asked.strategy, p.as_object_mut()) {
+        p.insert("strategy".into(), json!(word));
+    }
+    let mut s = Session::default();
+    s.doc_mut().manufacture = program;
+    s.execute("cam.feeds.suggest", &p).ok().map(|v| ShopFeeds::read(&v))
 }
 
 /// The hover: where the value came from, then the table row's tool, size, material and parts.
@@ -315,6 +437,16 @@ pub(crate) fn why_text(doc: &Document, v: &ShopValue) -> String {
     }
     if let Some(n) = v.why.parts.filter(|_| !own) {
         lines.push(tr!("ui.cam_shop_feeds_parts", count = &n.to_string()).to_string());
+    }
+    if own {
+        lines.push(
+            match v.why.folder {
+                Folder::Read => tr!("ui.cam_shop_feeds_no_row"),
+                Folder::NotSet => tr!("ui.cam_shop_feeds_no_folder"),
+                Folder::Unreachable => tr!("ui.cam_shop_feeds_unreachable"),
+            }
+            .to_string(),
+        );
     }
     if let Some(rpm) = &v.why.moved_to {
         lines.push(tr!("ui.cam_shop_feeds_moved", rpm = rpm).to_string());
