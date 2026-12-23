@@ -202,3 +202,80 @@ fn a_plate_left_without_a_name_is_named_by_its_sizes() {
     assert_eq!(plate.auto_name(&doc, &library), Some(format!("{first} (2)")));
     assert_eq!(NewPlate { length: "eight".into(), ..plate }.auto_name(&doc, &library), None);
 }
+
+/// The setup form open on a 40 x 30 x 20 block: a new setup, or one already saved.
+fn setup_open(saved: bool) -> crate::scenario::Harness {
+    use crate::manufacture_window as window;
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    if saved {
+        h.app.run("cam.setup.create", json!({"stock_around": {"shape": "box", "side": 2, "top": 1, "bottom": 1}})).unwrap();
+    }
+    window::open(&mut h.app);
+    let program = window::program(&mut h.app);
+    let form = if saved { window::edit_setup_form(&h.app, &program, &program["setups"][0]) } else { window::new_setup_form(&h.app, &program, 0) };
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = Some(Form::Setup(Box::new(form)));
+    }
+    h
+}
+
+/// Changes the open form's rows as `change` does, then draws the setup again.
+fn typed(h: &mut crate::scenario::Harness, change: impl FnOnce(&Document, &mut crate::manufacture_window::SetupForm)) {
+    let Some(Form::Setup(mut f)) = h.app.manufacture.as_mut().and_then(|w| w.form.take()) else { panic!("the setup form") };
+    change(&h.app.session.doc, &mut f);
+    crate::manufacture_window::refresh_preview(&h.app, &mut f, None);
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = Some(Form::Setup(f));
+    }
+}
+
+/// The fixtures the view draws.
+fn drawn(h: &crate::scenario::Harness) -> Vec<String> {
+    let shown = crate::manufacture_fixture_view::shown_setup(&h.app);
+    shown.map(|(s, _)| s.workholding.iter().map(|u| u.use_id().to_string()).collect()).unwrap_or_default()
+}
+
+/// George, 2026-12-23: the fixture shows before the setup is saved. Also while a size is left
+/// blank: what is added shows, what is taken out goes with its joint points.
+#[test]
+fn a_fixture_shows_and_goes_while_a_size_is_left_blank() {
+    for saved in [false, true] {
+        let mut h = setup_open(saved);
+        typed(&mut h, |_, _| ());
+        assert!(drawn(&h).is_empty());
+        typed(&mut h, |_, f| {
+            f.stock.kind = crate::manufacture_stock::index_of(crate::manufacture_stock::StockType::RelativeBox);
+            f.stock.side = "1 +".into();
+        });
+        typed(&mut h, |doc, f| add(doc, &mut f.workholding, &vise()));
+        assert_eq!(drawn(&h), ["vise"], "added, saved: {saved}");
+        // A good size again, with a riser under the vise: its joint points are there to click.
+        typed(&mut h, |doc, f| {
+            f.stock.side = "2 mm".into();
+            f.workholding.uses.clear();
+            add(doc, &mut f.workholding, &riser());
+            add(doc, &mut f.workholding, &vise());
+        });
+        assert_eq!(drawn(&h), ["riser", "vise"]);
+        assert_eq!(form(&h.app).unwrap().1.len(), 3);
+        typed(&mut h, |_, f| f.stock.side = "1 +".into());
+        assert_eq!(form(&h.app).unwrap().1.len(), 3, "they stay while a number is typed");
+        typed(&mut h, |_, f| remove(&mut f.workholding, 0));
+        assert_eq!(drawn(&h), ["vise"], "taken out, saved: {saved}");
+        assert!(form(&h.app).unwrap().1.is_empty(), "no joint point of a piece that is gone");
+    }
+}
+
+/// Parallels ticked while the stock's size does not read never take the height it had before.
+#[test]
+fn parallels_ticked_on_a_blank_size_take_no_old_height() {
+    let mut h = setup_open(false);
+    let height = |h: &crate::scenario::Harness| form(&h.app).unwrap().0.stock_height;
+    h.frames(3);
+    assert!(height(&h).is_some(), "the stock's height is known");
+    typed(&mut h, |_, f| f.stock.side = "1 +".into());
+    h.frames(2);
+    assert_eq!(height(&h), None);
+}

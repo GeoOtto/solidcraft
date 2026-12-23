@@ -54,7 +54,8 @@ pub struct SetupForm {
     /// The work material: picked from the shop's materials file, or typed.
     pub material: crate::manufacture_material::MaterialFields,
     /// What the view draws for the form now: the parameters it was made from, and the setup they
-    /// make (`None` when the engine refuses them).
+    /// make (`None` when the engine refuses them). The parameters are `Null` while a row does not
+    /// read: the stock and zero drawn are then those before it.
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
     /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
     /// read, and its reading (`None` when the parameters make no setup).
@@ -355,7 +356,7 @@ fn import_tools(app: &mut SolveApp) {
     });
 }
 
-fn program(app: &mut SolveApp) -> Value {
+pub(crate) fn program(app: &mut SolveApp) -> Value {
     app.session.execute("cam.program", &json!({})).map(|v| v["program"].clone()).unwrap_or(Value::Null)
 }
 
@@ -608,7 +609,7 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
     (bodies, setups)
 }
 
-fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
+pub(crate) fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
     let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
     place.earlier = earlier_setups(program, None);
@@ -675,7 +676,7 @@ impl SetupForm {
 }
 
 /// The stock shows as it was made, and is sent only when it is changed.
-fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
+pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, Some(text(&s["id"])));
     SetupForm {
         editing: Some(text(&s["id"]).to_string()),
@@ -1967,6 +1968,11 @@ fn stock_height(p: &solidcraft_engine::cmd::manufacture_pick::Preview) -> Option
     (hi > lo && (hi - lo).is_finite()).then_some(hi - lo)
 }
 
+/// Whether two lists name the same bodies, in any order.
+fn same_bodies(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().all(|x| b.contains(x))
+}
+
 /// Works the drawn setup out again when the form's parameters changed.
 pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
     refresh_zero_read(app, f);
@@ -1986,7 +1992,13 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     // While the zero picks do not pin a point yet, the stock is still drawn, with zero where it
     // was.
     let Some(params) = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe)) else {
-        f.preview = None;
+        // A number half typed, or left blank: the stock and zero stay as last drawn instead of
+        // blinking off at every key. `Null` marks them old, for whatever takes the setup as it now
+        // stands. Round another part they would be wrong.
+        match &mut f.preview {
+            Some((was, Some(p))) if p.made.as_ref().is_some_and(|m| same_bodies(&m.0.part_bodies, &f.place.part)) => *was = Value::Null,
+            drawn => *drawn = None,
+        }
         f.workholding.build.not_drawn = None;
         return;
     };
@@ -2160,7 +2172,8 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     if !taken.is_empty() && f.place.part.iter().any(|p| !taken.contains(p)) {
         f.place.part.retain(|p| !taken.contains(p));
     }
-    f.workholding.stock_height = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_height);
+    // Not from an old drawing: parallels ticked now keep the height they get.
+    f.workholding.stock_height = f.preview.as_ref().filter(|(was, _)| !was.is_null()).and_then(|(_, p)| p.as_ref()).and_then(stock_height);
     let summary = fixture_summary(&f.workholding);
     crate::manufacture_on_machine::refresh(app, &mut f.workholding, f.machine.as_deref().filter(|m| !m.is_empty()));
     setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, |ui| {
@@ -2186,7 +2199,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     });
     refresh_preview(app, f, shown);
     // Saved as one fixture from the setup as it now stands.
-    let made = f.preview.as_ref().filter(|(_, p)| p.is_some()).map(|(params, _)| params.clone());
+    let made = f.preview.as_ref().filter(|(params, p)| p.is_some() && !params.is_null()).map(|(params, _)| params.clone());
     crate::manufacture_fixture_build::settle_save(app, &mut f.workholding, made.as_ref());
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
