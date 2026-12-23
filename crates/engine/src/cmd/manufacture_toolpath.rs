@@ -48,18 +48,21 @@ const MEASURE: TypedContract<MeasureParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.generate", "Generate Toolpath", crate::checked!("cam.operation.generate", generate))
+        .icon("cam_generate")
         .contract(&GENERATE)
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
         .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
+        .icon("cam_generate")
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
         .noundo()
         .read_only()
         .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max}, toolpath (refused until generated, or once what it was made from changed)"),
     CommandSpec::new("cam.geometry.measure", "Measure Machining Geometry", crate::checked!("cam.geometry.measure", measure))
+        .icon("measure")
         .contract(&MEASURE)
         .output(output_schema_for::<MeasureResult>)
         .noundo()
@@ -732,14 +735,10 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
-                                Err(why)
-                            }
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
-                            Err(other) => {
-                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
-                            }
+                            Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
                         Err(why) => Err(why),
                     }
@@ -1179,12 +1178,104 @@ fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> st
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// What its moves do, for their colour: a path holds moves of one role.
+    pub role: ShownRole,
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
     /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
     /// there (the first point: the first piece's), so a click on a piece names its move.
     pub moves: Vec<usize>,
+}
+
+/// What a drawn move does, each drawn in its own colour (George, 2026-12-11: "everything should
+/// have its own color", only cutting blue).
+///
+/// Read from each move's `shown_role` (cam-model, Theo): what the strategy tagged it, else worked
+/// out from the move (straight down the tool axis a plunge, up a retract, else a cut). The
+/// view's colour key lists them in [`ShownRole::ALL`] order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShownRole {
+    Cut,
+    Rapid,
+    Link,
+    LeadIn,
+    LeadOut,
+    Ramp,
+    Plunge,
+    Retract,
+    Cycle,
+    Probe,
+}
+
+impl ShownRole {
+    /// Every role, in the order the colour key lists them.
+    pub const ALL: [ShownRole; 10] = [
+        ShownRole::Cut,
+        ShownRole::Rapid,
+        ShownRole::Link,
+        ShownRole::LeadIn,
+        ShownRole::LeadOut,
+        ShownRole::Ramp,
+        ShownRole::Plunge,
+        ShownRole::Retract,
+        ShownRole::Cycle,
+        ShownRole::Probe,
+    ];
+
+    /// Its place in [`ShownRole::ALL`].
+    pub fn index(self) -> usize {
+        ShownRole::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+/// The role of the drawn piece of move `m` that starts at `a` (toolpath coordinates), from the
+/// move's own [`Move::shown_role`](solidcraft_doc::manufacture::model::Move::shown_role) (what the
+/// strategy tagged, else worked out from the move); `rapid` when the drawing made it a rapid (a
+/// cycle's moves to and from its R plane are, and stay the cycle's colour).
+fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3]) -> ShownRole {
+    use solidcraft_doc::manufacture::model::ShownMove;
+    match m.shown_role(a) {
+        ShownMove::Drill => ShownRole::Cycle,
+        ShownMove::Probe => ShownRole::Probe,
+        _ if rapid => ShownRole::Rapid,
+        ShownMove::Rapid => ShownRole::Rapid,
+        ShownMove::Link => ShownRole::Link,
+        ShownMove::LeadIn => ShownRole::LeadIn,
+        ShownMove::LeadOut => ShownRole::LeadOut,
+        ShownMove::Ramp => ShownRole::Ramp,
+        ShownMove::Plunge => ShownRole::Plunge,
+        ShownMove::Retract => ShownRole::Retract,
+        ShownMove::Cut | ShownMove::None => ShownRole::Cut,
+    }
+}
+
+/// `p` cut where the role of its pieces changes: each part holds one role, sharing its end point
+/// with the next.
+fn split_by_role(t: &Toolpath, p: solidcraft_cam_toolpath::figures::Polyline) -> Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> {
+    let role_of = |k: usize| {
+        let i = p.moves.get(k).copied().unwrap_or(0);
+        match (t.moves.get(i), p.points.get(k.wrapping_sub(1))) {
+            (Some(m), Some(a)) => piece_role(m, p.rapid, *a),
+            _ => if p.rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        }
+    };
+    let mut out: Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> = Vec::new();
+    for k in 1..p.points.len() {
+        let role = role_of(k);
+        match out.last_mut() {
+            Some((r, pts, moves)) if *r == role => {
+                pts.push(p.points[k]);
+                moves.push(p.moves.get(k).copied().unwrap_or(0));
+            }
+            _ => out.push((
+                role,
+                vec![p.points[k - 1], p.points[k]],
+                vec![p.moves.get(k - 1).copied().unwrap_or(0), p.moves.get(k).copied().unwrap_or(0)],
+            )),
+        }
+    }
+    out
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -1770,12 +1861,16 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
     let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
         .into_iter()
-        .map(|p| DisplayPath {
-            rapid: p.rapid,
-            feed: p.feed,
-            moves: p.moves,
-            points: p
-                .points
+        .flat_map(|p| {
+            let (rapid, feed) = (p.rapid, p.feed);
+            split_by_role(t, p).into_iter().map(move |(role, points, moves)| (rapid, feed, role, points, moves))
+        })
+        .map(|(rapid, feed, role, points, moves)| DisplayPath {
+            rapid,
+            role,
+            feed,
+            moves,
+            points: points
                 .into_iter()
                 .map(|q| {
                     let d = frame.point_out(q);
