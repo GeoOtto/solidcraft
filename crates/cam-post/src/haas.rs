@@ -1317,7 +1317,7 @@ impl<'a> Haas<'a> {
     /// shop's programs do this before drilling).
     fn op_smoothing(&mut self, tp: &Toolpath, finishing: bool) {
         let drills_only = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. }))
-            && tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Cycle { .. } | MoveKind::Rapid | MoveKind::Section { .. }));
+            && tp.moves.iter().all(|m| m.kind.is_marker() || matches!(m.kind, MoveKind::Cycle { .. } | MoveKind::Rapid));
         if drills_only && self.job.options.smoothing.is_some() {
             self.finishing = finishing;
             self.w.block(&["G187"]);
@@ -1657,7 +1657,7 @@ impl<'a> Haas<'a> {
         let up = Vec3::new(0.0, 0.0, 1.0);
         for (i, m) in tp.moves.iter().enumerate() {
             match &m.kind {
-                MoveKind::Section { .. } => continue,
+                MoveKind::Section { .. } | MoveKind::Compensation { .. } => continue,
                 MoveKind::Rapid | MoveKind::ProbeMove | MoveKind::Probe { .. } => {}
                 _ => {
                     return Err(err(format!(
@@ -1677,7 +1677,7 @@ impl<'a> Haas<'a> {
                 self.probe_update_words(cycle, update, &s).map_err(|why| err(format!("move {}: {why}", i + 1)))?;
             }
         }
-        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+        let Some(first) = tp.moves.iter().position(|m| !m.kind.is_marker()) else {
             self.w.comment(&format!("{} - NO MOVES", self.name(tp)));
             return Ok(());
         };
@@ -2373,7 +2373,7 @@ impl<'a> Haas<'a> {
 /// operation it could make nothing for still arrives here). It is left out of the program by
 /// name, with no tool change or spindle block for it.
 pub(crate) fn has_no_moves(tp: &Toolpath) -> bool {
-    tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))
+    tp.moves.iter().all(|m| m.kind.is_marker())
 }
 
 /// The left-out warning for a toolpath with no moves.
@@ -2459,7 +2459,7 @@ fn lowest_z(tp: &Toolpath) -> Option<f64> {
     let mut low: Option<f64> = None;
     for m in &tp.moves {
         let z = match &m.kind {
-            MoveKind::Section { .. } | MoveKind::Manual { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::Manual { .. } => continue,
             MoveKind::TextEngrave { .. } => return None,
             _ if !same_dir(Vec3::from(m.axis), up) => return None,
             MoveKind::Cycle { depth, .. } => m.to[2] - depth,
@@ -2778,7 +2778,7 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     }
     // A Manual NC entry's toolpath holds that one move (and sections), nothing that cuts.
     if is_manual(tp) {
-        let others = tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).count();
+        let others = tp.moves.iter().filter(|m| !m.kind.is_marker()).count();
         if others != 1 {
             return Err("a Manual NC entry must be its toolpath's only move".into());
         }

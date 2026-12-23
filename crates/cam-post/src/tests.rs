@@ -1653,7 +1653,7 @@ fn a_setup_the_control_cannot_run_is_left_out_and_another_machines_setup_warns()
 // goes back down. Every expected word is the moves' own numbers in inches.
 
 fn mark(side: Option<solidcraft_cam_model::CompSide>) -> Move {
-    Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: UP, feed: 0.0 }
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: UP, feed: 0.0 }
 }
 
 /// The square's moves with the given lead-in end and the wall at offset `o` (in) outside the

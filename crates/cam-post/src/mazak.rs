@@ -572,7 +572,7 @@ impl<'a> Mazak<'a> {
             return Err(err("tool number 0 cannot be called with M06".into()));
         }
         coolant_codes(tp.coolant).map_err(err)?;
-        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+        let Some(first) = tp.moves.iter().position(|m| !m.kind.is_marker()) else {
             self.w.comment(&format!("{} - NO MOVES", crate::op_name(&self.job.setups, &tp.operation)));
             return Ok(());
         };
@@ -587,8 +587,12 @@ impl<'a> Mazak<'a> {
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.approach(tp, tool, &frame, first_move, offset)?;
         // A section named before the first move still decides how that move is cut.
-        if let Some(MoveKind::Section { finishing, .. }) = tp.moves.iter().take(first).map(|m| &m.kind).next_back() {
-            self.shape_mode(*finishing);
+        let lead = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
+            MoveKind::Section { finishing, .. } => Some(*finishing),
+            _ => None,
+        });
+        if let Some(finishing) = lead {
+            self.shape_mode(finishing);
         }
         for m in tp.moves.iter().skip(first) {
             self.one_move(tp, tool, m, &frame)?;
@@ -606,7 +610,7 @@ impl<'a> Mazak<'a> {
         let tilted = tp
             .moves
             .iter()
-            .filter(|m| !matches!(m.kind, MoveKind::Section { .. }))
+            .filter(|m| !m.kind.is_marker())
             .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
         if tilted {
             return Err(err(format!(

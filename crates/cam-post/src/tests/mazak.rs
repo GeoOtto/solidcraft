@@ -641,7 +641,7 @@ fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
 #[test]
 fn cutter_compensation_is_left_out_on_the_mazak_until_it_is_written() {
     // A compensation span (marker before a straight lead-in, cancel after the lead-out).
-    let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let mk = |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
     let moves = vec![
         rapid(p(-0.5, 0.0, 0.1)),
         line(p(-0.5, 0.0, -0.1), 10.0),

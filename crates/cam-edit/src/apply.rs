@@ -124,9 +124,9 @@ fn key(m: &Move) -> Vec<u64> {
         MoveKind::TextEngrave { .. } => k.push(5),
         MoveKind::Section { .. } => k.push(6),
         MoveKind::Compensation { side } => k.push(match side {
-            None => 9,
-            Some(solidcraft_cam_model::CompSide::Left) => 10,
-            Some(solidcraft_cam_model::CompSide::Right) => 11,
+            None => 10,
+            Some(solidcraft_cam_model::CompSide::Left) => 11,
+            Some(solidcraft_cam_model::CompSide::Right) => 12,
         }),
         MoveKind::ProbeMove => k.push(7),
         MoveKind::Probe { .. } => k.push(8),
@@ -152,7 +152,7 @@ fn new_runs(old: &[Move], new: &[Move]) -> Vec<std::ops::Range<usize>> {
             }
             _ => true,
         };
-        if fresh && !matches!(m.kind, MoveKind::Section { .. }) {
+        if fresh && !m.kind.is_marker() {
             match runs.last_mut() {
                 Some(r) if r.end == i => r.end = i + 1,
                 _ => runs.push(i..i + 1),
@@ -745,7 +745,7 @@ fn write(s: &Split, ctx: &Context) -> Vec<Move> {
             }
             for m in &p.link {
                 o.moves.push(m.clone());
-                if !matches!(m.kind, MoveKind::Section { .. }) {
+                if !m.kind.is_marker() {
                     o.pos = Some(m.to);
                 }
             }
@@ -809,7 +809,7 @@ fn link_into(o: &mut Out, s: &Split, k: usize, prev: Option<&Pass>, ctx: &Contex
         }
     }
     // Sections that rode with the old link stay ahead of the pass.
-    for m in p.link.iter().filter(|m| matches!(m.kind, MoveKind::Section { .. })) {
+    for m in p.link.iter().filter(|m| m.kind.is_marker()) {
         o.item(&Item::Section(m.clone()));
     }
     if p.own_entry || matches!(first, Item::Whole { .. }) {
@@ -855,7 +855,7 @@ fn level_cut_along(moves: &[Move], z: f64, path: &[Seg]) -> bool {
                 _ => {}
             }
         }
-        if !matches!(m.kind, MoveKind::Section { .. }) {
+        if !m.kind.is_marker() {
             at = Some(m.to);
         }
     }

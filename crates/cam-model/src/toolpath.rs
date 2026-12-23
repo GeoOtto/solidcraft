@@ -482,7 +482,7 @@ impl Move {
             MoveKind::Rapid => return ShownMove::Rapid,
             MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => return ShownMove::Drill,
             MoveKind::Probe { .. } | MoveKind::ProbeMove => return ShownMove::Probe,
-            MoveKind::Manual { .. } | MoveKind::Section { .. } => return ShownMove::None,
+            MoveKind::Manual { .. } | MoveKind::Section { .. } | MoveKind::Compensation { .. } => return ShownMove::None,
             MoveKind::Linear | MoveKind::Arc { .. } => {}
         }
         match self.role {

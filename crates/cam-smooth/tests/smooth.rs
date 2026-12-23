@@ -337,7 +337,7 @@ fn moves_inside_a_compensation_span_are_kept_and_a_control_profile_stops_smoothi
     // them and the lead-in must stay straight), and the lines after the G40 marker fit again.
     let pts: Vec<P> = (0..=90).map(|k| [k as f64 * 0.3, 0.0, -2.0]).collect();
     let mut moves = lines(&pts[1..=30]);
-    let marker = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let marker = |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
     moves.push(marker(Some(CompSide::Left)));
     moves.extend(lines(&pts[31..=60]));
     moves.push(marker(None));
