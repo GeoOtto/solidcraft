@@ -70,6 +70,34 @@ pub struct Machine {
     /// the check posts with a warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_setter: Option<bool>,
+    /// How long the machine takes for what a program does besides moving at its feeds, for the
+    /// time estimate. Each number is published by the builder or timed on the machine; a number
+    /// nobody has is left out, and the estimate names what it could not count.
+    #[serde(default, skip_serializing_if = "MachineTiming::is_empty")]
+    pub timing: MachineTiming,
+}
+
+/// The machine's own times (see [`Machine::timing`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineTiming {
+    /// One tool change, tool to tool, seconds. Not chip to chip: the program's own moves up to
+    /// the change and back down are timed as moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_change_s: Option<f64>,
+    /// The rotary axes' top speed, radians per second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotary_rate: Option<f64>,
+    /// The least time the control takes over one block, seconds: a shorter move is slowed to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_s: Option<f64>,
+}
+
+impl MachineTiming {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == MachineTiming::default()
+    }
 }
 
 /// What a file holds; read into [`Machine`] by assigning old string bodies to the axes that named
@@ -102,6 +130,8 @@ struct MachineWire {
     #[serde(default)]
     tool_setter: Option<bool>,
     #[serde(default)]
+    timing: MachineTiming,
+    #[serde(default)]
     post_defaults: crate::PostOptions,
     #[serde(default)]
     home_centre: Option<Vec3>,
@@ -128,6 +158,7 @@ impl From<MachineWire> for Machine {
             proshop_resources: w.proshop_resources,
             tool_library: w.tool_library,
             tool_setter: w.tool_setter,
+            timing: w.timing,
             post_defaults: w.post_defaults,
             home_centre: w.home_centre,
         };

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
-use model::{FindingKind, Setup, Toolpath};
+use model::{FindingKind, NcTime, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -293,7 +293,7 @@ fn post_program(
 }
 
 /// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
-/// control has no correct form for), with a line per one left out. Refused as a whole only when
+/// control has no correct form for), with the id and a line per one left out. Refused as a whole only when
 /// nothing can be posted for a reason that is not one operation's (no machine).
 fn post_what_can_be(
     m: &Manufacture,
@@ -302,7 +302,7 @@ fn post_what_can_be(
     others: &BTreeSet<u32>,
     comment: &str,
     toolpaths: &[Toolpath],
-) -> std::result::Result<(Vec<cam_post::Program>, Vec<String>), String> {
+) -> std::result::Result<(Vec<cam_post::Program>, Vec<(String, String)>), String> {
     if toolpaths.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -317,7 +317,7 @@ fn post_what_can_be(
     for t in toolpaths {
         match post_program(m, setup, numbers, others, comment, std::slice::from_ref(t)) {
             Ok(_) => kept.push(t.clone()),
-            Err(e) => left_out.push(format!("{} is left out of the program: {e}", name_of(&t.operation))),
+            Err(e) => left_out.push((t.operation.clone(), format!("{} is left out of the program: {e}", name_of(&t.operation)))),
         }
     }
     if kept.is_empty() {
@@ -379,10 +379,10 @@ fn generator() -> String {
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, units: SheetUnits) -> SetupSheet {
-    build_sheet_with(s, setup, toolpaths, program, units, None)
+    build_sheet_with(s, setup, toolpaths, program, units, None, None)
 }
 
-/// [`build_sheet`] naming the pictures written beside it.
+/// [`build_sheet`] naming the pictures written beside it, with the posted program's time.
 fn build_sheet_with(
     s: &Session,
     setup: &Setup,
@@ -390,10 +390,11 @@ fn build_sheet_with(
     program: Option<&sheet::Program>,
     units: SheetUnits,
     pictures: Option<&Pictures>,
+    program_time: Option<NcTime>,
 ) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut setup_extras = workholding_extras(setup);
+    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup) };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -467,6 +468,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.feed_time = sh.feed_time;
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
+    out.cycle_time_leaves_out.clone_from(&sh.cycle_time_leaves_out);
     out.warnings = sheet.warnings.clone();
     // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
     // "Manual NC finish").
@@ -939,6 +941,26 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     watched(|w| post_with(s, p, w))
 }
 
+/// The time of each operation in the posted program: its sections added up.
+fn operation_times(time: &NcTime) -> Vec<OperationTime> {
+    let mut out: Vec<OperationTime> = Vec::new();
+    for s in &time.sections {
+        let Some(id) = &s.operation else { continue };
+        let i = out.iter().position(|o| o.operation == *id).unwrap_or_else(|| {
+            out.push(OperationTime { operation: id.clone(), ..OperationTime::default() });
+            out.len() - 1
+        });
+        if let Some(o) = out.get_mut(i) {
+            o.feed += s.parts.feed_s;
+            o.rapid += s.parts.rapid_s;
+            o.rotary += s.parts.rotary_s;
+            o.tool_change += s.parts.tool_change_s;
+            o.dwell += s.parts.dwell_s;
+        }
+    }
+    out
+}
+
 /// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
 fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
@@ -975,6 +997,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
     let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
@@ -982,7 +1005,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(post_left_out);
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
-    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
+    let mut on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
+    if let Some(t) = &mut on_machine.time {
+        not_posted.extend(programs.iter().flat_map(|p| &p.warnings).filter(|w| w.left_out).filter_map(|w| w.operation.clone()));
+        let posted = |id: &str| toolpaths.iter().any(|t| t.operation == id) && !not_posted.iter().any(|n| n == id);
+        super::manufacture_machine_check::name_operations(t, &setup, &posted);
+    }
     post_notes.extend(on_machine.alerts);
     // Said for the op's own folder, where the other setup's program is moved to the archive.
     if r.path.is_none() || r.program_number.is_some() || op.is_none() {
@@ -1097,7 +1125,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             }
         }
     }
-    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures));
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures), on_machine.time);
     warnings.extend(built.warnings.iter().cloned());
     // A picture left out is said on the sheet too, where the operator looks for it.
     built.warnings.extend(pictures.warnings.iter().cloned());
@@ -1112,9 +1140,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup: setup.id,
         folder: folder.to_string_lossy().into_owned(),
         program: written.first().cloned(),
-        programs: written,
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
+        cycle_time: (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten(),
+        cycle_time_leaves_out: built.setups.first().map(|x| x.cycle_time_leaves_out.clone()).unwrap_or_default(),
+        operation_times: built.setups.first().and_then(|x| x.program_time.as_ref()).map(operation_times).unwrap_or_default(),
+        programs: written,
         warnings,
         held: false,
         part_hits,
