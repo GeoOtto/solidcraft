@@ -6618,11 +6618,13 @@ fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
                 assert!(near >= r - 0.02, "{name}: {near} from {w:?}");
             }
             let mut at = [0.0, 0.0, 50.0];
-            for m in &tp.moves {
+            for (i, m) in tp.moves.iter().enumerate() {
                 let down = at[2] > m.to[2] + 1e-6 && m.to[2] < -0.01;
                 if is_adaptive && down {
                     let beside = m.to[0] < -3.0 - r || m.to[0] > 103.0 + r || m.to[1] < -3.0 - r || m.to[1] > 53.0 + r;
-                    assert!(beside, "{name}: comes down in the stock, {m:?}");
+                    // Or where a pass ran, to finish a stretch of wall no pass did.
+                    let ran = || level_cuts(&tp.moves[..i], -5.0).iter().any(|s| s.distance_to(v(m.to[0], m.to[1])) < 0.05);
+                    assert!(beside || ran(), "{name}: comes down in the stock, {m:?}");
                 }
                 at = m.to;
             }
