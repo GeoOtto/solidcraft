@@ -1,0 +1,24 @@
+{
+  "en": {
+    "cmd.print_tagged_copy": "Tagged Print Copy",
+    "ui.print_rows.tagged": "Tagged copy",
+    "ui.print_rows.tagged_busy": "A tagged copy is still being written. Try again in a moment.",
+    "ui.print_rows.tagged_done": "Tagged copy written: {file} ({count} tags).",
+    "ui.print_rows.tagged_failed": "The tagged copy could not be written.",
+    "ui.print_rows.tagged_pick": "Pick the print to tag",
+    "ui.print_rows.tagged_tip": "Writes a new copy of the print with a numbered tag beside each callout: tag 15 is F15 in this list. Green is OK'd, orange waits for an OK, red is not found on the model, gray is left off. The print itself is never changed, and the copy never goes in Approved_Prints.",
+    "ui.print_rows.tagged_writing": "Writing the tagged copy...",
+    "ui.print_rows.view": "Show print",
+    "ui.print_rows.view_pick": "Pick the print to show",
+    "ui.print_rows.view_tip": "Shows the print beside this list with a numbered tag at each callout: tag 15 is F15. Point at a tag to light its row here, click it to jump to the row; point at a row here to light its tag. Press again to hide it.",
+    "ui.print_view.busy": "Other pages are still being drawn. Close the print and open it again in a moment.",
+    "ui.print_view.drawing": "Drawing the print...",
+    "ui.print_view.key": "Green OK'd, orange waiting for an OK, red not found on the model, gray left off.",
+    "ui.print_view.larger": "Larger",
+    "ui.print_view.larger_tip": "Shows the print as large as it goes beside the list, to read a big sheet.",
+    "ui.print_view.not_drawn": "The print could not be shown: {why}",
+    "ui.print_view.page": "Page {page}",
+    "ui.print_view.smaller": "Smaller",
+    "ui.print_view.smaller_tip": "Back to the smaller size, to see the model beside the print."
+  }
+}

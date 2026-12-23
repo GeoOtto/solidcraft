@@ -5,20 +5,25 @@
 //! the design keeps its file name and SHA-256. A scanned page has no text to read here; it is named
 //! in the reply and read through the CLI's scan route.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use solidcraft_doc::manufacture_print::PrintCrop;
 
 use super::CommandSpec;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::EngineError;
 use crate::params::bad;
 use crate::schema::print_features::{PrintRead, PrintReadParams};
 use crate::schema::{TypedContract, output_schema_for};
-use crate::{EngineError, Result, Session};
+use crate::{Result, Session};
 
 const CMD: &str = "print.read";
 const CONTRACT: TypedContract<PrintReadParams> = TypedContract::new();
 
 /// The largest print read, bytes (as the CLI).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_PRINT_BYTES: u64 = 256 << 20;
 /// The largest spans file read, bytes.
 #[cfg(not(target_arch = "wasm32"))]
@@ -103,7 +108,7 @@ pub fn read_ahead(path: &str, scan_spans: Option<&str>) -> std::result::Result<(
 
 /// The print's bytes and, when given, its spans file's text with its name, both capped.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_files(path: &str, scan_spans: Option<&str>) -> std::result::Result<(Vec<u8>, Option<(String, String)>), String> {
+pub(super) fn read_files(path: &str, scan_spans: Option<&str>) -> std::result::Result<(Vec<u8>, Option<(String, String)>), String> {
     use std::io::Read;
     // Read at most one byte past the cap, so a file that grows while it is read is still refused.
     let mut bytes = Vec::new();
@@ -126,7 +131,7 @@ fn read_files(path: &str, scan_spans: Option<&str>) -> std::result::Result<(Vec<
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -305,6 +310,7 @@ struct Scanned {
 
 /// The part number and revision a print's file name gives: `<part>_Rev_<rev>.pdf` (the shop's
 /// Approved_Prints names), else the whole name as the part with no revision.
+#[cfg(not(target_arch = "wasm32"))]
 fn part_from_file(file: &str) -> (String, Option<String>) {
     let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
     let lower = stem.to_ascii_lowercase();
