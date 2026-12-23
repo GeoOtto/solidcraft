@@ -298,12 +298,12 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     } else {
         None
     };
-    let on = match &u.on {
-        Some(fixture) => {
-            Some(Mount { fixture: fixture.clone(), station: u.station.max(1), turn: TURNS.get(u.on_turn).copied().unwrap_or_default(), at: u.on_at })
-        }
-        None => None,
-    };
+    let on = u.on.as_ref().map(|fixture| Mount {
+        fixture: fixture.clone(),
+        station: u.station.max(1),
+        turn: TURNS.get(u.on_turn).copied().unwrap_or_default(),
+        at: u.on_at,
+    });
     let mut config = FixtureConfig {
         name: String::new(),
         jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()), plain_jaws: false,

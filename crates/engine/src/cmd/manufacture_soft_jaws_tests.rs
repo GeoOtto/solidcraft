@@ -2,6 +2,7 @@
 //! follows the part, the clearance, and a jaw that can't be cut left out with why.
 
 use solidcraft_derive::json;
+use solidcraft_math::prelude::*;
 use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, Setup, SetupFinding, SoftJawNote, Stock};
 
 use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
@@ -74,7 +75,7 @@ fn a_round_part_leaves_its_round_and_the_pocket_follows_the_part() {
     let dir = solids_tests::folder();
     let round = |r: f64| json!({"radius": r, "height": 30, "base": [30, 25, -30], "body_name": "Part"});
     // Circle of radius r cut by a jaw face 20 from its middle: r2 acos(20/r) - 20 sqrt(r2 - 400), 10 deep.
-    let segment = |r: f64| 10.0 * (r * r * solidcraft_math::det::acos(20.0 / r) - 20.0 * (r * r - 400.0).sqrt());
+    let segment = |r: f64| 10.0 * (r * r * (20.0 / r).det_acos() - 20.0 * (r * r - 400.0).sqrt());
     for r in [25.0, 23.0] {
         let (s, setup) = held(dir.path(), "solid.cylinder", round(r), JawCut { into: 5.0, clearance: 0.0, to: None });
         for v in lost(&cut(dir.path(), &s, &setup)) {

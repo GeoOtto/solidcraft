@@ -1,6 +1,7 @@
 //! The new fixture plate: the shop's stud holes where they belong, in the library and pickable.
 
 use serde_json::Value;
+use solidcraft_math::prelude::*;
 use solidcraft_cam_fixture::LIBRARY_FILE;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::FixtureDef;
@@ -19,7 +20,7 @@ fn the_plate_has_the_shops_stud_holes_in_its_bottom() {
     let (l, w, t) = (8.0 * IN, 6.0 * IN, 1.5 * IN);
     let body = plate(l, w, t, 2, 2).unwrap();
     let bounds = body.exact_bounds().unwrap();
-    assert!((bounds.max - Vec3::new(l / 2.0, w / 2.0, t)).length() < 1e-6 && (bounds.min - Vec3::new(-l / 2.0, -w / 2.0, 0.0)).length() < 1e-6);
+    assert!((bounds.max - Vec3::new(l / 2.0, w / 2.0, t)).len() < 1e-6 && (bounds.min - Vec3::new(-l / 2.0, -w / 2.0, 0.0)).len() < 1e-6);
     // Each hole: the counterbore, and the thread's hole past it.
     let each = hole(COLLAR) + hole((THREAD.0, THREAD.1 - COLLAR.1));
     let cut = l * w * t - body.volume_at(0.0).unwrap();
@@ -52,7 +53,7 @@ fn a_plate_goes_on_a_joint_point_by_the_middle_of_four_studs() {
         for m in mounts(a, b) {
             for (x, y) in [(48.0, 48.0), (-48.0, 48.0), (48.0, -48.0), (-48.0, -48.0)] {
                 let want = Vec3::new(m.origin[0] + x, m.origin[1] + y, 0.0);
-                assert!(holes.iter().any(|h| (*h - want).length() < 1e-9), "{a} x {b}: no stud at {want:?}");
+                assert!(holes.iter().any(|h| (*h - want).len() < 1e-9), "{a} x {b}: no stud at {want:?}");
             }
         }
     }
@@ -62,7 +63,7 @@ fn a_plate_goes_on_a_joint_point_by_the_middle_of_four_studs() {
 fn a_new_plate_is_in_the_library_under_its_own_name_and_one_it_can_not_hold_is_refused() {
     let dir = tempfile::Builder::new().prefix("solidcraft-plate-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
     let folder = dir.path().to_string_lossy().into_owned();
-    let mut s = Session::new();
+    let mut s = Session::default();
     let params =
         |name: &str, length: f64| json!({"folder": folder.as_str(), "name": name, "length": length, "width": 6.0 * IN, "thickness": 1.5 * IN});
     let said = |s: &mut Session, p: Value| s.execute("cam.fixtures.new_plate", &p).map_or_else(|e| e.to_string(), |v| panic!("went through: {v}"));
