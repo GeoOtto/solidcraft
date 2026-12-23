@@ -41,7 +41,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
-use crate::engagement::{engagement, side_cut_angle, uncut_area};
+use crate::engagement::{engagement, side_cut_angle, uncut_area, uncut_area_near};
 use crate::geom2::{TOL, arc_meets_seg, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
 use crate::pocket::{link_inside, stay_down_within};
@@ -228,7 +228,7 @@ pub fn plan_with<K: Regions>(
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
     }
-    if !(ae.is_finite() && ae > 0.0 && ae <= r) {
+    if !(ae.is_finite() && ae > 0.0 && ae <= most_load(style) * r) {
         return Err(ToolpathError::Parameter { name: "radial width of cut", value: ae });
     }
     if !(radial_stock.is_finite() && r + radial_stock > 0.0) {
@@ -1069,27 +1069,42 @@ fn long_axis(g: &Region2) -> Axis {
     Axis { mu, u, lo, hi, across }
 }
 
-/// Whether a narrow region is open to the air along a side, so no slot: the strip of stock past a
-/// part's edge, with the air beside it, is cut in one pass along it. (A clamp's end, .1 in of stock
-/// past it: 78 circles were worked out up each strip, 2026-12-23.)
-fn open_sided<K: Regions>(kernel: &K, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
+/// How many places along a narrow region [`open_sided`] looks beside.
+const SIDE_STATIONS: usize = 9;
+
+/// The fewest of those places that can say: with only one or two in the stock it stays a slot.
+const SIDE_LOOKED: usize = 3;
+
+/// How much of a narrow region's length has air along one side of it before it is no slot.
+const SIDE_OPEN: f64 = 0.8;
+
+/// Whether the narrow region `g` is open to the air along one side, so no slot: the strip of stock
+/// past a part's edge, with the air beside it, is cut in one pass along it. (A clamp's end, .1 in
+/// of stock past it: 78 circles were worked out up each strip, 2026-12-23.) Looked at every tenth
+/// of its length where its long axis is in the stock at all, and open only when nearly all of
+/// those have air on the same side: a slot whose one wall ends part way, or whose mouth is open
+/// left and right, is still a slot (Verify Vera, 2026-12-23).
+fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
+    let outside = |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
     let side = Vec2::new(-axis.u.y, axis.u.x) * (0.9 * axis.across);
-    for way in [side, side * -1.0] {
-        let mut open = 0;
-        for f in [0.3, 0.5, 0.7] {
-            let q = axis.mu + axis.u * (axis.lo + f * (axis.hi - axis.lo)) + way;
+    let (mut looked, mut open) = (0usize, [0usize; 2]);
+    for k in 1..=SIDE_STATIONS {
+        let f = k as f64 / (SIDE_STATIONS + 1) as f64;
+        let on = axis.mu + axis.u * (axis.lo + f * (axis.hi - axis.lo));
+        if outside(g, on)? {
+            continue;
+        }
+        looked += 1;
+        for (n, way) in open.iter_mut().zip([side, side * -1.0]) {
             for a in air {
-                if kernel.region_place(a, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
-                    open += 1;
+                if !outside(a, on + way)? {
+                    *n += 1;
                     break;
                 }
             }
         }
-        if open >= 2 {
-            return Ok(true);
-        }
     }
-    Ok(false)
+    Ok(looked >= SIDE_LOOKED && open.iter().any(|n| *n as f64 >= SIDE_OPEN * looked as f64))
 }
 
 /// `piece` cut like Fusion where it has narrow straight channels (George 2026-12-16): the fronts
@@ -1124,7 +1139,7 @@ fn with_channels<K: Regions>(
         }
         let axis = long_axis(&g);
         if let Some(a) = air
-            && open_sided(kernel, &axis, a)?
+            && open_sided(kernel, &g, &axis, a)?
         {
             continue;
         }
@@ -1620,8 +1635,11 @@ fn piece_plan_rounding<K: Regions>(
     let mut rounder = air_round;
     let mut met = !grow_round;
     let limit_angle = side_cut_angle(ae, r);
+    // The widest the next front may be: narrower after one that would leave a post standing.
+    let mut widest = f64::INFINITY;
     while fronts.len() < MAX_LEVELS {
         stop.check()?;
+        let (was_rounder, was_met) = (rounder, met);
         // After rounded fronts, what is left is the corners' rests beyond the smallest blends:
         // their width keeps to the blends' (the blends' arcs are too short for `front_width`).
         // (Not when the kernel refused the rounded fronts early: then much may be left.)
@@ -1629,7 +1647,8 @@ fn piece_plan_rounding<K: Regions>(
         let w0 = match last_rho {
             Some(rho) => width_from(&fronts).min(concave_width(rho, r, ae).max(MIN_WIDTH_FRACTION * ae)),
             None => width_from(&fronts),
-        };
+        }
+        .min(widest);
         let mut built = None;
         let mut last_err = None;
         // Where two fronts close round an island they can meet at a point, and the kernel
@@ -1727,6 +1746,27 @@ fn piece_plan_rounding<K: Regions>(
             let more = next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + 1e-6;
             if more || rounder <= air_round { ((next, chains), w, plain) } else { ((prev.clone(), Vec::new()), w, None) }
         });
+        // Reaching farther than the tool's radius (its load, the thin walls it took, or a gap its
+        // round closed), a front can leave a post between it and the last: again, narrower where
+        // its width did it, else less round.
+        if let Some(((next, chains), w, plain)) = &built
+            && !chains.is_empty()
+            && (*w > r + TOL || plain.is_some() && *w + rounder.max(air_round) > r + TOL)
+            && leaves_post(kernel, &piece, &prev, next, chains, (*w <= r + TOL).then_some(plain.as_ref()).flatten().map(|p| p.1.as_slice()), r, stop)?
+        {
+            if *w <= r + TOL && rounder > air_round {
+                rounder = stalled_round(rounder, air_round, ae);
+                met = true;
+                base = None;
+                continue;
+            }
+            if w0 > r / 2.0 {
+                widest = w0 * POST_NARROWER;
+                (rounder, met) = (was_rounder, was_met);
+                continue;
+            }
+        }
+        widest = f64::INFINITY;
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
@@ -1792,7 +1832,7 @@ fn piece_plan_rounding<K: Regions>(
         // from here (George 2026-12-16, "cut like Fusion"; the fronts would be chopped into short
         // pieces against it).
         if style == FrontStyle::Sharp && !piece.holes.is_empty() {
-            match island_rings(kernel, &piece, &prev, r, ae, stop) {
+            match rings_whole(kernel, &piece, &prev, r, ae, stop) {
                 Ok(Some(rings)) => {
                     for (region, chains) in rings {
                         push(&mut fronts, &mut pos, region, chains, ae, 0.0);
@@ -1810,6 +1850,103 @@ fn piece_plan_rounding<K: Regions>(
         }
     }
     Err(ToolpathError::TooManyPasses)
+}
+
+/// The most side load [`plan`] takes, as a multiple of the tool radius: George's .600 in on a .75 in
+/// tool. Only the [`FrontStyle::Sharp`] passes are checked for posts, so the others keep to the radius.
+pub fn most_load(style: FrontStyle) -> f64 {
+    if style == FrontStyle::Sharp { MOST_LOAD } else { 1.0 }
+}
+
+/// See [`most_load`].
+pub const MOST_LOAD: f64 = 1.6;
+
+/// How much narrower a front is tried again when it would leave a post standing.
+const POST_NARROWER: f64 = 0.9;
+
+/// The least area (mm²) of stock standing between two passes that counts as a post, not rounding.
+const POST_LEAST: f64 = 0.01;
+
+/// Whether cutting `chains`, from the front `prev` to the front `next`, leaves stock standing
+/// between them that no pass reaches: possible once a front reaches farther than the tool's radius
+/// `r` (two passes meeting at a corner cover less of it than a straight pair). A post lies in
+/// `next`, farther than `r` from `prev` and from every chain: past a chain the tool's own radius
+/// covers it, and by the piece's edge the finish ring does. Exact ([`uncut_area_near`]), looked for
+/// round points a radius apart along the chains and along `prev`'s edge off the walls; for a front no
+/// wider than the radius only where its round closed a gap, along the chains `plain` it had there.
+#[allow(clippy::too_many_arguments)]
+fn leaves_post<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    prev: &[Region2],
+    next: &[Region2],
+    chains: &[Chain],
+    plain: Option<&[Chain]>,
+    r: f64,
+    stop: Stop,
+) -> Result<bool, ToolpathError> {
+    let walls: Vec<Seg2> = piece.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let mut swept = boundary_segs(prev);
+    swept.extend(chains.iter().flat_map(|c| c.segs.iter().copied()));
+    let along = plain.unwrap_or(chains).iter().map(|c| c.segs.as_slice());
+    let before = prev.iter().filter(|_| plain.is_none()).flat_map(|g| g.loops()).map(|l| l.segs.as_slice());
+    let mut looks: Vec<Vec2> = Vec::new();
+    for path in along.chain(before) {
+        // How far on the next point to look round is.
+        let mut to_go = 0.0;
+        for s in path {
+            let len = s.length();
+            while to_go <= len {
+                looks.push(s.point_at(if len > TOL { to_go / len } else { 0.0 }));
+                to_go += r;
+            }
+            to_go -= len;
+        }
+    }
+    looks.retain(|p| walls.iter().all(|w| w.distance_to(*p) > TOL));
+    if plain.is_some() {
+        looks.retain(|p| chains.iter().flat_map(|c| &c.segs).all(|s| s.distance_to(*p) > TOL));
+    }
+    swept.extend(walls);
+    for at in looks {
+        stop.check()?;
+        match uncut_area_near(kernel, next, prev, &swept, at, r, 2.0 * r) {
+            Ok(area) if area <= POST_LEAST => {}
+            // What the kernel can't measure is taken as a post: a narrower front, never a refusal.
+            Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(true),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
+/// [`island_rings`] no wider apart than leaves no post between them.
+fn rings_whole<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    prev: &[Region2],
+    r: f64,
+    ae: f64,
+    stop: Stop,
+) -> Result<Option<Vec<(Vec<Region2>, Vec<Chain>)>>, ToolpathError> {
+    let mut width = ae;
+    loop {
+        let rings = island_rings(kernel, piece, prev, r, width, stop)?;
+        let Some(made) = rings.as_ref().filter(|_| width > r + TOL) else { return Ok(rings) };
+        let mut last = prev;
+        let mut post = false;
+        for (region, chains) in made {
+            if leaves_post(kernel, piece, last, region, chains, None, r, stop)? {
+                post = true;
+                break;
+            }
+            last = region;
+        }
+        if !post {
+            return Ok(rings);
+        }
+        width = (width * POST_NARROWER).max(r);
+    }
 }
 
 /// The radius of the arcs a pass eases out of the cut on and the next eases in on, as a multiple
@@ -3731,7 +3868,7 @@ pub fn clear_level_air<K: Regions>(
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
     }
-    if !(ae.is_finite() && ae > 0.0 && ae <= r) {
+    if !(ae.is_finite() && ae > 0.0 && ae <= most_load(style) * r) {
         return Err(ToolpathError::Parameter { name: "radial width of cut", value: ae });
     }
     if !(z.is_finite() && entry.from.is_finite() && entry.from >= z) {
@@ -4426,6 +4563,27 @@ mod tests {
         assert!(arc.start().dist(w2.end()) < 1e-9 && arc.end().dist(s2.start()) < 1e-9);
         let (ta, tb) = (arc.end_tangent().normalized().unwrap(), s2.start_tangent().normalized().unwrap());
         assert!(ta.dot(tb) > 1.0 - 1e-9, "the rounding runs on into the arc");
+    }
+
+    /// A strip of stock with the air all along one side is no slot; a slot whose one wall ends part
+    /// way, or with air on the left at one end and the right at the other, still is.
+    #[test]
+    fn a_narrow_strip_is_open_only_with_air_along_nearly_all_of_the_same_side() {
+        let one = |outer: Loop2| Region2 { outer, holes: vec![] };
+        let strip = one(rect(0.0, 0.0, 40.0, 2.0));
+        let axis = long_axis(&strip);
+        let below = |x0: f64, x1: f64| one(rect(x0, -5.0, x1, 0.2));
+        let above = |x0: f64, x1: f64| one(rect(x0, 1.8, x1, 7.0));
+        let open = |air: &[Region2]| open_sided(&solidcraft_kernel::backend::Solidcore, &strip, &axis, air).unwrap();
+        assert!(open(&[below(-1.0, 41.0)]));
+        assert!(open(&[above(-1.0, 41.0)]));
+        assert!(open(&[below(6.0, 41.0)]), "nearly all of it");
+        assert!(!open(&[below(-1.0, 25.0)]), "one wall ends part way");
+        assert!(!open(&[below(-1.0, 21.0), above(19.0, 41.0)]), "half on either side");
+        assert!(!open(&[]));
+        // The axis in the stock at two of the places only: too few to say.
+        let ring = Region2 { outer: rect(0.0, 0.0, 40.0, 2.0), holes: vec![rect(10.0, 0.5, 38.0, 1.5).reversed()] };
+        assert!(!open_sided(&solidcraft_kernel::backend::Solidcore, &ring, &axis, &[below(-1.0, 41.0)]).unwrap());
     }
 
     /// A way round an island between its ends and middle can cross a strip of stock not cut yet:
