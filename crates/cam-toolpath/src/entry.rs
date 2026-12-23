@@ -15,7 +15,6 @@
 //!
 //! Anywhere else the descent feeds from the feed height, as before.
 
-use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Move, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_math::prelude::*;
