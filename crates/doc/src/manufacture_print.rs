@@ -124,6 +124,10 @@ pub struct PrintRow {
     /// value are filled in when the list is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<Box<Feature>>,
+    /// The units `listed` is in when they are not the record's: a row accepted or left off before
+    /// the print was read again in the other unit (Verify Vera, 2026-12-23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_units: Option<PrintUnits>,
 }
 
 /// The op that checks a print row: a setup (a ProShop op) or final inspection.

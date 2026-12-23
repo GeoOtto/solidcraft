@@ -139,7 +139,7 @@ fn view_letters(callouts: &[Value]) -> Vec<String> {
 }
 
 /// Round to 6 places, so a value in the print's unit reads as it was written (.5 not .49999999).
-fn tidy(v: f64) -> f64 {
+pub(super) fn tidy(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 

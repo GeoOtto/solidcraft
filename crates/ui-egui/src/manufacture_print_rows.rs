@@ -276,7 +276,11 @@ fn finish_read(app: &mut SolveApp, ctx: &egui::Context) {
     });
     match done {
         Some((path, spans, Ok(()))) => read_print(app, &path, spans.as_deref()),
-        Some((_, _, Err(e))) => app.set_status(e, true),
+        Some((_, _, Err(e))) => {
+            // The unit asked for was for this reading only.
+            READ_IN.with(|r| r.borrow_mut().take());
+            app.set_status(e, true);
+        }
         None if reading() => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
         None => {}
     }

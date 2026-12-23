@@ -389,6 +389,12 @@ fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mu
             *ask = Some(Ask::ReadIn { plane, units });
         }
     });
+    let kept = print["rows"].as_array().into_iter().flatten().filter(|r| r["state"] == "accepted" && r["read_in"].is_string()).count();
+    if kept > 0 {
+        let count = kept.to_string();
+        let text = if metric { tr!("ui.print_rows.units_kept_in", count = &count) } else { tr!("ui.print_rows.units_kept_mm", count = &count) };
+        ui_kit::text(ui, &text, ui_kit::Text::Error("print_rows_units_kept"));
+    }
 }
 
 /// Where the print's dimensions are measured from, when that is not the model's origin, and the

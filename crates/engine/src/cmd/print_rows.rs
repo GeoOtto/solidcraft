@@ -117,6 +117,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
     PrintRowListed {
         number: row.number,
         text: row.text.clone(),
+        read_in: row.listed_units,
         state: state.to_owned(),
         why,
         kind: size.map(|z| z.kind.clone()),
