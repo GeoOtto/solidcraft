@@ -1861,3 +1861,77 @@ fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
     let reply = run(&mut s, "print.match", json!({"callouts": few}));
     assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("default")), "{reply}");
 }
+
+/// A print that never says its unit is read in the one the model's sizes fit (George's metric
+/// finger, 2026-12-23: read in inches, every callout was "not found on the model").
+#[test]
+fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
+    let mut s = drilled_block();
+    let metric = |stated: &[&str]| {
+        json!([
+            {"number": 1, "kind": "hole", "count": 2, "value": 10.0, "places": 1, "diameter_sign": true, "thru": true},
+            {"number": 2, "kind": "dimension", "value": 60.0, "places": 1},
+            {"number": 3, "kind": "dimension", "value": 40.0, "places": 1},
+            {"number": 4, "kind": "radius", "value": 3.0, "places": 1},
+            {"number": 5, "kind": "note", "lines": stated},
+        ])
+    };
+    let reply = run(&mut s, "print.match", json!({"callouts": metric(&["LH FINGER"])}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("model")), "{reply}");
+    for n in 1..=3 {
+        assert_eq!(row(&reply, n)["status"], "matched", "{reply}");
+    }
+    // What the print says itself is never overruled.
+    let reply = run(&mut s, "print.match", json!({"callouts": metric(&["ALL DIMENSIONS IN INCHES"])}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("note")), "{reply}");
+    // The words George's print has, and no others.
+    let reply = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "note", "lines": ["METRIC LIMITS"]}]}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("note")), "{reply}");
+    // One or two sizes can fit by chance: still inches.
+    let few = json!([{"number": 1, "kind": "dimension", "value": 60.0, "places": 1}, {"number": 2, "kind": "dimension", "value": 40.0, "places": 1}]);
+    let reply = run(&mut s, "print.match", json!({"callouts": few}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("default")), "{reply}");
+}
+
+#[test]
+fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99994_Rev_A.pdf");
+    // The deviations stacked beside the size, as a CAD print writes them.
+    let sizes = [(300.0, 500.0, "1.575"), (327.0, 505.0, "+.005"), (327.0, 495.0, "-.002"), (600.0, 300.0, "2.362")];
+    std::fs::write(&print, synthetic_print(&sizes)).unwrap();
+    let path = print.to_string_lossy().into_owned();
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    let plane = run(&mut s, "print.read", json!({"path": path, "units": "in"}))["plane"].clone();
+    let find = |s: &mut Session, text: &str| {
+        let rows = run(s, "print.rows", json!({}))["prints"][0]["rows"].clone();
+        rows.as_array().unwrap().iter().find(|r| r["text"].as_str().unwrap().contains(text)).unwrap().clone()
+    };
+    let number = find(&mut s, "1.575")["number"].as_u64().unwrap();
+    let taken = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+    assert_eq!(find(&mut s, "1.575")["state"], "accepted", "{taken}");
+    let list = |s: &mut Session| {
+        let saved = run(s, "print.features.save", json!({"plane": plane, "folder": folder.path().to_string_lossy(), "overwrite": true}));
+        solidcraft_cam_sheet::features::from_json(&std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let near = |a: Option<f64>, b: f64| (a.unwrap() - b).abs() < 1e-6;
+
+    let again = run(&mut s, "print.read", json!({"path": path, "units": "mm"}));
+    assert_eq!(again["plane"], plane, "the same print");
+    let kept = find(&mut s, "1.575");
+    assert_eq!((&kept["state"], &kept["read_in"]), (&json!("accepted"), &json!("in")));
+    let metric = list(&mut s);
+    assert_eq!(metric.units, solidcraft_cam_sheet::features::PrintUnits::Millimetres);
+    let f = metric.features.iter().find(|f| u64::from(f.number) == number).unwrap();
+    // 1.575 in is 40.005 mm, +.005 is 0.127 mm and -.002 is -0.0508 mm, on the block's 40 mm.
+    assert!(near(f.nominal, 40.005) && near(f.upper, 0.127) && near(f.lower, -0.0508) && near(f.model_value, 40.0) && f.places == Some(3), "{f:?}");
+    assert!(metric.warnings.iter().any(|w| w.starts_with(&format!("F{number}: read in inches"))), "{:?}", metric.warnings);
+
+    // Back in inches it is the print's own again.
+    run(&mut s, "print.read", json!({"path": path, "units": "in"}));
+    assert!(find(&mut s, "1.575")["read_in"].is_null());
+    let inch = list(&mut s);
+    let f = inch.features.iter().find(|f| u64::from(f.number) == number).unwrap();
+    assert!(near(f.nominal, 1.575) && near(f.model_value, 40.0 / 25.4), "{f:?}");
+}

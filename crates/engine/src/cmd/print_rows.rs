@@ -77,6 +77,8 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
                 revision: r.revision.clone(),
                 file: r.file.clone(),
                 sha256: r.sha256.clone(),
+                units: r.units,
+                units_from: r.units_from,
                 confirmed: rows.iter().filter(|row| row.confirmed).count(),
                 rows,
                 zero: super::print_zero::zero_of(s, r),
@@ -115,6 +117,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
     PrintRowListed {
         number: row.number,
         text: row.text.clone(),
+        read_in: row.listed_units,
         state: state.to_owned(),
         why,
         kind: size.map(|z| z.kind.clone()),

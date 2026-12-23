@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::features::{
     self as fl, Feature, FeatureKind, FeatureList, FeatureSource, FeatureStatus, PartId, PrintFile, PrintPlace, PrintUnits,
 };
+use solidcraft_doc::manufacture_print::UnitsFrom;
 
 use super::CommandSpec;
 use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, callout_scale, print_match};
@@ -138,12 +139,12 @@ fn view_letters(callouts: &[Value]) -> Vec<String> {
 }
 
 /// Round to 6 places, so a value in the print's unit reads as it was written (.5 not .49999999).
-fn tidy(v: f64) -> f64 {
+pub(super) fn tidy(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
 fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
-    let (list, _) = feature_list(s, p, "print.features")?;
+    let (list, ..) = feature_list(s, p, "print.features")?;
     let part = list.part.clone();
     let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
     let reply = PrintFeatures {
@@ -157,8 +158,9 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The numbered feature list from `print.features`' parameters, and beside each row the
-/// model size it was matched to (the first candidate of a matched, several or outside row).
-pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(FeatureList, Vec<Option<Matched>>)> {
+/// model size it was matched to (the first candidate of a matched, several or outside row), then
+/// how the print's units were told.
+pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(FeatureList, Vec<Option<Matched>>, Option<UnitsFrom>)> {
     let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     if params.part.number.trim().is_empty() {
         return Err(bad(cmd, "`part.number` is empty"));
@@ -172,6 +174,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
     }
     let matched = print_match(s, &mp)?;
     let units = if matched["units"] == "mm" { PrintUnits::Millimetres } else { PrintUnits::Inches };
+    let units_from = serde_json::from_value(matched["units_from"].clone()).ok();
     let scale = if units == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
     let rows: Vec<Row> = matched["rows"].as_array().into_iter().flatten().map(|r| serde_json::from_value(r.clone()).unwrap_or_default()).collect();
 
@@ -318,7 +321,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
             limits_mm: row.limits_mm,
         }));
     }
-    Ok((fl::checked(list), chosen_sizes))
+    Ok((fl::checked(list), chosen_sizes, units_from))
 }
 
 /// The callout's lines as one line of print text, spaces tidied inside brackets.

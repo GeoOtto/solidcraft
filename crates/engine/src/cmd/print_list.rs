@@ -21,6 +21,7 @@ use solidcraft_doc::manufacture_print::{CheckOp, PrintAnnotation, PrintCandidate
 use super::CommandSpec;
 use super::manufacture_toolpath::{RefKind, locate};
 use super::print_accept::{limits_hold, standing};
+use super::print_features::tidy;
 use super::print_match::MM_PER_INCH;
 use crate::params::bad;
 use crate::schema::print_features::{PrintCheckOpParams, PrintCheckOpSet, PrintFeaturesSaveParams, PrintFeaturesSaved, PrintOpListed};
@@ -253,6 +254,27 @@ fn check_op(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
+/// The decimal places a length turned into the other unit is listed to, as the app shows sizes.
+const TURNED_PLACES_INCH: u32 = 4;
+const TURNED_PLACES_MM: u32 = 3;
+
+/// A row's lengths from the unit it was read in to the list's. An angle stays degrees, and the
+/// number of a note, a finish or a row of no known kind is no length.
+fn in_units(f: &mut Feature, from: PrintUnits, to: PrintUnits) {
+    let scale = |u| if u == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
+    let by = scale(from) / scale(to);
+    if let Some(v) = f.gdt.as_mut().and_then(|g| g.tolerance.as_mut()) {
+        *v = tidy(*v * by);
+    }
+    if matches!(f.kind, FeatureKind::Angle | FeatureKind::Finish | FeatureKind::Note | FeatureKind::Other) {
+        return;
+    }
+    for v in [&mut f.nominal, &mut f.upper, &mut f.lower, &mut f.default_upper, &mut f.default_lower].into_iter().flatten() {
+        *v = tidy(*v * by);
+    }
+    f.places = f.places.map(|_| if to == PrintUnits::Inches { TURNED_PLACES_INCH } else { TURNED_PLACES_MM });
+}
+
 /// The list of one print as the model has it now.
 pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>) -> (FeatureList, usize, usize) {
     let units = record.units.unwrap_or(PrintUnits::Inches);
@@ -278,6 +300,11 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
             continue;
         };
         let mut f: Feature = read.clone();
+        if let Some(own) = row.listed_units.filter(|own| *own != units) {
+            in_units(&mut f, own, units);
+            let (own, units) = if own == PrintUnits::Inches { ("inches", "mm") } else { ("mm", "inches") };
+            list.warnings.push(format!("F{n}: read in {own} before the print was read in {units}, its numbers turned into {units}: check it"));
+        }
         f.number = n;
         let accepted = row.accepted && standing(s, row);
         f.accepted_by_person = accepted;
@@ -413,4 +440,28 @@ fn write_file(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
         let _ = std::fs::remove_file(&scratch);
         io(e)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_length_turns_into_the_other_unit_and_an_angle_does_not() {
+        let feature = |kind: &str, nominal: f64, places: u32| -> Feature {
+            serde_json::from_value(serde_json::json!({
+                "number": 1, "kind": kind, "nominal_text": "", "nominal": nominal, "places": places, "upper": 0.5, "lower": -0.5,
+                "status": "confirmed", "source": "text"
+            }))
+            .expect("a feature")
+        };
+        let mut length = feature("linear", 40.0, 1);
+        in_units(&mut length, PrintUnits::Millimetres, PrintUnits::Inches);
+        assert_eq!((length.nominal, length.places, length.upper), (Some(1.574803), Some(4), Some(0.019685)));
+        for kind in ["angle", "note", "other"] {
+            let mut kept = feature(kind, 30.5, 1);
+            in_units(&mut kept, PrintUnits::Millimetres, PrintUnits::Inches);
+            assert_eq!(kept, feature(kind, 30.5, 1));
+        }
+    }
 }
