@@ -473,7 +473,7 @@ fn a_lead_arc_no_bigger_than_the_tool_is_dropped_but_the_straight_is_not() {
     let edge = |q: Vec2| {
         let dx = (0.0 - q.x).max(q.x - 40.0).max(0.0);
         let dy = (0.0 - q.y).max(q.y - 40.0).max(0.0);
-        dx.hypot(dy)
+        dx.det_hypot(dy)
     };
     assert!((edge(b) - 5.0).abs() < 1e-9 && (edge(a) - 7.54).abs() < 1e-9, "{a:?} {b:?}");
     assert!(!tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { center, .. } if (b.dist(v(center[0], center[1])) - 3.0).abs() < 1e-6)));
@@ -493,7 +493,7 @@ fn control_comp_posts_the_parts_edge_beside_the_tool_centre() {
     let s = spans[0];
     // Control's straight is the tool radius longer.
     let before = tp.moves[..s.lead_in].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
-    assert!(((before[0] - tp.moves[s.lead_in].to[0]).hypot(before[1] - tp.moves[s.lead_in].to[1]) - 7.54).abs() < 1e-9);
+    assert!(((before[0] - tp.moves[s.lead_in].to[0]).det_hypot(before[1] - tp.moves[s.lead_in].to[1]) - 7.54).abs() < 1e-9);
     let on_square = |q: [f64; 3]| {
         let (x, y) = (q[0], q[1]);
         let inside = (-1e-9..=40.0 + 1e-9).contains(&x) && (-1e-9..=40.0 + 1e-9).contains(&y);
@@ -645,6 +645,56 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
 fn lifts_between_spans(moves: &[Move]) -> Vec<f64> {
     let spans = solidcraft_cam_model::compensation_spans(moves).unwrap();
     spans.windows(2).map(|w| moves[w[0].lead_out..w[1].lead_in].iter().map(|m| m.to[2]).fold(f64::NEG_INFINITY, f64::max)).collect()
+}
+
+#[test]
+fn a_chamfer_with_comp_at_two_heights_or_on_a_modelled_chamfer_leads_each_loop() {
+    // Verify Vera (2026-12-23), in inches: a 2 x 2 plate at Z 0 with a boss 1 in across standing
+    // .400 over it, and a 2 x 2 plate whose edge has a .020 chamfer in the model. A .250 90
+    // degree chamfer mill, .010 wide, .040 tip offset, Wear.
+    const INCH: f64 = 25.4;
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 0.25 * INCH;
+    let chamfer = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 0.01 * INCH,
+        tip_offset: 0.04 * INCH,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        open_chain: false,
+    };
+    let plate = region(rect(-INCH, -INCH, INCH, INCH), vec![]);
+    let boss = region(circle(v(0.0, 0.0), 0.5 * INCH), vec![]);
+    let two = Geometry { regions: vec![plate.clone(), boss], region_tops: vec![0.0, 0.4 * INCH], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate], region_chamfers: vec![0.02 * INCH], top: Some(0.0), ..Default::default() };
+    // Each loop's depth: its own top, less the whole width and the tip offset.
+    for (what, geo, depths) in [("two heights", two, vec![0.35, -0.05]), ("modelled chamfer", modelled, vec![-0.07])] {
+        let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Wear), &t, &geo).unwrap();
+        assert!(!solidcraft_cam_model::comp_left_off(&tp.findings), "{what}: {:?}", tp.findings);
+        let spans = solidcraft_cam_model::compensation_spans(&tp.moves).unwrap();
+        let at: Vec<f64> = spans.iter().map(|s| tp.moves[s.lead_in].to[2] / INCH).collect();
+        assert!(at.len() == depths.len() && at.iter().zip(&depths).all(|(a, d)| (a - d).abs() < 1e-9), "{what}: {at:?}");
+        for ((a, b), (c, d), _, _) in span_leads(&tp.moves) {
+            assert!((a.dist(b) - 0.1 * INCH).abs() < 1e-9 && (c.dist(d) - 0.1 * INCH).abs() < 1e-9, "{what}: {a:?} {b:?} {c:?} {d:?}");
+        }
+        for s in &spans {
+            let z = tp.moves[s.lead_in].to[2];
+            assert!(tp.moves[s.lead_in..=s.lead_out].iter().all(|m| m.kind.is_marker() || (m.to[2] - z).abs() < 1e-12), "{what}");
+        }
+        // Every cut is compensated: feeds outside the spans only go straight down.
+        for (i, m) in tp.moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })) {
+            let from = tp.moves[..i].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
+            let down = (m.to[0] - from[0]).abs() < 1e-9 && (m.to[1] - from[1]).abs() < 1e-9;
+            assert!(down || spans.iter().any(|s| (s.lead_in..=s.lead_out).contains(&i)), "{what}: move {i} {m:?}");
+        }
+        // Between loops the tool is up at the retract height over the higher loop, the boss's top.
+        let lifts = lifts_between_spans(&tp.moves);
+        assert!(lifts.len() + 1 == spans.len() && lifts.iter().all(|z| (z - (0.4 * INCH + 15.0)).abs() < 1e-9), "{what}: {lifts:?}");
+    }
 }
 
 #[test]
@@ -1695,7 +1745,7 @@ fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
     let (moves, found) = adaptive::adaptive(&K, &strip, Cutter { radius: 5.0, centre_cutting: None }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
     assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. })), "{found:?}");
     let ring = moves.iter().find_map(|m| match m.kind {
-        MoveKind::Arc { center, .. } if m.to[2] == -3.0 => Some(((m.to[0] - center[0]).hypot(m.to[1] - center[1]), center)),
+        MoveKind::Arc { center, .. } if m.to[2] == -3.0 => Some(((m.to[0] - center[0]).det_hypot(m.to[1] - center[1]), center)),
         _ => None,
     });
     let (radius, center) = ring.expect("the entry ring");

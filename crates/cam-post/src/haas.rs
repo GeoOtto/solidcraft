@@ -49,8 +49,8 @@
 use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind,
-    OperationKind, ProbeAxis, ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind,
+    ProbeAxis, ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -1061,6 +1061,10 @@ impl<'a> Haas<'a> {
         let plan = self.comp_plan(tp, tool, comp, &frame).map_err(err)?;
         if off {
             let text = "cut without G41: changing the wear offset won't change its size".to_string();
+            self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+        } else if comp != Compensation::Computer && placed > 0 && solidcraft_cam_model::comp_left_off(&tp.findings) {
+            // Some cuts have it and some don't: the offset would change one and not the other.
+            let text = "some edges are cut without G41: changing the wear offset won't change their size".to_string();
             self.warnings.push(crate::PostWarning::about(&tp.operation, text));
         }
         self.rpm = rpm;
@@ -2674,7 +2678,7 @@ fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], ra
                                 return Err(format!("move {n}: an arc of no radius in the profile that is not a corner the tool goes round"));
                             }
                             let (a, b) = (xy(cs) - xy(cc), xy(ct) - xy(cc));
-                            let turn = (a.x * b.y - a.y * b.x).atan2(a.dot(b));
+                            let turn = (a.x * b.y - a.y * b.x).det_atan2(a.dot(b));
                             let sweep = if *ccw == (sign > 0.0) { turn } else { -turn };
                             if sweep < 0.0 {
                                 return Err(format!("move {n}: the corner arc goes the long way round its corner"));

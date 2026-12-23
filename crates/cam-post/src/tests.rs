@@ -1797,7 +1797,7 @@ fn control_comp_ties_each_arc_point_to_its_own_radial() {
     let c = (0.1, 0.1);
     let on = |r: f64, deg: f64| {
         let a = deg.to_radians();
-        p(c.0 + r * a.cos(), c.1 + r * a.sin(), z)
+        p(c.0 + r * a.det_cos(), c.1 + r * a.det_sin(), z)
     };
     let build = |r: f64, lead_in_end: [f64; 3], mid_deg: f64, wall: f64| {
         vec![
@@ -1824,6 +1824,35 @@ fn control_comp_ties_each_arc_point_to_its_own_radial() {
     // so only the point's own radial finds it (0.35 in x 2 degrees = 0.3103 mm off).
     let why = control_refusal(centre, build(rp, p(0.5, 0.0, z), 227.0, 0.0));
     assert!(why.contains("move 6") && why.contains("0.3103 mm from where the tool radius"), "{why}");
+}
+
+#[test]
+fn an_operation_compensated_only_in_part_says_so_once() {
+    // Verify Vera (2026-12-23): a chamfer round a plate, with comp, and along an edge picked on
+    // its own, without. The plate keeps its G41, the edge has none, and one line says so.
+    let edge = [rapid(p(3.0, 0.0, 1.0)), rapid(p(3.0, 0.0, -0.1)), line(p(3.0, 1.0, -0.1), 10.0), rapid(p(3.0, 1.0, 1.0))];
+    let part = |noted: bool| {
+        let mut tp = path("Contour", "em", 5000.0, square(0.25).into_iter().chain(edge.clone()).collect());
+        if noted {
+            let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+            tp.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+        }
+        tp
+    };
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", Compensation::Wear)];
+    let post = |tp: Toolpath| run_warned(&vf2(), &s, &tools(), &[tp], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+    let (text, warnings) = post(part(true));
+    assert_eq!((text.matches("G41").count(), text.matches("G40 X").count()), (1, 1), "{text}");
+    // Compensation is off before the edge is reached.
+    assert!(text.find("G40 X").unwrap() < text.find("X3.").unwrap() && text.contains("G01 Y1."), "{text}");
+    let said: Vec<_> = warnings.iter().filter(|w| w.text.contains("without G41")).collect();
+    assert_eq!(said.len(), 1, "{warnings:?}");
+    assert!(said[0].text.starts_with("some edges are cut without G41") && !said[0].left_out && said[0].operation.as_deref() == Some("Contour"));
+    // The line changes no code, and an operation compensated all the way round has none.
+    let (plain, quiet) = post(part(false));
+    assert_eq!(plain, text);
+    assert!(!quiet.iter().any(|w| w.text.contains("G41")), "{quiet:?}");
 }
 
 #[test]
