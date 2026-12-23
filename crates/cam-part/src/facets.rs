@@ -228,11 +228,13 @@ impl Facets {
                 t.get(k).and_then(|&i| index.get(i as usize).copied()).ok_or_else(|| "a facet names a corner it does not have".to_string())
             };
             let w = [corner(0)?, corner(1)?, corner(2)?];
+            // Welded down to a line or a point: what it was between closes onto it.
             if w[0] == w[1] || w[1] == w[2] || w[2] == w[0] {
-                return Err("a facet has no area".into());
+                continue;
             }
             tris.push(w);
         }
+        without_flat(&mut tris, &nodes_at)?;
         let at = |i: u32| nodes_at.get(i as usize).copied().unwrap_or_default();
         // Every edge between exactly two triangles, once each way.
         let mut edges: HashMap<(u32, u32), (usize, usize)> = HashMap::with_capacity(tris.len() * 3);
@@ -449,6 +451,72 @@ impl Facets {
         }
         true
     }
+}
+
+/// How many times [`without_flat`] goes over the facets: a row of flat ones needs a pass each.
+const FLAT_PASSES: usize = 32;
+
+/// Takes the facets with three corners in a line out of `tris` (no area, so no normal), the
+/// surface left where it was and as closed as before: one is a corner lying on its neighbour's
+/// longest edge, so the neighbour is split there and the flat one is gone. One flat facet used to
+/// send the whole check to the exact faces (comparison part 9, 2026-12-23: a Post not done in
+/// over five minutes).
+fn without_flat(tris: &mut Vec<[u32; 3]>, nodes_at: &[Vec3]) -> Result<(), String> {
+    let at = |i: u32| nodes_at.get(i as usize).copied().unwrap_or_default();
+    let is_flat = |t: &[u32; 3]| (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).normalized().is_none();
+    for _ in 0..FLAT_PASSES {
+        let flat: Vec<usize> = tris.iter().enumerate().filter(|(_, t)| is_flat(t)).map(|(n, _)| n).collect();
+        if flat.is_empty() {
+            return Ok(());
+        }
+        let mut edges: HashMap<(u32, u32), usize> = HashMap::with_capacity(tris.len() * 3);
+        for (n, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                edges.insert((t[k], t[(k + 1) % 3]), n);
+            }
+        }
+        // Each facet is changed once a pass: `edges` no longer names a changed one's.
+        let mut changed = vec![false; tris.len()];
+        let mut gone = vec![false; tris.len()];
+        for n in flat {
+            let Some(&t) = tris.get(n) else { continue };
+            // Its longest edge, from `p` to `q`, and the corner between them.
+            let long = |k: usize| at(t[k]).dist(at(t[(k + 1) % 3]));
+            let k = (0..3).fold(0, |best, k| if long(k) > long(best) { k } else { best });
+            let (p, q, mid) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            let &m = edges.get(&(q, p)).ok_or_else(|| "the facets have a gap (an edge with one triangle)".to_string())?;
+            let free = |x: usize| changed.get(x) == Some(&false);
+            if m == n || !free(n) || !free(m) {
+                continue;
+            }
+            let Some(far) = tris.get(m).and_then(|o| o.iter().copied().find(|&c| c != p && c != q)) else { continue };
+            if far == mid {
+                // The same three corners turned the other way: nothing between them.
+                for x in [n, m] {
+                    if let Some(g) = gone.get_mut(x) {
+                        *g = true;
+                    }
+                }
+            } else {
+                for (x, new) in [(n, [q, mid, far]), (m, [mid, p, far])] {
+                    if let Some(old) = tris.get_mut(x) {
+                        *old = new;
+                    }
+                }
+            }
+            for x in [n, m] {
+                if let Some(c) = changed.get_mut(x) {
+                    *c = true;
+                }
+            }
+        }
+        let mut n = 0;
+        tris.retain(|_| {
+            n += 1;
+            gone.get(n - 1) != Some(&true)
+        });
+    }
+    if tris.iter().any(is_flat) { Err("a facet has no area".into()) } else { Ok(()) }
 }
 
 /// Two unit vectors square to unit `axis` and to each other.
@@ -769,6 +837,45 @@ mod facet_tests {
         assert_eq!(slab_reach(&round, 0.0, 2.0), 0.0);
         let edge_on = [[0.0, 2.0, 0.0], [5.0, 2.0, 0.0], [0.0, 4.0, 0.0]];
         assert!((slab_reach(&edge_on, 1.0, 2.0) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_flat_facet_leaves_the_box_as_it_was() {
+        let (lo, hi) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 10.0));
+        let (pts, tris) = cube(lo, hi);
+        let plain = Facets::closed(&pts, &tris, 0.0).unwrap();
+        // Corners put along the edge from (0, 0, 0) to (0, 10, 0) on the bottom's side only: a fan
+        // of flat facets between them and the edge the wall x = 0 still has whole.
+        let on_the_edge = |ys: &[f64]| {
+            let (mut pts, mut tris) = (pts.clone(), tris.clone());
+            let bottom = tris.iter().position(|t| (0..3).any(|k| (t[k], t[(k + 1) % 3]) == (0, 2)) && t.contains(&3)).unwrap();
+            let far = 3;
+            tris.remove(bottom);
+            let mut last = 0;
+            for &y in ys {
+                let new = u32::try_from(pts.len()).unwrap();
+                pts.push(Vec3::new(0.0, y, 0.0));
+                tris.push([last, new, far]);
+                // Between the edge as split so far and the wall's own.
+                tris.push([new, last, 2]);
+                last = new;
+            }
+            tris.push([last, 2, far]);
+            (pts, tris)
+        };
+        for ys in [vec![4.0], vec![2.5, 5.0, 7.5], vec![1e-9], vec![5.0, 5.0 + 1e-9], vec![1e-6, 9.9]] {
+            let (pts, tris) = on_the_edge(&ys);
+            let f = Facets::closed(&pts, &tris, 0.0).unwrap();
+            for k in 0..1000_u32 {
+                let g = |n: u32| f64::from((k / n) % 10) * 1.6 - 2.2;
+                let p = Vec3::new(g(1), g(10), g(100));
+                assert!((f.signed(p) - plain.signed(p)).abs() < 1e-6, "{ys:?} {p:?}: {} not {}", f.signed(p), plain.signed(p));
+            }
+        }
+        // A gap beside a flat facet is still a gap.
+        let (pts, mut tris) = on_the_edge(&[4.0]);
+        tris.pop();
+        assert!(Facets::closed(&pts, &tris, 0.0).is_err());
     }
 
     #[test]
