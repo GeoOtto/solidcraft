@@ -1092,6 +1092,7 @@ fn side_space() -> f32 {
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let Some(mut w) = app.manufacture.take() else { return };
     if w.document != app.session.document_id || w.form.is_none() {
+        ui.ctx().data_mut(|d| d.remove::<FormShown>(form_shown_id()));
         app.manufacture = Some(w);
         return;
     }
@@ -1131,7 +1132,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     // Every form scrolls in the same place: another one opens at its top, not where the last was left.
     let now = w.form.as_ref().map(|f| (std::mem::discriminant(f), f.editing().map(str::to_owned)));
-    let was = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(egui::Id::unique("cam_form_shown")), now.clone()));
+    let was = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<FormShown>(form_shown_id()), now.clone()));
     let pressed = with_pinned_checks(ui, "cam_form", was != now, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
         let icons = crate::manufacture_label_icons::for_label;
@@ -1161,6 +1162,8 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some(Then::Nothing) | None => {}
     }
     if w.form.is_none() {
+        // The next one is newly opened, also when it is of the same kind.
+        ui.ctx().data_mut(|d| d.remove::<FormShown>(form_shown_id()));
         w.error = None;
     }
     let ctx = ui.ctx().clone();
@@ -2706,6 +2709,13 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         run,
         error,
     )
+}
+
+/// The kind of form drawn last, and the id of what it changes: another one opens at its top.
+type FormShown = Option<(std::mem::Discriminant<Form>, Option<String>)>;
+
+fn form_shown_id() -> egui::Id {
+    egui::Id::unique("cam_form_shown")
 }
 
 /// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
