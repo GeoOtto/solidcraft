@@ -1922,6 +1922,7 @@ fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
 /// change. It reads only those, so nothing else in the form left unfinished (no zero picked yet, a
 /// fixture that can't be placed) leaves the boxes blank.
 fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
+    f.stock.note_held();
     let Some(around) = f.stock.stock_type().around() else { return };
     let mut probe = f.clone();
     probe.stock.kind = crate::manufacture_stock::index_of(around);
@@ -1942,13 +1943,17 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     }
     let read =
         |params: &Value| solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, params).ok().and_then(|s| serde_json::to_value(s).ok());
-    // The part on its own, for which way ProShop's block sits and whether the stock covers it.
+    // The part on its own, for which way ProShop's block sits and whether the stock covers it;
+    // the extra around it doesn't change that.
     let none = crate::length_input::shown(&app.session.doc, 0.0);
     for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom, &mut probe.stock.round_to] {
         extra.clone_from(&none);
     }
-    f.stock.filled.part =
-        params_without_picks(&app.session.doc, &probe).and_then(|p| read(&p)).as_ref().and_then(crate::manufacture_stock::part_size);
+    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.doc_revision(), p]));
+    if part_from.is_none() || f.stock.filled.part_from != part_from {
+        f.stock.filled.part = part_from.as_ref().and_then(|p| read(&p[1])).as_ref().and_then(crate::manufacture_stock::part_size);
+        f.stock.filled.part_from = part_from;
+    }
     if let Some(stock) = read(&params) {
         crate::manufacture_stock::refill(&app.session.doc, &mut f.stock, &stock);
         crate::manufacture_stock::drive_tenon_width(&app.session.doc, &mut f.stock);
@@ -2126,7 +2131,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         }
     }
     // Only the first setup is cut from the stock as bought; a later one has what was left.
-    if f.stock.setups.is_empty() {
+    if f.place.earlier.is_empty() {
         f.stock.proshop.start(app, ui.ctx());
     }
     follow_stock_sizes(app, f);

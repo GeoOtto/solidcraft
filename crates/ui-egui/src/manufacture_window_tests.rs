@@ -1139,6 +1139,40 @@ fn fixed_stock_sizes_fill_with_the_rest_unfinished_and_follow_the_part() {
     assert_eq!((f.stock.size[2].as_str(), f.stock.bottom.as_str()), (inch(2.5).as_str(), inch(0.0).as_str()));
 }
 
+/// A saved size cleared to type again stays clear, whatever else is changed meanwhile, though the
+/// form never filled it itself (Vera's review, 2026-12-23).
+#[test]
+fn a_saved_stock_size_cleared_to_type_again_stays_clear() {
+    use crate::manufacture_stock::edit_fields;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let doc = h.app.session.doc.clone();
+    let open = |stock: Value| {
+        let mut f = (*f).clone();
+        f.stock = edit_fields(&doc, &json!({"id": "s", "stock": stock}), vec![], vec![]);
+        follow_stock_sizes(&h.app, &mut f);
+        f
+    };
+    let mut round = open(json!({"kind": "cylinder", "radius": 50.8, "z_min": 0.0, "z_max": 25.4}));
+    assert_eq!(round.stock.diameter, length_input::shown(&doc, 101.6));
+    round.stock.diameter.clear();
+    follow_stock_sizes(&h.app, &mut round);
+    assert_eq!(round.stock.diameter, "");
+    let mut block = open(json!({"kind": "box", "min": [0.0, 0.0, 0.0], "max": [76.2, 50.8, 25.4],
+        "tenon": {"width": 12.7, "height": 2.032, "angle": 0.78, "along": "x"}}));
+    block.stock.size[1].clear();
+    follow_stock_sizes(&h.app, &mut block);
+    block.stock.tenon_height = "0.1".into();
+    follow_stock_sizes(&h.app, &mut block);
+    assert_eq!(block.stock.size, [length_input::shown(&doc, 76.2), String::new(), length_input::shown(&doc, 25.4)]);
+}
+
 /// George (2026-12-22): "this from body should be from selection, and i should be able to select
 /// bodys components or whatever". Bodies and components, clicked or selected first, make up the
 /// stock; one clicked again comes out; the part gives up what became stock.
