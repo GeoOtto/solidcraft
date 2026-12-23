@@ -2173,6 +2173,76 @@ fn the_free_feed_is_typed_or_worked_out_and_waits_for_the_holder() {
     assert!(Feeds::of(&o, &tool()).is_err());
 }
 
+/// George's clamp (2026-12-23): a long step between two walls, open to the air at its ends, was cut
+/// in passes across it, each with its way back. It is cut along its length now: circles walk up
+/// its middle, then long passes run up one side and down the other. An open floor little longer
+/// than it is wide keeps its fronts.
+#[test]
+fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
+    let (r, ae, z) = (3.0, 1.2, -2.0);
+    let feeds =
+        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    // The circles, the feed time, and the cutting along and across, of a floor `long` x `wide`
+    // between walls, the air off both ends.
+    let cut = |long: f64, wide: f64| {
+        let floor = [region(rect(-10.0, 0.0, long + 10.0, wide), vec![])];
+        let tc = offset_regions(&K, &floor, -r).unwrap();
+        let edge = r + 0.01;
+        let air = [region(rect(-90.0, -90.0, -edge, 90.0), vec![]), region(rect(long + edge, -90.0, long + 90.0, 90.0), vec![])];
+        let material = [region(rect(0.0, -20.0, long, wide + 20.0), vec![])];
+        let (moves, _) = adaptive::clear_level_air(
+            &K,
+            adaptive::Area::ToolCentre(&tc),
+            Some(&material),
+            Cutter { radius: r, centre_cutting: None },
+            z,
+            ae,
+            &feeds,
+            &entry,
+            adaptive::FrontStyle::default(),
+            Stop::NEVER,
+            &|_| {},
+            None,
+            Some(&air),
+        )
+        .unwrap();
+        let cuts = level_cuts(&moves, z);
+        for i in 0..=(2.0 * long) as usize {
+            for j in 0..=(2.0 * (wide - 0.2)) as usize {
+                // Off the walls by .1: the tool's round leaves no stock there.
+                let q = v(i as f64 / 2.0, 0.1 + j as f64 / 2.0);
+                assert!(cuts.iter().any(|s| s.distance_to(q) <= r + 1e-6), "{long} x {wide}: {q:?} left uncut");
+            }
+        }
+        let up_the_middle = |m: &&Move| match m.kind {
+            MoveKind::Arc { center, .. } => {
+                (center[1] - wide / 2.0).abs() < 1e-6 && ((m.to[0] - center[0]).hypot(m.to[1] - center[1]) - 0.75 * r).abs() < 1e-6
+            }
+            _ => false,
+        };
+        let circles = moves.iter().filter(up_the_middle).count();
+        let (mut along, mut across) = (0.0, 0.0);
+        for w in moves.windows(2) {
+            let d = [w[1].to[0] - w[0].to[0], w[1].to[1] - w[0].to[1]];
+            if w[1].role == solidcraft_cam_model::MoveRole::Cut && w[1].kind == MoveKind::Linear {
+                along += d[0].abs();
+                across += d[1].abs();
+            }
+        }
+        (circles, along, across, lifts_and_minutes(&moves, 5.0).1)
+    };
+    let (circles, along, across, minutes) = cut(120.0, 30.0);
+    // A circle every stepover up the 120. Then the 24 the tool's centre has across, less the 4.5
+    // the circles took, in passes 1.2 apart, and one along each wall: 18.25 passes, each 126 long
+    // with the tool's radius at each end.
+    assert!(circles as f64 >= 0.9 * 120.0 / ae, "{circles} circles up the lane");
+    assert!((along - 18.25 * 126.0).abs() < 126.0 && across < 0.1 * along, "{along} along, {across} across");
+    // It took 5.49 min in passes across; a fifth less at least.
+    assert!(minutes < 0.8 * 5.49, "{minutes} min");
+    assert_eq!(cut(50.0, 40.0).0, 0, "an open floor cut from a lane");
+}
+
 /// Verify Vera (2026-12-22): a rounder front that keeps stalling halves its round, and once half
 /// is under one stepover goes straight to the round it falls back to; with none (no seed: 0) it
 /// gets there in a few tries, not hundreds.
