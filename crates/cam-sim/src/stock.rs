@@ -1710,7 +1710,7 @@ mod column_tests {
             at = to;
             // The move just cut, and one across the strip that nothing cut.
             let z = next(3.0, 21.0);
-            let other = Span { from: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), to: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), ..span.clone() };
+            let other = Span { from: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), to: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), ..span };
             for (span, part) in [&span, &other].into_iter().flat_map(|s| [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holder].map(|p| (s, p))) {
                 let n = 40;
                 let touches = (0..=n).any(|i| {

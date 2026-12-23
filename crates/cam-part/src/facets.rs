@@ -958,7 +958,14 @@ impl Facets {
         let half = |a: f64| radius * (1.0 - a * a).max(0.0).sqrt();
         let w = Vec3::new(half(axis.x), half(axis.y), half(axis.z));
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
-        let overlaps = |a: Vec3, b: Vec3| a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y && a.z <= hi.z && b.z >= lo.z;
+        // Standing up it is round seen from above: a box in a corner of its own box is missed too.
+        let upright = axis.x == 0.0 && axis.y == 0.0;
+        let most = (radius * (1.0 + 1e-9)).powi(2);
+        let round = |a: Vec3, b: Vec3| {
+            let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
+            !upright || x * x + y * y <= most
+        };
+        let overlaps = |a: Vec3, b: Vec3| a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y && a.z <= hi.z && b.z >= lo.z && round(a, b);
         let mut stack: Vec<u32> = vec![0];
         while let Some(at) = stack.pop() {
             let Some(node) = self.tree.get(at as usize) else { continue };
@@ -1373,6 +1380,22 @@ impl Obstacle for FacetSolid {
         // not the true one (on a convex face the chords lie inside the surface, so a point
         // between a chord and the arc reads outside), and the cells are searched instead.
         let mid = base + axis * ((h0 + h1) / 2.0);
+        if self.bodies.iter().all(|b| b.bare.is_empty()) {
+            // Both from one look for the nearest facet, and none for a body whose box it is off.
+            for b in &self.bodies {
+                if box_gap(mid, b.lo, b.hi) > b.slack {
+                    continue;
+                }
+                let d = b.signed(mid);
+                if d.abs() <= b.slack {
+                    return None;
+                }
+                if d < 0.0 {
+                    return Some(Ok(false));
+                }
+            }
+            return Some(Ok(true));
+        }
         if self.bodies.iter().zip(&self.exact.members).any(|(b, m)| b.off(m, mid) <= 0.0) {
             return None;
         }
