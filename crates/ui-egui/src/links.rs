@@ -160,6 +160,10 @@ mod tests {
     #[test]
     fn both_buttons_are_on_by_default_and_the_switches_hide_only_their_own() {
         let mut app = SolveApp::new(Default::default(), Default::default());
+        if crate::fork_options::SHOP_BUILD {
+            assert!(LINKS.is_empty() && title_bar(&app).count() == 0, "the shop's build shows no links");
+            return;
+        }
         assert_eq!(title_bar(&app).map(|l| l.id).collect::<Vec<_>>(), ["kofi", "discord"]);
         (LINKS[0].hide)(&mut app.preferences);
         assert_eq!(title_bar(&app).map(|l| l.id).collect::<Vec<_>>(), ["discord"]);

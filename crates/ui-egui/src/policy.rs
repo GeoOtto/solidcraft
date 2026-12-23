@@ -1734,7 +1734,8 @@ mod tests {
             (p.language.as_str(), p.default_units.as_str(), p.reopen_designs, p.show_donate_button, p.show_discord_button),
             ("en", "in", false, false, true)
         );
-        assert_eq!(crate::links::title_bar(&h.app).map(|l| l.id).collect::<Vec<_>>(), ["discord"], "the policy hides Donate and shows Discord");
+        let pills: &[&str] = if crate::fork_options::SHOP_BUILD { &[] } else { &["discord"] };
+        assert_eq!(crate::links::title_bar(&h.app).map(|l| l.id).collect::<Vec<_>>(), pills, "the policy hides Donate and shows Discord");
         // Saved: the person's own choices, back when the policy goes.
         let own = json!({"language": "de", "default_units": "mm", "reopen_designs": true, "show_donate_button": true, "show_discord_button": false});
         for (pref, value) in own.as_object().into_iter().flatten() {
@@ -1792,8 +1793,11 @@ mod tests {
         h.app.preferences.show_discord_button = false;
         h.frame();
         assert!(h.app.preferences.show_discord_button);
-        // Preferences shows each row greyed out with who set it.
+        // Preferences shows each row greyed out with who set it. The shop's build has no such rows.
         let _language = solidcraft_ui_text::scope("en");
+        if crate::fork_options::SHOP_BUILD {
+            return;
+        }
         crate::prefs::reveal_preference(&mut h, "prefs:show_donate_button");
         let tree = h.output.accesskit_update.as_ref().expect("an accessibility tree");
         for (label, on) in [("Show Donate button", false), ("Show Discord button", true)] {
