@@ -4,6 +4,7 @@
 //! the drills after it came down through .86 in of stock at rapid (George's SurfCAM bar,
 //! 2026-12-22). This check does not ask why a floor was left: it reads the toolpath as made.
 
+use cad_geom::det::DetMath;
 use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Move, MoveKind};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -58,29 +59,17 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
     let reach = PATCH * radius;
     let mut from = moves.first()?.to;
     for m in moves {
-        let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
-        let low = from[2].max(m.to[2]) <= z + AT_DEPTH;
+        let (at, low) = (from, from[2].max(m.to[2]) <= z + AT_DEPTH);
         from = m.to;
-        // The cut, and the box round it: only the points near it are measured.
-        let (cut, (mut near, mut far)) = match &m.kind {
-            MoveKind::Linear if low => (Seg2::Line { a, b }, (a, b)),
-            MoveKind::Arc { center, normal, ccw } if low => {
-                let c = Vec2::new(center[0], center[1]);
-                let (from, to) = (a - c, b - c);
-                let turn = std::f64::consts::TAU;
-                let round = (to.y.atan2(to.x) - from.y.atan2(from.x)).rem_euclid(turn);
-                let round = if round < 1e-9 { turn } else { round };
-                let sweep = if *ccw == (normal[2] >= 0.0) {
-                    round
-                } else if turn - round < 1e-9 {
-                    -turn
-                } else {
-                    round - turn
-                };
-                let r = Vec2::new(from.length(), from.length());
-                (Seg2::Arc { center: c, radius: r.x, start: from.y.atan2(from.x), sweep }, (c - r, c + r))
-            }
-            _ => continue,
+        if !low {
+            continue;
+        }
+        let Some(cut) = from_above(at, m) else { continue };
+        // Only the points near the cut are measured: inside the box round it.
+        let (a, b) = (cut.start(), cut.end());
+        let (mut near, mut far) = match cut {
+            Seg2::Arc { center, radius, .. } => (center - Vec2::new(radius, radius), center + Vec2::new(radius, radius)),
+            _ => (a, b),
         };
         (near, far) = (Vec2::new(near.x.min(far.x), near.y.min(far.y)), Vec2::new(near.x.max(far.x), near.y.max(far.y)));
         let cells = |lo: f64, d: f64, n: usize, a: f64, b: f64| {
@@ -102,4 +91,52 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
     let most = 2 * left(radius).count() > off.iter().flatten().count();
     let (at, room) = deepest(left(if most { radius } else { reach }).collect())?;
     (most || room >= radius).then_some(Uncut { at, most })
+}
+
+/// A move at the feed from `from` seen from above: a line (of no length for a plunge) or an arc;
+/// None for a rapid.
+pub(crate) fn from_above(from: [f64; 3], m: &Move) -> Option<Seg2> {
+    let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
+    match &m.kind {
+        MoveKind::Linear => Some(Seg2::Line { a, b }),
+        // An upright arc (a facing pass's way down and up) runs straight, seen from above.
+        MoveKind::Arc { normal, .. } if normal[2].abs() < 1e-9 => Some(Seg2::Line { a, b }),
+        MoveKind::Arc { center, normal, ccw } => {
+            let c = Vec2::new(center[0], center[1]);
+            let (from, to) = (a - c, b - c);
+            let turn = std::f64::consts::TAU;
+            let round = (to.y.det_atan2(to.x) - from.y.det_atan2(from.x)).rem_euclid(turn);
+            let round = if round < 1e-9 { turn } else { round };
+            let sweep = if *ccw == (normal[2] >= 0.0) {
+                round
+            } else if turn - round < 1e-9 {
+                -turn
+            } else {
+                round - turn
+            };
+            Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.det_atan2(from.x), sweep })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_cam_model::MoveRole;
+
+    #[test]
+    fn an_upright_arc_is_a_straight_line_from_above() {
+        // A quarter turn up off a face, in the XZ plane, and one lying flat.
+        let up = Move {
+            kind: MoveKind::Arc { center: [10.0, 5.0, 3.0], normal: [0.0, 1.0, 0.0], ccw: false },
+            ..Move::linear([13.0, 5.0, 3.0], 100.0, MoveRole::Auto)
+        };
+        assert_eq!(from_above([10.0, 5.0, 0.0], &up), Some(Seg2::Line { a: Vec2::new(10.0, 5.0), b: Vec2::new(13.0, 5.0) }));
+        let flat = Move {
+            kind: MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw: true },
+            ..Move::linear([0.0, 3.0, 0.0], 100.0, MoveRole::Auto)
+        };
+        assert!(matches!(from_above([3.0, 0.0, 0.0], &flat), Some(Seg2::Arc { sweep, .. }) if (sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-9));
+    }
 }

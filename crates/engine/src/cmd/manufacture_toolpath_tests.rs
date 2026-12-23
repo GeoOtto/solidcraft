@@ -86,6 +86,16 @@ fn front_bottom_edge(s: &Session) -> String {
     format_geometry_ref("Part", &names[i])
 }
 
+/// The edge of `Part` whose read points all pass `on`.
+pub(crate) fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("the edge");
+    format_geometry_ref("Part", &names[i])
+}
+
 pub(crate) fn add_op(s: &mut Session, setup: &str, kind: Value) -> String {
     run(
         s,

@@ -586,7 +586,7 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
 /// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 1 mm too deep:
 /// the toolpath goes into the part under the floor.
 fn too_deep_pocket() -> (Session, String) {
-    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
+    use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 14.0)}));

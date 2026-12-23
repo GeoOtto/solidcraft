@@ -66,7 +66,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
     Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
@@ -204,6 +204,17 @@ impl<'a> Stop<'a> {
             Some(f) if f.load(Ordering::Relaxed) => Err(ToolpathError::Cancelled),
             _ => Ok(()),
         }
+    }
+}
+
+/// The Z of the stock's top in the toolpath's frame: from the stock's own shape, or, for stock
+/// carried from another setup (or given as a body), from the in-process stock `remaining`.
+fn stock_top_of(stock: &Stock, plane: Option<&face::WorkPlane>, remaining: Option<&dyn remaining::Remaining>) -> Result<f64, ToolpathError> {
+    match (stock, remaining) {
+        (Stock::FromSetup { .. } | Stock::Body { .. }, Some(rem)) => {
+            rem.top().ok_or(ToolpathError::Unsupported("heights from stock that holds no material"))
+        }
+        _ => face::stock_top(stock, plane),
     }
 }
 

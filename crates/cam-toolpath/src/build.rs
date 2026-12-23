@@ -26,7 +26,7 @@ pub(crate) struct Path {
 /// The feed of a helix falling at `angle` that cuts all the way round: the cutting feed, held so
 /// that the tool never goes straight down faster than the plunge feed, and never under the ramp's.
 pub(crate) fn helix_feed(feeds: &Feeds, angle: f64) -> f64 {
-    let down = feeds.plunge / angle.sin().max(f64::MIN_POSITIVE);
+    let down = feeds.plunge / angle.det_sin().max(f64::MIN_POSITIVE);
     feeds.cutting.min(down).max(feeds.ramp)
 }
 
@@ -192,7 +192,7 @@ impl Path {
     /// way down is the cut itself, not a way in, and runs at [`helix_feed`] (SurfCAM row 39,
     /// 2026-12-23: a 3,861 in helix ran at the plunge feed, 128 min in place of 43).
     pub fn helix_on_loop(&mut self, segs: &[Seg2], z_from: f64, z_to: f64, angle: f64) -> Vec<Seg2> {
-        let round = (z_from - z_to) / angle.tan() >= crate::geom2::length(segs) - TOL;
+        let round = (z_from - z_to) / angle.det_tan() >= crate::geom2::length(segs) - TOL;
         let feed = if round { helix_feed(&self.feeds, angle) } else { self.feeds.ramp };
         self.ramp_on_loop_at(segs, z_from, z_to, angle, feed)
     }

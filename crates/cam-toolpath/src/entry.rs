@@ -15,6 +15,7 @@
 //!
 //! Anywhere else the descent feeds from the feed height, as before.
 
+use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Move, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_math::prelude::*;
@@ -24,6 +25,7 @@ use crate::error::ToolpathError;
 use crate::face::Rect;
 use crate::fixtures::Column;
 use crate::geom2::TOL;
+use crate::uncut::from_above;
 
 /// How far (mm) over floor already cut a descent goes on at the plunge feed: 0.02 in.
 pub const ENTRY_GAP: f64 = 0.508;
@@ -320,13 +322,13 @@ fn plan_of(m: &Move, a: Vec2, b: Vec2) -> Option<Seg2> {
         MoveKind::Arc { center, normal, ccw } => {
             let c = Vec2::new(center[0], center[1]);
             let (from, to) = (a - c, b - c);
-            let turn = from.cross(to).atan2(from.dot(to));
+            let turn = from.cross(to).det_atan2(from.dot(to));
             let round = std::f64::consts::TAU;
             // Seen from above; a whole turn ends where it starts.
             let left = *ccw == (normal[2] > 0.0);
             let turn = if left { turn } else { -turn };
             let turn = if turn <= 1e-9 { turn + round } else { turn };
-            Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.atan2(from.x), sweep: if left { turn } else { -turn } })
+            Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.det_atan2(from.x), sweep: if left { turn } else { -turn } })
         }
         _ => None,
     }

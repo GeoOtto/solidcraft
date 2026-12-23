@@ -883,6 +883,6 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
 /// How far along the walk round a loop `lap` long the way down of `drop` at `angle` runs at
 /// [`helix_feed`], and that feed: where it goes all the way round, and so is the cut itself.
 fn helix_entry(path: &Path, drop: f64, angle: f64, lap: f64) -> Option<(f64, f64)> {
-    let run = drop / angle.tan();
+    let run = drop / angle.det_tan();
     (run.is_finite() && run >= lap - TOL).then(|| (run, crate::build::helix_feed(&path.feeds(), angle)))
 }
