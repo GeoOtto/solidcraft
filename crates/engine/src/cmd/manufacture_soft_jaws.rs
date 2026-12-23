@@ -10,7 +10,8 @@
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{FixtureUse, HeldShape, JawCut, PartRole, Setup, SetupFinding, SoftJawNote, Stock};
 use solidcraft_kernel::{Body, BoolOp};
-use solidcraft_math::{Aabb3, Vec3};
+use solidcraft_geom::Aabb3;
+use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_solids::{FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
 use crate::Session;

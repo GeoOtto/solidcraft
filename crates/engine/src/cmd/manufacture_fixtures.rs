@@ -326,8 +326,8 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
             super::manufacture_fixture_solids::fixture_solids(setup, Some(Path::new(folder)), stock_box, &|| false).map_err(|e| bad(CMD, e))?;
         // The file findings were added above; add only what reading the models found besides.
         let st = s.world_state()?;
-        let parts = super::manufacture_soft_jaws::part_bodies(setup, st);
-        let held = super::manufacture_soft_jaws::held(setup, st);
+        let parts = super::manufacture_soft_jaws::part_bodies(setup, &st);
+        let held = super::manufacture_soft_jaws::held(setup, &st);
         let cut = super::manufacture_soft_jaws::cut_to_part(&mut solids, setup, &held, &|| false);
         findings.extend(super::manufacture_soft_jaws::overlaps(&solids, setup, &held, &cut.done).map_err(|e| bad(CMD, e))?);
         findings.extend(cut.findings);
