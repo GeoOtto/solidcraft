@@ -683,3 +683,55 @@ fn a_design_opened_on_the_manufacture_tab_generates_its_toolpaths() {
     }
     panic!("the opened design's toolpaths were never generated");
 }
+
+#[test]
+fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
+    let tags = [
+        "face",
+        "contour2d",
+        "pocket2d",
+        "adaptive2d",
+        "slot",
+        "chamfer2d",
+        "drill",
+        "thread_mill",
+        "bore",
+        "trace",
+        "adaptive3d",
+        "parallel3d",
+        "scallop3d",
+        "pencil3d",
+        "contour3d",
+        "steep_shallow3d",
+        "engrave",
+        "probe",
+        "scribe",
+        "dovetail_flanks",
+        "locked",
+        "manual_nc",
+    ];
+    // Every strategy the contract has, as serde names it (its "expected one of" list), is in the
+    // table: a new strategy fails here instead of quietly showing the Generate picture (Vera).
+    let unknown = serde_json::from_value::<solidcraft_engine::doc::manufacture::model::Strategy>(json!({"strategy": "not a strategy"}))
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    let listed: Vec<&str> = unknown.split('`').skip(3).step_by(2).collect();
+    assert!(listed.len() >= tags.len(), "serde's list of strategies: {unknown}");
+    for tag in &listed {
+        assert!(tags.contains(tag), "strategy `{tag}` has no picture in strategy_icon");
+    }
+    let mut seen = std::collections::HashSet::new();
+    for tag in tags {
+        let icon = strategy_icon(tag);
+        assert!(icon != "cam_generate" && seen.insert(icon), "{tag}: {icon}");
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "{tag}: no artwork for {icon}");
+    }
+    for icon in ["cam_setup", "cam_tool", "cam_stock", "cam_fixture", "cam_simulate", "cam_post", "cam_generate", "cam_program", "cam_template"] {
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "no artwork for {icon}");
+    }
+    // A 3-axis operation names its strategy beside its kind; a 3+2 one inside it.
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "three_axis", "strategy": "pocket2d"}})), "cam_pocket");
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "positional", "strategy": {"strategy": "drill"}}})), "cam_drill");
+    assert_eq!(operation_icon(&json!({"kind": "garbled"})), "cam_generate");
+}
