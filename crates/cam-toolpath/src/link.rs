@@ -232,7 +232,7 @@ fn vertices(region: &[Region2]) -> Option<Vec<Vec2>> {
 
 /// The point of `region`'s loops nearest `p` (which lies outside it), moved [`TOL_LINK`] on
 /// into the region. `None` for a region with a segment that is not a line or an arc.
-fn nearest_inside(region: &[Region2], p: Vec2) -> Option<Vec2> {
+pub(crate) fn nearest_inside(region: &[Region2], p: Vec2) -> Option<Vec2> {
     let mut best: Option<(f64, Vec2)> = None;
     for r in region {
         for lp in r.loops() {

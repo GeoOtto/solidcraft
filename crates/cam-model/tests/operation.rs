@@ -541,3 +541,21 @@ fn a_contour_saves_open_chain_only_when_set() {
     assert!(text.contains("\"open_chain\":true"), "{text}");
     assert_eq!(serde_json::from_str::<OperationKind>(&text).unwrap(), open);
 }
+
+/// Another tool on a facing keeps the run past the stock and the arc's share of the diameter
+/// (Verify Vera): a 3 in mill's .079 in stays .079 in on a 4 in one.
+#[test]
+fn a_face_keeps_its_run_out_when_the_tool_changes() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    let saved = FaceEnds::of(3.0 * IN, 0.079 * IN, 0.2);
+    let bigger = saved.for_another_tool(3.0 * IN, 4.0 * IN);
+    assert!((bigger.extension - 2.079 * IN).abs() < 1e-9 && (bigger.arc_radius - 0.8 * IN).abs() < 1e-9, "{bigger:?}");
+    let back = bigger.for_another_tool(4.0 * IN, 3.0 * IN);
+    assert!((back.extension - saved.extension).abs() < 1e-9 && (back.arc_radius - saved.arc_radius).abs() < 1e-9, "{back:?}");
+    // A short run past the stock never goes below none, and no usable diameter changes nothing.
+    assert_eq!(FaceEnds { extension: 1.0, arc_radius: 0.0 }.for_another_tool(50.0, 10.0).extension, 0.0);
+    for (old, new) in [(0.0, 10.0), (10.0, f64::NAN), (f64::INFINITY, 10.0), (10.0, 10.0)] {
+        assert_eq!(saved.for_another_tool(old, new), saved, "{old} {new}");
+    }
+}

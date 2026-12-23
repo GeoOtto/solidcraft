@@ -98,6 +98,8 @@ pub(crate) fn from_above(from: [f64; 3], m: &Move) -> Option<Seg2> {
     let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
     match &m.kind {
         MoveKind::Linear => Some(Seg2::Line { a, b }),
+        // An upright arc (a facing pass's way down and up) runs straight, seen from above.
+        MoveKind::Arc { normal, .. } if normal[2].abs() < 1e-9 => Some(Seg2::Line { a, b }),
         MoveKind::Arc { center, normal, ccw } => {
             let c = Vec2::new(center[0], center[1]);
             let (from, to) = (a - c, b - c);
@@ -114,5 +116,26 @@ pub(crate) fn from_above(from: [f64; 3], m: &Move) -> Option<Seg2> {
             Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.atan2(from.x), sweep })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_cam_model::MoveRole;
+
+    #[test]
+    fn an_upright_arc_is_a_straight_line_from_above() {
+        // A quarter turn up off a face, in the XZ plane, and one lying flat.
+        let up = Move {
+            kind: MoveKind::Arc { center: [10.0, 5.0, 3.0], normal: [0.0, 1.0, 0.0], ccw: false },
+            ..Move::linear([13.0, 5.0, 3.0], 100.0, MoveRole::Auto)
+        };
+        assert_eq!(from_above([10.0, 5.0, 0.0], &up), Some(Seg2::Line { a: Vec2::new(10.0, 5.0), b: Vec2::new(13.0, 5.0) }));
+        let flat = Move {
+            kind: MoveKind::Arc { center: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw: true },
+            ..Move::linear([0.0, 3.0, 0.0], 100.0, MoveRole::Auto)
+        };
+        assert!(matches!(from_above([3.0, 0.0, 0.0], &flat), Some(Seg2::Arc { sweep, .. }) if (sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-9));
     }
 }
