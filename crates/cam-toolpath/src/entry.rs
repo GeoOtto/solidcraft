@@ -219,8 +219,9 @@ impl Extent {
         else {
             return round;
         };
-        // Each quarter of an arc stands off its own ends by no more than this.
-        let off = radius * (1.0 - (sweep / 8.0).cos());
+        // Each quarter of an arc stands off its own ends by r (1 - cos(sweep / 8)), at most this.
+        let half = sweep / 8.0;
+        let off = radius * half * half / 2.0;
         let quarters = [0.25, 0.5, 0.75].map(|t| cut.point_at(t));
         let all = quarters.into_iter().fold(round, |e, p| e.with(Extent([p.x, p.y], [p.x, p.y])));
         Extent([all.0[0] - off, all.0[1] - off], [all.1[0] + off, all.1[1] + off])
