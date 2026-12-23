@@ -3292,22 +3292,7 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
     Ok(Some((steps, areas)))
 }
 
-/// The rapid rate a lift is timed at against a link (mm/min): 1000 in/min, at or under every
-/// machine in the shop.
-pub const LIFT_RAPID: f64 = 25_400.0;
-
-/// How many times the cutting feed a link over cut floor runs (George 2026-12-22, beside Fusion:
-/// his links fed at the cutting feed took minutes).
-pub const LINK_FEED_TIMES: f64 = 3.0;
-
-/// The fastest link feed (mm/min): 200 in/min.
-pub const LINK_FEED_MOST: f64 = 5080.0;
-
-/// The feed of a link over cut floor for a cutting feed `cutting`: [`LINK_FEED_TIMES`] as fast,
-/// at most [`LINK_FEED_MOST`], never slower than the cut.
-pub fn link_feed(cutting: f64) -> f64 {
-    (cutting * LINK_FEED_TIMES).min(LINK_FEED_MOST).max(cutting)
-}
+pub use solidcraft_cam_surface::hop::{LIFT_RAPID, LINK_FEED_MOST, LINK_FEED_TIMES, link_feed};
 
 /// The longest link worth staying down for instead of a lift `drop` above the floor and back,
 /// the link at `feeds.cutting`: a lift rapids up and across `d` at [`LIFT_RAPID`] and feeds back
@@ -3407,7 +3392,7 @@ fn cut_plan_spread<K: Regions>(
                     None,
                 )?)
             {
-                path.retract_and_land(hs, z_above, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                enter_above(&mut path, hs, z_above, i > 0, passes, &link_feeds);
             }
             if piece.seed.is_none() {
                 descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
@@ -3553,7 +3538,9 @@ fn cut_plan_spread<K: Regions>(
                         // floor the tool's centre has not crossed.
                         path.retract_and_land(q, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
                         path.segs_at_slowed(segs, z, slowed);
-                    } else if let Some(floor) = floor_beside(kernel, before, arcs_in, chain.segs.first().map_or(q, |s| s.start()))? {
+                    } else if let Some(floor) =
+                        floor_beside(kernel, before, arcs_in, chain.segs.first().map_or(q, |s| s.start()), BESIDE_STEPOVERS * ae)?
+                    {
                         // Straight down on floor already cut (or in the air beside the stock) next
                         // to the pass, and across into it at the cutting feed. Ramped down along the
                         // pass, a round about the part was fed its whole way down outside the stock.
@@ -3565,7 +3552,7 @@ fn cut_plan_spread<K: Regions>(
                         path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
-                        path.retract_and_land(q, z_above, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        enter_above(&mut path, q, z_above, i > 0, passes, &link_feeds);
                         descend_on_loop(&mut path, &chain.segs, z_above, z, passes, feeds, slowed);
                     }
                 }
@@ -3827,10 +3814,27 @@ pub fn clear_level_air<K: Regions>(
     Ok(made)
 }
 
+/// Up and down over `p` to `z_above`, the floor of the level above: fast where the level before was
+/// cut in this same plan, so its column is open. Over the first level the column is not known to be
+/// (the stock can stand higher than the operation's top): the plunge feed from over the stock.
+fn enter_above(path: &mut Path, p: Vec2, z_above: f64, cut_before: bool, passes: &Passes, links: &Feeds) {
+    if cut_before {
+        path.retract_and_land(p, z_above, passes.retract_height, passes.clearance_height, links.cutting);
+    } else {
+        path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
+    }
+}
+
+/// How far (in stepovers) the floor a tool comes down on may be from the pass beside it
+/// ([`floor_beside`]): the pass before lies a stepover off, and farther than that the way across
+/// would be a cut of its own.
+const BESIDE_STEPOVERS: f64 = 1.5;
+
 /// Where the tool may come straight down beside a pass that starts at `q`: `q` itself where it lies
 /// in `cut` (floor the tool has cleared, or air), else the nearest point of `cut`, from which the
-/// straight way to `q` stays inside `within`. `None` when there is no such point.
-fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: Vec2) -> Result<Option<Vec2>, ToolpathError> {
+/// straight way to `q` stays inside `within` and is no longer than `reach`. `None` when there is no
+/// such point.
+fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: Vec2, reach: f64) -> Result<Option<Vec2>, ToolpathError> {
     let on = |p: Vec2| -> Result<bool, ToolpathError> {
         for region in cut {
             if kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
@@ -3843,7 +3847,7 @@ fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: 
         return Ok(Some(q));
     }
     match crate::link::nearest_inside(cut, q) {
-        Some(p) if on(p)? && link_inside(kernel, within, p, q)? => Ok(Some(p)),
+        Some(p) if p.dist(q) <= reach && on(p)? && link_inside(kernel, within, p, q)? => Ok(Some(p)),
         _ => Ok(None),
     }
 }
@@ -3952,7 +3956,7 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64, clear: f64,
                 // A light cut goes faster, so the chip stays as thick as at the
                 // full stepover (George 2026-12-16: "vary the feed with the load"): the chip
                 // thins as the sine of the engagement angle.
-                let up = (limit.min(std::f64::consts::FRAC_PI_2).sin() / worst.max(1e-3).sin()).min(up_to.min(FEED_UP_MAX));
+                let up = (limit.min(std::f64::consts::FRAC_PI_2).det_sin() / worst.max(1e-3).det_sin()).min(up_to.min(FEED_UP_MAX));
                 let up = (up / SLOW_STEP).floor() * SLOW_STEP;
                 if up <= 1.0 + 1e-9 {
                     continue;
@@ -4444,14 +4448,16 @@ mod tests {
         let one = |x0: f64, x1: f64| [Region2 { outer: rect(x0, -10.0, x1, 10.0), holes: vec![] }];
         let (cut, all) = (one(0.0, 10.0), one(0.0, 30.0));
         let on = Vec2::new(5.0, 1.0);
-        assert_eq!(floor_beside(&k, &cut, &all, on).unwrap(), Some(on));
-        let beside = floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0)).unwrap().unwrap();
+        assert_eq!(floor_beside(&k, &cut, &all, on, 5.0).unwrap(), Some(on));
+        let beside = floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0), 5.0).unwrap().unwrap();
         // A hair inside the cut floor's edge (`nearest_inside`), not on it.
         assert!(beside.x <= 10.0 && beside.dist(Vec2::new(10.0, 3.0)) < 0.05, "{beside:?}");
         // A gap the way across would leave the area through: no way down there.
         let apart = [one(0.0, 11.0), one(11.5, 30.0)].concat();
-        assert_eq!(floor_beside(&k, &cut, &apart, Vec2::new(12.0, 3.0)).unwrap(), None);
-        assert_eq!(floor_beside(&k, &[], &all, on).unwrap(), None);
+        assert_eq!(floor_beside(&k, &cut, &apart, Vec2::new(12.0, 3.0), 5.0).unwrap(), None);
+        assert_eq!(floor_beside(&k, &[], &all, on, 5.0).unwrap(), None);
+        // Farther across than asked: the way there would be a cut of its own.
+        assert_eq!(floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0), 1.5).unwrap(), None);
     }
 
     #[test]

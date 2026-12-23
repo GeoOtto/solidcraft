@@ -5168,6 +5168,50 @@ fn the_feed_height_stands_above_carried_stock_left_higher_than_the_top() {
     assert!((low - 25.0).abs() < 1e-9, "lowest rapid {low}");
 }
 
+/// Stock standing higher than a 2D Adaptive's top: nothing says the column over the first level is
+/// open, so the way down to the top runs at the plunge feed. Over the levels already cut it is
+/// fast to a landing above the last floor (Vera, 2026-12-23).
+#[test]
+fn an_adaptive_comes_down_fast_only_over_levels_it_has_cut() {
+    use solidcraft_cam_toolpath::remaining::Remaining;
+    struct Tall;
+    impl Remaining for Tall {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(vec![region(rect(0.0, 0.0, 140.0, 40.0), vec![])])
+        }
+        fn top(&self) -> Option<f64> {
+            Some(8.0)
+        }
+    }
+    // Two pockets, so each level is entered over the last after a lift.
+    let two = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![]), region(rect(100.0, 0.0, 140.0, 40.0), vec![])];
+    let geo = Geometry { regions: two, ..Default::default() };
+    let mut s = setup();
+    s.stock = Stock::FromSetup { setup: "s0".into(), cuts: vec![] };
+    let mut p = passes(0.0, -30.0, 10.0, 4.0);
+    p.retract_height = 25.0;
+    p.clearance_height = 30.0;
+    let clear =
+        op(Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false });
+    let tp = generate_with(&K, &s, &clear, &tool(), &geo, Some(&Tall), None, Stop::NEVER).unwrap();
+    let plunge = tp.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| m.feed).fold(f64::INFINITY, f64::min);
+    let mut at = [f64::NAN; 3];
+    let (mut first, mut fast) = (None, 0);
+    for m in tp.moves.iter().filter(|m| !m.kind.is_marker()) {
+        if m.kind == MoveKind::Linear && m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] - 1e-6 {
+            first.get_or_insert(m.feed);
+            if m.feed > plunge {
+                // Only over floor cut, and never below the landing over it.
+                assert!(at[2] > -10.0 - 1e-6 && m.to[2] >= -20.0 + 2.54 - 1e-6 && m.to[2] < 0.0, "{at:?} {m:?}");
+                fast += 1;
+            }
+        }
+        at = m.to;
+    }
+    assert_eq!(first, Some(plunge), "the first way down, through stock over the top");
+    assert!(fast > 0, "no way down over a cut level went fast");
+}
+
 #[test]
 fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
     let geo = Geometry {

@@ -84,6 +84,7 @@ fn settings() -> SteepShallow {
         smoothing: None,
         edge_band: None,
         spiral: false,
+        wall_left: 0.0,
     }
 }
 
@@ -343,6 +344,47 @@ fn george_plate() -> solidcraft_kernel::Body {
         b = ok(solidcraft_kernel::ops::boolean(&b, &h, BoolOp::Cut)).expect("side hole");
     }
     ok(solidcraft_kernel::fillet_radii(&b, &[(Vec3::new(55.0, 40.0, -9.5), 4.0), (Vec3::new(55.0, 55.0, -9.5), 4.0)]))
+}
+
+/// A holder that keeps the contours off a picked wall is named though every one of them is dropped
+/// for not touching it: the walls of a slot 25 deep under a holder 12 above the tip that goes in
+/// with 1 mm to spare a side and stands wider than the flutes. The slot's own floor picked says
+/// nothing of the walls (Vera, 2026-12-23).
+#[test]
+fn a_holder_that_keeps_every_contour_off_the_picked_walls_is_named() {
+    use solidcraft_cam_surface::picked::Picked;
+    use solidcraft_kernel::ops::BoolOp;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -30.0), Vec3::new(40.0, 40.0, 0.0)));
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -13.0, -25.0), Vec3::new(30.0, 13.0, 5.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&block, &slot, BoolOp::Cut)).expect("a slot");
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    // The part as facets, as the app reads it.
+    let faceted = facets_of(&body, 0.001);
+    let mut t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    t.flute_length = 8.0;
+    t.shoulder_length = 10.0;
+    t.body_length = 12.0;
+    t.holder = Some(solidcraft_cam_model::Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 24.0, upper_diameter: 24.0 }],
+    });
+    let stack = Stack::of(&t, 0.0).unwrap();
+    // Only heights where the holder is down inside the slot.
+    let s = SteepShallow { stepdown: 2.0, top: -14.0, floor: -20.0, link_z: 10.0, ..settings() };
+    let region = vec![vec![[-34.0, -17.0], [34.0, -17.0], [34.0, 17.0], [-34.0, 17.0]]];
+    let run = |keep: &dyn Fn(&[f64; 3], &[f64; 3]) -> bool| {
+        let mut some = whole.clone();
+        some.patches.retain(|p| keep(&p.bounds.min, &p.bounds.max));
+        assert!(!some.patches.is_empty());
+        steep_shallow(&Picked { whole: &faceted, picked: &some }, &stack, &region, &s, Stop::NEVER).unwrap()
+    };
+    let says = |got: &solidcraft_cam_surface::parallel::Planned| got.findings.iter().any(|f| matches!(f.kind, FindingKind::HolderLimited { .. }));
+    let walls = run(&|lo, hi| (hi[1] - lo[1]).abs() < 1e-6 && lo[1].abs() < 14.0);
+    assert!(!walls.moves.iter().any(|m| m.kind == MoveKind::Linear && m.to[2] < -13.0), "the holder keeps every contour off: {:?}", walls.moves);
+    assert!(says(&walls), "{:?}", walls.findings);
+    let floor = run(&|lo, hi| (lo[2] + 25.0).abs() < 1e-6 && (hi[2] + 25.0).abs() < 1e-6);
+    assert!(!says(&floor), "{:?}", floor.findings);
 }
 
 #[test]
@@ -984,15 +1026,17 @@ fn passes_link_low_instead_of_at_the_link_height() {
     let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
     let stack = ball(6.0);
     let region = square(20.0);
-    let ups = |direction: CutDirection| {
-        let set = SteepShallow { stepdown: 4.0, stepover: 2.0, direction, ..settings() };
+    let ups = |direction: CutDirection, link_z: f64| {
+        let set = SteepShallow { stepdown: 4.0, stepover: 2.0, direction, link_z, ..settings() };
         let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
         plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count()
     };
-    // Both ways stays down or hops low over the boss; one way goes back over the floor just cut
-    // for its next pass, low too. Only the few longest ways round go up.
-    let (one, both) = (ups(CutDirection::Climb), ups(CutDirection::Both));
+    // Both ways stays down or hops low over the boss. One way goes back the length of the part for
+    // its next pass: low too where that is quicker (a link height far up, as out of a deep
+    // pocket); else it goes up, the low way being a feed and not a rapid.
+    let both = ups(CutDirection::Both, 30.0);
+    let one = ups(CutDirection::Climb, 400.0);
     assert!(one <= 8 && both <= 8, "to the link height: both ways {both} times, one way {one}");
 }
 

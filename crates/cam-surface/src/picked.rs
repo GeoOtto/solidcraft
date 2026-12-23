@@ -7,6 +7,7 @@
 
 use crate::search::{Drop, Fit, MoveCheck, Surface, Touching};
 use crate::{Box3, Part3d, Stack, Stop, SurfaceError};
+use solidcraft_math::prelude::*;
 
 /// The whole part, and the faces of it picked to finish.
 #[derive(Clone, Copy, Debug)]
@@ -97,7 +98,7 @@ fn stretches<E>(
     tolerance: f64,
     touches: &dyn Fn([f64; 3]) -> Result<bool, E>,
 ) -> Result<Vec<Vec<[f64; 3]>>, E> {
-    let dist = |a: [f64; 3], b: [f64; 3]| (b[0] - a[0]).hypot(b[1] - a[1]).hypot(b[2] - a[2]);
+    let dist = |a: [f64; 3], b: [f64; 3]| (b[0] - a[0]).det_hypot(b[1] - a[1]).det_hypot(b[2] - a[2]);
     let mid = |a: [f64; 3], b: [f64; 3], t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])];
     let Some(&first) = pass.first() else { return Ok(Vec::new()) };
     // Runs of points, on and off the faces in turn.

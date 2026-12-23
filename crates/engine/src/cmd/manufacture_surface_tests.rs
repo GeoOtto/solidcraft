@@ -1105,29 +1105,108 @@ fn a_round_end_is_read_where_it_touches_the_stock() {
 #[test]
 fn a_ridge_between_two_places_read_is_not_taken_for_lower_than_it_is() {
     const TOP: f64 = 5.0;
-    for (radius, corner) in [(6.35, 6.35), (12.7, 12.7), (12.7, 3.0)] {
+    for (radius, corner) in [(6.35, 6.35), (12.7, 12.7), (12.7, 3.0), (6.35, 0.0)] {
         // A ridge along Y at `at`, thinner than anything.
         let ridge = |at: f64| move |x: f64, _y: f64, r: f64| Some(Some(if (x - at).abs() <= r { TOP } else { 0.0 }));
         let flat = radius - corner;
         let rise = |out: f64| if out <= flat { 0.0 } else { corner - (corner * corner - (out - flat).powi(2)).max(0.0).sqrt() };
+        // Places read `radius` apart, as along a rapid: the tool's axis anywhere within half a step
+        // of the middle one is never taken for lower than the highest of the three.
         let half = 0.5 * radius;
         for k in 0..=60 {
             let at = f64::from(k) * 0.02 * (radius + half);
-            // The tip's lowest over the ridge, its axis anywhere within half a step.
             let real = (0..=1000)
                 .map(|j| (at - half * (f64::from(j) / 500.0 - 1.0)).abs())
                 .filter(|out| *out <= radius)
                 .map(|out| TOP - rise(out))
                 .fold(0.0, f64::max);
             let tops = StockTops::GivenRound(Box::new(ridge(at)), corner);
-            let got = tops.near(0.0, 0.0, Reach::from(radius).along(half)).flatten().unwrap();
+            let read = |x: f64| tops.near(x, 0.0, Reach::from(radius).along(half)).flatten().unwrap();
+            let got = [-radius, 0.0, radius].map(read).into_iter().fold(0.0, f64::max);
             assert!(got >= real - 1e-9, "ridge at {at}, tool {radius}: read {got}, the tool stands at {real}");
-            // The rapid's own way: ends and middle, 0.2 mm over the ridge.
-            let mut moves = vec![rapid([-2.0 * radius, 0.0, TOP + 0.2]), rapid([2.0 * radius, 0.0, TOP + 0.2])];
-            feed_into_stock(&mut moves, &tops, radius, FINISH_FROM, 1000.0, 300.0);
-            assert_eq!(moves.last().unwrap().kind, MoveKind::Linear, "ridge at {at}, tool {radius}: {moves:?}");
+            // The rapid's own way, level and slanted, passing just too close over the ridge: fed.
+            for drop in [0.0, 2.0, 5.0, 12.0, -5.0] {
+                let near = (0..=4000)
+                    .map(|j| f64::from(j) / 4000.0)
+                    .map(|t| ((4.0 * t - 2.0) * radius - at, t))
+                    .filter(|(out, _)| out.abs() <= radius)
+                    .map(|(out, t)| rise(out.abs()) - t * drop)
+                    .fold(f64::INFINITY, f64::min);
+                let from = TOP + SIDEWAYS_CLEAR - 0.01 - near;
+                let mut moves = vec![rapid([-2.0 * radius, 0.0, from]), rapid([2.0 * radius, 0.0, from - drop])];
+                let fed = feed_into_stock(&mut moves, &tops, radius, FINISH_FROM, 1000.0, 300.0);
+                assert!(fed.changed > 0, "ridge at {at}, tool {radius} (corner {corner}), {drop} down: {moves:?}");
+            }
         }
     }
+}
+
+/// A rapid across a face of the blank no tool has cut keeps the .1 in a rapid down does; across a
+/// cut one it keeps [`SIDEWAYS_CLEAR`].
+#[test]
+fn a_rapid_across_a_raw_face_keeps_a_tenth_of_an_inch() {
+    let flat = || Box::new(|_: f64, _: f64, _: f64| Some(Some(5.0)));
+    let across = |tops: &StockTops<'_>, over: f64| {
+        let mut moves = vec![rapid([0.0, 0.0, 5.0 + over]), rapid([20.0, 0.0, 5.0 + over])];
+        feed_into_stock(&mut moves, tops, 3.0, FINISH_FROM, 1000.0, 300.0);
+        // The straight rapid is still there: neither fed nor taken up and over.
+        let (at, last) = (moves[moves.len() - 2].to, moves.last().unwrap());
+        last.kind == MoveKind::Rapid && at == [0.0, 0.0, 5.0 + over]
+    };
+    let (raw, cut) = (StockTops::GivenRaw(flat()), StockTops::Given(flat()));
+    assert!(across(&raw, PLUNGE_FROM + 0.01) && !across(&raw, PLUNGE_FROM - 0.01));
+    assert!(across(&cut, SIDEWAYS_CLEAR + 0.01) && !across(&cut, SIDEWAYS_CLEAR - 0.01));
+}
+
+/// A low hop's way across is a feed: a machine's rapid goes at 45 degrees first and then along one
+/// axis, into a boss the straight line passes (Verify Vera, 2026-12-23: from X0 Y0 to X2 Y.6 with a
+/// 1/4 in ball, a 1/2 in boss at X.75 Y.75). Up and down stay rapids, a way across at the link height
+/// too, and so does nothing else change.
+#[test]
+fn a_low_hop_crosses_at_a_feed_beside_a_boss() {
+    let inch = 25.4;
+    let link = |to: [f64; 3]| Move { role: MoveRole::Link, ..rapid(to) };
+    let ends = [[0.0, 0.0], [2.0 * inch, 0.6 * inch]];
+    let boss = |p: [f64; 2]| (p[0] - 0.75 * inch).hypot(p[1] - 0.75 * inch) - 0.375 * inch;
+    let along = |a: [f64; 2], b: [f64; 2]| {
+        (0..=100).map(|k| f64::from(k) / 100.0).map(|t| boss([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])])).fold(f64::INFINITY, f64::min)
+    };
+    // The line clears the boss; the rapid's own way does not.
+    let bend = [0.6 * inch, 0.6 * inch];
+    assert!(along(ends[0], ends[1]) > 0.1 * inch && along(ends[0], bend).min(along(bend, ends[1])) < -0.2 * inch);
+    let hop = vec![rapid([0.0, 0.0, 20.0]), link([0.0, 0.0, 2.0]), link([ends[1][0], ends[1][1], 2.0]), link([ends[1][0], ends[1][1], 1.0])];
+    let tops = StockTops::Given(Box::new(|_, _, _| Some(None)));
+    let mut moves = hop.clone();
+    feed_into_stock(&mut moves, &tops, 0.125 * inch, FINISH_FROM, 1143.0, 300.0);
+    assert_eq!(moves.len(), hop.len());
+    assert_eq!((&moves[2].kind, moves[2].feed, moves[2].role), (&MoveKind::Linear, hop::link_feed(1143.0), MoveRole::Link));
+    assert!([0, 1, 3].iter().all(|k| moves[*k] == hop[*k]), "{moves:?}");
+    // At the link height it was a rapid and stays one.
+    let mut high = vec![rapid([0.0, 0.0, 20.0]), rapid([50.0, 10.0, 20.0])];
+    feed_into_stock(&mut high, &tops, 0.125 * inch, FINISH_FROM, 1143.0, 300.0);
+    assert_eq!(high[1].kind, MoveKind::Rapid);
+    // Over stock in the way: up, across at a feed, down.
+    let wall = StockTops::Given(Box::new(|x: f64, _, r: f64| Some(Some(if (x - 25.0).abs() <= r { 10.0 } else { 0.0 }))));
+    let mut moves = hop;
+    feed_into_stock(&mut moves, &wall, 0.125 * inch, FINISH_FROM, 1143.0, 300.0);
+    let mut at = moves[0].to;
+    for m in &moves[1..] {
+        let sideways = (m.to[0] - at[0]).hypot(m.to[1] - at[1]) > 1e-9;
+        assert!(!sideways || (m.kind == MoveKind::Linear && m.to[2] >= 10.0 + SIDEWAYS_CLEAR), "{moves:?}");
+        at = m.to;
+    }
+}
+
+/// With no roughing before it, a hop between two passes meets the blank as it came: said, though a
+/// hop past what a roughing leaves beside it is not.
+#[test]
+fn a_low_hop_through_the_blank_itself_says_no_roughing_has_been() {
+    let link = |to: [f64; 3]| Move { role: MoveRole::Link, ..rapid(to) };
+    let hop = || vec![rapid([0.0, 0.0, 20.0]), link([0.0, 0.0, 2.0]), link([10.0, 0.0, 2.0]), link([10.0, 0.0, 1.0])];
+    let flat = || Box::new(|_: f64, _: f64, _: f64| Some(Some(8.0)));
+    let said = |tops: &StockTops<'_>| feed_into_stock(&mut hop(), tops, 3.0, FINISH_FROM, 1000.0, 300.0).through.is_some();
+    assert!(said(&StockTops::GivenRaw(flat())));
+    assert!(!said(&StockTops::Given(flat())));
 }
 
 /// A face of the blank is told from one a tool has cut in any view: straight down, from the side
@@ -1136,7 +1215,11 @@ fn a_ridge_between_two_places_read_is_not_taken_for_lower_than_it_is() {
 fn a_face_of_the_blank_is_told_from_a_cut_one() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
-    run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "box", "min": [0, 0, 0], "max": [40, 30, 20]}}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "box", "min": [0, 0, 0], "max": [40, 30, 20]}}),
+    );
     let mut setup = s.doc.manufacture.setups[0].clone();
     let blank = |setup: &Setup, z: [f64; 3], x: [f64; 3]| Blank::of(setup, &plane_frame(&setup.wcs, Some(([0.0; 3], x, z))).unwrap());
     let down = blank(&setup, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).unwrap();
@@ -1155,7 +1238,8 @@ fn a_face_of_the_blank_is_told_from_a_cut_one() {
     assert!(tipped.may_be(z - lower, x, 15.0, 3.0) && !tipped.may_be(z - lower - 0.1, x, 15.0, 3.0));
     assert!(Blank::Unknown.may_be(-100.0, 0.0, 0.0, 1.0));
     // A bar: its end is told, its side is not.
-    setup.stock = serde_json::from_value(serde_json::json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 10.0, "z_min": 0.0, "z_max": 20.0})).unwrap();
+    setup.stock =
+        serde_json::from_value(serde_json::json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 10.0, "z_min": 0.0, "z_max": 20.0})).unwrap();
     let end = blank(&setup, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).unwrap();
     assert!(end.may_be(20.0, 0.0, 0.0, 3.0) && !end.may_be(19.9, 0.0, 0.0, 3.0));
     assert!(blank(&setup, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]).is_none());
@@ -1243,7 +1327,11 @@ fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
     // How much the roughing leaves on the step's wall, half an inch behind the front.
     let (wall, left) = (-0.5 * IN, 0.01 * IN);
     let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 2.0 * IN, "width": 2.0 * IN, "height": IN, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 2.0 * IN, "width": 2.0 * IN, "height": IN, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
     run(
         &mut s,
         "solid.box",

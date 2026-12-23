@@ -395,6 +395,13 @@ pub fn rough_outside<K: Regions + Sync>(
     outside: Option<Outside<'_>>,
 ) -> Result<Roughed, Rough3dError> {
     let mut got = rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, outside)?;
+    // Down through what the levels above really cut, at the link feed.
+    let stop = match surface_stop.flag() {
+        Some(f) => Stop::on(f),
+        None => Stop::NEVER,
+    };
+    let corner = stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius - p.flat).fold(0.0, f64::max);
+    crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, crate::adaptive::link_feed(feeds.cutting), stop)?;
     // One warning per toolpath, not one a level.
     let mut seen = std::collections::BTreeSet::new();
     got.findings.retain(|f| match &f.kind {
