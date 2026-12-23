@@ -8,7 +8,7 @@ use solidcraft_cam_kinematics::{
     KinematicsError, Pose, TableTable, TiltPreference, WorkOffset, frame, haas_verticals, mazak_vc_ez_16x, pivot_is_nominal, umc_500, umc_750,
     vf_2ss, vf_9, with_mrzp,
 };
-use solidcraft_cam_model::{AxisKind, Machine};
+use solidcraft_cam_model::{AxisKind, BodyShape, Machine, Primitive};
 
 const EPS: f64 = 1e-9;
 
@@ -471,4 +471,40 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
     assert!((vf2.rapid_feed - 1400.0 * 25.4).abs() < 1e-9);
     assert_eq!(vf2.proshop_resources, ["VM-05"]);
     assert!((travel(&vf_9(), 'X') + 84.0 * 25.4).abs() < 1e-9);
+}
+
+/// The table's middle, in inches from home: the C centerline and the platter's top on a UMC, the
+/// middle of travel and Haas's home nose-to-table distance on a vertical. Nothing here is measured,
+/// and the Mazak's is not known.
+#[test]
+fn every_haas_says_where_its_table_is_and_that_it_is_not_measured() {
+    let inches = |m: &Machine| {
+        let t = m.table.as_ref().unwrap();
+        assert!(!t.measured && !t.source.is_empty(), "{}", m.id);
+        (t.middle.map(|v| v / 25.4), t.size.map(|v| v / 25.4), t.round)
+    };
+    let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+    for (m, middle) in [(umc_750(), [-12.8579, -10.0501, -20.6935]), (umc_500(), [-10.3516, -8.0030, -19.0252])] {
+        let (at, _, round) = inches(&m);
+        assert!(near(&at, &middle) && round, "{} {at:?}", m.id);
+        // The platter the machine check uses has the same top and middle.
+        let platter = m.models.iter().find(|b| b.id == "platter").unwrap();
+        let BodyShape::Primitives { shapes } = &platter.shape else { panic!("{}", m.id) };
+        let Primitive::Cylinder { base, radius, height, .. } = shapes[0] else { panic!("{}", m.id) };
+        let t = m.table.as_ref().unwrap();
+        assert!(near(&t.middle, &[base[0], base[1], base[2] + height]) && near(&t.size, &[radius * 2.0; 2]), "{}", m.id);
+    }
+    for m in haas_verticals() {
+        let (at, size, round) = inches(&m);
+        let travel = |c: char| m.head_axes.iter().chain(&m.table_axes).find(|a| a.address == c).unwrap().limits.min.unwrap() / 25.4;
+        assert!(near(&at[..2], &[travel('X') / 2.0, travel('Y') / 2.0]) && !round, "{} {at:?}", m.id);
+        // Haas's nearest is about 4 in over the table with Z all the way down.
+        let nearest = travel('Z') - at[2];
+        assert!((3.9..=4.3).contains(&nearest), "{} {nearest}", m.id);
+        assert!(size[0] >= size[1], "{}", m.id);
+    }
+    assert!(mazak_vc_ez_16x().table.is_none());
+    // Settings typed for another machine take its platter with them.
+    let moved = with_mrzp(umc_750(), -12.0 * 25.4, -10.0 * 25.4, -18.0 * 25.4);
+    assert!(near(&inches(&moved).0, &[-12.0, -10.0, -20.0]));
 }

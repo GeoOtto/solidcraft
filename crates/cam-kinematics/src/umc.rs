@@ -35,7 +35,7 @@
 //! posted programs do not depend on these; simulation and travel checks do. A machine re-measured
 //! after a crash or a service visit needs its new settings here (or through [`with_mrzp`]).
 
-use solidcraft_cam_model::{Axis, AxisKind, Machine, RotaryLimits};
+use solidcraft_cam_model::{Axis, AxisKind, Machine, RotaryLimits, TableTop};
 
 use crate::frame::Vec3;
 
@@ -109,6 +109,14 @@ fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, pl
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        // The platter's middle is the C centerline, as the MRZP has it. Its top is not on the control.
+        table: Some(TableTop {
+            middle: [pivot[0], pivot[1], crate::bodies::umc_platter_top(pivot, travel_in[2])],
+            size: [platter_mm; 2],
+            round: true,
+            measured: false,
+            source: "X and Y: the C centerline, Settings 255 and 256. Top 2.0 in under the B centerline (the shop's UMC-750 Fusion definition; taken for the UMC-500 too), not measured. Haas: platter diameter.".into(),
+        }),
     };
     with_mrzp(machine, pivot[0], pivot[1], pivot[2])
 }
@@ -143,10 +151,17 @@ pub fn pivot_is_nominal(machine: &Machine) -> bool {
 
 /// `machine` with its B/C pivot from the control's MRZP settings, in millimetres (a machine
 /// working in inches: multiply the settings by 25.4): `setting_255` the B centreline in X,
-/// `setting_256` the C centreline in Y, `setting_257` the B centreline in Z, each from home.
+/// `setting_256` the C centreline in Y, `setting_257` the B centreline in Z, each from home. The
+/// platter ([`Machine::table`]) goes with the pivot, since it turns about it.
 #[must_use]
 pub fn with_mrzp(mut machine: Machine, setting_255: f64, setting_256: f64, setting_257: f64) -> Machine {
     let pivot = [setting_255, setting_256, setting_257];
+    let before = machine.table_axes.iter().find(|a| a.kind == AxisKind::Rotary).map(|a| a.pivot);
+    if let (Some(table), Some(before)) = (&mut machine.table, before) {
+        for i in 0..3 {
+            table.middle[i] += pivot[i] - before[i];
+        }
+    }
     for axis in &mut machine.table_axes {
         if axis.kind == AxisKind::Rotary {
             axis.pivot = pivot;
