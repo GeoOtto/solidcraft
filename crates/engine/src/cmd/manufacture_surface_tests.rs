@@ -1007,15 +1007,78 @@ fn a_round_end_is_read_where_it_touches_the_stock() {
             let flat = radius - corner;
             let rise = |r: f64| if r <= flat { 0.0 } else { corner - (corner * corner - (r - flat).powi(2)).max(0.0).sqrt() };
             let real = points.iter().map(|p| height(p.0, p.1) - rise(p.2)).fold(f64::NEG_INFINITY, f64::max);
-            let got = round_top(top, radius, radius, corner).unwrap().unwrap();
+            let got = round_top(top, radius.into(), corner).unwrap().unwrap();
             assert!(got >= real - 1e-9, "stock {which}, corner {corner}: read {got}, the tool stands at {real}");
             assert!(got <= real + 0.25 * corner + 0.02, "stock {which}, corner {corner}: read {got}, the tool stands at {real}");
         }
     }
     // Nothing there, not told, and a flat end.
-    assert_eq!(round_top(|_| Some(None), 3.0, 3.0, 3.0), Some(None));
-    assert_eq!(round_top(|_| None, 3.0, 3.0, 3.0), None);
-    assert_eq!(round_top(|r| Some(Some(r)), 3.0, 3.0, 0.0), Some(Some(3.0)));
+    assert_eq!(round_top(|_| Some(None), 3.0.into(), 3.0), Some(None));
+    assert_eq!(round_top(|_| None, 3.0.into(), 3.0), None);
+    assert_eq!(round_top(|r| Some(Some(r)), 3.0.into(), 0.0), Some(Some(3.0)));
+}
+
+/// Verify Vera (2026-12-23): between two places a sideways rapid is read at, the ball's tip passes
+/// right over a thin ridge that is half a step from both. The reading is held against the ball
+/// swept over the half steps, finely, and a rapid too close over the ridge is fed wherever along it
+/// the ridge stands.
+#[test]
+fn a_ridge_between_two_places_read_is_not_taken_for_lower_than_it_is() {
+    const TOP: f64 = 5.0;
+    for (radius, corner) in [(6.35, 6.35), (12.7, 12.7), (12.7, 3.0)] {
+        // A ridge along Y at `at`, thinner than anything.
+        let ridge = |at: f64| move |x: f64, _y: f64, r: f64| Some(Some(if (x - at).abs() <= r { TOP } else { 0.0 }));
+        let flat = radius - corner;
+        let rise = |out: f64| if out <= flat { 0.0 } else { corner - (corner * corner - (out - flat).powi(2)).max(0.0).sqrt() };
+        let half = 0.5 * radius;
+        for k in 0..=60 {
+            let at = f64::from(k) * 0.02 * (radius + half);
+            // The tip's lowest over the ridge, its axis anywhere within half a step.
+            let real = (0..=1000)
+                .map(|j| (at - half * (f64::from(j) / 500.0 - 1.0)).abs())
+                .filter(|out| *out <= radius)
+                .map(|out| TOP - rise(out))
+                .fold(0.0, f64::max);
+            let tops = StockTops::GivenRound(Box::new(ridge(at)), corner);
+            let got = tops.near(0.0, 0.0, Reach::from(radius).along(half)).flatten().unwrap();
+            assert!(got >= real - 1e-9, "ridge at {at}, tool {radius}: read {got}, the tool stands at {real}");
+            // The rapid's own way: ends and middle, 0.2 mm over the ridge.
+            let mut moves = vec![rapid([-2.0 * radius, 0.0, TOP + 0.2]), rapid([2.0 * radius, 0.0, TOP + 0.2])];
+            feed_into_stock(&mut moves, &tops, radius, FINISH_FROM, 300.0);
+            assert_eq!(moves.last().unwrap().kind, MoveKind::Linear, "ridge at {at}, tool {radius}: {moves:?}");
+        }
+    }
+}
+
+/// A face of the blank is told from one a tool has cut in any view: straight down, from the side
+/// and tilted; a blank that can't be told, or one sawn by hand on the way, is raw everywhere.
+#[test]
+fn a_face_of_the_blank_is_told_from_a_cut_one() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "box", "min": [0, 0, 0], "max": [40, 30, 20]}}));
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    let blank = |setup: &Setup, z: [f64; 3], x: [f64; 3]| Blank::of(setup, &plane_frame(&setup.wcs, Some(([0.0; 3], x, z))).unwrap());
+    let down = blank(&setup, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).unwrap();
+    assert!(down.may_be(20.0, 5.0, 5.0, 3.0) && !down.may_be(19.9, 5.0, 5.0, 3.0));
+    // From the front (Y = 0): the face is at 0, what is behind it lower.
+    let side = blank(&setup, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+    assert!(side.may_be(0.0, 5.0, 5.0, 3.0) && !side.may_be(-0.1, 5.0, 5.0, 3.0));
+    // Tipped 22.2 degrees about Y: the top climbs across the view, and a disc of 3 takes in as much
+    // lower a place of it as it reaches.
+    let (sin, cos) = 22.2f64.to_radians().sin_cos();
+    let tipped = blank(&setup, [sin, 0.0, cos], [cos, 0.0, -sin]).unwrap();
+    // The blank's top at (20, 15, 20), in the view.
+    let (x, z) = (20.0 * cos - 20.0 * sin, 20.0 * sin + 20.0 * cos);
+    let lower = 3.0 * sin / cos;
+    assert!(tipped.may_be(z, x, 15.0, 0.0) && !tipped.may_be(z - 0.1, x, 15.0, 0.0));
+    assert!(tipped.may_be(z - lower, x, 15.0, 3.0) && !tipped.may_be(z - lower - 0.1, x, 15.0, 3.0));
+    assert!(Blank::Unknown.may_be(-100.0, 0.0, 0.0, 1.0));
+    // A bar: its end is told, its side is not.
+    setup.stock = serde_json::from_value(serde_json::json!({"kind": "cylinder", "center": [0, 0, 0], "radius": 10.0, "z_min": 0.0, "z_max": 20.0})).unwrap();
+    let end = blank(&setup, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).unwrap();
+    assert!(end.may_be(20.0, 0.0, 0.0, 3.0) && !end.may_be(19.9, 0.0, 0.0, 3.0));
+    assert!(blank(&setup, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]).is_none());
 }
 
 /// The area of a counter-clockwise outline of lines.
@@ -1157,14 +1220,26 @@ fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
     assert!(t.findings.iter().find(unread).is_none(), "{:?}", t.findings);
     let (mut downs, mut fed, mut lowest) = (0, 0.0, f64::INFINITY);
     let mut at: Option<[f64; 3]> = None;
+    // The ways down onto the blank's own front, that nothing has cut: a tool's width clear of the
+    // step. A blank can stand proud of its size, so the rapid stops a tenth of an inch over it.
+    let onto_blank = |to: [f64; 3]| {
+        let r = 0.15 * IN;
+        to[2] > -0.02 * IN && (to[0] < 0.3 * IN - r || to[0] > 1.7 * IN + r || to[1] < 0.4 * IN - r)
+    };
+    let mut raw = 0;
     for m in t.moves.iter().filter(|m| !m.kind.is_marker()) {
         if let Some(p) = at
             && m.kind == MoveKind::Linear
             && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) < 1e-9
             && m.to[2] < p[2] - 1e-9
         {
-            downs += 1;
-            fed += p[2] - m.to[2];
+            if onto_blank(m.to) {
+                raw += 1;
+                assert!(p[2] >= PLUNGE_FROM - 1e-6, "a rapid stops {} in over the blank's own face", p[2] / IN);
+            } else if m.to[2] < -0.02 * IN {
+                downs += 1;
+                fed += p[2] - m.to[2];
+            }
         }
         if m.kind == MoveKind::Rapid {
             lowest = f64::min(lowest, m.to[2]);
@@ -1173,6 +1248,7 @@ fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
     }
     assert!(downs > 0 && lowest < 0.5 * wall, "it comes down at a rapid into the step: {downs} ways down, lowest rapid {} in", lowest / IN);
     assert!(lowest >= wall + left - 1e-6, "a rapid goes into the stock left on the wall: {} in", lowest / IN);
+    assert!(raw > 0, "it cuts the blank's own front too");
     let each = fed / f64::from(downs) / IN;
     assert!(each < 0.08, "{downs} ways down feed {each} in each, {} in in all", fed / IN);
 }

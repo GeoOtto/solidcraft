@@ -2882,6 +2882,16 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     Some(chain)
 }
 
+/// The setup whose own stock the setups of `chain` (first to run first) cut, or `None` when a face
+/// was sawn by hand between two of them: such a face is as rough as the blank's.
+fn blank_setup<'a>(mfg: &'a solidcraft_doc::manufacture::Manufacture, chain: &[usize]) -> Option<&'a Setup> {
+    let sawn = |k: &usize| matches!(mfg.setups.get(*k).map(|su| &su.stock), Some(Stock::FromSetup { cuts, .. }) if !cuts.is_empty());
+    if chain.iter().any(sawn) {
+        return None;
+    }
+    mfg.setups.get(*chain.first()?)
+}
+
 /// One answer of [`stock_before`] kept: everything it was made from, and each setup's stock at
 /// its end.
 struct KeptStock {
@@ -3676,6 +3686,7 @@ fn strategy_toolpath(
         p.after_setup(&setup.id)
             .ok_or_else(|| "the simulation did not reach this setup".to_string())
             .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane))
+            .map(|left| left.with_blank(chain.as_deref().and_then(|c| blank_setup(mfg, c)), setup, work_plane))
     }) {
         Some(Ok(left)) => Some(left),
         Some(Err(why)) if goes_on => {
@@ -3914,7 +3925,7 @@ fn feed_finishing(
     let (tops, note) = match (readable, raw_top()) {
         (Some(left), _) if matches!(tool.kind, ToolKind::BallEndMill | ToolKind::BullNoseEndMill) && tool.taper_angle.is_none() => {
             let corner = if tool.kind == ToolKind::BallEndMill { radius } else { tool.corner_radius };
-            (StockTops::Round { left, radius, corner }, None)
+            (StockTops::Round { left, corner }, None)
         }
         (Some(l), _) => (StockTops::Left(l), None),
         (None, Some(top)) => (
