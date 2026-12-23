@@ -711,6 +711,8 @@ struct Field {
     apart: Vec<f64>,
     /// Per corner, whether passes from two sides meet there.
     ridge: Vec<bool>,
+    /// A place on a picked curve's edge that runs along none of the faces.
+    off: Option<P3>,
 }
 
 fn done(m: Mesh, d: Vec<f64>, slow: &[f64]) -> Field {
@@ -738,7 +740,7 @@ fn done(m: Mesh, d: Vec<f64>, slow: &[f64]) -> Field {
             }
         }
     }
-    Field { m, d, apart, ridge }
+    Field { m, d, apart, ridge, off: None }
 }
 
 /// The facets where fronts from two sides meet: the way in turns from one to the next.
@@ -760,12 +762,11 @@ fn outline(edges: &[((u32, u32), Sides)]) -> Vec<u32> {
     edges.iter().filter(|(_, s)| s[1] == NONE).flat_map(|(e, _)| [e.0, e.1]).collect()
 }
 
-/// The corners along `curve`: the ends of the sides that run along it, within `by`.
-fn along(m: &Mesh, edges: &[((u32, u32), Sides)], curve: &[Vec<P3>], by: f64) -> Vec<u32> {
-    let bits: Vec<(P3, P3)> = curve.iter().flat_map(|l| l.windows(2).filter_map(|w| Some((*w.first()?, *w.last()?)))).collect();
+/// The sides that run along `line`, within `by`.
+fn along(m: &Mesh, edges: &[((u32, u32), Sides)], line: &[P3], by: f64) -> Vec<(u32, u32)> {
     let on = |p: P3| {
-        bits.iter().any(|(a, b)| {
-            let (e, q) = (sub(*b, *a), sub(p, *a));
+        line.windows(2).any(|w| {
+            let (e, q) = (sub(w[1], w[0]), sub(p, w[0]));
             let t = (dot(q, e) / dot(e, e).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
             len(add(q, e, -t)) <= by
         })
@@ -775,18 +776,35 @@ fn along(m: &Mesh, edges: &[((u32, u32), Sides)], curve: &[Vec<P3>], by: f64) ->
         let (a, b) = (e.0 as usize, e.1 as usize);
         there[a] && there[b] && on(add(m.p[a], sub(m.p[b], m.p[a]), 0.5))
     };
-    edges.iter().map(|(e, _)| e).filter(|e| side(e)).flat_map(|e| [e.0, e.1]).collect()
+    edges.iter().map(|(e, _)| *e).filter(side).collect()
 }
 
 /// How far from the first curve to the second each corner is, in passes: as many as the widest
 /// place between them needs, so no two passes are more than one apart there.
 fn between(m: Mesh, slow: &[f64], curves: &[Vec<Vec<P3>>; 2], by: f64) -> Result<Field, SurfaceError> {
     let edges = m.edges();
-    let far = |k: usize, which| {
-        let from = along(&m, &edges, &curves[k], by);
-        if from.is_empty() { Err(SurfaceError::Curve { which }) } else { Ok(march(&m, &edges, &from, slow, Vec::new())) }
+    let mut off = None;
+    let mut sides = |curve: &[Vec<P3>], which| {
+        let mut all = Vec::new();
+        for line in curve {
+            let found = along(&m, &edges, line, by);
+            if found.is_empty() {
+                off = off.or(line.get(line.len() / 2).copied());
+            }
+            all.extend(found);
+        }
+        if all.is_empty() { Err(SurfaceError::Curve { which }) } else { Ok(all) }
     };
-    let (a, b) = (far(0, "start")?, far(1, "end")?);
+    let (start, end) = (sides(&curves[0], "start")?, sides(&curves[1], "end")?);
+    let of_start: std::collections::HashSet<_> = start.iter().collect();
+    if end.iter().any(|e| of_start.contains(e)) {
+        return Err(SurfaceError::SameCurve);
+    }
+    let far = |from: &[(u32, u32)]| {
+        let corners: Vec<u32> = from.iter().flat_map(|e| [e.0, e.1]).collect();
+        march(&m, &edges, &corners, slow, Vec::new())
+    };
+    let (a, b) = (far(&start), far(&end));
     let most = a.iter().zip(&b).map(|(a, b)| a + b).filter(|l| l.is_finite()).fold(0.0, f64::max);
     let d = a
         .iter()
@@ -800,6 +818,7 @@ fn between(m: Mesh, slow: &[f64], curves: &[Vec<Vec<P3>>; 2], by: f64) -> Result
         .collect();
     let mut f = done(m, d, slow);
     f.ridge.fill(false);
+    f.off = off;
     Ok(f)
 }
 
@@ -1056,6 +1075,8 @@ struct Notes {
     wide: Option<(P3, f64)>,
     /// A place on a picked face that the two curves aren't joined by.
     unjoined: Option<P3>,
+    /// A place on a picked edge that is on none of the picked faces.
+    off: Option<P3>,
     /// Where two picked faces come this near without meeting.
     gap: Option<(P3, f64)>,
 }
@@ -1081,6 +1102,7 @@ fn laid(facets: &[GuideFacet], s: &Blend, cutters: &Cutters, notes: &mut Notes, 
     let f = field(facets, s, &spacing, step, stop)?;
     notes.coarse = f.m.p.len() >= MAX_CORNERS;
     notes.unjoined = f.d.iter().zip(&f.m.p).find(|(d, _)| !d.is_finite()).filter(|_| s.between.is_some()).map(|(_, p)| *p);
+    notes.off = f.off;
     notes.gap = gap(&f.m, 2.0 * s.tolerance);
     let widest = f.apart.iter().copied().filter(|a| a.is_finite()).fold(0.0, f64::max);
     let end = f.d.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::max);
@@ -1276,6 +1298,9 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: 
     if let Some(at) = notes.unjoined {
         out.findings.push(Finding { at, kind: left_uncut(UNJOINED_NOTE) });
     }
+    if let Some(at) = notes.off {
+        out.findings.push(Finding { at, kind: left_uncut(OFF_FACES_NOTE) });
+    }
     if notes.coarse {
         out.findings.push(Finding { at, kind: FindingKind::note(COARSE_NOTE, &[]) });
     }
@@ -1293,6 +1318,8 @@ pub const TOO_MANY_NOTE: &str =
     "the stepover is too small for the picked faces: the middle of them was left after the most passes one operation may have";
 /// Said once when the passes from one curve to the other can't get to a picked face.
 pub const UNJOINED_NOTE: &str = "a picked face doesn't join the two curves: it was left";
+/// Said once when a picked edge of the start or end curve is on none of the picked faces.
+pub const OFF_FACES_NOTE: &str = "an edge picked for Blend's start or end curve isn't on the picked faces: the passes don't follow it";
 /// Said once when the faces are too much for one Blend to be measured as finely as it should.
 pub const COARSE_NOTE: &str =
     "Too much area for one Blend at this stepover: the spacing where passes meet was only checked roughly. Split the faces between two operations";

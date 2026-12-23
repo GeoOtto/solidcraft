@@ -284,6 +284,69 @@ pub struct FixtureConfig {
     /// the jaw height less their height, so `grip` is left `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallels: Option<Parallels>,
+    /// The part's shape cut into the jaws fitted (soft jaws; George, 2026-12-22): the jaws are the
+    /// blank ones less the part where it sits, worked out again whenever either changes. `None`:
+    /// the jaws as they are drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<JawCut>,
+}
+
+/// Soft jaws cut to the part they hold. mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JawCut {
+    /// How far the stock's side goes into each jaw past its face, 0 and up: the jaw faces stand
+    /// this far inside the stock (as [`JawSet::grip_inset`], which it takes the place of).
+    pub into: f64,
+    /// Room left all round the part, 0 and up. 0 is an exact cut.
+    #[serde(default)]
+    pub clearance: f64,
+    /// What was held when the setup was last saved: the jaws on the shelf were cut to that, so a
+    /// part changed since is said ([`SoftJawNote::PartChanged`]). `None` before the first save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<HeldShape>,
+}
+
+/// Enough of a held shape to tell it has changed: volume (mm³), size along the WCS's axes (mm) and
+/// how many faces it has. Not where it is: moving the zero moves the part and the jaws together.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeldShape {
+    pub volume: f64,
+    pub size: [f64; 3],
+    pub faces: u32,
+}
+
+impl HeldShape {
+    /// Whether `other` is the same shape, as far as these numbers tell: sizes within 0.001 mm,
+    /// volumes within a millionth, the same number of faces.
+    #[must_use]
+    pub fn same(&self, other: &HeldShape) -> bool {
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-3);
+        self.faces == other.faces
+            && near(self.size, other.size)
+            && (self.volume - other.volume).abs() <= 1e-6 * self.volume.abs().max(1.0)
+    }
+}
+
+/// What a person should know about soft jaws cut to the part. mm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "note", rename_all = "snake_case")]
+pub enum SoftJawNote {
+    /// The pocket is the finished part's shape: the setup's stock is not a solid, so material
+    /// still on the part here is not in it.
+    FinishedPart,
+    /// The pocket could not be carried straight up to the jaws' top (`why`): it is the part's own
+    /// shape, and where the part is undercut a cutter can't reach it from above.
+    NotStraightDown { why: String },
+    /// The part is not the one these jaws were saved with.
+    PartChanged,
+    /// The fixture holds no stock in this setup, so its jaws are left as they are drawn.
+    HoldsNothing,
+    /// Only `left` of `jaw` is behind the pocket.
+    ThinBehind { jaw: String, left: f64 },
+    /// The part goes `into` each jaw, half of its `width` or more: the jaws meet.
+    TooFarIn { into: f64, width: f64 },
+    /// The part does not reach `jaw`, so nothing is cut out of it.
+    NotReached { jaw: String },
 }
 
 /// A pair of parallels in a vise: one against each jaw, standing on the jaw floor, the stock on
@@ -493,6 +556,10 @@ pub enum SetupFinding {
     /// given a place on the table): it is placed on the stock too, one inside the other. Give
     /// the one that stands idle its place on the table, or take it out.
     StockHeldTwice { fixture: String, first: String },
+    /// Plate or riser `fixture` has no place of its own and nothing on it holds the stock: it is
+    /// drawn under the stock, or beside the last one, as a guess. Red (Verify Vera, 2026-12-23):
+    /// toolpaths keep clear of the guessed place, so it is said until the place is real.
+    PlaceGuessed { fixture: String },
     /// The setup's template named fixture `fixture` (a use id) twice: the setup was made with the
     /// first only. Cleared once the setup no longer holds `fixture`, or holds another use of the
     /// same library fixture beside it.
@@ -545,6 +612,9 @@ pub enum SetupFinding {
     /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
     /// takes it off.
     ZeroFollowed { from: String, by: f64 },
+    /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
+    /// time the jaws are cut, never stored.
+    SoftJaws { fixture: String, what: SoftJawNote },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -557,6 +627,9 @@ impl SetupFinding {
     pub fn is_red(&self) -> bool {
         match self {
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } => false,
+            SetupFinding::SoftJaws { what, .. } => {
+                matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
+            }
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }
@@ -565,6 +638,7 @@ impl SetupFinding {
             | SetupFinding::PartInWorkholding { .. }
             | SetupFinding::FixtureMissing { .. }
             | SetupFinding::StockHeldTwice { .. }
+            | SetupFinding::PlaceGuessed { .. }
             | SetupFinding::FixtureTwiceInTemplate { .. }
             | SetupFinding::JawSetMissing { .. }
             | SetupFinding::OpeningNotOnStock { .. }

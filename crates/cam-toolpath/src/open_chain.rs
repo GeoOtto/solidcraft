@@ -383,9 +383,17 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
     Some((lead_in, lead_out))
 }
 
+/// Said where a roughing or finishing pass away from an open edge had no room and the ones nearer the
+/// edge are cut without it.
+pub const PASS_LEFT_OUT_NOTE: &str =
+    "The tool has no room for a pass farther off this edge, so it was left out: the next pass cuts its stock too, a heavier bite";
+
 /// Contour passes along every open chain of `chains`: `stepovers` roughing passes `stepover`
-/// apart, then `finish_passes` `finish_stepover` apart, at every depth of `passes`, the tool
+/// apart, at every depth of `passes`, then `finish_passes` `finish_stepover` apart, at the full depth
+/// or as few even depths as the tool's `flutes` (mm; `None`: not known) reach, the tool
 /// lifting between passes. Among fixtures (`keep`) each pass is cut where it is clear of them.
+/// A pass away from an edge that the tool has no room for is left out with a note; an edge it does
+/// not fit beside at all is left out in red; no moves where that is all of them.
 #[allow(clippy::too_many_arguments)]
 pub fn open_chain_passes<K: Regions>(
     kernel: &K,
@@ -395,6 +403,7 @@ pub fn open_chain_passes<K: Regions>(
     stepovers: u32,
     finish_passes: u32,
     finish_stepover: f64,
+    flutes: Option<f64>,
     run: &RunOut<'_>,
     keep: Option<&KeepOut>,
     feeds: &Feeds,
@@ -418,7 +427,7 @@ pub fn open_chain_passes<K: Regions>(
         return Err(ToolpathError::Parameter { name: "radial stock to leave", value: stock });
     }
     let finish_band = f64::from(finish_passes) * finish_stepover;
-    // Stock each pass leaves, outermost first: roughing at every depth, finishing at the last.
+    // Stock each pass leaves, outermost first: roughing at every depth, finishing at the last (or as the flutes reach).
     let rough: Vec<f64> = (0..stepovers).rev().map(|k| stock + finish_band + f64::from(k) * passes.stepover).collect();
     let finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
     let levels = depth_levels(passes)?;
@@ -426,7 +435,6 @@ pub fn open_chain_passes<K: Regions>(
     let mut rough_paths = Vec::new();
     let mut finish_paths = Vec::new();
     for oc in chains {
-        let mut first_notes = Vec::new();
         if oc.on {
             // No side to step toward: one pass on the edge (Verify Vera on #577).
             if (stepovers > 1 || finish_passes > 0)
@@ -440,21 +448,48 @@ pub fn open_chain_passes<K: Regions>(
                     ),
                 });
             }
-            rough_paths.push(chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut first_notes)?);
-            notes.extend(first_notes);
+            rough_paths.push(chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?);
             continue;
         }
-        for (k, &left) in rough.iter().enumerate() {
-            // The run-out notes are the same on every pass: kept from the first.
-            let into = if k == 0 { &mut first_notes } else { &mut Vec::new() };
-            rough_paths.push(chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, into)?);
+        // Each pass with its run-out notes; `None` where the tool has no room for it.
+        let along = |left: &f64| {
+            let mut said = Vec::new();
+            match chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, &mut said) {
+                Ok(cp) => Ok(Some((cp, said))),
+                Err(ToolpathError::ToolDoesNotFit) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let mut roughs = rough.iter().map(along).collect::<Result<Vec<_>, _>>()?;
+        let finishes = finish.iter().map(along).collect::<Result<Vec<_>, _>>()?;
+        let p = oc.chain.first().map(|s| s.start()).unwrap_or_default();
+        // The pass on the edge itself has no room: the edge is said, and the rest still cut.
+        if finishes.last().or(roughs.last()).is_none_or(Option::is_none) {
+            let why = "A picked edge was left out: the tool does not fit beside it".to_string();
+            notes.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+            continue;
         }
-        for &left in &finish {
-            finish_paths.push(chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, &mut Vec::new())?);
+        if roughs.iter().chain(&finishes).any(Option::is_none) {
+            notes.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note(PASS_LEFT_OUT_NOTE, &[]) });
         }
-        notes.extend(first_notes);
+        // With no roughing pass left, the first finishing pass that fits goes down every depth, so
+        // the finish never takes the whole depth at once.
+        if roughs.iter().all(Option::is_none) {
+            roughs = finishes.iter().find(|c| c.is_some()).cloned().into_iter().collect();
+        }
+        // The run-out notes are the same on every pass: kept from the first one cut.
+        notes.extend(roughs.iter().flatten().next().map(|(_, said)| said.clone()).unwrap_or_default());
+        rough_paths.extend(roughs.into_iter().flatten().map(|(cp, _)| cp));
+        finish_paths.extend(finishes.into_iter().flatten().map(|(cp, _)| cp));
     }
-    let fences = levels.iter().map(|&z| keep.map(|k| k.at(kernel, z)).transpose()).collect::<Result<Vec<_>, _>>()?;
+    if rough_paths.is_empty() {
+        return Ok((Vec::new(), notes));
+    }
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
+    // The finishing passes, at as few even depths as the flutes reach.
+    let finish_levels = if finish_paths.is_empty() { Vec::new() } else { crate::flute_levels(passes, flutes)? };
+    let finish_fences = finish_levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut path = Path::new(*feeds);
     let mut findings = notes;
     let last = levels.len();
@@ -467,7 +502,7 @@ pub fn open_chain_passes<K: Regions>(
         stop.check()?;
         let segs = &cp.segs[..];
         let runs: Vec<clip::Run> = match fence {
-            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f)?,
+            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f, stop)?,
             _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None, air: false, blocked_from: None }],
         };
         for r in runs {
@@ -521,12 +556,12 @@ pub fn open_chain_passes<K: Regions>(
             cut(&mut path, cp, z, fence.as_ref(), i + 1 == last)?;
         }
     }
-    if let (Some(&z), Some(fence)) = (levels.last(), fences.last())
-        && !finish_paths.is_empty()
-    {
+    if !finish_paths.is_empty() {
         path.section("finish", true);
         for cp in &finish_paths {
-            cut(&mut path, cp, z, fence.as_ref(), true)?;
+            for (i, (&z, fence)) in finish_levels.iter().zip(&finish_fences).enumerate() {
+                cut(&mut path, cp, z, fence.as_ref(), i + 1 == finish_levels.len())?;
+            }
         }
     }
     for (p, z) in plunged {

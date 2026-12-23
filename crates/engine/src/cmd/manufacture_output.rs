@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
-use model::{FindingKind, Setup, Toolpath};
+use model::{FindingKind, NcTime, Operation, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -148,12 +148,30 @@ struct PartIssues {
     whole: bool,
 }
 
+/// What a probe operation's moves were and were not checked against: Generate looks at the part
+/// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
+const PROBE_CHECKED: &str = "checked against the part and modelled fixtures when generated, not against the stock left or a library fixture";
+
+/// The one line that says what a setup's probe operations were not checked against; none when it
+/// has none.
+fn probe_note(probes: &[&Operation]) -> Option<String> {
+    let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
+    (!names.is_empty()).then(|| format!("Probing ({}): {PROBE_CHECKED}. Watch them the first time through", names.join(", ")))
+}
+
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
 fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool, units: SheetUnits) -> PartIssues {
-    let mut warnings = Vec::new();
+    // A probe cuts nothing: its operations are left out of the check and said in one plain line.
+    let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
+    let probes: Vec<&Operation> = toolpaths.iter().filter_map(|(op, _)| probing(op)).collect();
+    let mut warnings: Vec<String> = probe_note(&probes).into_iter().collect();
+    // Not in red, but no clear mark in the tree either: not all of it was checked.
+    let mut operations: Vec<(String, String)> = probes.iter().map(|o| (o.id.clone(), format!("{}: {PROBE_CHECKED}", o.name))).collect();
+    let toolpaths: Vec<(String, Arc<Toolpath>)> = toolpaths.iter().filter(|(op, _)| probing(op).is_none()).cloned().collect();
+    let toolpaths = toolpaths.as_slice();
     if toolpaths.is_empty() {
-        return PartIssues::default();
+        return PartIssues { notes: warnings, operations, ..PartIssues::default() };
     }
     // Each operation's check said as it starts (the check of one operation can be long).
     let started = |k: usize| {
@@ -167,7 +185,8 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started, every) {
         Ok(c) => c,
         Err(e) => {
-            return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], whole: true, ..PartIssues::default() };
+            let unchecked = vec![format!("the part and fixtures could not be checked: {e}")];
+            return PartIssues { unchecked, whole: true, notes: warnings, operations, ..PartIssues::default() };
         }
     };
     let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
@@ -200,7 +219,6 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         warnings.push(format!("{} more places where a tool meets the part or a fixture are not listed", total - issues.len()));
     }
     let mut unchecked = Vec::new();
-    let mut operations = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     // Not checked at all and checked only in part stay apart: under the go-through rule these
     // lines are all that stands between the programmer and a gouge, so neither may soften.
@@ -293,7 +311,7 @@ fn post_program(
 }
 
 /// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
-/// control has no correct form for), with a line per one left out. Refused as a whole only when
+/// control has no correct form for), with the id and a line per one left out. Refused as a whole only when
 /// nothing can be posted for a reason that is not one operation's (no machine).
 fn post_what_can_be(
     m: &Manufacture,
@@ -302,7 +320,7 @@ fn post_what_can_be(
     others: &BTreeSet<u32>,
     comment: &str,
     toolpaths: &[Toolpath],
-) -> std::result::Result<(Vec<cam_post::Program>, Vec<String>), String> {
+) -> std::result::Result<(Vec<cam_post::Program>, Vec<(String, String)>), String> {
     if toolpaths.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -317,7 +335,7 @@ fn post_what_can_be(
     for t in toolpaths {
         match post_program(m, setup, numbers, others, comment, std::slice::from_ref(t)) {
             Ok(_) => kept.push(t.clone()),
-            Err(e) => left_out.push(format!("{} is left out of the program: {e}", name_of(&t.operation))),
+            Err(e) => left_out.push((t.operation.clone(), format!("{} is left out of the program: {e}", name_of(&t.operation)))),
         }
     }
     if kept.is_empty() {
@@ -379,10 +397,10 @@ fn generator() -> String {
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, units: SheetUnits) -> SetupSheet {
-    build_sheet_with(s, setup, toolpaths, program, units, None)
+    build_sheet_with(s, setup, toolpaths, program, units, None, None)
 }
 
-/// [`build_sheet`] naming the pictures written beside it.
+/// [`build_sheet`] naming the pictures written beside it, with the posted program's time.
 fn build_sheet_with(
     s: &Session,
     setup: &Setup,
@@ -390,10 +408,11 @@ fn build_sheet_with(
     program: Option<&sheet::Program>,
     units: SheetUnits,
     pictures: Option<&Pictures>,
+    program_time: Option<NcTime>,
 ) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut setup_extras = workholding_extras(setup);
+    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup) };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -467,6 +486,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.feed_time = sh.feed_time;
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
+    out.cycle_time_leaves_out.clone_from(&sh.cycle_time_leaves_out);
     out.warnings = sheet.warnings.clone();
     // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
     // "Manual NC finish").
@@ -520,9 +540,10 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
-    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
+    // With what its pre-op link says (`Setup::made_by`), and whether its soft jaws were cut to the
+    // part as it was, for the sheet and the red warnings.
     let m = &s.doc.manufacture;
-    m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    m.setup(id).map(|x| super::manufacture_soft_jaws::with_findings(x.with_pre_op_findings(&m.setups), s)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
@@ -555,6 +576,8 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::FixtureUnchecked { fixture, .. } if fixture == solidcraft_cam_toolpath::fixtures::NO_WORKHOLDING && setup.workholding.is_empty() && setup.fixture_bodies.is_empty() => {
                     format!("{op} comes down beside the stock to cut in from the side, and the setup has no vise or fixture to check those entries against: make sure those sides are clear")
                 }
+                // The setup's own line says it once, for every operation.
+                FindingKind::FixtureUnchecked { reason, .. } if reason == super::manufacture_fixture_keepout::PLACE_GUESSED => continue,
                 FindingKind::FixtureUnchecked { fixture, reason } => {
                     format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
                 }
@@ -616,6 +639,14 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
                 }
+                FindingKind::HoleNotOpen { stands } => {
+                    format!("{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first", length_in(*stands, units))
+                }
+                FindingKind::DeeperThanFlutes { cut, flutes } => format!(
+                    "{op}: each pass is {} deep and the tool has {} of flute: type a smaller stepdown",
+                    length_in(*cut, units),
+                    length_in(*flutes, units)
+                ),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
@@ -939,6 +970,26 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     watched(|w| post_with(s, p, w))
 }
 
+/// The time of each operation in the posted program: its sections added up.
+fn operation_times(time: &NcTime) -> Vec<OperationTime> {
+    let mut out: Vec<OperationTime> = Vec::new();
+    for s in &time.sections {
+        let Some(id) = &s.operation else { continue };
+        let i = out.iter().position(|o| o.operation == *id).unwrap_or_else(|| {
+            out.push(OperationTime { operation: id.clone(), ..OperationTime::default() });
+            out.len() - 1
+        });
+        if let Some(o) = out.get_mut(i) {
+            o.feed += s.parts.feed_s;
+            o.rapid += s.parts.rapid_s;
+            o.rotary += s.parts.rotary_s;
+            o.tool_change += s.parts.tool_change_s;
+            o.dwell += s.parts.dwell_s;
+        }
+    }
+    out
+}
+
 /// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
 fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
@@ -975,6 +1026,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
     let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
@@ -982,7 +1034,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     left_out.extend(post_left_out);
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
-    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
+    let mut on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
+    if let Some(t) = &mut on_machine.time {
+        not_posted.extend(programs.iter().flat_map(|p| &p.warnings).filter(|w| w.left_out).filter_map(|w| w.operation.clone()));
+        let posted = |id: &str| toolpaths.iter().any(|t| t.operation == id) && !not_posted.iter().any(|n| n == id);
+        super::manufacture_machine_check::name_operations(t, &setup, &posted);
+    }
     post_notes.extend(on_machine.alerts);
     // Said for the op's own folder, where the other setup's program is moved to the archive.
     if r.path.is_none() || r.program_number.is_some() || op.is_none() {
@@ -1097,7 +1154,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             }
         }
     }
-    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures));
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures), on_machine.time);
     warnings.extend(built.warnings.iter().cloned());
     // A picture left out is said on the sheet too, where the operator looks for it.
     built.warnings.extend(pictures.warnings.iter().cloned());
@@ -1112,9 +1169,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup: setup.id,
         folder: folder.to_string_lossy().into_owned(),
         program: written.first().cloned(),
-        programs: written,
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
+        cycle_time: (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten(),
+        cycle_time_leaves_out: built.setups.first().map(|x| x.cycle_time_leaves_out.clone()).unwrap_or_default(),
+        operation_times: built.setups.first().and_then(|x| x.program_time.as_ref()).map(operation_times).unwrap_or_default(),
+        programs: written,
         warnings,
         held: false,
         part_hits,
@@ -1175,7 +1235,10 @@ pub fn begin_output(s: &Session, command: &str, params: &Value) -> Result<Output
         "cam.post" => ("cam.post", crate::schema::read::<PostParams>("cam.post", params)?.setup),
         other => return Err(bad(other, "only cam.simulate and cam.post run as a job")),
     };
-    the_setup(command, s, &setup)?;
+    // Only whether it is there: what the_setup adds is worked out on the worker.
+    if s.doc.manufacture.setup(&setup).is_none() {
+        return Err(bad(command, format!("no setup {setup:?}")));
+    }
     Ok(OutputJob { session: s.scratch(), command, params: params.clone() })
 }
 

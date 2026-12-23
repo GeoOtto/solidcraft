@@ -26,8 +26,19 @@ pub use solidcraft_kernel_api::op_values::PLANAR_FIT_TOL;
 /// still close it. solidcore's ([`solidcore_ops::prism::planar_regions_boolean`]).
 pub fn planar_regions_boolean(a: &[Region2], b: &[Region2], op: BoolOp, tolerance: f64) -> Result<Vec<Region2>> {
     crate::guard("planar region boolean", || {
-        solidcore_ops::prism::planar_regions_boolean(a, b, planar_operation(op), tolerance).map_err(planar_error)
+        stopped_with_this_thread(|| solidcore_ops::prism::planar_regions_boolean(a, b, planar_operation(op), tolerance)).map_err(planar_error)
     })
+}
+
+/// `f` under the token over this thread's work ([`solidcraft_smlib::stop::token`]), so a stop ends
+/// a boolean of hundreds of sides part way instead of after it. A token that counts the kernel's
+/// checks ([`solidcraft_smlib::stop::within_polls`]) is not handed on: these booleans were never
+/// part of its count, and what such a limit lets through must not change.
+fn stopped_with_this_thread<T>(f: impl FnOnce() -> T) -> T {
+    match solidcraft_smlib::stop::token().filter(|t| t.polls().is_none()) {
+        Some(token) => solidcore_ops::cancel::within(&token, f),
+        None => f(),
+    }
 }
 
 /// The same planar boolean, with each result boundary's exact input sources alongside its

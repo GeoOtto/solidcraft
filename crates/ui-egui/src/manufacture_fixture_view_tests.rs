@@ -64,7 +64,7 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     let ctx = egui::Context::default();
     let mut got = None;
     for _ in 0..600 {
-        got = answer(&ctx, drawn.clone(), library_folder(&h.app, false));
+        got = answer(&h.app, &ctx, drawn.clone(), library_folder(&h.app, false));
         if got.is_some() {
             break;
         }
@@ -95,20 +95,20 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
     HIDDEN.store(false, Ordering::Release);
     // Asked again for the same setup, the kept answer comes straight back.
-    assert!(answer(&ctx, drawn, library_folder(&h.app, false)).is_some());
+    assert!(answer(&h.app, &ctx, drawn, library_folder(&h.app, false)).is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn what_is_not_drawn_is_said_in_words() {
     use solidcraft_engine::cmd::manufacture_fixture_solids::Unchecked;
-    assert!(notes(&ShownFixtures::default()).is_empty(), "all drawn: nothing to say");
+    assert!(notes(&ShownFixtures::default(), &Document::default()).is_empty(), "all drawn: nothing to say");
     let shown = ShownFixtures {
         unchecked: vec![Unchecked { fixture: "kurt-dx6".into(), reason: "its model is missing".into() }],
         cut_short: true,
         ..ShownFixtures::default()
     };
-    let said = notes(&shown);
+    let said = notes(&shown, &Document::default());
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("kurt-dx6") && said[0].contains("its model is missing"), "{said:?}");
     assert_eq!(said[1], tr!("ui.cam.fix_view_part").to_string(), "{said:?}");
@@ -127,4 +127,19 @@ fn fixtures_are_see_through_by_default_and_never_vanish_on_the_slider() {
     assert_eq!(alphas(100), (255, 255));
     assert_eq!(alphas(0), alphas(LEAST_OPACITY), "the eye hides them, not the slider");
     assert!(alphas(LEAST_OPACITY).0 > 0);
+}
+
+#[test]
+fn the_row_in_the_corner_keeps_clear_of_what_lies_over_the_view() {
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+    let (view, size) = (r(0.0, 160.0, 1600.0, 1000.0), egui::vec2(296.0, 28.0));
+    assert_eq!(row_spot(view, &[], size), r(8.0, 964.0, 304.0, 992.0));
+    // The left panel, the History bar and the navigation bar, as the window opens: the row goes
+    // over the History bar, between the other two.
+    let (left, history, navigation) = (r(8.0, 166.0, 257.0, 941.0), r(8.0, 949.0, 1592.0, 992.0), r(610.0, 906.0, 990.0, 944.0));
+    assert_eq!(row_spot(view, &[left, history, navigation], size), r(265.0, 913.0, 561.0, 941.0));
+    // No room between them: past the navigation bar, and over it when it runs to the edge.
+    let to = |right: f32| r(400.0, 906.0, right, 944.0);
+    assert_eq!(row_spot(view, &[left, history, to(990.0)], size), r(998.0, 913.0, 1294.0, 941.0));
+    assert_eq!(row_spot(view, &[left, history, to(1592.0)], size), r(265.0, 870.0, 561.0, 898.0));
 }

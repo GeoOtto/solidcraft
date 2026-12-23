@@ -725,3 +725,12 @@ fn an_angle_added_to_the_work_offsets_c_is_named_and_the_moves_after_it_read_bac
         );
     }
 }
+
+#[test]
+fn two_operations_of_one_name_in_a_row_are_two_starts() {
+    let m = vf2();
+    let text = "%\nO00001\nG20 G90 G54\n(FACE)\nG00 X0. Y0.\n(DRILL)\nG00 X1.\n(DRILL)\nG00 X2.\nM30\n%\n";
+    let r = crate::haas::read_back(text, &m, &["Face", "Drill", "Drill"]);
+    let starts: Vec<(usize, &str)> = r.sections.iter().map(|s| (s.line, s.name.as_str())).collect();
+    assert_eq!(starts, [(4, "FACE"), (6, "DRILL"), (8, "DRILL")]);
+}

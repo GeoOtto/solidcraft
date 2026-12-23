@@ -40,7 +40,27 @@ pub struct PrintRecord {
     /// The print's own units, which the rows' `listed` numbers are in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<PrintUnits>,
+    /// The print's views laid over the model (`print.lay_views`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub laid: Vec<LaidView>,
 }
+
+/// One view of the print laid over the side of the model it shows, as a canvas: the piece of the
+/// sheet it was cut from, so a row's place on the print has a place on the model. The canvas
+/// holds the size and place; one the design no longer has means the view was taken off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LaidView {
+    pub canvas: u64,
+    /// `front`, `back`, `top`, `bottom`, `right` or `left`.
+    pub side: String,
+    /// The print's page, from 1.
+    pub page: u32,
+    /// The piece cut from it, as page fractions from the top-left (as [`PrintRow::area`] is).
+    pub area: [f64; 4],
+}
+
+/// Most views of one print laid over the model.
+pub const MAX_LAID: usize = 24;
 
 /// One balloon of a print, as it stands on the model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -245,6 +265,9 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             p.rows.truncate(MAX_PRINT_ROWS);
         }
         p.views.truncate(4);
+        p.laid.truncate(MAX_LAID);
+        p.laid.retain(|v| v.area.iter().all(|a| (0.0..=1.0).contains(a)) && v.area[2] > v.area[0] && v.area[3] > v.area[1]);
+        p.laid.iter_mut().for_each(|v| cut(&mut v.side, &mut changed));
         for row in &mut p.rows {
             cut(&mut row.text, &mut changed);
             if let Some(why) = row.why.as_mut() {

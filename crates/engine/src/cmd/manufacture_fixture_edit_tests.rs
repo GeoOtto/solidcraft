@@ -298,6 +298,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
         turn: QuarterTurn::R0,
         on: None,
         parallels: None,
+        cut: None,
     };
     setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None }];
     setup

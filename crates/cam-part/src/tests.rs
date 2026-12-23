@@ -1796,7 +1796,7 @@ fn a_body_with_a_bare_face_is_never_read_as_stock_off_its_facets() {
         assert!(crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[]).is_ok(), "{name}");
         for face in 0..body.face_count() {
             let part = crate::FacetSolid::with_bare_faces(solid(), 0.01, 0.01, &[face]).unwrap();
-            assert_eq!(part.bare_faces(), 1);
+            assert_eq!((part.bare_faces(), part.under()), (1, None));
             let why = crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[face]).map(|s| s.bare_faces());
             assert!(why.as_ref().is_err_and(|w| w.starts_with("1 face(s)")), "{name} face {face}: {why:?}");
         }
@@ -1841,7 +1841,7 @@ fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_
     let off = r * std::f64::consts::FRAC_1_SQRT_2;
     let middle = Vec3::new(20.0 + 6.35 + 0.79375 - off, 20.0, 17.4625 + 0.79375 + off);
     let d = facets.signed_distance(middle).unwrap();
-    assert!(d <= r + 1e-9 && d >= r - facets.under(), "{d}");
+    assert!(d <= r + 1e-9 && d >= r - facets.under().unwrap(), "{d}");
     // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
     assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
 }

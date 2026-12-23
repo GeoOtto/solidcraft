@@ -527,13 +527,13 @@ fn words_now(ax: &Axes, st: &State, mode: NcMode, o: Vec3, l: f64) -> Option<Vec
 }
 
 /// A move's words from start to end: straight, or round an arc (helical along its normal).
-enum Path {
+pub(super) enum Path {
     Line(Vec3, Vec3),
     Arc { center: Vec3, normal: Vec3, u: Vec3, sweep: f64, radius: f64, rise: f64 },
 }
 
 impl Path {
-    fn new(kind: &NcMotionKind, a: Vec3, b: Vec3, resolution: f64) -> Result<Path, String> {
+    pub(super) fn new(kind: &NcMotionKind, a: Vec3, b: Vec3, resolution: f64) -> Result<Path, String> {
         let NcMotionKind::Arc { center, normal, ccw } = kind else { return Ok(Path::Line(a, b)) };
         let n = scale(*normal, 1.0 / norm(*normal).max(1e-300));
         let flat = |p: Vec3| {
@@ -558,6 +558,14 @@ impl Path {
         let rise = dot(sub(b, a), n);
         // The centre moved into the start's plane, so the helix rises from there.
         Ok(Path::Arc { center: add(*center, scale(n, dot(sub(a, *center), n))), normal: n, u, sweep, radius, rise })
+    }
+
+    /// How far the tool goes along it, mm.
+    pub(super) fn length(&self) -> f64 {
+        match self {
+            Path::Line(a, b) => norm(sub(*b, *a)),
+            Path::Arc { sweep, radius, rise, .. } => (sweep * radius).hypot(*rise),
+        }
     }
 
     fn at(&self, t: f64) -> Vec3 {
@@ -688,6 +696,7 @@ mod tests {
             proshop_resources: Vec::new(),
             tool_library: None,
             tool_setter: None,
+            timing: Default::default(),
         }
     }
 
@@ -721,7 +730,7 @@ mod tests {
     }
 
     fn program(motions: Vec<NcMotion>) -> NcReadBack {
-        NcReadBack { motions, findings: Vec::new(), resolution: 0.0 }
+        NcReadBack { motions, findings: Vec::new(), resolution: 0.0, sections: Vec::new() }
     }
 
     fn opts(offsets: Vec<(WorkOffset, Vec3)>, length: f64) -> ReplayOptions {
@@ -811,8 +820,13 @@ mod tests {
         ]);
         assert!(run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0)).complete());
         // Z sent anywhere but home, or X with it, while X and Y are not known: still listed.
-        for (line1, why) in [(NcAxes { z: Some(-10.0), ..NcAxes::default() }, "below home"), (NcAxes { x: Some(-5.0), z: Some(0.0), ..NcAxes::default() }, "X too")] {
-            let p = program(vec![mv(1, NcMotionKind::Rapid, NcMode::Machine, line1, None), mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1))]);
+        for (line1, why) in
+            [(NcAxes { z: Some(-10.0), ..NcAxes::default() }, "below home"), (NcAxes { x: Some(-5.0), z: Some(0.0), ..NcAxes::default() }, "X too")]
+        {
+            let p = program(vec![
+                mv(1, NcMotionKind::Rapid, NcMode::Machine, line1, None),
+                mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1)),
+            ]);
             let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
             assert_eq!(r.not_checked, vec![NotChecked { from: 1, to: 1, why: "not every axis has been placed yet".into() }], "{why}");
         }
@@ -1053,6 +1067,7 @@ mod tests {
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
             resolution: 0.0,
+            sections: Vec::new(),
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 100.0));
         assert_eq!(r.samples.iter().map(|s| s.line).collect::<Vec<_>>(), vec![1, 4]);
@@ -1215,6 +1230,7 @@ mod tests {
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
             resolution: 0.0,
+            sections: Vec::new(),
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0));
         assert_eq!(lines_and_runs(&r), vec![(1, true), (3, true)]);
@@ -1228,6 +1244,7 @@ mod tests {
             ],
             findings: vec![NcFinding::Unread { line: 2, text: "G12 I0.5 D1".into(), why: "not known".into() }],
             resolution: 0.0,
+            sections: Vec::new(),
         };
         assert_eq!(lines_and_runs(&run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0))), vec![(1, true), (3, true)]);
         let p = program(vec![

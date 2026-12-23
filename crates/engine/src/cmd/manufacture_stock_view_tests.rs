@@ -1,9 +1,10 @@
 use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
+use solidcraft_kernel::FaceSurface;
 
 use super::{STOPPED, begin_stock_view, stock_toolpaths};
-use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, floor_face, front_bottom_edge, passes, plate, probe_tool, run};
 
 fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     let mut lo = [f64::INFINITY; 3];
@@ -103,6 +104,71 @@ fn the_stock_shown_never_makes_the_toolpath_a_stop_left_out() {
     assert!(toolpaths_made() > made && !after.missing && after.key != before.key);
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert!(shown.notes.is_empty() && volume(&shown) < full - 1000.0, "cut: {} of {full}, {:?}", volume(&shown), shown.notes);
+}
+
+/// A semi-finish contour, a probe, the finish contour and a size probe: the probes cut nothing, so
+/// the stock is the one the two contours leave, nothing is said to be missing from it, and
+/// Simulate names the probes once, in plain words, with no red line and the rest still checked.
+#[test]
+fn a_probe_between_two_contours_takes_nothing_from_the_stock_and_puts_no_red_line_in_simulate() {
+    let build = |probed: bool| {
+        let (mut s, setup) = plate();
+        run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+        let edge = front_bottom_edge(&s);
+        let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+        let contour = |s: &mut crate::Session, leave: f64| {
+            let mut p = passes(21.0, 0.0);
+            p["radial_stock_to_leave"] = json!(leave);
+            add_op(s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}))
+        };
+        let probe = |s: &mut crate::Session| {
+            run(
+                s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+                       "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+            )["operation"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let mut ops = vec![contour(&mut s, 0.5)];
+        if probed {
+            ops.push(probe(&mut s));
+        }
+        ops.push(contour(&mut s, 0.0));
+        if probed {
+            ops.push(probe(&mut s));
+        }
+        for op in &ops {
+            run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        }
+        (s, setup, ops)
+    };
+    let shown = |s: &crate::Session, op: &str| begin_stock_view(s, op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    let (mut bare, bare_setup, two) = build(false);
+    let (semi, finished) = (shown(&bare, &two[0]), shown(&bare, &two[1]));
+    // The finish takes the last .5 mm off all round, 20 deep.
+    assert!(volume(&semi) - volume(&finished) > 0.4 * 200.0 * 20.0, "{} {}", volume(&semi), volume(&finished));
+
+    let (mut s, setup, ops) = build(true);
+    for (op, want) in [(&ops[1], &semi), (&ops[2], &finished), (&ops[3], &finished)] {
+        let got = shown(&s, op);
+        assert!(got.notes.is_empty(), "{:?}", got.notes);
+        assert!((volume(&got) - volume(want)).abs() < 1e-6, "{} {}", volume(&got), volume(want));
+    }
+
+    let probes = [&ops[1], &ops[3]].map(|id| s.doc.manufacture.setups[0].operations.iter().find(|o| o.id == *id).unwrap().name.clone());
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let plain = run(&mut bare, "cam.simulate", json!({"setup": bare_setup}));
+    // Red as without the probes, line for line, and nothing else left unchecked for them.
+    assert_eq!((&r["alerts"], &r["unchecked"], &r["unchecked_whole"]), (&plain["alerts"], &plain["unchecked"], &plain["unchecked_whole"]), "{r}");
+    let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("Probing (")).collect();
+    assert!(said.len() == 1 && said[0].contains("not against the stock left") && probes.iter().all(|n| said[0].contains(n.as_str())), "{said:?}");
+    // Not read as clear in the tree either.
+    for op in [&ops[1], &ops[3]] {
+        assert!(r["unchecked_operations"].as_array().unwrap().iter().any(|u| u["operation"] == json!(op)), "{r}");
+    }
 }
 
 #[test]

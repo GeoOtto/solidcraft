@@ -14,7 +14,7 @@ use solidcraft_cam_model::Stock;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::SimError;
-use crate::cutter::{Cutter, ToolPart};
+use crate::cutter::{Cutter, Sweep, ToolPart};
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
 
@@ -36,6 +36,23 @@ pub struct DexelStock {
 }
 
 impl DexelStock {
+    /// The grid and every column's material, bit for bit, as one number.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        for v in [self.x0, self.y0, self.cell, self.top] {
+            v.to_bits().hash(&mut h);
+        }
+        (self.nx, self.ny).hash(&mut h);
+        for column in &self.columns {
+            column.len().hash(&mut h);
+            for (lo, hi) in column {
+                (lo.to_bits(), hi.to_bits()).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     /// The stock of a setup at a grid of `cell` mm.
     ///
     /// # Errors
@@ -664,12 +681,44 @@ impl Strip<'_> {
                 return self.cut_vertical(cutter, span, true);
             }
         }
+        if span.fixed_axis() {
+            return self.cut_straight(cutter, span);
+        }
         let reach = cutter.flute_length();
         let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
         let mut removed = 0.0;
         for i in 0..=n {
             let p = span.at(i as f64 / n as f64);
             removed += self.cut_pose(cutter, p.tip, p.axis);
+        }
+        removed
+    }
+
+    /// The exact sweep along a straight span of a tool that does not turn, at any tilt and of
+    /// any shape ([`Sweep`]).
+    fn cut_straight(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+        let flutes = |k: ToolPart| k == ToolPart::Flutes;
+        let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) =
+            (cutter.bounds(span.from, span.axis_from, flutes), cutter.bounds(span.to, span.axis_from, flutes))
+        else {
+            return 0.0;
+        };
+        let (lo, hi) = (lo_a.min(lo_b), hi_a.max(hi_b));
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
+        let sweep = Sweep::new(cutter, span.from, span.to, span.axis_from, flutes);
+        let mut cut = Vec::new();
+        let mut removed = 0.0;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                // Nothing to take from a column wholly above or below the whole move.
+                match self.column(i, j).and_then(|c| Some((c.first()?.0, c.last()?.1))) {
+                    Some((bottom, top)) if top > lo.z && bottom < hi.z => {}
+                    _ => continue,
+                }
+                let (x, y) = self.g.center(i, j);
+                sweep.column(x, y, &mut cut);
+                removed += self.subtract(i, j, &mut cut);
+            }
         }
         removed
     }
