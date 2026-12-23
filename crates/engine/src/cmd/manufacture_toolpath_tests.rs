@@ -946,12 +946,21 @@ fn plate_from_step(uncertainty: f64) -> solidcraft_doc::ModelBody {
     let b = solidcraft_kernel::fillet(&b, &[Vec3::new(-47.0, 25.5, 8.0), Vec3::new(-47.0, -25.5, 8.0)], 20.0).unwrap();
     let hole = solidcraft_kernel::cylinder(Vec3::new(-27.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 9.5, 18.0).unwrap();
     let b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
-    let text = solidcraft_kernel::step_export(&[&b], "look-alike").unwrap();
+    through_step(&b, uncertainty)
+}
+
+/// `b` as a STEP file whose stated uncertainty is `uncertainty` mm.
+fn step_stating(b: &solidcraft_kernel::Body, uncertainty: f64) -> String {
+    let text = solidcraft_kernel::step_export(&[b], "look-alike").unwrap();
     let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
     let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
     let end = start + line[start..].find(')').unwrap();
-    let text = text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]));
-    let read = solidcraft_kernel::step_import(&text).unwrap();
+    text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]))
+}
+
+/// `b` read back from a STEP whose stated uncertainty is `uncertainty` mm.
+fn through_step(b: &solidcraft_kernel::Body, uncertainty: f64) -> solidcraft_doc::ModelBody {
+    let read = solidcraft_kernel::step_import(&step_stating(b, uncertainty)).unwrap();
     solidcraft_doc::ModelBody::new("Part".into(), read.bodies[0].body.clone(), 0)
 }
 
@@ -966,7 +975,7 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let part = plate_from_step(0.01);
     assert!((part.body.tolerance() - 0.01).abs() < 1e-12, "{}", part.body.tolerance());
     // The cause, as the kernel stands: refused 0.001 up, read 0.02 up.
-    assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("does not close"));
+    assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("could not be read at one height"));
     assert!(section_clear(&frame, &part, &[0.02]).is_ok());
     let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
     assert_eq!(p.len(), 1, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
@@ -1002,6 +1011,41 @@ fn a_part_with_a_tight_tolerance_is_read_where_it_always_was() {
     let p = prisms(&frame, made, ObstacleKind::Part).unwrap();
     assert_eq!(p.len(), 1);
     assert!(p[0].bottom.abs() < 1e-9 && (p[0].top - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    // George's bar, 2026-12-23: one slab of a part refused at every height left the whole part
+    // out of what a contour keeps off. A 40 x 30 x 10 block, a step 20 wide and 0.015 mm high on
+    // it and a boss 10 wide and 5 high on that; every height of the step is refused here, as one of
+    // George's was (a part this simple reads: its STEP comes in no looser than a quarter of its
+    // shortest edge).
+    let block = |x: f64, lo: f64, hi: f64| solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, lo), Vec3::new(x, 30.0, hi)).unwrap();
+    let join = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| solidcraft_kernel::boolean(a, b, BoolOp::Union).unwrap().unwrap();
+    let stepped = join(&block(40.0, 0.0, 10.0), &block(20.0, 5.0, 10.015));
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, 15.0), Vec2::new(x + 0.1, 15.0), Vec2::new(x + 0.1, 15.1), Vec2::new(x, 15.1)]),
+        holes: vec![],
+    };
+    for (body, boss) in [(join(&stepped, &block(10.0, 5.0, 15.0)), true), (stepped, false)] {
+        let part = through_step(&body, 0.01);
+        let section = |heights: &[f64]| match heights.iter().any(|z| *z > 10.0 && *z < 10.015) {
+            true => Err("refused".to_string()),
+            false => section_clear(&frame, &part, heights),
+        };
+        let p = prisms_read(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY, section).unwrap();
+        let ends: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
+        assert_eq!(p.len(), if boss { 3 } else { 2 }, "{ends:?}");
+        let step = &p[1];
+        assert!((step.bottom - 10.0).abs() < 1e-9 && (step.top - 10.015).abs() < 1e-9, "{ends:?}");
+        let holds = |x: f64| step.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x), r, 1e-9) != Some(false));
+        // All of the step, under the boss and beside it, and none of the block's lower top.
+        assert!(holds(5.0) && holds(15.0) && holds(19.5), "{:?}", step.regions);
+        assert!(!holds(21.0) && !holds(30.0), "{:?}", step.regions);
+    }
 }
 
 #[test]
@@ -1962,4 +2006,227 @@ fn a_contour_round_a_floor_keeps_out_of_the_part_standing_beside_it() {
         let (dx, dy) = ((60.0 - m.to[0]).max(0.0), (100.0 - m.to[1]).max(m.to[1] - 140.0).max(0.0));
         assert!(dx.hypot(dy) >= r - 0.02, "a chamfer cut into the part at {:?}", m.to);
     }
+}
+
+/// A height the kernel refuses is closed in on from the ones that read, and a stretch still
+/// unread is handed back: George's comparison part 8 (2026-12-23) has a fillet no section reads
+/// in the lowest .011 in of, and the cutter went .0036 in into it there.
+#[test]
+fn a_height_that_does_not_read_is_closed_in_on() {
+    const IN: f64 = 25.4;
+    let at: Vec<f64> = [0.0, 0.01, 0.02, 0.04].iter().map(|h| h * IN).collect();
+    let from = |low: f64, high: f64| move |z: f64| if z > low * IN && z < high * IN { Err("refused".to_string()) } else { Ok(()) };
+    // The lowest reads are refused: the first good one comes down to .0002 in over them.
+    let (good, gaps) = super::read_close(&at, from(-1.0, 0.0108)).expect("reads");
+    assert!((0.0108..=0.0110).contains(&(good[0].0 / IN)), "{good:?}");
+    assert!(good.windows(2).all(|w| w[0].0 < w[1].0), "{good:?}");
+    assert_eq!(gaps.len(), 1);
+    assert!(gaps[0].0.abs() < 1e-12 && gaps[0].1 == good[0].0, "{gaps:?}");
+    // One height alone is read right beside, on both sides, with nothing to say.
+    let (good, gaps) = super::read_close(&at, from(0.0098, 0.0102)).expect("reads");
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(good.iter().any(|(z, ())| (0.0096..=0.0098).contains(&(z / IN))), "{good:?}");
+    assert!(good.iter().any(|(z, ())| (0.0102..=0.0104).contains(&(z / IN))), "{good:?}");
+    // The highest refused.
+    let (good, gaps) = super::read_close(&at, from(0.03, 1.0)).expect("reads");
+    assert!((0.0298..=0.03).contains(&(good[good.len() - 1].0 / IN)), "{good:?}");
+    assert_eq!(gaps.len(), 1);
+    // None reads: the refusal itself.
+    assert_eq!(super::read_close(&at, from(-1.0, 1.0)).map(|_| ()), Err("refused".to_string()));
+}
+
+/// Comparison part 8's fillet (George, 2026-12-23), in mm: its floor's height, the fillet's
+/// radius, how far it reaches out from the middle at the floor, and the side walls' distance.
+const RING: (f64, f64, f64, f64) = (0.236 * 25.4, 0.0787 * 25.4, 0.3937 * 25.4, 0.3538 * 25.4);
+
+/// A boss on a 1 in round base with a ring fillet between them, both cut by two flat side walls.
+/// The fillet's edge on each wall climbs from the floor to .0108 in over it.
+fn ring_fillet_cut_by_walls() -> Body {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    const IN: f64 = 25.4;
+    let (floor, r, major, wall) = RING;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let base = solidcraft_kernel::cylinder(zero, up, 0.5 * IN, floor).unwrap();
+    let boss = solidcraft_kernel::cylinder(zero, up, major - r, IN).unwrap();
+    let b = solidcraft_kernel::boolean(&base, &boss, BoolOp::Union).unwrap().unwrap();
+    let b = solidcraft_kernel::fillet(&b, &[Vec3::new(major - r, 0.0, floor)], r).unwrap();
+    let between = solidcraft_kernel::box_solid(Vec3::new(-IN, -wall, -1.0), Vec3::new(IN, wall, 2.0 * IN)).unwrap();
+    solidcraft_kernel::boolean(&b, &between, BoolOp::Intersect).unwrap().unwrap()
+}
+
+/// How far the ring fillet reaches from the middle, `h` mm up from its floor.
+fn ring_reach(h: f64) -> f64 {
+    let (_, r, major, _) = RING;
+    major - (r * r - (r - h).max(0.0) * (r - h).max(0.0)).sqrt()
+}
+
+/// A section crossing the fillet's edge on a side wall did not close, so the cutter was not kept
+/// off the lowest of the fillet. Read as modelled, and from STEP files stating .001 and .01 mm.
+#[test]
+fn a_fillet_cut_by_side_walls_is_read_down_to_its_floor() {
+    use solidcraft_math::prelude::*;
+    const IN: f64 = 25.4;
+    let floor = RING.0;
+    let native = ring_fillet_cut_by_walls();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let modelled = solidcraft_doc::ModelBody::new("Part".into(), native.clone(), 0);
+    // The cause, as the kernel stands: refused .004 in up, where the plane crosses that edge.
+    let plain = resolve::section_regions(&Solidcore, &native, &frame.plane_at(floor + 0.00402 * IN).unwrap());
+    assert!(plain.unwrap_err().to_string().contains("does not close"));
+    for (what, part) in [("modelled", modelled), (".001 mm STEP", through_step(&native, 0.001)), (".01 mm STEP", through_step(&native, 0.01))] {
+        let (sections, unread) = standing_over(&frame, &part, floor, 0.03 * IN).unwrap();
+        let mut low = f64::INFINITY;
+        for s in sections.iter().filter(|s| s.bottom < floor + 0.03 * IN) {
+            low = low.min(s.bottom - floor);
+            let far = s.regions.iter().flat_map(|r| &r.outer.segs).map(|g| g.start().length().max(g.mid().length())).fold(0.0, f64::max);
+            assert!((far - ring_reach(s.bottom - floor)).abs() < 0.0002 * IN, "{what}: {far} at {}", s.bottom - floor);
+        }
+        assert!(low < 0.0009 * IN, "{what}: the lowest read is {} in up", low / IN);
+        assert!(unread.is_empty(), "{what}: {unread:?}");
+    }
+}
+
+/// The same part cut: a .500 end mill with a .030 corner round one side's floor. The pass ends
+/// where it meets the boss, and there it went .0036 in into the fillet.
+#[test]
+fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
+    const IN: f64 = 25.4;
+    let (floor, _, _, wall) = RING;
+    let path = std::env::temp_dir().join(format!("solidcraft-ring-fillet-{}.step", std::process::id()));
+    std::fs::write(&path, step_stating(&ring_fillet_cut_by_walls(), 0.01)).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_file(&path);
+    let (name, edge) = {
+        let st = s.world_state().unwrap();
+        let part = &st.bodies[0];
+        let names = solidcraft_doc::naming::edge_names(part);
+        let on = |p: &Vec3| p.x > 0.0 && (p.z - floor).abs() < 1e-3 && (p.x.hypot(p.y) - 0.5 * IN).abs() < 1e-3;
+        let i = part.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the floor's outside edge");
+        (part.name.clone(), format_geometry_ref(&part.name, &names[i]))
+    };
+    let (r, corner) = (0.25 * IN, 0.03 * IN);
+    let mut mill = end_mill("T2");
+    for (k, v) in [("diameter", 2.0 * r), ("corner_radius", corner), ("shaft_diameter", 2.0 * r), ("flute_length", 1.25 * IN)] {
+        mill[k] = json!(v);
+    }
+    for (k, v) in [("shoulder_length", 1.4), ("body_length", 1.6), ("overall_length", 3.0)] {
+        mill[k] = json!(v * IN);
+    }
+    mill["kind"] = json!("bull_nose_end_mill");
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": [name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut passes = passes(IN, floor);
+    passes["stepdown"] = json!(2.0 * IN);
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes, "side": "outside"});
+    let op = add_op_with(&mut s, &setup, "T2", kind);
+    let found = findings_of(&mut s, &op);
+    assert!(!found.iter().any(|(k, _)| k == "part_not_kept"), "{found:?}");
+    let moves = moves_of(&mut s, &op);
+    // How deep the corner is into the boss, tried up its height at points along every cut.
+    let mut deepest = f64::NEG_INFINITY;
+    let mut at = [0.0; 3];
+    for pair in moves.windows(2) {
+        let (from, m) = (pair[0].to, &pair[1]);
+        let cut = matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
+        if !cut || (from[2] - floor).abs() > 1e-6 || (m.to[2] - floor).abs() > 1e-6 {
+            continue;
+        }
+        for k in 0..=200 {
+            let t = f64::from(k) / 200.0;
+            let [x, y] = match &m.kind {
+                MoveKind::Arc { center, normal, ccw } => {
+                    let (dx, dy) = (from[0] - center[0], from[1] - center[1]);
+                    let start = dy.atan2(dx);
+                    let end = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                    let left = *ccw == (normal[2] > 0.0);
+                    let turn = if left { (end - start).rem_euclid(std::f64::consts::TAU) } else { -(start - end).rem_euclid(std::f64::consts::TAU) };
+                    let a = start + turn * t;
+                    [center[0] + dx.hypot(dy) * a.cos(), center[1] + dx.hypot(dy) * a.sin()]
+                }
+                _ => [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t],
+            };
+            for j in 0..=60 {
+                let h = corner * f64::from(j) / 60.0;
+                let cutter = r - corner + (corner * corner - (corner - h) * (corner - h)).sqrt();
+                // The boss there: a disc of the fillet's reach between the walls.
+                let reach = ring_reach(h);
+                let off = if y.abs() <= wall * x.hypot(y) / reach || reach <= wall {
+                    x.hypot(y) - reach
+                } else {
+                    let half = (reach * reach - wall * wall).sqrt();
+                    (x.abs() - half).max(0.0).hypot(y.abs() - wall)
+                };
+                if cutter - off > deepest {
+                    deepest = cutter - off;
+                    at = [x, y, h];
+                }
+            }
+        }
+    }
+    assert!(deepest > -0.01 * IN, "the pass runs up to the boss: {} in at {at:?}", deepest / IN);
+    // A touch of .0004 in is let through by design (`PART_TOUCH`).
+    assert!(deepest < 0.0006 * IN, "{} in into the fillet at {at:?}", deepest / IN);
+}
+
+/// A weldment of six bodies in one setup, a hair into or short of one another as a STEP's welded
+/// parts are: a base, two walls, a cross bar over them, a round pin through the bar and an arm.
+fn weldment() -> (Session, String) {
+    let mut s = Session::default();
+    let block = |s: &mut Session, name: &str, at: [f64; 3], size: [f64; 3]| {
+        run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": "new", "body_name": name}));
+    };
+    block(&mut s, "Base", [0.0, 0.0, 0.0], [120.0, 60.0, 12.0]);
+    block(&mut s, "Left", [0.0, 0.0, 12.0], [12.0, 60.0, 30.0]);
+    block(&mut s, "Right", [108.000004, -0.000003, 11.998], [12.0, 60.000006, 30.002]);
+    block(&mut s, "Bar", [11.996, 20.0, 30.0], [96.007, 20.0, 12.000002]);
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 6, "height": 40, "base": [60, 10, 36], "axis": [0, 1, 0], "operation": "new", "body_name": "Pin"}),
+    );
+    block(&mut s, "Arm", [120.000002, 20.000004, 12.0], [50.0, 19.99999, 29.999]);
+    let all = ["Base", "Left", "Right", "Bar", "Pin", "Arm"];
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": all, "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+#[test]
+fn every_level_edge_of_a_weldment_of_touching_bodies_gives_a_contour() {
+    // George's weldment (2026-12-23): six touching bodies in one setup, where one refused join lost
+    // the whole contour: 8 of 62 edges made a path. Every edge gives one round its whole outline.
+    let (mut s, setup) = weldment();
+    let mut lost: Vec<String> = Vec::new();
+    for (name, top) in [("Base", 12.0), ("Left", 42.0), ("Right", 42.0), ("Bar", 42.0), ("Arm", 42.0)] {
+        let edges: Vec<String> = {
+            let st = s.world_state().unwrap();
+            let b = st.body(name).unwrap();
+            let names = solidcraft_doc::naming::edge_names(b);
+            let level = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - top).abs() < 0.01);
+            let all = b.body.edge_faces_and_points();
+            all.iter().zip(&names).filter(|((_, pts), _)| level(pts)).map(|(_, n)| format_geometry_ref(name, n)).collect()
+        };
+        assert_eq!(edges.len(), 4, "{name}: {edges:?}");
+        for edge in edges {
+            let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(top, top - 4.0), "side": "outside"});
+            let op = add_op(&mut s, &setup, kind);
+            let found = findings_of(&mut s, &op);
+            let cut = moves_of(&mut s, &op).iter().any(|m| m.kind != MoveKind::Rapid);
+            if !cut {
+                lost.push(format!("{edge}: {found:?}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
 }

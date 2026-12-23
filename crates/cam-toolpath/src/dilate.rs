@@ -19,6 +19,7 @@ use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
+use crate::Stop;
 use crate::geom2::seg_meets_seg;
 
 /// Ends this close (mm) are one joint: well inside what the kernel closes when it reads a loop.
@@ -39,10 +40,72 @@ const SURELY_INSIDE: f64 = 1e-5;
 /// Most pieces of boundary taken on: past it the booleans' answer is asked for instead.
 const MAX_SIDES: usize = 20_000;
 
+/// Most pieces that may be a hair inside the growth before the booleans are asked instead.
+const MAX_UNSURE: usize = 64;
+
 /// `regions` (outer loops counter-clockwise, holes clockwise, none overlapping another) grown by
 /// `d` (> 0): every point within `d` of them. `None` where the construction cannot be sure of
 /// its answer; the regions' union by booleans is then the way.
-pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+pub(crate) fn grow_any(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
+    grow_within(regions, d, FINE, stop)
+}
+
+/// How near counts as one point while a region is grown ([`grow_any`], [`grow_loosely`]).
+#[derive(Clone, Copy)]
+struct Near {
+    /// Ends this close (mm) are one joint.
+    joint: f64,
+    /// A cut piece shorter than this (mm) is not a piece.
+    short: f64,
+    /// A piece whose middle is nearer the regions than the distance by more than this (mm) is
+    /// surely inside the growth.
+    inside: f64,
+}
+
+/// A right turn under this (radians) is slight: its two moved curves are ended at their crossing
+/// before anything is judged ([`curves_of`], growing loosely).
+const SLIGHT_TURN: f64 = 0.05;
+
+const FINE: Near = Near { joint: JOINT, short: SHORT, inside: SURELY_INSIDE };
+
+/// What [`grow_loosely`] tries, finest first: each takes slivers a little longer for one joint.
+const LOOSE: [Near; 3] = [
+    Near { joint: 4e-6, short: 1e-6, inside: 1e-5 },
+    Near { joint: 4e-5, short: 1e-5, inside: 1e-4 },
+    Near { joint: 4e-4, short: 1e-4, inside: 1e-3 },
+];
+
+/// How much further (mm) [`grow_loosely`] grows when the distance itself won't close.
+const NUDGES: [f64; 5] = [0.0, 2.5e-5, -2.5e-5, 2e-4, -2e-4];
+
+/// [`grow_any`] for regions whose corners are noisy: a round that should run smoothly into a
+/// line leaves it at a millionth of a radian, and the grown curves then make slivers too short to
+/// be told from a joint. The slivers are left out and the loops closed over them
+/// ([`crate::weld`]) until `clear` takes the answer: sides up to .004 mm go, so with the nudge and
+/// the closing the boundary given lies within .0003 in of the exact one. The booleans refuse most
+/// of these.
+pub(crate) fn grow_loosely(regions: &[Region2], d: f64, clear: impl Fn(&[Region2]) -> bool, stop: Stop) -> Option<Vec<Region2>> {
+    // The same again a few millionths of an inch nearer and further: another distance cuts the
+    // slivers elsewhere.
+    for nudge in NUDGES {
+        for near in LOOSE {
+            if stop.check().is_err() {
+                return None;
+            }
+            let Some(grown) = grow_within(regions, d + nudge, near, stop) else { continue };
+            // A sliver left in a corner stops it closing, or reads as a pinch: longer ones go too.
+            let sliver = near.joint.max(4e-5);
+            let shut = [sliver, 10.0 * sliver].into_iter().find_map(|side| crate::weld::without(&grown, side).filter(|g| clear(g)));
+            if let Some(shut) = shut.or_else(|| Some(grown).filter(|g| clear(g))) {
+                return Some(shut);
+            }
+        }
+    }
+    None
+}
+
+fn grow_within(regions: &[Region2], d: f64, near_by: Near, stop: Stop) -> Option<Vec<Region2>> {
+    let Near { joint, short, inside } = near_by;
     if !(d.is_finite() && d > 0.0) || regions.is_empty() {
         return None;
     }
@@ -61,16 +124,21 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
     let mut curves: Vec<Seg2> = Vec::with_capacity(2 * sides.len());
     let mut tangent: Vec<[usize; 2]> = Vec::with_capacity(2 * sides.len());
     for lp in &loops {
-        curves_of(lp, d, &mut curves, &mut tangent)?;
+        curves_of(lp, d, near_by, &mut curves, &mut tangent)?;
     }
     tangent.resize(curves.len(), [usize::MAX; 2]);
     let boxes: Vec<_> = curves.iter().map(|c| c.bounds()).collect();
     let side_boxes: Vec<_> = sides.iter().map(|s| s.bounds()).collect();
 
     let mut kept: Vec<Seg2> = Vec::new();
+    let mut unsure: Vec<Seg2> = Vec::new();
     for (k, c) in curves.iter().enumerate() {
+        // Stopped: no answer, and what asks next hears the stop itself.
+        if stop.check().is_err() {
+            return None;
+        }
         let len = c.length();
-        if !(len.is_finite() && len > SHORT) {
+        if !(len.is_finite() && len > short) {
             continue;
         }
         let mut cuts = vec![0.0, 1.0];
@@ -81,19 +149,19 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
             if tangent.get(k).is_some_and(|t| t.contains(&j)) {
                 continue;
             }
-            if j == k || a.min.x > b.max.x + JOINT || b.min.x > a.max.x + JOINT || a.min.y > b.max.y + JOINT || b.min.y > a.max.y + JOINT {
+            if j == k || a.min.x > b.max.x + joint || b.min.x > a.max.x + joint || a.min.y > b.max.y + joint || b.min.y > a.max.y + joint {
                 continue;
             }
             for p in seg_meets_seg(c, other) {
                 let t = c.closest_param(p);
-                if t.is_finite() && t * len > SHORT && (1.0 - t) * len > SHORT {
+                if t.is_finite() && t * len > short && (1.0 - t) * len > short {
                     cuts.push(t);
                 }
             }
         }
         cuts.sort_by(f64::total_cmp);
         for w in cuts.windows(2) {
-            if (w[1] - w[0]) * len <= SHORT {
+            if (w[1] - w[0]) * len <= short {
                 continue;
             }
             let piece = if w[0] == 0.0 && w[1] == 1.0 { *c } else { c.part(w[0], w[1]) };
@@ -104,25 +172,51 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
                     continue;
                 }
                 near = near.min(s.distance_to(m));
-                if near < d - SURELY_INSIDE {
+                if near < d - inside {
                     break;
                 }
             }
-            if near < d - SURELY_INSIDE {
+            if near < d - inside {
                 continue;
             }
-            if near < d - on {
-                // Neither surely on the boundary nor surely inside the growth.
-                return None;
-            }
             // The full distance from every side: on the boundary unless it is inside a region.
+            // One nearer by a hair (under SURELY_INSIDE) is neither surely on the boundary nor
+            // surely inside the growth: it is tried both ways below.
             let around: i64 = loops.iter().map(|l| crate::grow::winding(l, m)).sum();
             if around == 0 {
-                kept.push(piece);
+                if near < d - on { unsure.push(piece) } else { kept.push(piece) }
             }
         }
     }
-    let grown = regions_of(join(kept)?)?;
+    // Pieces a hair inside the growth (a short side beside a long one moves to within a
+    // hundred-thousandth of the long one's curve): left out, the others must still close into
+    // loops that hold the regions; failing that, with them in. Either way the boundary given is
+    // within SURELY_INSIDE of the exact one, and is only given when it closes and holds.
+    if unsure.is_empty() {
+        return closed(kept, &sides, joint);
+    }
+    if unsure.len() > MAX_UNSURE {
+        return None;
+    }
+    if let Some(grown) = closed(kept.clone(), &sides, joint) {
+        return Some(grown);
+    }
+    kept.extend(unsure);
+    closed(kept, &sides, joint)
+}
+
+/// The boundary pieces `kept` as regions, when they close into loops that hold every one of
+/// `sides` (the regions grown).
+fn closed(kept: Vec<Seg2>, sides: &[&Seg2], joint: f64) -> Option<Vec<Region2>> {
+    // Growing loosely, a piece no longer than a joint is one: the loops close over it. Only where
+    // they don't is it kept as a piece.
+    let sides_only: Vec<Seg2> = if joint > JOINT { kept.iter().filter(|s| s.length() > 0.9 * joint).copied().collect() } else { Vec::new() };
+    let shut = if sides_only.is_empty() || sides_only.len() == kept.len() { None } else { join(sides_only, joint) };
+    let shut = match shut {
+        Some(loops) => loops,
+        None => join(kept, joint)?,
+    };
+    let grown = regions_of(shut)?;
     // Whatever went wrong above, a growth that does not hold the regions it grew is never given:
     // the middle of every side must be inside it (a loop lost or nested wrongly leaves one out).
     let held: Vec<(&Loop2, _)> = grown.iter().flat_map(|r| r.loops()).map(|l| (l, bounds_of(l))).collect();
@@ -148,7 +242,7 @@ fn bounds_of(lp: &Loop2) -> Option<(Vec2, Vec2)> {
 
 /// The curves the grown boundary of `lp` is made of: each side moved `d` to its right, and a
 /// round corner at each joint that turns left. `None` for a joint that doubles back.
-fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 2]>) -> Option<()> {
+fn curves_of(lp: &Loop2, d: f64, near: Near, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 2]>) -> Option<()> {
     let n = lp.segs.len();
     // Where each side's moved curve and each joint's round corner are in `out`, if made.
     let mut moved_at = vec![usize::MAX; n];
@@ -164,7 +258,7 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 
                 let moved = radius + sweep.signum() * d;
                 // An arc turning right with a radius under the distance closes up: nothing of it
                 // is left on the boundary.
-                if moved > JOINT {
+                if moved > near.joint {
                     moved_at[i] = out.len();
                     out.push(Seg2::Arc { center, radius: moved, start, sweep });
                 }
@@ -187,12 +281,37 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 
         let from = (-t0.perp()).angle();
         if turn < MIN_SWEEP {
             let (a, b) = (corner + Vec2::from_angle(from) * d, corner + Vec2::from_angle(from + turn) * d);
-            if a.dist(b) > SHORT {
+            if a.dist(b) > near.short {
                 out.push(Seg2::Line { a, b });
             }
         } else {
             corner_at[i] = out.len();
             out.push(Seg2::Arc { center: corner, radius: d, start: from, sweep: turn });
+        }
+    }
+    // Where two sides turn right by a hair, their moved curves run past each other by a sliver
+    // that lies too little inside the growth to be told from its boundary: both are ended at
+    // their crossing here.
+    if near.joint > JOINT {
+        for i in 0..n {
+            // The next side left: a round turning right that closed up lies between by a hair.
+            let gone = (1..n).take_while(|k| moved_at.get((i + k) % n) == Some(&usize::MAX)).count();
+            let (Some(&a), Some(&b)) = (moved_at.get(i), moved_at.get((i + 1 + gone) % n)) else { continue };
+            let (Some(one), Some(two)) = (out.get(a).copied(), out.get(b).copied()) else { continue };
+            let (t0, t1) = (one.end_tangent(), two.start_tangent());
+            let turn = t0.cross(t1).det_atan2(t0.dot(t1));
+            if a == b || !(turn < 0.0 && turn > -SLIGHT_TURN) || (0..=gone).any(|k| corner_at.get((i + k) % n) != Some(&usize::MAX)) {
+                continue;
+            }
+            let end = one.end();
+            let between: f64 = (1..=gone).filter_map(|k| lp.segs.get((i + k) % n)).map(|s| s.length()).sum();
+            let reach = 2.0 * d * turn.abs() + near.joint + 2.0 * between;
+            let x = crate::grow::curves_meet(&one, &two).into_iter().min_by(|p, q| p.dist(end).total_cmp(&q.dist(end)));
+            if let Some(x) = x.filter(|x| x.dist(end) <= reach && x.dist(two.start()) <= reach)
+                && let (Some(one), Some(two)) = (crate::grow::ending_at(&one, x), crate::grow::starting_at(&two, x))
+            {
+                (out[a], out[b]) = (one, two);
+            }
         }
     }
     // A round corner leaves the moved side before it, and meets the one after it, going the same
@@ -224,8 +343,8 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 
 
 /// The pieces joined end to start into closed loops: each piece's end must be the start of
 /// exactly one other (or its own), else `None`.
-fn join(pieces: Vec<Seg2>) -> Option<Vec<Loop2>> {
-    let cell = 4.0 * JOINT;
+fn join(pieces: Vec<Seg2>, joint: f64) -> Option<Vec<Loop2>> {
+    let cell = 4.0 * joint;
     let key = |p: Vec2| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
     let mut starts: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
     for (i, s) in pieces.iter().enumerate() {
@@ -236,20 +355,25 @@ fn join(pieces: Vec<Seg2>) -> Option<Vec<Loop2>> {
     for (i, s) in pieces.iter().enumerate() {
         let end = s.end();
         let (kx, ky) = key(end);
-        let mut found = None;
+        let mut found: Option<(usize, f64)> = None;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for &j in starts.get(&(kx.saturating_add(dx), ky.saturating_add(dy))).map_or(&[][..], Vec::as_slice) {
-                    if pieces[j].start().dist(end) <= JOINT {
-                        if found.is_some() {
-                            return None;
+                    if pieces[j].start().dist(end) <= joint {
+                        // Beside a short piece both its ends are near: the piece starting right
+                        // at this end is the next one. Two as near as each other are a doubt.
+                        let off = pieces[j].start().dist(end);
+                        match found {
+                            None => found = Some((j, off)),
+                            Some((_, had)) if joint > JOINT && off < 0.1 * had => found = Some((j, off)),
+                            Some((_, had)) if joint > JOINT && had < 0.1 * off => {}
+                            Some(_) => return None,
                         }
-                        found = Some(j);
                     }
                 }
             }
         }
-        let j = found?;
+        let (j, _) = found?;
         if entered[j] {
             return None;
         }
@@ -365,7 +489,7 @@ mod tests {
     /// The same region as the booleans' offset: neither holds area the other lacks.
     fn same_as_booleans(regions: &[Region2], d: f64) -> Vec<Region2> {
         let k = Solidcore;
-        let quick = grow_any(regions, d).expect("grown without booleans");
+        let quick = grow_any(regions, d, Stop::NEVER).expect("grown without booleans");
         let slow = offset_by_booleans(&k, regions, d, crate::Stop::NEVER).expect("grown by booleans");
         for (a, b, what) in [(&quick, &slow, "more"), (&slow, &quick, "less")] {
             let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
@@ -507,7 +631,7 @@ mod tests {
                 continue;
             }
             for d in [0.635, 1.5875, 3.175, 6.35] {
-                let Some(got) = grow_any(&regions, d) else { continue };
+                let Some(got) = grow_any(&regions, d, Stop::NEVER) else { continue };
                 grown_ones += 1;
                 // One shape in four is also held against the booleans' growth, area for area.
                 if shape % 4 == 0 && d < 4.0 {
@@ -599,7 +723,7 @@ mod tests {
         let strip = [Region2 { outer: Loop2 { segs }, holes: Vec::new() }];
         assert!(crate::geom2::check_regions(&strip).is_ok());
         for d in [0.6228480003062771, 0.3, 1.0] {
-            let got = grow_any(&strip, d).expect("grown without booleans");
+            let got = grow_any(&strip, d, Stop::NEVER).expect("grown without booleans");
             assert_eq!(sampled_wrong(&strip, &got, d, 20_000), 0, "at d {d}");
         }
     }
@@ -608,10 +732,27 @@ mod tests {
     #[test]
     fn what_it_cannot_grow_is_none() {
         let sq = Region2 { outer: rect(0.0, 0.0, 10.0, 10.0), holes: Vec::new() };
-        assert!(grow_any(std::slice::from_ref(&sq), 0.0).is_none());
-        assert!(grow_any(std::slice::from_ref(&sq), f64::NAN).is_none());
-        assert!(grow_any(&[], 1.0).is_none());
+        assert!(grow_any(std::slice::from_ref(&sq), 0.0, Stop::NEVER).is_none());
+        assert!(grow_any(std::slice::from_ref(&sq), f64::NAN, Stop::NEVER).is_none());
+        assert!(grow_any(&[], 1.0, Stop::NEVER).is_none());
         let inside_out = Region2 { outer: rect(0.0, 0.0, 10.0, 10.0).reversed(), holes: Vec::new() };
-        assert!(grow_any(&[inside_out], 1.0).is_none());
+        assert!(grow_any(&[inside_out], 1.0, Stop::NEVER).is_none());
+    }
+
+    /// Two adaptive fronts from the sample plate's rest roughing (2026-12-10) that the booleans
+    /// took 0.8 s each over: a side a few thousandths of a mm long beside long arcs, whose moved
+    /// curve ends a hair (under a hundred-thousandth of a mm) inside its neighbor's growth. Such a
+    /// piece is tried left out and then kept; the growth is given when it closes and holds.
+    #[test]
+    fn a_piece_a_hair_inside_its_neighbors_growth_does_not_stop_the_quick_way() {
+        #[rustfmt::skip]
+        let cases: Vec<(f64, Vec<Region2>)> = vec![
+            (0.6106524041430959, vec![Region2 { outer: Loop2 { segs: vec![Seg2::Arc { center: Vec2 { x: 76.2, y: 101.1101903944102 }, radius: 71.36249903598564, start: 3.106695963442017, sweep: 0.07489012497542591 }, Seg2::Arc { center: Vec2 { x: 6.723838011482229, y: 98.33011766098473 }, radius: 1.830737307564732, start: -3.1015992187621544, sweep: 0.16950077933558694 }, Seg2::Arc { center: Vec2 { x: 6.127136639275168, y: 98.20325075189055 }, radius: 1.2206981774944552, start: -2.932098439426577, sweep: 0.03749445162561704 }, Seg2::Arc { center: Vec2 { x: 5.535408885399487, y: 98.05405446612559 }, radius: 0.6104512877909372, start: -2.894603987800953, sweep: 0.236541114816454 }, Seg2::Arc { center: Vec2 { x: 3.3771610368855134, y: 99.92292672314458 }, radius: 2.692809062159915, start: -0.9263230100898739, sweep: 0.004427776033730831 }, Seg2::Arc { center: Vec2 { x: 3.8771610368855134, y: 100.22292672314458 }, radius: 2.692809062159915, start: -1.1388584189924973, sweep: 0.19683122663390645 }, Seg2::Arc { center: Vec2 { x: 5.177161036885513, y: 100.72292672314458 }, radius: 2.692809062159915, start: -1.4652177935947677, sweep: 0.3709509826449401 }, Seg2::Line { a: Vec2 { x: 6.4123474346797735, y: 98.33011766098467 }, b: Vec2 { x: 145.94197463909092, y: 98.33011766098485 } }, Seg2::Arc { center: Vec2 { x: 147.17716103688554, y: 100.72292672314458 }, radius: 2.692809062159915, start: -2.047325842640116, sweep: 0.37095098264507825 }, Seg2::Arc { center: Vec2 { x: 148.47716103688552, y: 100.22292672314458 }, radius: 2.692809062159915, start: -2.1995654612312023, sweep: 0.19683122663390928 }, Seg2::Arc { center: Vec2 { x: 148.97716103688552, y: 99.92292672314458 }, radius: 2.692809062159915, start: -2.219697419533649, sweep: 0.020087131129760127 }, Seg2::Arc { center: Vec2 { x: 146.8634952955511, y: 98.04844837251923 }, radius: 0.6104512877909372, start: -0.519895033514399, sweep: 0.2869722606923251 }, Seg2::Arc { center: Vec2 { x: 145.67616198851778, y: 98.33011766098485 }, radius: 1.830737307564732, start: -0.2329227728220964, sweep: 0.19292933799444723 }, Seg2::Arc { center: Vec2 { x: 76.2, y: 101.1101903944102 }, radius: 71.36249903598564, start: 6.243191872351939, sweep: 0.07489012497542369 }, Seg2::Line { a: Vec2 { x: 147.51905156961192, y: 103.6 }, b: Vec2 { x: 4.880948430388116, y: 103.6 } }] }, holes: vec![] }]),
+            (0.4188987188201896, vec![Region2 { outer: Loop2 { segs: vec![Seg2::Arc { center: Vec2 { x: 76.2, y: 101.1101903944102 }, radius: 77.30278580337692, start: 3.109378545590254, sweep: 0.07220754282718884 }, Seg2::Arc { center: Vec2 { x: 6.723838011482229, y: 98.33011766098473 }, radius: 7.771024074956014, start: -3.1015992187621544, sweep: 0.16950077933558727 }, Seg2::Arc { center: Vec2 { x: 4.933127531240262, y: 97.94938801246631 }, radius: 5.9402867673912825, start: -2.9320984394265728, sweep: 0.025488240934832262 }, Seg2::Arc { center: Vec2 { x: 4.351361974110069, y: 97.7555127800566 }, radius: 5.329634363248187, start: 3.36661232174753, sweep: 0.021968997631106525 }, Seg2::Arc { center: Vec2 { x: 5.535408885399487, y: 98.05405446612559 }, radius: 6.55073805518222, start: -2.89460398780095, sweep: 0.2365411148164495 }, Seg2::Arc { center: Vec2 { x: 4.994940086508198, y: 97.77025127341871 }, radius: 5.9402867673912825, start: -2.6580628729845044, sweep: 0.04731340552977993 }, Seg2::Arc { center: Vec2 { x: 4.468325357752653, y: 97.46110197915546 }, radius: 5.329634363248187, start: -2.6107494674547245, sweep: 0.25686821589707076 }, Seg2::Arc { center: Vec2 { x: 4.037389283694724, y: 97.02816756293963 }, radius: 4.718784047157084, start: -2.3538812515576537, sweep: 0.25070764262285783 }, Seg2::Arc { center: Vec2 { x: 3.727233150941287, y: 96.50168937173355 }, radius: 4.107738948575812, start: -2.103173608934796, sweep: 0.14178313002998677 }, Seg2::Arc { center: Vec2 { x: 3.4945121354479354, y: 95.93648906716362 }, radius: 3.496502124310294, start: -1.961390478904809, sweep: 0.05262815096235185 }, Seg2::Arc { center: Vec2 { x: 3.291782469535943, y: 95.35965121961216 }, radius: 2.88507656072255, start: -1.9087623279424595, sweep: 0.3022946621971174 }, Seg2::Arc { center: Vec2 { x: 3.2699700990454286, y: 94.74842891423413 }, radius: 2.2734651758562707, start: -1.6064676657453423, sweep: 0.035671338950444165 }, Seg2::Line { a: Vec2 { x: 3.269970099045425, y: 92.47496373837785 }, b: Vec2 { x: 3.2699700990454277, y: 95.3045340558183 } }, Seg2::Arc { center: Vec2 { x: 0.7771610368855131, y: 96.32292672314459 }, radius: 2.692809062159915, start: -0.3878399780921552, sweep: 0.1883872382764315 }, Seg2::Arc { center: Vec2 { x: 1.0771610368855131, y: 97.12292672314459 }, radius: 2.692809062159915, start: -0.5180886007254264, sweep: 0.23774118519376233 }, Seg2::Arc { center: Vec2 { x: 1.277161036885513, y: 97.62292672314459 }, radius: 2.692809062159915, start: -0.4806653386930696, sweep: 0.04872743089066639 }, Seg2::Arc { center: Vec2 { x: 1.5771610368855131, y: 98.12292672314459 }, radius: 2.692809062159915, start: -0.64890109273876, sweep: 0.26638009696458 }, Seg2::Arc { center: Vec2 { x: 2.077161036885513, y: 98.92292672314458 }, radius: 2.692809062159915, start: -0.7346776349129546, sweep: 0.028138408205746045 }, Seg2::Arc { center: Vec2 { x: 2.3771610368855134, y: 99.22292672314458 }, radius: 2.692809062159915, start: -0.8642571000876943, sweep: 0.1314012611405558 }, Seg2::Line { a: Vec2 { x: 4.378636864400901, y: 97.42145089562922 }, b: Vec2 { x: 4.382280153477394, y: 97.42473613659757 } }, Seg2::Arc { center: Vec2 { x: 3.3771610368855134, y: 99.92292672314458 }, radius: 2.692809062159915, start: -1.188275331020724, sweep: 0.2663800969645808 }, Seg2::Arc { center: Vec2 { x: 3.8771610368855134, y: 100.22292672314458 }, radius: 2.692809062159915, start: -1.1388584189924973, sweep: 0.19683122663390645 }, Seg2::Arc { center: Vec2 { x: 5.177161036885513, y: 100.72292672314458 }, radius: 2.692809062159915, start: -1.4652177935947677, sweep: 0.3709509826449401 }, Seg2::Line { a: Vec2 { x: 6.4123474346797735, y: 98.33011766098467 }, b: Vec2 { x: 145.94197463909092, y: 98.33011766098485 } }, Seg2::Arc { center: Vec2 { x: 147.17716103688554, y: 100.72292672314458 }, radius: 2.692809062159915, start: -2.047325842640116, sweep: 0.37095098264507825 }, Seg2::Arc { center: Vec2 { x: 148.47716103688552, y: 100.22292672314458 }, radius: 2.692809062159915, start: -2.1995654612312023, sweep: 0.19683122663390928 }, Seg2::Arc { center: Vec2 { x: 148.97716103688552, y: 99.92292672314458 }, radius: 2.692809062159915, start: -2.219697419533649, sweep: 0.26638009696458986 }, Seg2::Arc { center: Vec2 { x: 149.77716103688553, y: 99.42292672314458 }, radius: 2.692809062159915, start: -2.3054739617078406, sweep: 0.08095503075453733 }, Seg2::Arc { center: Vec2 { x: 150.27716103688553, y: 98.92292672314458 }, radius: 2.692809062159915, start: -2.487870049431394, sweep: 0.08095503075454863 }, Seg2::Arc { center: Vec2 { x: 150.77716103688553, y: 98.12292672314459 }, radius: 2.692809062159915, start: -2.7590716578156207, sweep: 0.2663800969645653 }, Seg2::Arc { center: Vec2 { x: 151.0771610368855, y: 97.62292672314459 }, radius: 2.692809062159915, start: -2.709654745787413, sweep: 0.19683122663393016 }, Seg2::Arc { center: Vec2 { x: 151.5771610368855, y: 96.32292672314459 }, radius: 2.692809062159915, start: -3.036014120389657, sweep: 0.3709509826449466 }, Seg2::Line { a: Vec2 { x: 149.18435197472562, y: 95.0877403253503 }, b: Vec2 { x: 149.18435197472562, y: 92.4513283945626 } }, Seg2::Arc { center: Vec2 { x: 149.18435197472562, y: 94.72479357041887 }, radius: 2.2734651758562707, start: 4.71238898038469, sweep: 0.1790300738823416 }, Seg2::Arc { center: Vec2 { x: 149.07543913445002, y: 95.32662949433929 }, radius: 2.88507656072255, start: -1.3917662529125552, sweep: 0.08618748507330037 }, Seg2::Arc { center: Vec2 { x: 148.91517273868078, y: 95.91667686717958 }, radius: 3.496502124310294, start: -1.3055787678392432, sweep: 0.19108123517155268 }, Seg2::Arc { center: Vec2 { x: 148.64584431316644, y: 96.46537774611834 }, radius: 4.107738948575812, start: -1.1144975326676905, sweep: 0.0794727734852509 }, Seg2::Arc { center: Vec2 { x: 148.33390295324804, y: 96.99080014806981 }, radius: 4.718784047157084, start: -1.0350247591824395, sweep: 0.19832826846833762 }, Seg2::Arc { center: Vec2 { x: 147.9246826502396, y: 97.44431624731467 }, radius: 5.329634363248187, start: -0.8366964907141019, sweep: 0.3191577696522276 }, Seg2::Arc { center: Vec2 { x: 146.8634952955511, y: 98.04844837251923 }, radius: 6.55073805518222, start: -0.5175387210618743, sweep: 0.2846159482398005 }, Seg2::Arc { center: Vec2 { x: 145.67616198851778, y: 98.33011766098485 }, radius: 7.771024074956014, start: -0.2329227728220961, sweep: 0.19292933799444575 }, Seg2::Arc { center: Vec2 { x: 76.2, y: 101.1101903944102 }, radius: 77.30278580337692, start: -0.0399934348276478, sweep: 0.07220754282718725 }, Seg2::Line { a: Vec2 { x: 153.4626788371377, y: 103.6 }, b: Vec2 { x: -1.0626788371376676, y: 103.6 } }] }, holes: vec![] }]),
+        ];
+        for (k, (ae, prev)) in cases.iter().enumerate() {
+            let Some(got) = grow_any(prev, *ae, Stop::NEVER) else { panic!("front {k} was not grown") };
+            assert_eq!(sampled_wrong(prev, &got, *ae, 20_000), 0, "front {k}");
+        }
     }
 }
