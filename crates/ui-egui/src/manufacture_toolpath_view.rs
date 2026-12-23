@@ -564,6 +564,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
     }
+    // The place picked in the warnings list: a second, wider ring round it.
+    if let Some([x, y, z]) = crate::manufacture_warnings::spot(painter.ctx())
+        && let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(x, y, z))
+    {
+        painter.circle_stroke(at, FINDING_MARK * 2.0, Stroke::new(3.0, t.error));
+    }
     crate::manufacture_toolpath_pick::paint(painter, proj, &toolpaths);
 }
 
@@ -624,9 +630,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &write(*needs)).to_string(),
         FindingKind::CoreLeft { diameter, loose: true } => tr!("ui.cam.finding.core_loose", diameter = &both_units(*diameter, write)).to_string(),
         FindingKind::CoreLeft { diameter, loose: false } => tr!("ui.cam.finding.core_left", diameter = &both_units(*diameter, write)).to_string(),
-        FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
+        FindingKind::EditSkipped { why, .. } => tr!("ui.cam.finding.edit_skipped", why = &skip_reason_text(*why)).to_string(),
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &write(*lift)).to_string(),
-        FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
+        FindingKind::EditLeftUncut { length, .. } => tr!("ui.cam.finding.edit_left_uncut", length = &write(*length)).to_string(),
         FindingKind::ProbeCycleLeftOut { feature, .. } => tr!("ui.cam.finding.probe_cycle_left_out", feature = feature).to_string(),
         FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => tr!("ui.cam.finding.scribe_nothing", why = why).to_string(),
         FindingKind::ScribeLineLeftOut { line, why } => tr!("ui.cam.finding.scribe_line_left_out", line = line, why = why).to_string(),
@@ -706,7 +712,7 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 
 /// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
 /// Generate could not make it, else how many warnings its toolpath has, else nothing. True when
-/// the line was clicked (pick the operation then: its warnings are listed under the tree).
+/// the line was clicked (pick the operation then); a click on the warnings also opens their list.
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
         let error = shop_words(app, operation, &error);
@@ -714,16 +720,14 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
             crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
         return r.interact(egui::Sense::click()).clicked();
     }
-    let found = findings_count(app, operation);
-    if found == 0 {
-        return false;
-    }
-    let r = crate::ui_kit::text(
-        ui,
-        &tr!("ui.cam.findings_count", count = &found.to_string()),
-        crate::ui_kit::Text::Report(&format!("cam_findings_{operation}"), true),
-    );
-    r.interact(egui::Sense::click()).clicked()
+    let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
+    crate::manufacture_warnings::summary_line(app, ui, of, &warning_lines(app, operation))
+}
+
+/// The findings of `operation`'s current toolpath as the lines of their list, in the design's
+/// units.
+pub(crate) fn warning_lines(app: &SolveApp, operation: &str) -> Vec<crate::manufacture_warnings::Line> {
+    crate::manufacture_warnings::finding_lines(&findings_of(app, operation), crate::length_input::unit(&app.session.doc))
 }
 
 /// How long operation `operation`'s current toolpath took to make, s; none while it has none.
@@ -757,20 +761,6 @@ pub(crate) fn generated_in(app: &SolveApp, ops: &[&str]) -> Option<String> {
 pub(crate) fn generate_time_line(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
     if let Some(text) = generated_in(app, &[operation]) {
         crate::ui_kit::text(ui, &text, crate::ui_kit::Text::Note("cam_generated_in"));
-    }
-}
-
-/// The picked operation's findings, one line each, under the tree. Nothing when it has none.
-pub(crate) fn findings_list(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
-    let findings = findings_of(app, operation);
-    if findings.is_empty() {
-        return;
-    }
-    crate::ui_kit::text(ui, &tr!("ui.cam.findings_heading", count = &findings.len().to_string()), crate::ui_kit::Text::Heading("cam_findings"));
-    let units = crate::length_input::unit(&app.session.doc);
-    let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, units, 3);
-    for (i, f) in findings.iter().enumerate() {
-        crate::ui_kit::text(ui, &finding_text_with(&f.kind, &length), crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false));
     }
 }
 
