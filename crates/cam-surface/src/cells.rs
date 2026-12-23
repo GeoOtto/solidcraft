@@ -20,6 +20,11 @@
 use crate::stack::{Piece, Stack};
 
 type P3 = [f64; 3];
+type P3x3 = [P3; 3];
+
+/// How many columns of cells, and how many rows, are worked through together.
+const STRIP: usize = 32;
+const ROWS: usize = 64;
 
 /// A touch this much above the tip does not count (as the facets' own fit).
 const TOUCH: f64 = 1e-9;
@@ -110,6 +115,23 @@ fn envelope(f: &[f64], out: &mut [f64], v: &mut Vec<usize>, z: &mut Vec<f64>) {
     }
 }
 
+/// How many cells along its row, itself counted, a column keeps the tool out of to either side:
+/// `k + 2` for the most whole cells `k` with `k * k <= square` (its cells' nearest points are one
+/// cell nearer than their centres), 0 where `square` is below 0.
+fn whole_cells(square: f64) -> u16 {
+    if !(square >= 0.0) {
+        return 0;
+    }
+    let mut k = square.sqrt().floor();
+    while k * k > square {
+        k -= 1.0;
+    }
+    while (k + 1.0) * (k + 1.0) <= square {
+        k += 1.0;
+    }
+    k as u16 + 2
+}
+
 /// The cells of an `n × m` grid of side `cell` from `origin` (cell `(i, j)` at index `i * m + j`)
 /// where `stack`, grown by `bound`, may stand with its tip at `z` anywhere in the cell, over the
 /// triangles `tris` (corners, group). `None` when the grid is too large to hold.
@@ -131,85 +153,145 @@ pub(crate) fn allowed<'a>(
     // Cells beyond the grid that can still keep the tool out of it.
     let pad = (widest / cell).ceil() as usize + 3;
     let (big_n, big_m) = (n.checked_add(2 * pad)?, m.checked_add(2 * pad)?);
-    if big_n.checked_mul(big_m)? > 64_000_000 {
+    if big_n.checked_mul(m)? > 64_000_000 {
+        return None;
+    }
+    // A cell's circle reaches at most `pad` cells, which is what `radii` holds below.
+    if pad > usize::from(u16::MAX) - 3 {
         return None;
     }
     let start = [origin[0] - pad as f64 * cell, origin[1] - pad as f64 * cell];
-    // Per cell, minus the square of the radius (in cells) of the circle it keeps the axis out of.
-    let mut weight = vec![f64::INFINITY; big_n * big_m];
     let radius_of =
         |g: usize, top: f64| pieces[g].iter().filter_map(|p| reach(p, top - z)).fold(None, |a: Option<f64>, r| Some(a.map_or(r, |a| a.max(r))));
-    let (mut slab, mut piece, mut tmp) = (Vec::new(), Vec::new(), Vec::new());
+    let column = |v: f64, o: f64, count: usize| (((v - o) / cell).floor().max(0.0) as usize).min(count - 1);
+    // The triangles that stand in the tool's way, by the strips of columns they lie over. A strip
+    // is worked through on its own, on every core, and its weights are kept only while it is: a
+    // long part's whole grid of them is hundreds of megabytes.
+    let strips = big_n.div_ceil(STRIP);
+    let mut over: Vec<Vec<(&P3x3, f64, u32)>> = vec![Vec::new(); strips];
     for (p, zmax, group) in tris {
         if !(zmax - z - lowest - TOUCH > 0.0) {
             continue;
         }
-        // A group past the stack's own is met with group 0's pieces, as `Stack::group` does for
-        // every other question (the reader numbers groups from the same list the stack is made
-        // from, so it does not happen).
-        let g = if (group as usize) < groups { group as usize } else { 0 };
-        let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
-        let level = zmax - zmin <= 1e-9;
-        let whole = radius_of(g, zmax);
         let xs = (p[0][0].min(p[1][0]).min(p[2][0]), p[0][0].max(p[1][0]).max(p[2][0]));
-        let column = |v: f64, o: f64, count: usize| (((v - o) / cell).floor().max(0.0) as usize).min(count - 1);
         if xs.1 < start[0] || xs.0 > start[0] + big_n as f64 * cell {
             continue;
         }
-        for i in column(xs.0, start[0], big_n)..=column(xs.1, start[0], big_n) {
-            let x0 = start[0] + i as f64 * cell;
-            clip(p, 0, x0, x0 + cell, &mut slab, &mut tmp);
-            if slab.is_empty() {
-                continue;
-            }
-            let ys = slab.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, q| (a.0.min(q[1]), a.1.max(q[1])));
-            if ys.1 < start[1] || ys.0 > start[1] + big_m as f64 * cell {
-                continue;
-            }
-            let slab_top = slab.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max);
-            let slab_low = slab.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
-            let even = level || slab_top - slab_low <= 1e-9;
-            let slab_radius = if level { whole } else { radius_of(g, slab_top) };
-            for j in column(ys.0, start[1], big_m)..=column(ys.1, start[1], big_m) {
-                let r = if even {
-                    slab_radius
-                } else {
-                    let y0 = start[1] + j as f64 * cell;
-                    clip(&slab, 1, y0, y0 + cell, &mut piece, &mut tmp);
-                    if piece.is_empty() {
-                        continue;
+        for list in &mut over[column(xs.0, start[0], big_n) / STRIP..=column(xs.1, start[0], big_n) / STRIP] {
+            list.push((p, zmax, group));
+        }
+    }
+    // Per cell of the grid's own rows, how far along its row the cells of its column keep the tool
+    // out ([`whole_cells`]).
+    let radii: Vec<Vec<u16>> = solidcraft_cam_par::map(strips, |k| {
+        let first = k * STRIP;
+        let columns = STRIP.min(big_n - first);
+        let mut radii = vec![0u16; columns * m];
+        if over[k].is_empty() {
+            return radii;
+        }
+        // Per cell, minus the square of the radius (in cells) of the circle it keeps the axis out of.
+        let mut weight = vec![f64::INFINITY; columns * big_m];
+        let (mut slab, mut piece, mut tmp) = (Vec::new(), Vec::new(), Vec::new());
+        for &(p, zmax, group) in &over[k] {
+            // A group past the stack's own is met with group 0's pieces, as `Stack::group` does for
+            // every other question (the reader numbers groups from the same list the stack is made
+            // from, so it does not happen).
+            let g = if (group as usize) < groups { group as usize } else { 0 };
+            let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
+            let level = zmax - zmin <= 1e-9;
+            let whole = radius_of(g, zmax);
+            let xs = (p[0][0].min(p[1][0]).min(p[2][0]), p[0][0].max(p[1][0]).max(p[2][0]));
+            for i in column(xs.0, start[0], big_n).max(first)..=column(xs.1, start[0], big_n).min(first + columns - 1) {
+                let x0 = start[0] + i as f64 * cell;
+                clip(p, 0, x0, x0 + cell, &mut slab, &mut tmp);
+                if slab.is_empty() {
+                    continue;
+                }
+                let ys = slab.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, q| (a.0.min(q[1]), a.1.max(q[1])));
+                if ys.1 < start[1] || ys.0 > start[1] + big_m as f64 * cell {
+                    continue;
+                }
+                let slab_top = slab.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max);
+                let slab_low = slab.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
+                let even = level || slab_top - slab_low <= 1e-9;
+                let slab_radius = if level { whole } else { radius_of(g, slab_top) };
+                for j in column(ys.0, start[1], big_m)..=column(ys.1, start[1], big_m) {
+                    let r = if even {
+                        slab_radius
+                    } else {
+                        let y0 = start[1] + j as f64 * cell;
+                        clip(&slab, 1, y0, y0 + cell, &mut piece, &mut tmp);
+                        if piece.is_empty() {
+                            continue;
+                        }
+                        radius_of(g, piece.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max))
+                    };
+                    if let Some(r) = r {
+                        let reach = r / cell;
+                        let w = &mut weight[(i - first) * big_m + j];
+                        *w = w.min(-reach * reach);
                     }
-                    radius_of(g, piece.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max))
-                };
-                if let Some(r) = r {
-                    let reach = r / cell;
-                    let w = &mut weight[i * big_m + j];
-                    *w = w.min(-reach * reach);
                 }
             }
         }
-    }
-    // Along each column of cells (j for one i), then along each row. Two cells' nearest points
-    // are one cell nearer than their centres along each axis, so each line is first spread one
-    // cell either way: the distance used is then between the cells' squares, not their centres.
-    let spread = |line: &[f64]| -> Vec<f64> {
-        (0..line.len()).map(|k| line[k.saturating_sub(1)..(k + 2).min(line.len())].iter().copied().fold(f64::INFINITY, f64::min)).collect()
-    };
-    let first: Vec<Vec<f64>> = solidcraft_cam_par::map(big_n, |i| {
-        let mut out = vec![0.0; big_m];
-        envelope(&spread(&weight[i * big_m..(i + 1) * big_m]), &mut out, &mut Vec::new(), &mut Vec::new());
-        out
+        // Along each column of cells (j for one i). Two cells' nearest points are one cell nearer
+        // than their centres along each axis, so each line is first spread one cell either way: the
+        // distance used is then between the cells' squares, not their centres.
+        let (mut wide, mut low, mut v, mut from) = (vec![0.0; big_m], vec![0.0; big_m], Vec::new(), Vec::new());
+        for c in 0..columns {
+            let line = &weight[c * big_m..(c + 1) * big_m];
+            // Beside a straight wall one column after another is the same.
+            if c > 0 && line == &weight[(c - 1) * big_m..c * big_m] {
+                radii.copy_within((c - 1) * m..c * m, c * m);
+                continue;
+            }
+            for (j, w) in wide.iter_mut().enumerate() {
+                *w = line[j.saturating_sub(1)..(j + 2).min(big_m)].iter().copied().fold(f64::INFINITY, f64::min);
+            }
+            envelope(&wide, &mut low, &mut v, &mut from);
+            for (r, &d) in radii[c * m..(c + 1) * m].iter_mut().zip(&low[pad..pad + m]) {
+                *r = whole_cells(-d);
+            }
+        }
+        radii
     });
-    let rows: Vec<Vec<bool>> = solidcraft_cam_par::map(m, |j| {
-        let line: Vec<f64> = first.iter().map(|col| col[j + pad]).collect();
-        let mut out = vec![0.0; big_n];
-        envelope(&spread(&line), &mut out, &mut Vec::new(), &mut Vec::new());
-        out[pad..pad + n].iter().map(|&d| !(d <= 0.0)).collect()
+    // Along each row, seen from one end and then from the other: a cell is kept out of where a
+    // column passed so far still reaches it. Several rows side by side, for the memory's sake.
+    let rows: Vec<Vec<bool>> = solidcraft_cam_par::map(m.div_ceil(ROWS), |b| {
+        let (j0, count) = (b * ROWS, ROWS.min(m - b * ROWS));
+        let mut free = vec![true; n * count];
+        // How many cells farther on the columns passed so far still reach, this one counted.
+        let mut left = [0u16; ROWS];
+        for i in 0..pad + n {
+            let line = &radii[i / STRIP][(i % STRIP) * m + j0..][..count];
+            for (l, &r) in left.iter_mut().zip(line) {
+                *l = l.saturating_sub(1).max(r);
+            }
+            if i >= pad {
+                for (ok, &l) in free[(i - pad) * count..][..count].iter_mut().zip(&left) {
+                    *ok = l == 0;
+                }
+            }
+        }
+        let mut left = [0u16; ROWS];
+        for i in (pad..big_n).rev() {
+            let line = &radii[i / STRIP][(i % STRIP) * m + j0..][..count];
+            for (l, &r) in left.iter_mut().zip(line) {
+                *l = l.saturating_sub(1).max(r);
+            }
+            if i < pad + n {
+                for (ok, &l) in free[(i - pad) * count..][..count].iter_mut().zip(&left) {
+                    *ok &= l == 0;
+                }
+            }
+        }
+        free
     });
     let mut cells = vec![false; n * m];
-    for (j, row) in rows.iter().enumerate() {
-        for (i, &ok) in row.iter().enumerate() {
-            cells[i * m + j] = ok;
+    for (i, line) in cells.chunks_exact_mut(m).enumerate() {
+        for (b, part) in line.chunks_mut(ROWS).enumerate() {
+            part.copy_from_slice(&rows[b][i * part.len()..][..part.len()]);
         }
     }
     Some(cells)
@@ -231,5 +313,43 @@ mod tests {
         let mut none = [0.0; 3];
         envelope(&[f64::INFINITY; 3], &mut none, &mut Vec::new(), &mut Vec::new());
         assert!(none.iter().all(|v| *v == f64::INFINITY));
+    }
+
+    /// Small triangles, each inside one cell: a cell is free exactly where none of them stands
+    /// within its circle, measured between the cells' nearest points, whatever strip of the grid
+    /// it falls in and beyond the grid's edge too.
+    #[test]
+    fn a_cell_is_free_where_no_circle_reaches_it() {
+        let mut seed = 0x5eed_2026_1223_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let (n, m, cell) = (150, 90, 0.1);
+        let ball = Piece { lift: 0.0, flat: 0.4, corner: 1.0, slope: 0.0, radius: 1.4, part: crate::stack::Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: Vec::new() };
+        // Cells (from 10 outside the grid on) and how high the triangle in each stands.
+        let spots: Vec<(i64, i64, f64)> = (0..14).map(|_| ((next() * 170.0) as i64 - 10, (next() * 110.0) as i64 - 10, 1.3 * next() - 0.1)).collect();
+        let tris: Vec<[P3; 3]> = spots
+            .iter()
+            .map(|&(i, j, h)| {
+                let at = |a: f64, b: f64| [(i as f64 + a) * cell, (j as f64 + b) * cell, h];
+                [at(0.3, 0.3), at(0.7, 0.3), at(0.5, 0.7)]
+            })
+            .collect();
+        let got = allowed(tris.iter().map(|t| (t, t[0][2], 0)), 0.0, &stack, 0.0, [0.0; 2], cell, n, m).unwrap();
+        let mut kept_out = 0;
+        for i in 0..n {
+            for j in 0..m {
+                let free = spots.iter().all(|&(a, b, h)| {
+                    let near = |d: i64| (d.abs() - 1).max(0) as f64;
+                    let (dx, dy) = (near(a - i as i64), near(b - j as i64));
+                    reach(&ball, h).is_none_or(|r| dx * dx + dy * dy > (r / cell) * (r / cell))
+                });
+                assert_eq!(got[i * m + j], free, "cell {i}, {j}");
+                kept_out += usize::from(!free);
+            }
+        }
+        assert!(kept_out > 1000, "{kept_out}");
     }
 }
