@@ -386,6 +386,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         pick: None,
         form: None,
         error: None,
+        note: None,
         feed_colours: false,
         also: Vec::new(),
         drag: None,
