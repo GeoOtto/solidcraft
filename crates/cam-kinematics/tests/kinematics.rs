@@ -510,15 +510,18 @@ fn every_haas_says_where_its_table_is_and_that_it_is_not_measured() {
         (t.middle.map(|v| v / 25.4), t.size.map(|v| v / 25.4), t.round)
     };
     let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
-    for (m, middle) in [(umc_750(), [-12.8579, -10.0501, -20.6935]), (umc_500(), [-10.3516, -8.0030, -19.0252])] {
-        let (at, _, round) = inches(&m);
-        assert!(near(&at, &middle) && round, "{} {at:?}", m.id);
-        // The platter the machine check uses has the same top and middle.
+    let platter_agrees = |m: &Machine| {
         let platter = m.models.iter().find(|b| b.id == "platter").unwrap();
         let BodyShape::Primitives { shapes } = &platter.shape else { panic!("{}", m.id) };
         let Primitive::Cylinder { base, radius, height, .. } = shapes[0] else { panic!("{}", m.id) };
         let t = m.table.as_ref().unwrap();
-        assert!(near(&t.middle, &[base[0], base[1], base[2] + height]) && near(&t.size, &[radius * 2.0; 2]), "{}", m.id);
+        near(&t.middle, &[base[0], base[1], base[2] + height]) && near(&t.size, &[radius * 2.0; 2])
+    };
+    for (m, middle) in [(umc_750(), [-12.8579, -10.0501, -20.6935]), (umc_500(), [-10.3516, -8.0030, -19.0252])] {
+        let (at, _, round) = inches(&m);
+        assert!(near(&at, &middle) && round, "{} {at:?}", m.id);
+        // The platter the machine check uses has the same top and middle.
+        assert!(platter_agrees(&m), "{}", m.id);
     }
     for m in haas_verticals() {
         let (at, size, round) = inches(&m);
@@ -530,7 +533,21 @@ fn every_haas_says_where_its_table_is_and_that_it_is_not_measured() {
         assert!(size[0] >= size[1], "{}", m.id);
     }
     assert!(mazak_vc_ez_16x().table.is_none());
-    // Settings typed for another machine take its platter with them.
+    // Better settings take the platter with them, table and drawn body alike.
     let moved = with_mrzp(umc_750(), -12.0 * 25.4, -10.0 * 25.4, -18.0 * 25.4);
-    assert!(near(&inches(&moved).0, &[-12.0, -10.0, -20.0]));
+    assert!(near(&inches(&moved).0, &[-12.0, -10.0, -20.0]) && platter_agrees(&moved));
+    let BodyShape::Primitives { shapes } = &moved.models.iter().find(|b| b.id == "cradle").unwrap().shape else { panic!() };
+    let Primitive::Box { min, max } = shapes[0] else { panic!() };
+    assert!(near(&[(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0], &[-12.0 * 25.4, -10.0 * 25.4]));
+}
+
+/// The settings say where the pivot is; they don't move a table somebody read off the machine.
+#[test]
+fn better_settings_leave_a_measured_table_where_it_is() {
+    let mut m = umc_750();
+    m.table.as_mut().unwrap().measured = true;
+    let moved = with_mrzp(m.clone(), -12.0 * 25.4, -10.0 * 25.4, -18.0 * 25.4);
+    assert_eq!(moved.table, m.table);
+    assert_eq!(moved.models, m.models);
+    assert_eq!(moved.table_axes[0].pivot[0], -12.0 * 25.4);
 }
