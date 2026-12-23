@@ -178,7 +178,7 @@ fn the_edited_toolpath_does_not_wait_for_a_generate_of_others() {
     let same = (setup.clone(), saved.clone());
     tick(&h.app, &h.ctx, &mut live, Some(same.clone()), 0.0, Some(&job));
     tick(&h.app, &h.ctx, &mut live, Some(same), PAUSE_S, Some(&job));
-    assert!(live.job.is_none() && !live.took_over);
+    assert!(live.job.is_none() && live.took_over.is_none());
     assert_eq!(job.row(&saved.id), Some(Some(0.4)), "still being made");
     let mut draft = saved.clone();
     draft.cutting_feed = 1500.0;
@@ -195,5 +195,5 @@ fn the_edited_toolpath_does_not_wait_for_a_generate_of_others() {
     assert!(live.shown().is_some_and(|(_, current)| current), "made while the Generate still runs");
     assert_eq!(job.row(&saved.id), None, "its old values are no longer being made");
     assert_eq!(job.row("elsewhere"), Some(Some(0.4)), "the others go on");
-    assert!(live.took_over && !job.stopping());
+    assert!(live.took_over.as_deref() == Some(saved.id.as_str()) && !job.stopping());
 }
