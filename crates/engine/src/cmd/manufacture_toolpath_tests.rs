@@ -127,10 +127,10 @@ fn references_split_at_the_last_double_colon() {
 }
 
 #[test]
-fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_is_cleared() {
-    // Iggy 2026-12-16 (Bill's face 31, a counterbore floor): From outside reads the picks as the
-    // part that stays. A pocket floor, walls all round it, says the stock round it is cleared;
-    // the plate's top (the part's outline) says nothing; without From outside nothing either.
+fn adaptive_from_outside_on_a_floor_closed_in_by_walls_says_it_goes_down_into_it() {
+    // Bill's face 31, a counterbore floor: a floor with walls all round it is cut itself, from
+    // inside (Iggy 2026-12-16; George's SurfCAM bar, 2026-12-22), and says so; the plate's top
+    // (the part's outline) says nothing; without From outside nothing either.
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-9));
@@ -154,10 +154,11 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
 }
 
 #[test]
-fn a_picked_floor_left_uncut_is_named_in_red() {
+fn a_picked_floor_open_on_two_sides_is_cut_off_both() {
     // George's SurfCAM bar (2026-12-22): a floor open on two sides, picked for a 2D Adaptive from
     // outside. It cleared round the part and left the floor, said nothing, and the drills after
-    // it came down through the stock at rapid. A slot 20 wide, 5 deep, right across the plate.
+    // it came down through the stock at rapid. A slot 20 wide, 5 deep, right across the plate:
+    // cut off both its ends, up to its walls and no farther.
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
@@ -185,13 +186,20 @@ fn a_picked_floor_left_uncut_is_named_in_red() {
             .filter_map(|f| if let FindingKind::PickLeftOut { why, .. } = f.kind { Some(why) } else { None })
             .collect()
     };
-    let outside = left(&mut s, "adaptive2d", &floor, 15.0, true);
-    assert!(outside.len() == 1 && outside[0].contains("turn From outside off"), "{outside:?}");
-    // A little below the floor too: the pick is still a floor.
-    assert_eq!(left(&mut s, "adaptive2d", &floor, 14.0, true).len(), 1);
-    // Cut, it says nothing; nor does a top the stock is cleared round.
-    assert_eq!(left(&mut s, "adaptive2d", &floor, 15.0, false), Vec::<String>::new());
-    assert_eq!(left(&mut s, "pocket2d", &floor, 15.0, false), Vec::<String>::new());
+    let none = Vec::<String>::new();
+    for (strategy, outside) in [("adaptive2d", true), ("adaptive2d", false), ("pocket2d", false)] {
+        assert_eq!(left(&mut s, strategy, &floor, 15.0, outside), none, "{strategy} {outside}");
+        let op = s.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+        let deep: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| m.to[2] < 19.0).collect();
+        // The setup's zero is the stock's corner or the part's: read the slot from the moves' own box.
+        let (y0, y1) = deep.iter().fold((f64::MAX, f64::MIN), |(a, b), m| (a.min(m.to[1]), b.max(m.to[1])));
+        let (x0, x1) = deep
+            .iter()
+            .filter(|m| m.to[1] > y0 + 12.0 && m.to[1] < y1 - 12.0)
+            .fold((f64::MAX, f64::MIN), |(a, b), m| (a.min(m.to[0]), b.max(m.to[0])));
+        assert!(y1 - y0 > 40.0 && x1 - x0 < 20.0, "{strategy} {outside}: {x0} {x1} {y0} {y1}");
+    }
+    // Nor does a top the stock is cleared round.
     assert_eq!(left(&mut s, "adaptive2d", &top, 2.0, true), Vec::<String>::new());
 }
 
