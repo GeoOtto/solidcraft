@@ -15,11 +15,10 @@
     "ui.print_view.drawing": "Drawing the print...",
     "ui.print_view.key": "Green OK'd, orange waiting for an OK, red not found on the model, gray left off.",
     "ui.print_view.larger": "Larger",
-    "ui.print_view.larger_tip": "Shows the print as large as the space over the model takes, to read a big sheet.",
+    "ui.print_view.larger_tip": "Shows the print as large as it goes beside the list, to read a big sheet.",
     "ui.print_view.not_drawn": "The print could not be shown: {why}",
     "ui.print_view.page": "Page {page}",
     "ui.print_view.smaller": "Smaller",
-    "ui.print_view.smaller_tip": "Back to the smaller size, to see the model beside the print.",
-    "ui.print_view.title": "Print {name}"
+    "ui.print_view.smaller_tip": "Back to the smaller size, to see the model beside the print."
   }
 }

@@ -1490,7 +1490,12 @@ fn registry() -> PanelResult<PanelRegistry> {
                 _ => Zone::Left,
             },
             min_size: Size {
-                width: if history { crate::ui_kit::history_width(false) } else { 240.0 },
+                width: match product {
+                    Product::History => crate::ui_kit::history_width(false),
+                    // Every row keeps its check and its X.
+                    Product::PrintCallouts => 340.0,
+                    _ => 240.0,
+                },
                 height: match product {
                     Product::RenderLibrary => 180.0,
                     Product::Bom => 200.0,
@@ -1506,8 +1511,8 @@ fn registry() -> PanelResult<PanelRegistry> {
             default_size: Size {
                 width: match product {
                     Product::PartsLibrary => crate::parts_library::CARD_WIDTH,
-                    // A callout, its size and its two buttons on one line.
-                    Product::PrintCallouts => 400.0,
+                    // A callout, its size and its two buttons on one line, under buttons with words.
+                    Product::PrintCallouts => 430.0,
                     _ => crate::prefs::DEFAULT_BROWSER_WIDTH,
                 },
                 height: if two_d {

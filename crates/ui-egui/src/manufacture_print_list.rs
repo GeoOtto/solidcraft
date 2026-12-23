@@ -303,8 +303,21 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
     let viewing = plane.is_some() && crate::manufacture_print_view::viewing(app) == plane;
     #[cfg(target_arch = "wasm32")]
     let _ = app;
+    // With a print, a narrow panel keeps the main button's words and shows the others as icons: a
+    // row too long for the panel would push the list past its edge.
+    let labels = [(tr!("ui.print_rows.read"), false), (tr!("ui.print_rows.view"), true), (tr!("ui.print_rows.tagged"), false)];
+    let gap = ui.spacing().item_spacing.x;
+    let all: f32 = labels.iter().map(|(l, primary)| ui_kit::icon_label_width(ui, l, Some("open"), *primary) + gap).sum();
+    let compact = plane.is_some() && all + ui_kit::row_height() * 1.5 > ui.available_width();
+    let action = |ui: &mut egui::Ui, label: &str, icon: &str| {
+        if compact { ui_kit::icon_action(ui, label, icon, !busy, false) } else { ui_kit::icon_label_action(ui, label, Some(icon), !busy, false) }
+    };
     ui.horizontal_wrapped(|ui| {
-        let read = ui_kit::icon_label_action(ui, tr!("ui.print_rows.read"), Some("open"), !busy, plane.is_none());
+        let read = if plane.is_some() {
+            action(ui, tr!("ui.print_rows.read"), "open")
+        } else {
+            ui_kit::icon_label_action(ui, tr!("ui.print_rows.read"), Some("open"), !busy, true)
+        };
         if tip(read, tr!("ui.print_rows.read_tip")).clicked() {
             *ask = Some(Ask::ReadPrint);
         }
@@ -316,7 +329,7 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
                     *ask = Some(Ask::ViewPrint { plane });
                 }
             }
-            let copy = ui_kit::icon_label_action(ui, tr!("ui.print_rows.tagged"), Some("export"), !busy, false);
+            let copy = action(ui, tr!("ui.print_rows.tagged"), "export");
             if tip(copy, tr!("ui.print_rows.tagged_tip")).clicked() {
                 *ask = Some(Ask::TaggedCopy { plane });
             }
@@ -371,11 +384,15 @@ fn list(
     out: &mut Drawn,
 ) {
     let side = ui_kit::row_height();
+    // Room for "Look" whole beside the X; a narrow panel shows its icon.
+    let narrow = ui.available_width() < NARROW;
+    let look = side * 1.5 + ui_kit::icon_label_width(ui, tr!("ui.print_rows.look"), None, false) + 8.0;
+    let actions = if narrow { side * 3.0 } else { look.max(side * 3.0) };
     let columns = [
         ui_kit::Column::new(tr!("ui.print_rows.col_tag"), 0.1).min_content_width(side + 2.0),
         ui_kit::Column::new(tr!("ui.print_rows.col_print"), 1.0).flex(),
-        ui_kit::Column::new(tr!("ui.print_rows.col_model"), 0.4).min_content_width(side * 3.0),
-        ui_kit::Column::new(tr!("ui.print_rows.col_ok"), 0.4).icon_only().min_content_width(side * 3.0),
+        ui_kit::Column::new(tr!("ui.print_rows.col_model"), 0.1).min_content_width(MODEL_WIDTH),
+        ui_kit::Column::new(tr!("ui.print_rows.col_ok"), 0.4).icon_only().min_content_width(actions),
     ];
     // A tag clicked on the print opens its line, whatever the list was showing.
     let scroll_to = card.scroll_to.take();
@@ -415,7 +432,7 @@ fn list(
                     ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
                 });
                 cells.cell(|ui| {
-                    if let Some(ask) = row_buttons(ui, row, key, check, typed) {
+                    if let Some(ask) = row_buttons(ui, row, key, check, typed, narrow) {
                         match ask {
                             RowPress::Ask(ask) => out.ask = Some(ask),
                             RowPress::Open => card.open = if is_open { None } else { Some(key) },
@@ -461,7 +478,7 @@ fn accept(key: (u64, u64), pick: Option<usize>, outside_ok: bool, tolerance: Opt
 }
 
 /// The check and the X at a line's right end.
-fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, typed: Option<f64>) -> Option<RowPress> {
+fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, typed: Option<f64>, narrow: bool) -> Option<RowPress> {
     let mut press = None;
     ui.push_id(("print_rows_buttons", key), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -475,8 +492,12 @@ fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, ty
                     }
                 }
                 Check::Look => {
-                    let look = ui_kit::button(ui, tr!("ui.print_rows.look"), ui_kit::Button::Small);
-                    if tip(look, tr!("ui.print_rows.look_tip")).clicked() {
+                    let look = if narrow {
+                        ui_kit::icon_action(ui, tr!("ui.print_rows.look_tip"), "eye", true, false)
+                    } else {
+                        tip(ui_kit::button(ui, tr!("ui.print_rows.look"), ui_kit::Button::Small), tr!("ui.print_rows.look_tip"))
+                    };
+                    if look.clicked() {
                         press = Some(RowPress::Open);
                     }
                 }
@@ -486,6 +507,15 @@ fn row_buttons(ui: &mut egui::Ui, row: &Value, key: (u64, u64), check: Check, ty
     });
     press
 }
+
+/// The model's size whole, "12.5000 in".
+const MODEL_WIDTH: f32 = 76.0;
+
+/// The list narrower than this shows "Look" as its icon.
+const NARROW: f32 = 370.0;
+
+/// A callout this short is never cut on its line, characters.
+const SHORT_CALLOUT: usize = 6;
 
 /// The rest of a row, under its line.
 #[allow(clippy::too_many_arguments)]
@@ -503,8 +533,11 @@ fn more(
 ) {
     let (plane, number) = key;
     let state = row["state"].as_str().unwrap_or_default();
-    // The callout whole: its line may have cut it short.
-    ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Hint("print_rows_text"));
+    // The callout whole, where its line may have cut it short.
+    let text = row["text"].as_str().unwrap_or_default();
+    if text.chars().count() > SHORT_CALLOUT {
+        ui_kit::text(ui, text, ui_kit::Text::Hint("print_rows_text"));
+    }
     if let Some(text) = limits_text(row, len) {
         ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_limits"));
     }

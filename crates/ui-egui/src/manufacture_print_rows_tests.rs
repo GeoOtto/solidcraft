@@ -345,6 +345,10 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let image = drawn.expect("the page is drawn");
+    let frame = h.app.universal_panel_frame().expect("panels");
+    let list = frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts").expect("the list is docked");
+    let list = crate::panel_runtime::egui_rect(list.outer);
+    assert!(image.right() <= list.left(), "the print is beside its list, not over it: {image:?} {list:?}");
     let (pages, bytes) = crate::manufacture_print_view::kept_pages();
     assert!(pages == 1 && bytes > 0, "the drawn page is kept while the view is open");
 
@@ -356,7 +360,12 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     h.frame_with(vec![egui::Event::PointerMoved(tag)]);
     h.frames(1);
     assert_eq!(CARD.with(|c| c.borrow().as_ref().and_then(|k| k.linked)), Some((plane, number)));
-    assert!(!highlighted(&h.app).is_empty(), "its faces are lit");
+    // The list lights them the next time it is drawn.
+    let lit = (0..3).any(|_| {
+        h.frames(1);
+        !highlighted(&h.app).is_empty()
+    });
+    assert!(lit, "its faces are lit: {:?}", rows());
     let selection = h.app.session.selection.clone();
     let press = |pressed| egui::Event::PointerButton { pos: tag, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     h.frame_with(vec![press(true), press(false)]);
@@ -401,12 +410,14 @@ fn the_callouts_dock_in_a_panel_that_resizes() {
     let (zone, before) = placed(&h).expect("the panel is docked");
     assert_eq!(zone, solidcraft_engine::panels::Zone::Right);
     assert!(before.width() >= 380.0, "wide enough for a callout, its size and its buttons: {before:?}");
-    for width in [560.0, 300.0] {
+    for width in [560.0, 340.0] {
         let size = json!({"target": {"type": "instance", "id": "print-callouts"}, "size": {"width": width, "height": 400}, "thickness_only": true});
         h.app.run_panel_command("panel.resize", &size).unwrap();
         h.frames(30);
         let (_, now) = placed(&h).expect("still docked");
         assert!((now.width() - width as f32).abs() < 2.0, "asked {width}, got {now:?}");
+        let content = CONTENT.with(std::cell::Cell::get);
+        assert!(content.right() <= now.right() + 0.5, "every row ends inside the panel at {width}: {content:?} in {now:?}");
     }
     close(&mut h.app);
     h.frames(30);
@@ -542,6 +553,8 @@ fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker()
     let (mut h, plane, path) = read_print_on_a_block(&approved);
     let out = tagged_name(&path);
     write_tagged(&mut h.app, plane, &path, &out);
+    // The list closed early: how the copy went is still said.
+    close(&mut h.app);
     let done = (0..1000).any(|_| {
         h.frames(1);
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -549,6 +562,5 @@ fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker()
     });
     assert!(done, "the worker's answer is taken");
     assert!(std::path::Path::new(&out).is_file(), "written: {out}");
-    close(&mut h.app);
     let _ = std::fs::remove_dir_all(&part);
 }

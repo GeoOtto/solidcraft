@@ -446,13 +446,24 @@ pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
                 }
             });
         });
+        #[cfg(test)]
+        CONTENT.with(|c| c.set(ui.min_rect()));
     }
     CARD.with(|c| *c.borrow_mut() = Some(card));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the panel's content took, for the tests.
+    pub(super) static CONTENT: std::cell::Cell<egui::Rect> = const { std::cell::Cell::new(egui::Rect::NOTHING) };
 }
 
 /// The rest of the open panel's work, once a frame after the panels: a print being read, "Point at
 /// face" waiting for its face, and the print shown beside the list.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    // Said with the list closed too: the copy was asked for, and its worker goes on.
+    #[cfg(not(target_arch = "wasm32"))]
+    finish_tagged(app, ctx);
     let Some(mut card) = CARD.with(|c| c.borrow_mut().take()) else { return };
     if card.document != app.session.document_id {
         // Another design is open: a "Point at face" waiting here is dropped (Vera).
@@ -513,7 +524,6 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         finish_read(app, ctx);
-        finish_tagged(app, ctx);
         if let Some(answer) = finish_find(app, ctx) {
             found(app, card, answer);
         }
