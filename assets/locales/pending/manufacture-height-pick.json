@@ -4,5 +4,47 @@
     "ui.cam_op_height_pick": "Pick on the model",
     "ui.cam_op_height_pick_cancel": "Stop picking",
     "ui.cam_op_height_picking": "Click a face or an edge: the top takes its highest point, the bottom its lowest. Toolpaths are hidden until you do."
+  },
+  "ar": {
+    "ui.cam_op_height_need_pick": "انقر وجهًا أو حافة في القطعة لأخذ ارتفاعها.",
+    "ui.cam_op_height_pick": "اختيار على النموذج",
+    "ui.cam_op_height_pick_cancel": "إيقاف الاختيار",
+    "ui.cam_op_height_picking": "انقر وجهًا أو حافة: يأخذ الأعلى أعلى نقطة فيه، والأسفل أدنى نقطة. تبقى مسارات الأداة مخفية حتى تفعل."
+  },
+  "de": {
+    "ui.cam_op_height_need_pick": "Klicken Sie auf eine Fläche oder Kante des Teils, um ihre Höhe zu übernehmen.",
+    "ui.cam_op_height_pick": "Am Modell wählen",
+    "ui.cam_op_height_pick_cancel": "Auswahl beenden",
+    "ui.cam_op_height_picking": "Klicken Sie auf eine Fläche oder Kante: Oben nimmt ihren höchsten Punkt, Unten ihren tiefsten. Werkzeugwege bleiben bis dahin ausgeblendet."
+  },
+  "he": {
+    "ui.cam_op_height_need_pick": "לחצו על פאה או קצה של החלק כדי לקחת את גובהם.",
+    "ui.cam_op_height_pick": "בחירה על המודל",
+    "ui.cam_op_height_pick_cancel": "הפסקת הבחירה",
+    "ui.cam_op_height_picking": "לחצו על פאה או קצה: העליון לוקח את הנקודה הגבוהה ביותר, התחתון את הנמוכה ביותר. מסלולי הכלי מוסתרים עד שתעשו זאת."
+  },
+  "ja": {
+    "ui.cam_op_height_need_pick": "部品の面またはエッジをクリックしてその高さを取ります。",
+    "ui.cam_op_height_pick": "モデル上で選択",
+    "ui.cam_op_height_pick_cancel": "選択をやめる",
+    "ui.cam_op_height_picking": "面またはエッジをクリックします。上端はその最も高い点、下端は最も低い点を取ります。クリックするまでツールパスは非表示です。"
+  },
+  "ko": {
+    "ui.cam_op_height_need_pick": "부품의 면이나 모서리를 클릭해 그 높이를 가져옵니다.",
+    "ui.cam_op_height_pick": "모델에서 선택",
+    "ui.cam_op_height_pick_cancel": "선택 중지",
+    "ui.cam_op_height_picking": "면이나 모서리를 클릭하세요. 위쪽은 가장 높은 점, 아래쪽은 가장 낮은 점을 가져옵니다. 클릭할 때까지 공구 경로는 숨겨집니다."
+  },
+  "vi": {
+    "ui.cam_op_height_need_pick": "Nhấp vào một mặt hoặc cạnh của chi tiết để lấy độ cao của nó.",
+    "ui.cam_op_height_pick": "Chọn trên mô hình",
+    "ui.cam_op_height_pick_cancel": "Dừng chọn",
+    "ui.cam_op_height_picking": "Nhấp vào một mặt hoặc cạnh: đỉnh lấy điểm cao nhất, đáy lấy điểm thấp nhất. Đường chạy dao được ẩn cho đến khi bạn nhấp."
+  },
+  "zh": {
+    "ui.cam_op_height_need_pick": "单击零件的一个面或一条边以取其高度。",
+    "ui.cam_op_height_pick": "在模型上选取",
+    "ui.cam_op_height_pick_cancel": "停止选取",
+    "ui.cam_op_height_picking": "单击一个面或一条边：顶部取其最高点，底部取其最低点。在此之前刀具路径保持隐藏。"
   }
 }

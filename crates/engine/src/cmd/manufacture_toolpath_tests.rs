@@ -1640,3 +1640,33 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
 }
+
+#[test]
+fn each_drawn_move_says_what_it_does_for_its_colour() {
+    use solidcraft_doc::manufacture::model::MoveRole;
+    let m = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: MoveRole::Auto };
+    let line = |to: [f64; 3]| m(MoveKind::Linear, to);
+    // Untagged: straight down the tool axis a plunge, straight up a retract, any other feed line a cut.
+    assert_eq!(piece_role(&line([1.0, 2.0, 0.0]), false, [1.0, 2.0, 5.0]), ShownRole::Plunge);
+    assert_eq!(piece_role(&line([1.0, 2.0, 5.0]), false, [1.0, 2.0, 0.0]), ShownRole::Retract);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 5.0]), ShownRole::Cut);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 0.0]), ShownRole::Cut);
+    // A tilted tool's axis is its own: down it is a plunge.
+    let tilted = Move { axis: [0.0, 1.0, 0.0], ..line([0.0, 1.0, 0.0]) };
+    assert_eq!(piece_role(&tilted, false, [0.0, 4.0, 0.0]), ShownRole::Plunge);
+    // What the strategy tagged wins (George: links, leads, ramps each their own colour).
+    let tagged = |role| piece_role(&line([3.0, 0.0, 0.0]).with_role(role), false, [0.0; 3]);
+    assert_eq!(tagged(MoveRole::Link), ShownRole::Link);
+    assert_eq!(tagged(MoveRole::LeadIn), ShownRole::LeadIn);
+    assert_eq!(tagged(MoveRole::LeadOut), ShownRole::LeadOut);
+    assert_eq!(tagged(MoveRole::Ramp), ShownRole::Ramp);
+    assert_eq!(tagged(MoveRole::Cut), ShownRole::Cut);
+    assert_eq!(piece_role(&m(MoveKind::Rapid, [0.0, 0.0, 9.0]), true, [0.0; 3]), ShownRole::Rapid);
+    // A piece the drawing makes a rapid is one, whatever its tag.
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]).with_role(MoveRole::Link), true, [0.0; 3]), ShownRole::Rapid);
+    assert_eq!(piece_role(&m(MoveKind::ProbeMove, [1.0, 0.0, 0.0]), false, [0.0; 3]), ShownRole::Probe);
+    // Every role has its place in the key, once.
+    for (i, r) in ShownRole::ALL.iter().enumerate() {
+        assert_eq!(r.index(), i);
+    }
+}
