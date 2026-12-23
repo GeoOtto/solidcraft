@@ -1056,15 +1056,17 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     };
     compensation(&mut s, Compensation::Control);
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
-    assert!(says(&r, "alerts", "no operation was posted, so the programs in the folder were left there"), "{r}");
+    // A program of nothing but LEFT OUT comments is not filed as the proven one.
+    assert_eq!(r["programs"], json!([]), "{r}");
+    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
     let there = files_in(&op);
-    assert!(there.contains(&"102936_OP50-1A.nc".to_string()) && there.contains(&"102936_OP50-1BR1.nc".to_string()), "{there:?}");
-    // With no toolpath at all there is no program either.
+    assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
+    // The same with an operation whose toolpath can't be made.
     compensation(&mut s, Compensation::Computer);
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so the programs in the folder were left there"), "{r}");
+    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
     assert_eq!(files_in(&op), there);
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }

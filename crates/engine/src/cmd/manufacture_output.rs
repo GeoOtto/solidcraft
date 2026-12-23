@@ -1110,7 +1110,6 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     }
     let name = named.as_ref().map(|n| n.name.clone()).or(names.name);
     let try_mark = name.as_ref().and_then(|n| n.try_mark);
-    warnings.splice(0..0, try_mark.map(tries::try_line));
     // The whole name, which the program's first comment line carries whatever the control takes.
     let full = name.as_ref().and_then(|name| filing::file_stem(&name.to_string())).unwrap_or_else(|| {
         let named = sheet::file_name(&build_sheet(s, &setup, &toolpaths, None, units));
@@ -1134,7 +1133,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let (mut programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
     let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
@@ -1161,12 +1160,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         post_notes.push(format!("the control may not take this file's name: at most {max} letters, digits and + - _ . and not starting with a zero"));
     }
     if let Some(n) = &mut named {
-        // With every operation left out nothing takes the place of what is there, so it stays.
+        // With every operation left out the program would hold only their comments: it is not
+        // written under a name the machinist runs, and what is in the folder stays as it is.
         let left_out = |id: &str| programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id));
-        if programs.is_empty() || toolpaths.iter().all(|t| left_out(&t.operation)) {
-            if !n.archive.is_empty() {
-                post_notes.push("no operation was posted, so the programs in the folder were left there and not moved to the archive".into());
-            }
+        if toolpaths.iter().all(|t| left_out(&t.operation)) {
+            post_notes.push("no operation was posted, so no program was written; the programs already in the folder were left there".into());
+            programs.clear();
             n.archive.clear();
         } else {
             post_notes.append(&mut n.alerts);
@@ -1203,6 +1202,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked.push(line);
     }
     warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes));
+    // That it is a try is read first, before any of them.
+    warnings.splice(0..0, try_mark.map(tries::try_line));
     let all_alerts = |part_hits: &[SimulationIssue], stock_hits: &[SimulationIssue], unchecked: &[String]| {
         let mut lines = found_first.clone();
         lines.extend(alerts_of(part_hits, stock_hits, unchecked, &left_out, &post_notes));
