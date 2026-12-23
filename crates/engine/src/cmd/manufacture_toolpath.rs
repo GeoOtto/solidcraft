@@ -2153,7 +2153,7 @@ fn strategy_toolpath(
             // Over the material really there: after `bore_starts`, which reads the holes' own tops.
             let before = if starts_over_stock(strategy) { Some(holes_over_stock(s, st, setup, op, stop)?) } else { None };
             let lifted = match (&before, tool) {
-                (Some(before), Some(tool)) => start_over_stock(before, setup, op, tool, &mut geometry),
+                (Some(before), Some(tool)) => start_over_stock(s, before, setup, op, tool, &mut geometry),
                 _ => None,
             };
             let op = lifted.as_ref().map_or(op, |l| &l.op);
@@ -2284,6 +2284,8 @@ enum Over<'a> {
     Left(super::manufacture_surface::StockLeft<'a>),
     /// The setup's raw stock top, everywhere: never under what is there.
     Raw(solidcraft_cam_toolpath::finish_feed::RawTop),
+    /// Not even that is known: every rapid down is fed.
+    Unread(solidcraft_cam_toolpath::finish_feed::Unknown),
 }
 
 impl Over<'_> {
@@ -2291,6 +2293,7 @@ impl Over<'_> {
         match self {
             Over::Left(l) => l,
             Over::Raw(top) => top,
+            Over::Unread(unknown) => unknown,
         }
     }
 
@@ -2299,7 +2302,7 @@ impl Over<'_> {
     fn inside(&self) -> f64 {
         match self {
             Over::Left(l) => l.wall_skin() + super::manufacture_surface::WALL_LEFT,
-            Over::Raw(_) => 0.0,
+            Over::Raw(_) | Over::Unread(_) => 0.0,
         }
     }
 
@@ -2307,7 +2310,7 @@ impl Over<'_> {
     fn floor_skin(&self) -> f64 {
         match self {
             Over::Left(l) => solidcraft_cam_toolpath::remaining::Remaining::floor_skin(l),
-            Over::Raw(_) => 0.0,
+            Over::Raw(_) | Over::Unread(_) => 0.0,
         }
     }
 }
@@ -2320,16 +2323,30 @@ struct Lifted<'a> {
     notes: Vec<Finding>,
 }
 
+/// The top of the setup's raw stock in the operation's frame: a body's, or an earlier setup's
+/// result's, is its box's (Verify Vera, 2026-12-23), never under what is there.
+fn raw_stock_top(s: &Session, setup: &Setup, work_plane: Option<&solidcraft_cam_toolpath::face::WorkPlane>) -> std::result::Result<f64, String> {
+    let stock = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => {
+            let (min, max) = super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).map_err(|e| e.to_string())?;
+            &Stock::Box { min, max, tenon: None }
+        }
+        stock => stock,
+    };
+    solidcraft_cam_toolpath::face::stock_top(stock, work_plane).map_err(|e| e.to_string())
+}
+
 /// Where a drill, a thread mill or a bore may start: over the material really there when it runs
 /// (`before`, the conservative in-process stock), read over the tool's whole diameter for each hole
 /// drilled and over the whole hole for each bored. A counterbore cut before it leaves the start
 /// down at the hole's own top; one cut after it does not. When the stock can't be read the setup's
-/// raw stock top is used, which is never below the counterbore's, and a note says so. `None` when
-/// there is no stock to speak of at all.
-fn start_over_stock<'a>(before: &'a HolesOver, setup: &Setup, op: &Operation, tool: &Tool, g: &mut Geometry) -> Option<Lifted<'a>> {
+/// raw stock top is used ([`raw_stock_top`]), which is never below the counterbore's, and a note says
+/// so; when even that can't be had, every rapid down is fed and the operation is red. `None` only
+/// for an operation with no holes.
+fn start_over_stock<'a>(s: &Session, before: &'a HolesOver, setup: &Setup, op: &Operation, tool: &Tool, g: &mut Geometry) -> Option<Lifted<'a>> {
     use solidcraft_cam_toolpath::{
         drill::Standing,
-        finish_feed::{RawTop, StockTops},
+        finish_feed::{RawTop, StockTops, Unknown},
     };
     let work_plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
@@ -2347,12 +2364,19 @@ fn start_over_stock<'a>(before: &'a HolesOver, setup: &Setup, op: &Operation, to
     let mut notes = Vec::new();
     let over = match left {
         Ok(l) => Over::Left(l),
-        Err(why) => {
-            let top = solidcraft_cam_toolpath::face::stock_top(&setup.stock, work_plane.as_ref()).ok()?;
-            let text = format!("The stock left by the operations before could not be read ({why}): it starts from above the raw stock's top");
-            notes.push(Finding { at: [first.x, first.y, top], kind: FindingKind::note(text, &[]) });
-            Over::Raw(RawTop(top))
-        }
+        Err(why) => match raw_stock_top(s, setup, work_plane.as_ref()) {
+            Ok(top) => {
+                let text = format!("The stock left by the operations before could not be read ({why}): it starts from above the raw stock's top");
+                notes.push(Finding { at: [first.x, first.y, top], kind: FindingKind::note(text, &[]) });
+                Over::Raw(RawTop(top))
+            }
+            Err(raw) => {
+                let why =
+                    format!("neither the stock left before it ({why}) nor the raw stock ({raw}) could be read, so material may stand over the hole");
+                notes.push(Finding { at: [first.x, first.y, 0.0], kind: FindingKind::HeightUnresolved { height: "retract".into(), why } });
+                Over::Unread(Unknown)
+            }
+        },
     };
     let (skin, inside) = (over.floor_skin(), over.inside());
     for h in &mut g.holes {
