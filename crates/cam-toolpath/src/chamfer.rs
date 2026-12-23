@@ -211,9 +211,18 @@ fn centre_paths<K: Regions>(
     let mut refused = None;
     let mut paths = Vec::new();
     if !(regions.is_empty() && openings.is_empty()) {
+        let said = findings.len();
         match centre_loops(kernel, regions, openings, offset, top, findings, stop) {
             Ok(loops) => paths.extend(loops.into_iter().map(CentrePath::Round)),
-            Err(e @ (ToolpathError::TooNarrow { .. } | ToolpathError::ToolDoesNotFit)) if !chains.is_empty() => refused = Some(e),
+            Err(e @ (ToolpathError::TooNarrow { .. } | ToolpathError::ToolDoesNotFit)) if !chains.is_empty() => {
+                // The loops are left out and the runs still cut: said at the first loop when
+                // nothing says it yet.
+                let first = regions.iter().chain(openings).flat_map(|r| r.outer.segs.first()).next();
+                if let Some(at) = first.filter(|_| findings.len() == said).map(|g| g.mid()) {
+                    findings.push(Finding { at: [at.x, at.y, top], kind: FindingKind::TooNarrow { needs: 2.0 * offset.abs() } });
+                }
+                refused = Some(e);
+            }
             Err(e) => return Err(e),
         }
     }
