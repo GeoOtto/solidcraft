@@ -19,6 +19,7 @@ pub mod filing;
 pub mod job;
 pub mod motion;
 pub mod naming;
+pub mod part_stock;
 pub mod pictures;
 
 use std::collections::BTreeMap;
