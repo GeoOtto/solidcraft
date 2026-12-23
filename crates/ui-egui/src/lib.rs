@@ -186,6 +186,7 @@ mod insert_design_options;
 pub mod insert_handles;
 pub mod install;
 pub mod issue_report;
+pub(crate) mod job_save;
 pub mod joint_drag;
 pub(crate) mod joint_handles;
 pub(crate) mod joint_references;
@@ -222,6 +223,7 @@ pub mod manufacture_inspect;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_playback_view;
+mod manufacture_post_as;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
@@ -3137,6 +3139,9 @@ impl SolveApp {
                 if id == "file.new" {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
+                }
+                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                    fork_options::opened(&mut self.session);
                 }
                 if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching
@@ -7455,6 +7460,9 @@ const STARTED_WITH_VALUES: &[&str] = &[
     "browser.opacity",
     "browser.show_hidden_at",
     "browser.visibility",
+    "cam.operation.create",
+    "cam.setup.from_template",
+    "cam.tools.import",
     "component.move_features",
     "component.relink",
     "drawing.sketch.create",
