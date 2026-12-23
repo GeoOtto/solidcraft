@@ -1186,7 +1186,7 @@ fn a_posted_programs_time_is_the_cycle_time_and_says_what_it_leaves_out() {
     let parts = NcTimeParts { feed_s: 60.0, rapid_s: 5.0, rotary_s: 0.0, tool_change_s: 2.8, dwell_s: 1.0 };
     let program_time = NcTime {
         total: parts,
-        sections: vec![NcTimeSection { name: Some("Face".into()), parts }],
+        sections: vec![NcTimeSection { name: Some("FACE".into()), operation: Some("face-1".into()), parts }],
         tool_changes: 1,
         not_timed: vec![NotTimed { kind: NotTimedKind::Acceleration, count: 0 }, NotTimed { kind: NotTimedKind::SpindleStart, count: 2 }],
     };

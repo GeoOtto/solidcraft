@@ -166,6 +166,20 @@ pub struct PostParams {
     pub dual_units: Option<bool>,
 }
 
+/// One operation's time in the posted program, seconds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct OperationTime {
+    pub operation: String,
+    /// Moves at a feed.
+    pub feed: f64,
+    /// Rapids, homes and the moves to and from a tool change.
+    pub rapid: f64,
+    /// Table turns.
+    pub rotary: f64,
+    pub tool_change: f64,
+    pub dwell: f64,
+}
+
 /// The result of `cam.post`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct PostResult {
@@ -187,6 +201,9 @@ pub struct PostResult {
     pub cycle_time: Option<f64>,
     /// What `cycle_time` does not count, in plain words.
     pub cycle_time_leaves_out: Vec<String>,
+    /// The posted time split by operation, in program order; an operation left out of the program
+    /// is not in it. Empty when the program could not be read back.
+    pub operation_times: Vec<OperationTime>,
     pub warnings: Vec<String>,
     /// True only when Stop was pressed before the program was written: nothing was written.
     pub held: bool,

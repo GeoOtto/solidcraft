@@ -75,9 +75,10 @@ struct Clock<'a> {
     left_out: BTreeMap<NotTimedKind, usize>,
 }
 
-/// The time of `program` on `machine`.
+/// The time of `program` on `machine`. `cancel` is asked now and then; once it answers true the
+/// answer is `None`.
 #[must_use]
-pub fn program_time(program: &NcReadBack, machine: &Machine, options: &TimeOptions) -> NcTime {
+pub fn program_time(program: &NcReadBack, machine: &Machine, options: &TimeOptions, cancel: &dyn Fn() -> bool) -> Option<NcTime> {
     let mut c = Clock {
         o: options,
         axes: super::replay::axes(machine).ok(),
@@ -93,13 +94,16 @@ pub fn program_time(program: &NcReadBack, machine: &Machine, options: &TimeOptio
         left_out: BTreeMap::new(),
     };
     let mut out = NcTime::default();
-    for m in &program.motions {
+    for (i, m) in program.motions.iter().enumerate() {
+        if i % 4096 == 0 && cancel() {
+            return None;
+        }
         c.parts = NcTimeParts::default();
         c.motion(m);
         out.total.add(&c.parts);
         match out.sections.last_mut().filter(|s| s.name == m.section) {
             Some(s) => s.parts.add(&c.parts),
-            None => out.sections.push(NcTimeSection { name: m.section.clone(), parts: c.parts }),
+            None => out.sections.push(NcTimeSection { name: m.section.clone(), operation: None, parts: c.parts }),
         }
     }
     for f in &program.findings {
@@ -112,7 +116,7 @@ pub fn program_time(program: &NcReadBack, machine: &Machine, options: &TimeOptio
     }
     out.tool_changes = c.tool_changes;
     out.not_timed = c.left_out.into_iter().map(|(kind, count)| NotTimed { kind, count }).collect();
-    out
+    Some(out)
 }
 
 impl Clock<'_> {
@@ -434,7 +438,7 @@ mod tests {
             self.here(NcMotionKind::ToolChange { tool, by_hand: false })
         }
         fn time(&self, m: &Machine, o: &TimeOptions) -> NcTime {
-            program_time(&NcReadBack { motions: self.motions.clone(), findings: Vec::new(), resolution: 0.00254 }, m, o)
+            program_time(&NcReadBack { motions: self.motions.clone(), findings: Vec::new(), resolution: 0.00254 }, m, o, &|| false).unwrap()
         }
     }
 

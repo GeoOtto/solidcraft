@@ -806,7 +806,9 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     let posted = p["cycle_time"].as_f64().unwrap();
     assert!(posted > 0.0 && (parts(&time["total"]) - posted).abs() < 1e-6, "{p}");
     assert_eq!(sheet["setups"][0]["cycle_time"], p["cycle_time"]);
-    assert!(time["sections"].as_array().unwrap().iter().any(|x| x["name"] == r["operations"][0]["name"]), "{time}");
+    assert!(time["sections"].as_array().unwrap().iter().any(|x| x["operation"] == json!(op)), "{time}");
+    assert_eq!(p["operation_times"][0]["operation"], json!(op), "{p}");
+    assert!(p["operation_times"][0]["feed"].as_f64().unwrap() > 0.0, "{p}");
     // The cutting is the toolpath's own, to the program's rounding.
     let (feed, made) = (time["total"]["feed_s"].as_f64().unwrap(), r["feed_time"].as_f64().unwrap());
     assert!((feed - made).abs() < 0.02 * made, "{feed} against {made}");

@@ -37,6 +37,9 @@ impl NcTimeParts {
 pub struct NcTimeSection {
     /// The post's operation comment; `None` before the first.
     pub name: Option<String>,
+    /// The operation's id, when the caller has matched the comment to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     pub parts: NcTimeParts,
 }
 
