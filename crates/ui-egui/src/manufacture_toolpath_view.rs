@@ -1,7 +1,8 @@
 //! Generated toolpaths drawn over the model, in the viewport's overlay pass (no camera of its
-//! own: [`Proj`] is the one `navigation::handle` drives). Rapids are dashed, moves at feed solid;
-//! the operation picked in the Manufacture window is drawn in the selection colour and the others
-//! dimmed. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
+//! own: [`Proj`] is the one `navigation::handle` drives). Each kind of move is drawn in its own
+//! colour (George, 2026-12-11: only cutting blue; `Tokens::toolpath_moves`, keyed under the
+//! window's Toolpaths section by [`colour_key`]). Rapids are dashed, moves at feed solid; the
+//! operation picked in the Manufacture window is drawn wider and the others faded. The engine gives the paths already placed in the design (`shown_toolpaths`): nothing
 //! here measures or decides geometry.
 //!
 //! With "Colour by feed" on, each move at feed is drawn in the theme's sequential analysis scale
@@ -13,7 +14,7 @@ use egui::{Color32, Pos2, Stroke};
 
 use crate::SolveApp;
 use crate::viewport::Proj;
-use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownToolpath, shown_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownRole, ShownToolpath, shown_toolpaths};
 use solidcraft_engine::doc::manufacture::model::{FindingKind, SkipReason};
 use solidcraft_theme::Tokens;
 
@@ -84,6 +85,16 @@ pub(crate) fn drawn_toolpaths(app: &SolveApp) -> Vec<ShownToolpath> {
         shown_toolpaths(&app.session).into_iter().filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation)).collect();
     drawn.extend(draft.map(|(d, _)| d));
     drawn
+}
+
+/// The saved operations' toolpaths that are out of date now, drawn faded until made again: not
+/// the open form's operation, whose draft is drawn in its place.
+pub(crate) fn out_of_date(app: &SolveApp) -> Vec<ShownToolpath> {
+    let draft = draft_shown(app).map(|(d, _)| d.operation);
+    solidcraft_engine::cmd::manufacture_toolpath::out_of_date_toolpaths(&app.session)
+        .into_iter()
+        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()))
+        .collect()
 }
 
 /// The open operation form's toolpath, and whether it matches the form as it is now.
@@ -187,18 +198,89 @@ pub(crate) fn failure(ctx: &egui::Context, operation: &str) -> Option<String> {
     ctx.data(|d| d.get_temp::<Vec<(String, String)>>(failures_id())).and_then(|f| f.into_iter().find(|(o, _)| o == operation).map(|(_, e)| e))
 }
 
-/// The colours and widths an operation's moves are drawn with.
+/// How an operation's moves are drawn: each in its role's colour, at these widths; faded when
+/// another operation is picked.
+#[derive(Clone, Copy)]
 struct Look {
-    cut: Stroke,
-    rapid: Stroke,
+    cut: f32,
+    rapid: f32,
+    faded: bool,
 }
 
-fn look(t: &Tokens, picked: Option<&str>, operation: &str) -> Look {
+fn look(picked: Option<&str>, operation: &str) -> Look {
     match picked {
-        Some(p) if p == operation => Look { cut: Stroke::new(2.0, t.sel_edge), rapid: Stroke::new(1.5, t.sel_edge) },
-        Some(_) => Look { cut: Stroke::new(1.0, faded(t.accent)), rapid: Stroke::new(1.0, faded(t.warning)) },
-        None => Look { cut: Stroke::new(1.5, t.accent), rapid: Stroke::new(1.0, t.warning) },
+        // The picked one among others: wider, in full colour, on top.
+        Some(p) if p == operation => Look { cut: 2.5, rapid: 1.5, faded: false },
+        Some(_) => Look { cut: 1.0, rapid: 1.0, faded: true },
+        None => Look { cut: 1.5, rapid: 1.0, faded: false },
     }
+}
+
+/// The colour a move of `role` is drawn in.
+pub(crate) fn role_colour(t: &Tokens, role: ShownRole) -> Color32 {
+    t.toolpath_moves.get(role.index()).copied().unwrap_or(t.accent)
+}
+
+/// The words for `role`, as the colour key names it.
+pub(crate) fn role_name(role: ShownRole) -> &'static str {
+    match role {
+        ShownRole::Cut => tr!("ui.cam.move.cut"),
+        ShownRole::Rapid => tr!("ui.cam.move.rapid"),
+        ShownRole::Link => tr!("ui.cam.move.link"),
+        ShownRole::LeadIn => tr!("ui.cam.move.lead_in"),
+        ShownRole::LeadOut => tr!("ui.cam.move.lead_out"),
+        ShownRole::Ramp => tr!("ui.cam.move.ramp"),
+        ShownRole::Plunge => tr!("ui.cam.move.plunge"),
+        ShownRole::Retract => tr!("ui.cam.move.retract"),
+        ShownRole::Cycle => tr!("ui.cam.move.cycle"),
+        ShownRole::Probe => tr!("ui.cam.move.probe"),
+    }
+}
+
+/// The kinds of move in `toolpaths`, in the key's order.
+pub(crate) fn roles_in(toolpaths: &[ShownToolpath]) -> Vec<ShownRole> {
+    let mut seen = [false; ShownRole::ALL.len()];
+    for p in toolpaths.iter().flat_map(|tp| tp.paths.iter()) {
+        if let Some(s) = seen.get_mut(p.role.index()) {
+            *s = true;
+        }
+    }
+    ShownRole::ALL.iter().copied().filter(|r| seen.get(r.index()).copied().unwrap_or(false)).collect()
+}
+
+/// The colour key under the window's Toolpaths section: a short line in each colour, named, for
+/// the kinds of move drawn now. Nothing while no toolpath is drawn.
+pub(crate) fn colour_key(app: &SolveApp, ui: &mut egui::Ui) {
+    if !drawn(ui.ctx()) {
+        return;
+    }
+    // The out-of-date ones too: they are still drawn, faded, while the new ones are made.
+    let mut on_screen = drawn_toolpaths(app);
+    on_screen.extend(out_of_date(app));
+    let roles = roles_in(&on_screen);
+    if roles.is_empty() {
+        return;
+    }
+    let t = Tokens::get();
+    let by_feed = feed_colours(app);
+    ui.horizontal_wrapped(|ui| {
+        for role in roles {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 10.0), egui::Sense::hover());
+            let ends = [rect.left_center(), rect.right_center()];
+            let stroke = Stroke::new(2.0, role_colour(&t, role));
+            if role == ShownRole::Rapid {
+                ui.painter().extend(egui::Shape::dashed_line(&ends, stroke, 4.0, 3.0));
+            } else if role == ShownRole::Cut && by_feed {
+                // Cuts take the feed scale: its key is in the viewport's legend corner.
+                ui.painter().line_segment(ends, Stroke::new(2.0, feed_colour(&t, 0.0)));
+                ui.painter().line_segment([rect.center(), ends[1]], Stroke::new(2.0, feed_colour(&t, 1.0)));
+            } else {
+                ui.painter().line_segment(ends, stroke);
+            }
+            crate::ui_kit::text(ui, role_name(role), crate::ui_kit::Text::Note(&format!("cam_move_key_{}", role.index())));
+            ui.add_space(6.0);
+        }
+    });
 }
 
 fn faded(c: Color32) -> Color32 {
@@ -211,38 +293,48 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let toolpaths = drawn_toolpaths(app);
-    if toolpaths.is_empty() {
+    let out_of_date = out_of_date(app);
+    if toolpaths.is_empty() && out_of_date.is_empty() {
         return;
     }
     let t = Tokens::get();
-    let picked = picked(painter.ctx());
+    // The picked operation stands out only among others.
+    let picked = picked(painter.ctx()).filter(|p| toolpaths.iter().any(|tp| tp.operation != *p));
     let mut budget = MAX_POINTS_PER_FRAME;
+    // Saved operations whose toolpaths something changed: the last one, faded, until the new one
+    // is made (George, 2026-12-08: the old path marked out of date). Under the current ones.
+    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()) {
+        if budget < path.points.len() {
+            return;
+        }
+        budget -= path.points.len();
+        draw(painter, proj, path, Stroke::new(1.0, faded(role_colour(&t, path.role))));
+    }
     let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
     // The open form's toolpath while a newer one is being made: faded, as out of date.
     let stale = draft_shown(app).filter(|(_, current)| !current).map(|(d, _)| d.operation);
     for tp in rest.into_iter().chain(on_top) {
-        let mut look = look(&t, picked.as_deref(), &tp.operation);
-        let dimmed = picked.as_deref().is_some_and(|p| p != tp.operation) || stale.as_deref() == Some(tp.operation.as_str());
-        if stale.as_deref() == Some(tp.operation.as_str()) {
-            look = Look { cut: Stroke::new(look.cut.width, faded(look.cut.color)), rapid: Stroke::new(look.rapid.width, faded(look.rapid.color)) };
-        }
+        let mut look = look(picked.as_deref(), &tp.operation);
+        look.faded |= stale.as_deref() == Some(tp.operation.as_str());
+        let shade = |c: Color32| if look.faded { faded(c) } else { c };
         for path in tp.paths.iter() {
             if budget < path.points.len() {
                 return;
             }
             budget -= path.points.len();
-            if let Some(range) = by_feed
-                && !path.rapid
-            {
-                let c = feed_colour(&t, feed_place(path.feed, range));
-                look.cut.color = if dimmed { faded(c) } else { c };
-            }
-            draw(painter, proj, path, &look);
+            // Coloured by feed, the cuts take the feed scale; every other kind keeps its colour.
+            let colour = match by_feed {
+                Some(range) if path.role == ShownRole::Cut => feed_colour(&t, feed_place(path.feed, range)),
+                _ => role_colour(&t, path.role),
+            };
+            let width = if path.rapid { look.rapid } else { look.cut };
+            draw(painter, proj, path, Stroke::new(width, shade(colour)));
         }
         if let Some((at, axis)) = tp.axis {
-            draw_axis(painter, proj, at, axis, look.cut);
+            // In the text colour: blue is for cutting only.
+            draw_axis(painter, proj, at, axis, Stroke::new(look.cut, shade(t.text)));
         }
         let mark = if picked.is_none() || picked.as_deref() == Some(tp.operation.as_str()) { t.warning } else { faded(t.warning) };
         for f in tp.findings.iter() {
@@ -449,15 +541,15 @@ fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::V
     painter.arrow(a, v * (AXIS_ARROW / l), stroke);
 }
 
-fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, look: &Look) {
+fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, stroke: Stroke) {
     // A point behind the eye breaks the line there.
     let mut run: Vec<Pos2> = Vec::with_capacity(path.points.len());
     let flush = |run: &mut Vec<Pos2>| {
         if run.len() >= 2 {
             if path.rapid {
-                painter.extend(egui::Shape::dashed_line(run, look.rapid, 6.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(run, stroke, 6.0, 4.0));
             } else {
-                painter.add(egui::Shape::line(std::mem::take(run), look.cut));
+                painter.add(egui::Shape::line(std::mem::take(run), stroke));
             }
         }
         run.clear();
