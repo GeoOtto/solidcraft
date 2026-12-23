@@ -298,6 +298,65 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
 }
 
 #[test]
+fn an_outside_contour_goes_round_a_boss_picked_with_the_floor_it_stands_on() {
+    // A 10 round boss on a 60 x 40 floor, both picked, with the 10 mm tool: round the floor 5 out,
+    // and round the boss 5 off its wall. Two outlines side by side that touch are still one.
+    let floor = || region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+    let boss = Region2 { outer: Loop2::circle(Vec2::new(30.0, 20.0), 5.0), holes: Vec::new() };
+    let round = |regions: &[Region2]| {
+        let cutter = Cutter { radius: 5.0, centre_cutting: None };
+        contour::centre_loops(&K, regions, cutter, Side::Outside, 0.0, Stop::NEVER).unwrap().loops
+    };
+    for picks in [vec![floor(), boss.clone()], vec![boss, floor()]] {
+        let loops = round(&picks);
+        assert_eq!(loops.len(), 2);
+        let near = |l: &Loop2| l.segs.iter().map(|s| s.start().dist(Vec2::new(30.0, 20.0))).fold(f64::INFINITY, f64::min);
+        assert!(loops.iter().any(|l| (near(l) - 10.0).abs() < 1e-6), "round the boss");
+        assert!(loops.iter().any(|l| near(l) > 24.0), "round the floor");
+    }
+    assert_eq!(round(&[floor(), region(rect(60.0, 0.0, 90.0, 40.0), vec![])]).len(), 1);
+    // Both are led onto and off on an arc (Verify Vera, 2026-12-23: the boss, standing inside the
+    // floor's outline, was gone straight down onto).
+    let mut p = passes(0.0, -5.0, 5.0, 4.0);
+    p.lead_radius = 2.0;
+    let picks = [floor(), Region2 { outer: Loop2::circle(Vec2::new(30.0, 20.0), 5.0), holes: Vec::new() }];
+    let moves = contour::contour(&K, &picks, Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, &p, &feeds(), Stop::NEVER).unwrap();
+    let leads = |role| moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. }) && m.to[2] == -5.0).count();
+    assert_eq!((leads(solidcraft_cam_model::MoveRole::LeadIn), leads(solidcraft_cam_model::MoveRole::LeadOut)), (2, 2));
+}
+
+#[test]
+fn a_lead_round_a_boss_keeps_out_of_the_wall_round_its_floor() {
+    // Verify Vera, 2026-12-23: a 40 x 40 floor with a 10 round boss in its middle, both picked, and
+    // a wall all round it. The 10 mm tool goes round the boss with 5 to spare to the wall: a 2 mm
+    // lead goes on and off on arcs, an 8 mm one would cut into the wall, so it is left out and said.
+    let floor = rect(0.0, 0.0, 40.0, 40.0);
+    let boss = Region2 { outer: Loop2::circle(Vec2::new(20.0, 20.0), 5.0), holes: Vec::new() };
+    let wall = region(rect(-30.0, -30.0, 70.0, 70.0), vec![floor.clone()]);
+    let make = |lead: f64| {
+        let own = OwnSection { name: "Part".into(), regions: vec![wall.clone()], bottom: -5.0, top: 0.0, over: None };
+        let geo = Geometry { regions: vec![region(floor.clone(), vec![]), boss.clone()], own_part: vec![own], ..Default::default() };
+        let p = Passes { lead_radius: lead, ..passes(0.0, -5.0, 5.0, 4.0) };
+        generate(&K, &setup(), &op(contour_outside(p)), &tool(), &geo).unwrap()
+    };
+    let leads = |tp: &Toolpath| {
+        use solidcraft_cam_model::MoveRole::{LeadIn, LeadOut};
+        tp.moves.iter().filter(|m| matches!(m.role, LeadIn | LeadOut) && matches!(m.kind, MoveKind::Arc { .. })).count()
+    };
+    let said =
+        |tp: &Toolpath| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("no room for a ramp or lead")));
+    let (short, long) = (make(2.0), make(8.0));
+    assert!(leads(&short) == 2 && !said(&short), "{:?}", short.findings);
+    assert!(leads(&long) == 0 && said(&long), "{:?}", long.findings);
+    for tp in [&short, &long] {
+        let low: Vec<_> = tp.moves.iter().filter(|m| m.to[2] < -4.9).collect();
+        assert!(!low.is_empty(), "the boss is gone round");
+        let out = low.iter().map(|m| (m.to[0] - 20.0).abs().max((m.to[1] - 20.0).abs())).fold(0.0, f64::max);
+        assert!(out <= 15.0 + 0.02, "{} into the wall", out - 15.0);
+    }
+}
+
+#[test]
 fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
     // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts by a corner of
     // the tool centre's rectangle (5..55 x 5..35); with no lead it plunges in the middle of a long
@@ -4398,6 +4457,27 @@ fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
     let tp = run(size(TabPlacement::At { points: vec![[start[0], start[1], -5.0]] }), 2);
     assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
     assert!(at_height(&tp, -4.0).is_empty(), "no pass lifts over a tab that was left out");
+    // On a wall deeper than the flutes, whose finish goes round at several depths: still once.
+    let deep = |placement| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -50.0, 0.0, 2.0),
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 1,
+            finish_stepover: 0.5,
+            tabs: Some(size(placement)),
+            entry: None,
+            open_chain: false,
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let plain = deep(TabPlacement::Even { count: 1 });
+    let finish = plain.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let start = plain.moves[finish..].iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < -1.0).map(|m| m.to).unwrap();
+    let tp = deep(TabPlacement::At { points: vec![[start[0], start[1], -50.0]] });
+    assert!(notes(&tp).iter().any(|t| t.contains("depths")), "{:?}", tp.findings);
+    assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
 }
 
 #[test]
@@ -8451,4 +8531,87 @@ fn an_open_contour_runs_out_past_pieces_that_overlap() {
     let held = make(vec![post]);
     let near = nearest_below(&held, [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
     assert!(near.is_finite() && near >= 4.0 - 0.02, "{near} from the post");
+}
+
+/// The form says when a tool is too big for the picks before anything is made (values that follow,
+/// 2026-12-23): the inside corners it can't reach into, a neck it can't pass, and no room at all.
+#[test]
+fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
+    use solidcraft_cam_toolpath::fit::{ToolFit, tool_fit};
+    // Widths to the thousandth of a millimetre they are measured to.
+    let fit = |r: &[Region2], side: Side, radius: f64, stock: f64, open: &[Seg2]| {
+        let f = tool_fit(&K, r, side, radius, stock, open, Stop::NEVER).unwrap();
+        let near = |x: Option<(usize, f64)>| x.map(|(n, w)| (n, (w * 100.0).round() / 100.0));
+        ToolFit { shut: near(f.shut), necked: near(f.necked), ..f }
+    };
+    let inside = |r: &Region2, radius: f64, stock: f64| fit(std::slice::from_ref(r), Side::Inside, radius, stock, &[]);
+    let round = |r: f64| {
+        let (w, h) = (60.0, 40.0);
+        let arc = |c: Vec2, start: f64| Seg2::Arc { center: c, radius: r, start, sweep: PI / 2.0 };
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        region(
+            Loop2 {
+                segs: vec![
+                    line(v(r, 0.0), v(w - r, 0.0)),
+                    arc(v(w - r, r), -PI / 2.0),
+                    line(v(w, r), v(w, h - r)),
+                    arc(v(w - r, h - r), 0.0),
+                    line(v(w - r, h), v(r, h)),
+                    arc(v(r, h - r), PI / 2.0),
+                    line(v(0.0, h - r), v(0.0, r)),
+                    arc(v(r, r), PI),
+                ],
+            },
+            vec![],
+        )
+    };
+    let one = ToolFit { pockets: 1, ..Default::default() };
+    let sharp = |n: usize| ToolFit { sharp: n, cornered: 1, ..one };
+    assert_eq!(inside(&round(3.0), 6.0, 0.0), ToolFit { tight: Some((4, 3.0)), cornered: 1, ..one });
+    assert_eq!(inside(&round(6.35), 6.35, 0.0), one, "a .250 corner takes a .500 tool");
+    assert_eq!(inside(&round(6.35), 6.35, 0.254), ToolFit { tight: Some((4, 6.35)), cornered: 1, ..one }, "not with stock left");
+    let square = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+    assert_eq!(inside(&square, 1.0, 0.0), sharp(4));
+    // Open to the right, the tool runs out: two corners, and only the walls' width counts.
+    let right = Seg2::Line { a: v(60.0, 0.0), b: v(60.0, 40.0) };
+    assert_eq!(fit(std::slice::from_ref(&square), Side::Inside, 1.0, 0.0, &[right]), sharp(2));
+    let step = region(rect(0.0, 0.0, 8.0, 40.0), vec![]);
+    let out = Seg2::Line { a: v(8.0, 0.0), b: v(8.0, 40.0) };
+    assert_eq!(inside(&step, 5.0, 0.0).shut, Some((1, 8.0)), "between two walls");
+    assert_eq!(fit(std::slice::from_ref(&step), Side::Inside, 5.0, 0.0, &[out]), sharp(2), "off its open side");
+    // A plain pocket too narrow all over: how wide it is, and no word of its corners.
+    let narrow = region(rect(0.0, 100.0, 60.0, 109.52), vec![]);
+    assert_eq!(inside(&narrow, 6.35, 0.0), ToolFit { shut: Some((1, 9.52)), ..one });
+    assert_eq!(inside(&narrow, 4.7, 0.254).shut, Some((1, 9.52)), "it fits only without the stock left");
+    // An hourglass: both ends take the tool, the 6 mm between them does not.
+    let pts = [
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 7.0),
+        (40.0, 7.0),
+        (40.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 20.0),
+        (40.0, 20.0),
+        (40.0, 13.0),
+        (20.0, 13.0),
+        (20.0, 20.0),
+        (0.0, 20.0),
+    ];
+    let glass = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
+    assert_eq!(inside(&glass, 5.0, 0.0), ToolFit { necked: Some((1, 6.0)), ..sharp(8) });
+    assert_eq!(inside(&glass, 2.0, 0.0), sharp(8));
+    // Round an island 10 mm from one wall and more from the others.
+    let island = region(rect(0.0, 0.0, 60.0, 50.0), vec![rect(20.0, 10.0, 40.0, 30.0)]);
+    assert_eq!(inside(&island, 4.0, 0.0), sharp(4), "the island's own corners stand out");
+    assert_eq!(inside(&island, 6.0, 0.0).necked, Some((1, 10.0)));
+    // Several pockets are counted.
+    let all = fit(&[square, narrow, round(15.0)], Side::Inside, 6.35, 0.0, &[]);
+    assert_eq!(all, ToolFit { pockets: 3, shut: Some((1, 9.52)), sharp: 4, cornered: 1, ..one });
+    // Round the outside of a part only the inside corner of its notch counts.
+    let pts = [(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (30.0, 20.0), (30.0, 40.0), (0.0, 40.0)];
+    let ell = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
+    assert_eq!(fit(&[ell], Side::Outside, 5.0, 0.0, &[]), sharp(1));
+    // A round hole has no corner, whatever the tool.
+    assert_eq!(inside(&region(circle(v(0.0, 0.0), 10.0), vec![]), 9.0, 0.0), one);
 }

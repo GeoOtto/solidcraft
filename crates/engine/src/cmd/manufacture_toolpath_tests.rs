@@ -627,6 +627,55 @@ fn a_pocket_clears_inside_a_picked_edge_loop() {
     assert!(found.contains("goes round the part itself"), "{found}");
 }
 
+/// What the form says of a tool in the picks before Generate, and what Generate then says. The
+/// plate's 20 x 20 pocket has four sharp corners: a 10 mm tool goes in it, a 24 mm one can't.
+#[test]
+fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
+    let (mut s, setup) = plate();
+    let mut big = end_mill("T2");
+    big["number"] = json!(2);
+    big["diameter"] = json!(24.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [big]}));
+    let floor = floor_face(&s);
+    for (tool, fits) in [("T1", true), ("T2", false)] {
+        let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+        let unsaved: OperationKind = serde_json::from_value(kind.clone()).unwrap();
+        let said = picks_fit(&s, &setup, None, tool, &unsaved).unwrap();
+        assert_eq!((said.pockets, said.sharp, said.shut.is_none()), (1, if fits { 4 } else { 0 }, fits), "{tool}: {said:?}");
+        assert!(said.shut.is_none_or(|(n, wide)| n == 1 && (wide - 20.0).abs() < 0.01), "{tool}: {said:?}");
+        let op = add_op_with(&mut s, &setup, tool, kind);
+        assert_eq!(picks_fit(&s, &setup, Some(&op), tool, &unsaved), Some(said), "{tool}: the same once it is saved");
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let refused = g["generated"][0]["findings"].to_string().contains("does not fit anywhere in the picked area");
+        assert_eq!(refused, !fits, "{tool}: {g}");
+    }
+}
+
+/// One click on a bore's round edge clears the bore (Fusion comparison part 3's center roughing,
+/// 2026-12-23): the top edge and the bottom one, each a single edge.
+#[test]
+fn one_round_edge_is_a_whole_area_to_clear() {
+    let (mut s, setup) = block_with_openings(&[]);
+    run(&mut s, "solid.cylinder", json!({"radius": 15, "height": 30, "base": [38, 25, -2], "operation": "cut", "targets": ["Part"]}));
+    let round = |s: &Session, z: f64| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let on = |p: &Vec3| (p.z - z).abs() < 1e-6 && ((p.x - 38.0).powi(2) + (p.y - 25.0).powi(2) - 225.0).abs() < 1e-3;
+        let i = b.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() > 2 && pts.iter().all(on)).expect("the round edge");
+        format_geometry_ref("Part", &solidcraft_doc::naming::edge_names(b)[i])
+    };
+    for z in [0.0, 25.4] {
+        let edge = round(&s, z);
+        for strategy in EDGE_STRATEGIES {
+            let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&edge], (25.4, 0.0));
+            assert_eq!(left_out(&found), Vec::<String>::new(), "{strategy:?} at {z}");
+            let r = reach.expect("cut");
+            assert!(r[0] > 27.98 && r[1] < 48.02 && r[2] > 14.98 && r[3] < 35.02, "{strategy:?} at {z}: {r:?}");
+            assert!(r[1] - r[0] > 18.0 && r[3] - r[2] > 18.0, "{strategy:?} at {z}: {r:?}");
+        }
+    }
+}
+
 /// How many of `found` are notes holding `text`.
 fn notes(found: &[Finding], text: &str) -> usize {
     found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text: t, .. } if t.contains(text))).count()
@@ -676,14 +725,33 @@ fn cut_inside(s: &mut Session, setup: &str, strategy: (&str, bool), picks: &[&st
     if found.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
         return (found, None);
     }
-    let reach = moves_of(s, &op).iter().filter(|m| m.to[2] < heights.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).fold(
-        None,
-        |r: Option<[f64; 4]>, m| {
-            let [x, y] = [m.to[0], m.to[1]];
-            Some(r.map_or([x, x, y, y], |r| [r[0].min(x), r[1].max(x), r[2].min(y), r[3].max(y)]))
-        },
-    );
+    let mut reach: Option<[f64; 4]> = None;
+    let mut last = [0.0; 3];
+    for m in moves_of(s, &op).iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        if m.to[2] < heights.0 - 1e-6 {
+            for [x, y] in along(last, m) {
+                reach = Some(reach.map_or([x, x, y, y], |r| [r[0].min(x), r[1].max(x), r[2].min(y), r[3].max(y)]));
+            }
+        }
+        last = m.to;
+    }
     (found, reach)
+}
+
+/// Points of the move `m` from `last`: where it ends, and along the way of an arc.
+fn along(last: [f64; 3], m: &solidcraft_doc::manufacture::model::Move) -> Vec<[f64; 2]> {
+    let mut out = vec![[m.to[0], m.to[1]]];
+    if let MoveKind::Arc { center, normal, ccw } = &m.kind {
+        let angle = |p: [f64; 3]| (p[1] - center[1]).atan2(p[0] - center[0]);
+        let turn = if *ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
+        let sweep = (turn * (angle(m.to) - angle(last))).rem_euclid(std::f64::consts::TAU);
+        let radius = (last[0] - center[0]).hypot(last[1] - center[1]);
+        out.extend((1..90).map(|i| {
+            let a = angle(last) + turn * sweep * f64::from(i) / 90.0;
+            [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+        }));
+    }
+    out
 }
 
 const EDGE_STRATEGIES: [(&str, bool); 3] = [("pocket2d", false), ("adaptive2d", false), ("adaptive2d", true)];
@@ -3333,6 +3401,56 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     assert!(pad.regions.iter().all(|r| Solidcore.regions_overlap(&off, r, 1e-9) == Some(false)));
 }
 
+/// `b` as a STEP file whose stated uncertainty is `uncertainty` mm.
+fn step_stating(b: &Body, uncertainty: f64) -> String {
+    let text = solidcraft_kernel::step_export(&[b], "look-alike").unwrap();
+    let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
+    let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
+    let end = start + line[start..].find(')').unwrap();
+    text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]))
+}
+
+/// A contour whose open sides can't be read is still made, and says so (Fusion comparison parts 7
+/// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10, with ledges round it
+/// .002 above each of the three heights the read is tried at, in a part whose STEP states .01.
+#[test]
+fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
+    for (out, from) in [(0.0, 10.0), (1.0, 10.022), (2.0, 10.062), (3.0, 10.202)] {
+        let hole = solidcraft_kernel::box_solid(Vec3::new(10.0 - out, 10.0 - out, from), Vec3::new(30.0 + out, 30.0 + out, 25.0)).unwrap();
+        b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    }
+    let path = std::env::temp_dir().join(format!("solidcraft-open-sides-{}.step", std::process::id()));
+    std::fs::write(&path, step_stating(&b, 0.01)).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_file(&path);
+    let st = s.world_state().unwrap();
+    let part = &st.bodies[0];
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    assert!(section_clear(&frame, part, &[10.02, 10.06, 10.2]).unwrap_err().contains("does not close"));
+    let names = solidcraft_doc::naming::edge_names(part);
+    let on = |p: &solidcraft_kernel_api::Vec3| (p.y - 10.0).abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6;
+    let edge = part.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the floor's front edge");
+    let edge = format_geometry_ref(&part.name, &names[edge]);
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": [part.name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 10.0), "side": "inside"});
+    let op = add_op(&mut s, &setup, kind);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert_eq!(notes(&found, "an open side is cut as a wall"), 1, "{found:?}");
+    assert!(moves_of(&mut s, &op).iter().any(|m| m.to[2] < 10.0 + 1e-6 && matches!(m.kind, MoveKind::Linear)), "{found:?}");
+}
+
 /// A look-alike of the MD995101S plate (2026-12-22): 94 x 51 x 16, centered on X, R20 corners at
 /// the -X end, a Ø19 hole through at (-27, 0), every edge sharp, read back from a STEP whose
 /// stated uncertainty is `uncertainty` mm (the real one's is 0.01 mm: .0003937 in).
@@ -3343,15 +3461,6 @@ fn plate_from_step(uncertainty: f64) -> solidcraft_doc::ModelBody {
     let hole = solidcraft_kernel::cylinder(Vec3::new(-27.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 9.5, 18.0).unwrap();
     let b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
     through_step(&b, uncertainty)
-}
-
-/// `b` as a STEP file whose stated uncertainty is `uncertainty` mm.
-fn step_stating(b: &solidcraft_kernel::Body, uncertainty: f64) -> String {
-    let text = solidcraft_kernel::step_export(&[b], "look-alike").unwrap();
-    let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
-    let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
-    let end = start + line[start..].find(')').unwrap();
-    text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]))
 }
 
 /// `b` read back from a STEP whose stated uncertainty is `uncertainty` mm.
@@ -4290,6 +4399,37 @@ fn a_contour_round_the_top_of_a_drafted_boss_and_a_lower_edge_leaves_the_boss_wh
     let near = cuts.iter().filter(|m| m.to[2] < 0.26 * IN).map(|m| (m.to[0] / IN - 2.0).hypot(m.to[1] / IN - 1.0)).fold(f64::INFINITY, f64::min);
     assert!(near >= 0.5 + 0.1875 - 0.02, "a cut {near} from the cone's axis");
     assert!(cuts.iter().any(|m| (m.to[1] / IN + 0.1875).abs() < 1e-3 && m.to[2] < 0.26 * IN), "the block's front is cut");
+}
+
+#[test]
+fn a_contour_round_an_island_in_a_moat_keeps_out_of_the_moats_far_wall() {
+    // Verify Vera, 2026-12-23: an island as high as the block round it, a moat between them, the
+    // block's front edge and the island's edge both picked, down to the moat's floor. Nothing
+    // stands over the picks, so the pass round the island cut the moat's far wall where the moat
+    // is narrower than the 3/8 tool. Wider than the tool, the island is cut whole.
+    const IN: f64 = 25.4;
+    for (moat, blocked) in [(0.25, true), (0.45, false)] {
+        let (mut s, setup) = plate();
+        stepped(&mut s, &setup, &[(0.0, 4.0, 0.5)]);
+        let mut slab = |x: f64, y: f64, operation: &str| {
+            let (length, width) = ((4.0 - 2.0 * x) * IN, (2.0 - 2.0 * y) * IN);
+            run(
+                &mut s,
+                "solid.box",
+                json!({"length": length, "width": width, "height": 0.25 * IN, "corner": [x * IN, y * IN, 0.25 * IN], "operation": operation, "targets": ["Steps"]}),
+            );
+        };
+        slab(1.0, 0.4, "cut");
+        slab(1.0 + moat, 0.4 + moat, "join");
+        let edges = [step_edge(&s, None, 0.5, 2.0), step_edge(&s, Some(1.0 + moat), 0.5, 1.0)];
+        let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0, false);
+        assert_eq!(steps_blocked(&found), blocked, "a {moat} moat: {found:?}");
+        let into = into_steps(&cuts, &[(0.0, 1.0, 0.5), (3.0, 4.0, 0.5)]);
+        assert!(into < 1e-3, "{into} in into the far wall of a {moat} moat");
+        assert!(cuts.iter().any(|m| (m.to[1] / IN + 0.1875).abs() < 1e-3 && m.to[2] < 0.26 * IN), "the block's front is cut");
+        let beside = cuts.iter().any(|m| (m.to[0] / IN - (1.0 + moat - 0.1875)).abs() < 1e-3 && m.to[2] < 0.26 * IN);
+        assert_eq!(beside, !blocked, "the island's side in a {moat} moat");
+    }
 }
 
 #[test]
