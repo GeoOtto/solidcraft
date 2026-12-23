@@ -103,7 +103,8 @@ pub struct Geometry {
     pub obstacles: Vec<probe::Obstacle>,
     /// For a 2D chamfer: areas enclosed by picked hole edges, the material OUTSIDE each (a
     /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the
-    /// other way round: material inside, chamfered from outside.
+    /// other way round: material inside, chamfered from outside. For a 2D contour with Open chain
+    /// on: the whole loops picked whose air is inside them, cut inside whatever the side says.
     pub openings: Vec<Region2>,
     /// Round holes or bosses to bore, from the picked round wall faces: centre, finished
     /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
@@ -562,52 +563,62 @@ fn made<K: Regions>(
             }
         }
         // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
-        // whole loop come as `regions` and are cut round as a closed contour.
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, open_chain: true, .. } if !geometry.open_chains.is_empty() => {
+        // whole loop come as `regions`, and those with their air inside as `openings` (a hole):
+        // each is cut round as a closed contour on its own air side (Verify Vera on #577).
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, open_chain: true, .. }
+            if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) =>
+        {
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             let passes = lifted.as_ref().unwrap_or(passes);
             let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
             let part: Vec<&probe::Obstacle> = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part).collect();
             let run = open_chain::RunOut { stock, part: &part, floor: passes.bottom };
-            let (mut moves, found) = open_chain::open_chain_passes(
-                kernel,
-                &geometry.open_chains,
-                cutter,
-                passes,
-                *stepovers,
-                *finish_passes,
-                *finish_stepover,
-                &run,
-                keep.as_ref(),
-                &feeds,
-                stop,
-            )?;
-            findings = found;
-            if stock.is_none() {
-                findings.push(Finding {
-                    at: [0.0, 0.0, passes.bottom],
-                    kind: FindingKind::note(
-                        "The stock's size is not known, so the open contour runs out only {} past each end",
-                        &[cutter.radius + open_chain::OPEN_RUN_OUT],
-                    ),
-                });
-            }
-            if workholding.is_none() {
-                findings.push(Finding {
-                    at: [0.0, 0.0, passes.bottom],
-                    kind: FindingKind::FixtureUnchecked {
-                        fixture: fixtures::NO_WORKHOLDING.to_string(),
-                        reason: "the open contour runs out past the stock at full depth, and those run-outs were not checked against a vise or fixture: make sure both ends are clear".to_string(),
-                    },
-                });
-            }
-            if !geometry.regions.is_empty() {
-                let (closed, more) = contour::contour_passes_around(
+            let mut moves = Vec::new();
+            if !geometry.open_chains.is_empty() {
+                let (open, found) = open_chain::open_chain_passes(
                     kernel,
-                    &geometry.regions,
+                    &geometry.open_chains,
                     cutter,
-                    *side,
+                    passes,
+                    *stepovers,
+                    *finish_passes,
+                    *finish_stepover,
+                    &run,
+                    keep.as_ref(),
+                    &feeds,
+                    stop,
+                )?;
+                moves = open;
+                findings = found;
+                if stock.is_none() {
+                    findings.push(Finding {
+                        at: [0.0, 0.0, passes.bottom],
+                        kind: FindingKind::note(
+                            "The stock's size is not known, so the open contour runs out only {} past each end",
+                            &[cutter.radius + open_chain::OPEN_RUN_OUT],
+                        ),
+                    });
+                }
+                if workholding.is_none() {
+                    findings.push(Finding {
+                        at: [0.0, 0.0, passes.bottom],
+                        kind: FindingKind::FixtureUnchecked {
+                            fixture: fixtures::NO_WORKHOLDING.to_string(),
+                            reason: "the open contour runs out past the stock at full depth, and those run-outs were not checked against a vise or fixture: make sure both ends are clear".to_string(),
+                        },
+                    });
+                }
+            }
+            // One at a time: a hole the tool is too big for is said, and the rest is still cut.
+            let outlines = geometry.regions.iter().map(|r| (r, *side)).chain(geometry.openings.iter().map(|r| (r, Side::Inside)));
+            for (region, side) in outlines {
+                let region = std::slice::from_ref(region);
+                let around = contour::contour_passes_around(
+                    kernel,
+                    region,
+                    cutter,
+                    side,
                     passes,
                     *stepovers,
                     *finish_passes,
@@ -617,9 +628,22 @@ fn made<K: Regions>(
                     keep.as_ref(),
                     &feeds,
                     stop,
-                )?;
-                moves.extend(closed);
-                findings.extend(more);
+                );
+                match around {
+                    Ok((closed, more)) => {
+                        moves.extend(closed);
+                        findings.extend(more);
+                    }
+                    Err(ToolpathError::ToolDoesNotFit) => {
+                        let at = region.first().and_then(|r| r.outer.segs.first()).map(solidcraft_math::Seg2Geom::start).unwrap_or_default();
+                        let why = format!("A picked loop was left out: tool {} does not fit along it", tool.number);
+                        findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if moves.is_empty() {
+                return Err(ToolpathError::ToolDoesNotFit);
             }
             moves
         }
@@ -637,7 +661,12 @@ fn made<K: Regions>(
             let mut opened_notes = Vec::new();
             let mut entry = entry;
             let opened;
-            let regions = if *side == Side::Inside && !geometry.open_sides.is_empty() {
+            // Whole holes picked with Open chain on, and nothing else: cut inside them.
+            let holes_only = geometry.regions.is_empty() && !geometry.openings.is_empty();
+            let side = if holes_only { &Side::Inside } else { side };
+            let regions = if holes_only {
+                &geometry.openings
+            } else if *side == Side::Inside && !geometry.open_sides.is_empty() {
                 // The passes are offset in by the radius (and stock): the tool's centre still ends
                 // its radius and the run-out past the stock.
                 let reach = 2.0 * cutter.radius
