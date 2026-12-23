@@ -291,7 +291,7 @@ fn a_drafted_wall_follows_its_bottom_and_an_overhang_its_top() {
                         .unwrap_or_default()
                         .iter()
                         .flatten()
-                        .any(|(e, _)| pts[*e as usize].1.iter().all(|p| ((p.x - x).powi(2) + (p.y - 20.0).powi(2)).sqrt() < 7.0))
+                        .any(|(e, _)| pts[*e as usize].1.iter().all(|p| ((p.x - x).det_powi(2) + (p.y - 20.0).det_powi(2)).sqrt() < 7.0))
             })
             .expect("cone")
     };
@@ -767,7 +767,7 @@ fn a_chain_never_runs_up_a_seam() {
         })
         .collect();
     let top = (0..pts.len())
-        .find(|e| pts[*e].1.iter().all(|p| (p.z - 20.0).abs() < 1e-6 && ((p.x - 20.0).powi(2) + (p.y - 20.0).powi(2) - 25.0).abs() < 1e-3));
+        .find(|e| pts[*e].1.iter().all(|p| (p.z - 20.0).abs() < 1e-6 && ((p.x - 20.0).det_powi(2) + (p.y - 20.0).det_powi(2) - 25.0).abs() < 1e-3));
     let Some(top) = top else { panic!("no hole top edge") };
     for e in &seams {
         assert!(!edge_chain(&st, &s, &setup, None, "Part", top, false).edges.contains(e), "seam {e} taken");

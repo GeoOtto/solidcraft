@@ -4495,7 +4495,7 @@ fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
     let first = cuts.iter().find(|m| (m.to[2] - (10.0 - depth)).abs() < 1e-9 || (m.to[2] + depth).abs() < 1e-9).unwrap();
     assert!((first.to[2] - (10.0 - depth)).abs() < 1e-9, "{:?}", first.to);
     // The plate's loop round the boss: its tool centre stays at the plate's radius, never on the boss.
-    let on_boss_at_plate = cuts.iter().any(|m| (m.to[2] + depth).abs() < 1e-9 && m.to[0].hypot(m.to[1]) < 6.0);
+    let on_boss_at_plate = cuts.iter().any(|m| (m.to[2] + depth).abs() < 1e-9 && m.to[0].det_hypot(m.to[1]) < 6.0);
     assert!(!on_boss_at_plate, "the boss loop cut at the plate's height");
     // Every rapid above the boss's top.
     for m in tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)) {

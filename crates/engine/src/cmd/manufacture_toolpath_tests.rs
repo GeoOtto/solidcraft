@@ -217,7 +217,7 @@ fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     // Verify Vera: the true distance to the plate's outline, sampled every 0.5 mm along each cut.
     let r = 5.0 - 1e-3;
-    let clear = |x: f64, y: f64| (-x).max(x - 60.0).max(0.0).hypot((-y).max(y - 40.0).max(0.0));
+    let clear = |x: f64, y: f64| (-x).max(x - 60.0).max(0.0).det_hypot((-y).max(y - 40.0).max(0.0));
     let mut low = 0;
     let mut at = [f64::NAN; 3];
     for m in moves_of(&mut s, &op) {
@@ -228,8 +228,8 @@ fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
             if at[0].is_finite() {
                 match &m.kind {
                     MoveKind::Arc { center, normal, ccw } => {
-                        let (a0, a1) = ((at[1] - center[1]).atan2(at[0] - center[0]), (to[1] - center[1]).atan2(to[0] - center[0]));
-                        let rho = (at[0] - center[0]).hypot(at[1] - center[1]);
+                        let (a0, a1) = ((at[1] - center[1]).det_atan2(at[0] - center[0]), (to[1] - center[1]).det_atan2(to[0] - center[0]));
+                        let rho = (at[0] - center[0]).det_hypot(at[1] - center[1]);
                         let turn = if *ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
                         let mut sweep = (turn * (a1 - a0)).rem_euclid(std::f64::consts::TAU);
                         if sweep < 1e-9 {
@@ -238,11 +238,11 @@ fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
                         let n = ((rho * sweep / 0.5).ceil() as usize).max(1);
                         points.extend((0..n).map(|i| {
                             let a = a0 + turn * sweep * i as f64 / n as f64;
-                            [center[0] + rho * a.cos(), center[1] + rho * a.sin(), at[2] + (to[2] - at[2]) * i as f64 / n as f64]
+                            [center[0] + rho * a.det_cos(), center[1] + rho * a.det_sin(), at[2] + (to[2] - at[2]) * i as f64 / n as f64]
                         }));
                     }
                     _ => {
-                        let n = (((to[0] - at[0]).hypot(to[1] - at[1]) / 0.5).ceil() as usize).max(1);
+                        let n = (((to[0] - at[0]).det_hypot(to[1] - at[1]) / 0.5).ceil() as usize).max(1);
                         points.extend((0..n).map(|i| {
                             let t = i as f64 / n as f64;
                             [at[0] + (to[0] - at[0]) * t, at[1] + (to[1] - at[1]) * t, at[2] + (to[2] - at[2]) * t]
