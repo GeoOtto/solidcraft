@@ -117,7 +117,7 @@ pub(super) fn carry(s: &mut Session, laid: &[LaidView], by: [f64; 3]) {
         if let PlaneRef::Offset { base, .. } = &mut c.plane
             && let PlaneRef::Custom { plane } = base.as_mut()
         {
-            plane.origin = plane.origin + cad_values::Vec3::from(by);
+            plane.origin += cad_values::Vec3::from(by);
         }
     }
 }
