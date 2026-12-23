@@ -108,31 +108,31 @@ thread_local! {
 
 /// Looks for the part's approved print (Vera: on a worker on the desktop, so a slow share never
 /// stops the window), from the customers folder in Preferences; nothing set, no scan.
+#[cfg(not(target_arch = "wasm32"))]
 fn start_find(app: &mut SolveApp) -> Option<Found> {
     let folder = Some(app.preferences.cam_customers_folder.trim().to_owned()).filter(|f| !f.is_empty());
     let input = solidcraft_engine::cmd::print_find_input(&app.session, folder);
     let look = move || solidcraft_engine::cmd::print_find_ahead(&input).map(|f| (f.path, f.choices, f.why));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if FINDING.with(|f| f.borrow().is_some()) {
-            return None;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (sent, keep) = (look.clone(), look);
-        let started = std::thread::Builder::new().name("print-find".into()).spawn(move || {
-            let _ = tx.send(sent());
-        });
-        if started.is_ok() {
-            app.set_localized_status(tr!("ui.print_rows.finding").to_string(), false);
-            FINDING.with(|f| *f.borrow_mut() = Some((app.session.document_id.clone(), rx)));
-            return None;
-        }
-        Some(keep())
+    if FINDING.with(|f| f.borrow().is_some()) {
+        return None;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        Some(look())
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (sent, keep) = (look.clone(), look);
+    let started = std::thread::Builder::new().name("print-find".into()).spawn(move || {
+        let _ = tx.send(sent());
+    });
+    if started.is_ok() {
+        app.set_localized_status(tr!("ui.print_rows.finding").to_string(), false);
+        FINDING.with(|f| *f.borrow_mut() = Some((app.session.document_id.clone(), rx)));
+        return None;
     }
+    Some(keep())
+}
+
+/// The browser has no shop folder to look in: the print is picked.
+#[cfg(target_arch = "wasm32")]
+fn start_find(_: &mut SolveApp) -> Option<Found> {
+    Some(Ok((None, Vec::new(), None)))
 }
 
 /// The worker's answer once it is in (asked again shortly until then), on the design it was asked
