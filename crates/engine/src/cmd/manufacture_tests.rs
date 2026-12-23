@@ -1097,10 +1097,10 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     use crate::cmd::manufacture_pick::Clicked;
     use crate::cmd::manufacture_zero::{ZeroCheck, check_setup, corner, read, reference, spot};
     use solidcraft_doc::manufacture::model::{ZeroGeometry, ZeroPick};
-    // An inch design: bare numbers sent are inches, points read back are mm.
+    // An inch design: bare lengths sent are inches; points, sent (a base) and read back, are mm.
     let mut s = Session::default();
     run(&mut s, "document.units", json!({"units": "in"}));
-    run(&mut s, "solid.cylinder", json!({"radius": 1.0, "height": 1.0, "base": [0.5, 1.0, 0], "body_name": "Part"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 1.0, "height": 1.0, "base": [12.7, 25.4, 0], "body_name": "Part"}));
     let plane = run(&mut s, "construct.plane.offset", json!({"base": "XY", "offset": 2.0, "name": "Two inch"}))["feature"].as_u64().unwrap();
     let axis = run(&mut s, "construct.axis.two_planes", json!({"a": "XZ", "b": "YZ", "name": "Spine"}))["feature"].as_u64().unwrap();
     let point =
@@ -1120,11 +1120,15 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     let wall = (0..b.body.face_count())
         .find(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(solidcraft_kernel::FaceSurface::Cylinder { .. })))
         .unwrap();
-    let (_, wall) = spot(&st, Clicked::Face { body: "Part", index: wall }, [38.1, 25.4, 10.0]).unwrap();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let on_wall = |axes: &[[f64; 3]]| spot(&st, Clicked::Face { body: "Part", index: wall }, [38.1, 25.4, 10.0], axes).unwrap().1;
+    // For Z the wall has no height to give: the spot clicked is kept.
+    assert!(matches!(on_wall(&[z]), ZeroGeometry::OnFace { .. }) && matches!(on_wall(&[x, z]), ZeroGeometry::OnFace { .. }));
+    let wall = on_wall(&[x, y]);
     assert!(matches!(wall, ZeroGeometry::Axis { .. }), "{wall:?}");
     let rim =
         (0..b.body.edge_count()).find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center.z - 25.4).abs() < 1e-9)).unwrap();
-    let (_, rim) = spot(&st, Clicked::Edge { body: "Part", index: rim, near: [38.1, 25.4, 25.4] }, [38.1, 25.4, 25.4]).unwrap();
+    let (_, rim) = spot(&st, Clicked::Edge { body: "Part", index: rim, near: [38.1, 25.4, 25.4] }, [38.1, 25.4, 25.4], &[x, y]).unwrap();
     assert!(corner(&st, "Part", [0.0, 0.0, 99.0]).is_err() && corner(&st, "Nope", [0.0; 3]).is_err());
     let named = |f: u64, n: &str| ZeroPick::Construction { feature: f, name: n.into() };
     let peg = named(point, "Peg");
@@ -1142,6 +1146,14 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
         let got = at(picks);
         assert!(got.zero.as_ref().is_ok_and(|p| close(*p, want)), "{picks:?}: {got:?}");
     };
+    // The rim closes on a vertex of the same name: the center wins, in the picks and in the plain
+    // origin by geometry.
+    let ZeroGeometry::Point { name } = &rim else { panic!("{rim:?}") };
+    let geometry = format!("Part::{name}");
+    assert_eq!(crate::cmd::manufacture_pick::zero_kind(&st, &geometry), Some(crate::cmd::manufacture_pick::Zero::RoundCentre));
+    let by_geometry =
+        json!({"wcs": {"origin_at": {"at": "geometry", "geometry": geometry}}, "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}});
+    assert!(close(crate::cmd::manufacture::setup_preview(&s, &by_geometry).unwrap().wcs.origin, [12.7, 25.4, 25.4]));
     zero(&[part(rim)], [12.7, 25.4, 25.4]);
     zero(&[part(wall), named(plane, "Two inch")], [12.7, 25.4, 50.8]);
     zero(std::slice::from_ref(&peg), [0.0, 0.0, 50.8]);
