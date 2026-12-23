@@ -2179,3 +2179,35 @@ fn a_chamfer_of_one_picked_edge_cuts_only_that_edge() {
     let round = cut(false);
     assert!(round.iter().any(|p| p[1] > w), "the whole loop: {round:?}");
 }
+
+/// One edge picked with Open chain off still cuts the whole outline, and says so; every edge of it
+/// picked, or Open chain on, says nothing (Integrator Iggy, 2026-12-23).
+#[test]
+fn a_whole_outline_cut_from_one_picked_edge_is_said() {
+    let mut s = Session::default();
+    let (l, w) = (3.0 * INCH, 2.0 * INCH);
+    run(&mut s, "solid.box", json!({"length": l, "width": w, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let setup = inch_setup(&mut s);
+    let low = |p: &Vec3| p.z.abs() < 1e-9;
+    let sides = [
+        edge_where(&s, |p| low(p) && p.y.abs() < 1e-9),
+        edge_where(&s, |p| low(p) && (p.x - l).abs() < 1e-9),
+        edge_where(&s, |p| low(p) && (p.y - w).abs() < 1e-9),
+        edge_where(&s, |p| low(p) && p.x.abs() < 1e-9),
+    ];
+    let mut said = |edges: &[String], open: bool| {
+        let passes = passes(0.5 * INCH, 0.0);
+        let op = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes, "side": "outside", "open_chain": open}),
+        );
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("the whole outline is cut")))
+    };
+    assert!(said(&sides[..1], false));
+    assert!(said(&[sides[0].clone(), sides[0].clone(), sides[0].clone(), sides[0].clone()], false), "one edge four times is one edge");
+    assert!(!said(&sides, false));
+    assert!(!said(&sides[..1], true));
+}

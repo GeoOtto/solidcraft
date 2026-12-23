@@ -4427,6 +4427,29 @@ fn generate_traces_picked_curves() {
     assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && (m.to[0] - 30.0).abs() < 1e-6 && (m.to[2] + 1.0).abs() < 1e-6));
 }
 
+/// A trace or a slot asked to leave stock on its sides cuts on the line as before and says so
+/// (Integrator Iggy, 2026-12-23, from the shop's first SurfCAM jobs); with none asked, nothing said.
+#[test]
+fn a_trace_or_a_slot_says_its_side_stock_was_not_used() {
+    let geo = Geometry { paths: vec![vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(76.2, 0.0) }]], ..Default::default() };
+    let make = |slot: bool, stock: f64| {
+        let mut p = passes(0.0, -2.54, 2.54, 1.0);
+        p.radial_stock_to_leave = stock;
+        let s = if slot {
+            Strategy::Slot { edges: vec![], passes: p }
+        } else {
+            Strategy::Trace { curves: vec![], passes: p, axial_offset: 0.0, chamfer: None }
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let said = |tp: &Toolpath| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("stock to leave on the sides")));
+    for slot in [false, true] {
+        let (none, some) = (make(slot, 0.0), make(slot, 0.254));
+        assert!(!said(&none) && said(&some), "slot {slot}: {:?}", some.findings);
+        assert_eq!(none.moves, some.moves);
+    }
+}
+
 #[test]
 fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
     // George (2026-12-07): a plate's top edge and a hole in it at Z 0, and a boss's top edge at

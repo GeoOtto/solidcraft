@@ -1028,6 +1028,14 @@ fn made<K: Regions>(
     // Named where the operation starts cutting (a fixture that can't be sectioned has no place
     // of its own); a checked fixture a strategy doesn't keep out of yet, at the fixture.
     let mut fixture_findings = Vec::new();
+    // Said, never silently ignored: these run on the picked line, with no side to leave stock on.
+    if let Strategy::Trace { passes, .. } | Strategy::Slot { passes, .. } = strategy
+        && passes.radial_stock_to_leave != 0.0
+        && let Some(at) = moves.first().map(|m| m.to)
+    {
+        let text = "The stock to leave on the sides was not used: the tool runs on the picked line. To cut one side of an edge, use a 2D Contour with Open chain";
+        fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+    }
     if let Some(fx) = fixtures {
         let at =
             moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
