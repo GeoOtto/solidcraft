@@ -642,6 +642,10 @@ fn made<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
+            // A load past the tool's radius is cut at the radius and said, never refused
+            // (George's go-through rule; P-4142's benchmark, 2026-12-22, as 3D adaptive does).
+            let over = optimal_load.is_finite() && *optimal_load > cutter.radius;
+            let load = if over { cutter.radius } else { *optimal_load };
             // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
             // "choose either").
             // George 2026-12-16 ("cut like Fusion", his card): passes grown from the entry, not
@@ -701,21 +705,9 @@ fn made<K: Regions>(
                         Some(fx) => {
                             let lifted = fixtures::KeepOut::lift(fx, passes);
                             let mut keep = fixtures::KeepOut::new(fx, tool, passes);
-                            rest::adaptive_levels(
-                                kernel,
-                                &floor,
-                                cutter,
-                                &lifted,
-                                *optimal_load,
-                                &feeds,
-                                style,
-                                rem,
-                                Some(&mut keep),
-                                Some(&beside),
-                                stop,
-                            )?
+                            rest::adaptive_levels(kernel, &floor, cutter, &lifted, load, &feeds, style, rem, Some(&mut keep), Some(&beside), stop)?
                         }
-                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, *optimal_load, &feeds, style, rem, None, Some(&beside), stop)?,
+                        None => rest::adaptive_levels(kernel, &floor, cutter, passes, load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
                     // No vise or fixture to check the open sides against: entered from outside
                     // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
@@ -751,7 +743,7 @@ fn made<K: Regions>(
                                         regions,
                                         cutter,
                                         &lifted,
-                                        *optimal_load,
+                                        load,
                                         &feeds,
                                         style,
                                         rem,
@@ -760,28 +752,16 @@ fn made<K: Regions>(
                                         stop,
                                     )?
                                 }
-                                None => rest::adaptive_levels(
-                                    kernel,
-                                    regions,
-                                    cutter,
-                                    passes,
-                                    *optimal_load,
-                                    &feeds,
-                                    style,
-                                    rem,
-                                    None,
-                                    Some(beside),
-                                    stop,
-                                )?,
+                                None => rest::adaptive_levels(kernel, regions, cutter, passes, load, &feeds, style, rem, None, Some(beside), stop)?,
                             }
                         }
                         (rest, rem, None) if fixtures.is_some() => {
                             let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
-                            let how = Around::Adaptive { ae: *optimal_load, style };
+                            let how = Around::Adaptive { ae: load, style };
                             clear_around(kernel, regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
                         }
-                        (true, Some(rem), None) => rest::adaptive_rest(kernel, regions, cutter, passes, *optimal_load, &feeds, style, rem, stop)?,
-                        _ => adaptive::adaptive_with(kernel, regions, cutter, passes, *optimal_load, &feeds, style, stop)?,
+                        (true, Some(rem), None) => rest::adaptive_rest(kernel, regions, cutter, passes, load, &feeds, style, rem, stop)?,
+                        _ => adaptive::adaptive_with(kernel, regions, cutter, passes, load, &feeds, style, stop)?,
                     };
                     found.extend(off.note);
                     if off.ran_off && workholding.is_none() {
@@ -803,6 +783,11 @@ fn made<K: Regions>(
                 }
             };
             findings = found;
+            if over {
+                let at =
+                    moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
+                findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_RADIUS_NOTE, &[*optimal_load, cutter.radius]) });
+            }
             moves
         }
         Strategy::ThreadMill {
@@ -818,6 +803,7 @@ fn made<K: Regions>(
             radial_passes,
             spring_pass,
             direction,
+            feed_at,
             ..
         } => {
             // The named thread (`thread`) is read by the app through its thread service, which
@@ -835,6 +821,7 @@ fn made<K: Regions>(
                 radial_passes: *radial_passes,
                 spring_pass: *spring_pass,
                 direction: *direction,
+                feed_at: *feed_at,
             };
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let clearance = stock_top + drill::DEFAULT_CLEARANCE_ABOVE;
@@ -1317,6 +1304,10 @@ fn strategy_words(s: &Strategy) -> &'static str {
 fn preset_stepover(op: &Operation, tool: &Tool) -> Option<f64> {
     op.preset.and_then(|i| tool.presets.get(i)).and_then(|p| p.stepover).filter(|v| v.is_finite() && *v > 0.0)
 }
+
+/// The note on a 2D adaptive whose optimal load is more than its tool's radius: its lengths are
+/// the load asked for and the radius it was cut at.
+pub const LOAD_OVER_RADIUS_NOTE: &str = "The optimal load {} is more than the tool's radius: cut at the radius, {}";
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
 /// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.
