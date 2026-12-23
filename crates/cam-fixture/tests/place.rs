@@ -269,6 +269,17 @@ fn a_plate_with_nothing_on_it_stands_where_its_place_says() {
 }
 
 #[test]
+fn a_riser_picked_alone_stands_square_under_the_stock_never_refused() {
+    // Station 1 is 25 mm up at the plate's origin: it lands at the middle of the stock's bottom
+    // (40, 30, -30), so the plate's frame is 25 mm below that.
+    let p = place(&[uses(plate(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    assert_frame(&p.fixtures[0].frame, [40.0, 30.0, -55.0], X);
+    assert_eq!(body(&p, "Plate").origin, p.fixtures[0].frame.origin);
+    // A body stock with no box gives nowhere to put it: refused, as any placement by the stock is.
+    assert!(place(&[uses(plate(), config(QuarterTurn::R0, None))], &Stock::Body { body: "Casting".into() }, None).is_err());
+}
+
+#[test]
 fn wrong_references_are_refused_by_name() {
     let refused = |w: Vec<FixtureUse>| -> String { place(&w, &stock(), None).map(|_| ()).unwrap_err().0 };
     let mut c = config(QuarterTurn::R0, None);
@@ -280,7 +291,9 @@ fn wrong_references_are_refused_by_name() {
     let mut c = config(QuarterTurn::R0, None);
     c.on = Some(Mount { fixture: "vise".into(), station: 1, turn: QuarterTurn::R0 });
     assert!(refused(vec![uses(vise(), c)]).contains("itself"));
-    assert!(refused(vec![uses(plate(), config(QuarterTurn::R0, None))]).contains("no place on the table"));
+    let mut bare = plate();
+    bare.stations.clear();
+    assert!(refused(vec![uses(bare, config(QuarterTurn::R0, None))]).contains("Plate doesn't hold the stock and nothing stands on it"));
     assert!(refused(vec![uses(vise(), config(QuarterTurn::R0, None)), uses(vise(), config(QuarterTurn::R0, None))]).contains("twice"));
     // Two vises on one plate that would put it in two places.
     let mut a = uses(vise(), config(QuarterTurn::R0, None));
