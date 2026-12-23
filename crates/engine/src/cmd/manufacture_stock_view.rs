@@ -222,7 +222,7 @@ pub(crate) fn gather<'a>(
     let mut solids = Vec::new();
     for &k in &chain {
         if let Some(su) = mfg.setups.get(k) {
-            solids.extend(stock_solid(&st, &su.stock)?);
+            solids.extend(stock_solid(st, &su.stock)?);
         }
     }
     notes.extend(read_notes(&solids));
