@@ -449,7 +449,7 @@ fn cleared_loop(
 }
 
 /// Whether `region` is wider somewhere than what two readings of one wall can leave between them.
-fn wider_than_a_sliver(region: &Region2) -> bool {
+pub(crate) fn wider_than_a_sliver(region: &Region2) -> bool {
     solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, std::slice::from_ref(region), -BESIDE).map_or(true, |r| !r.is_empty())
 }
 
@@ -525,20 +525,20 @@ fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from
 }
 
 /// The picks of a pocket or 2D adaptive, read as areas to clear.
-struct FloorPicks {
+pub(crate) struct FloorPicks {
     /// Each area, and what stands beside it, index for index.
-    regions: Vec<Region2>,
-    floors: Vec<FloorSides>,
+    pub(crate) regions: Vec<Region2>,
+    pub(crate) floors: Vec<FloorSides>,
     /// The bodies they came from.
     used: Vec<String>,
     /// The picks that could not be read, each with why.
-    left_out: Vec<(String, String)>,
+    pub(crate) left_out: Vec<(String, String)>,
     /// Openings wider below than the tool reaches from above, each at a point of it.
     narrower_above: Vec<[f64; 3]>,
 }
 
 /// Reads the picked `faces` (floors, or edges of an opening) to clear down to `depth`.
-fn floor_picks(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, faces: &[String], from_outside: bool, depth: f64) -> FloorPicks {
+pub(crate) fn floor_picks(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, faces: &[String], from_outside: bool, depth: f64) -> FloorPicks {
     let mut out = FloorPicks { regions: Vec::new(), floors: Vec::new(), used: Vec::new(), left_out: Vec::new(), narrower_above: Vec::new() };
     for reference in faces {
         if names_edge(st, bodies, reference) {
@@ -1516,7 +1516,7 @@ const OPEN_PROBE: f64 = 1e-3;
 /// and cut only ±.125 of the slot). A side is open when the bodies' exact section just above the
 /// floor meets nothing in a thin strip just outside the whole side (Verify Vera on #541: no
 /// sampling). The strategy then checks the whole run-out past the stock, at every height.
-fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Region2], z: f64) -> std::result::Result<Vec<Seg2>, String> {
+pub(crate) fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Region2], z: f64) -> std::result::Result<Vec<Seg2>, String> {
     use solidcraft_math::prelude::*;
     // Keeps the strip off the side's own ends, where the walls meet it.
     const HAIR: f64 = 1e-5;
@@ -3388,7 +3388,7 @@ pub struct BorePasses {
 }
 
 /// The operation a form has open, as Generate would read it: `editing`, or a new one.
-fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) -> Operation {
+pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) -> Operation {
     Operation {
         id: editing.unwrap_or_default().to_string(),
         name: String::new(),

@@ -322,6 +322,7 @@ pub mod manufacture_casting;
 pub(crate) mod manufacture_ceiling;
 mod manufacture_feeds;
 mod manufacture_filing;
+pub mod manufacture_finish_after;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
 pub mod manufacture_fixture_view;

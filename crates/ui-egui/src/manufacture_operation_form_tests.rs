@@ -609,6 +609,66 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
     assert_eq!(form.tool_fit.read, None, "no answer of the picks before");
 }
 
+/// A finish offers to have the toolpath before it leave stock (Verify Vera, 2026-12-23): the tick
+/// changes nothing until Save, goes when it no longer holds, and is never saved unchecked.
+#[test]
+fn a_finish_has_the_toolpath_before_it_leave_stock_only_once_it_is_saved() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    // The four edges round the block at the bottom, of which one names the loop.
+    let round = level_edges(&app, &setup)
+        .iter()
+        .map(|e| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs)
+        .collect::<Vec<_>>();
+    let form_on = |app: &SolveApp, edge: &[String]| {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.geometry = edge.to_vec();
+        (form.top, form.bottom) = ("21 mm".into(), "0 mm".into());
+        form
+    };
+    let walls = |app: &SolveApp, i: usize| match &app.session.doc.manufacture.setups[0].operations[i].kind {
+        OperationKind::ThreeAxis(Strategy::Contour2d { passes, .. }) => passes.radial_stock_to_leave,
+        k => panic!("{k:?}"),
+    };
+    let save = |app: &mut SolveApp, form: &OperationForm| {
+        let (id, params) = form.save_command(&app.session.doc).unwrap();
+        run(app, id, params)
+    };
+    let edge = &round[0];
+    let rough = save(&mut app, &form_on(&app, edge))["operation"].as_str().unwrap().to_string();
+    assert_eq!(walls(&app, 0), 0.0);
+
+    let mut form = form_on(&app, edge);
+    refresh_finish_after(&app, None, &mut form);
+    let offered = form.finish_after.read.clone().unwrap().before;
+    assert_eq!(offered.iter().map(|c| c.operation.as_str()).collect::<Vec<_>>(), [rough.as_str()]);
+    form.leave_on.push(rough.clone());
+    assert_eq!(walls(&app, 0), 0.0, "a tick alone changes nothing");
+    // The answer not in yet: Save says so rather than leave stock on a guess.
+    let ctx = egui::Context::default();
+    form.bottom = "1 mm".into();
+    refresh_finish_after(&app, Some(&ctx), &mut form);
+    assert!(form.finish_after.read.is_none() && form.leave_on.len() == 1);
+    assert_eq!(form.save_command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_leave_on_wait"));
+    // Not as deep as the one before it any more: the tick goes with the offer.
+    let since = std::time::Instant::now();
+    while form.finish_after.job.is_some() {
+        assert!(since.elapsed().as_secs() < 60, "the read never ended");
+        refresh_finish_after(&app, Some(&ctx), &mut form);
+    }
+    assert!(form.leave_on.is_empty());
+
+    form.bottom = "0 mm".into();
+    form.leave_on.push(rough);
+    form.finish_after = PartRead::default();
+    refresh_finish_after(&app, None, &mut form);
+    save(&mut app, &form);
+    assert!((walls(&app, 0) - offered[0].leaves).abs() < 1e-9 && walls(&app, 1) == 0.0);
+    run(&mut app, "edit.undo", json!({}));
+    assert_eq!((walls(&app, 0), app.session.doc.manufacture.setups[0].operations.len()), (0.0, 1));
+}
+
 /// The picks are read on a worker thread, so the form never waits on a big part (Verify Vera,
 /// 2026-12-23): no line until the answer for the picks as they are now is in, and an answer for
 /// picks taken back never shows, whether it lands before or after the change.
