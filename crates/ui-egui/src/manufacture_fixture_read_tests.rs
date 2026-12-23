@@ -53,7 +53,7 @@ fn a_changed_model_file_is_found_beside_the_window() {
     files.tick(&mut app, &ctx);
     assert!(files.reading.is_none(), "not on every frame");
     ctx.begin_pass(egui::RawInput { time: Some(LOOK_AGAIN_S * 2.0), ..Default::default() });
-    let _ = ctx.end_pass();
+    ctx.end_pass().textures_delta.clear();
     files.tick(&mut app, &ctx);
     assert!(settle(&mut app, &mut files) && !fixture_folder_away(&app.session), "found back");
     // A folder that never answers: the window goes on, the design is changed as usual, and no
