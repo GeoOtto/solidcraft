@@ -1827,7 +1827,7 @@ fn piece_plan_rounding<K: Regions>(
                         Some(s) => out_of_air(kernel, loops, s, stop)?,
                         None => loops,
                     };
-                    order(ring_left(loops, &piece, &fronts, ae, 2.0 * r), &mut pos)
+                    order(ring_left(loops, &piece, &fronts, ae, 2.0 * r, stop)?, &mut pos)
                 }
                 Some(_) => Vec::new(),
             };
@@ -3060,18 +3060,21 @@ fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2], stop: 
 /// 2026-12-23: levels with one or two passes of stock took nearly twice Fusion's length). A
 /// stretch with no more than `near` of such wall between it and the next is joined to it, and a
 /// loop the stretches save no time on is run whole ([`RING_STRETCH`]).
-fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near: f64) -> Vec<Chain> {
-    let mut ran: Vec<Seg2> = Vec::new();
+fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near: f64, stop: Stop) -> Result<Vec<Chain>, ToolpathError> {
+    // Each piece of a pass with the box it lies in: a level of a 3D slice has thousands of them.
+    let mut ran: Vec<(Seg2, [f64; 4])> = Vec::new();
     for c in fronts.iter().flat_map(|f| &f.chains) {
         // The short runs at its ends are left off a pass (see [`off_the_wall`]).
         let short = if c.closed { None } else { off_the_wall(region, &c.segs, WALL_RUN * ae) };
-        ran.extend(short.map_or_else(|| c.segs.clone(), |s| s.both));
+        let segs = short.map_or_else(|| c.segs.clone(), |s| s.both);
+        ran.extend(segs.into_iter().filter(|s| s.length() > RING_GAP).map(|s| (s, run_box(&s))));
     }
     let mut out = Vec::new();
     for lp in ring {
         // The loop in stretches, each run along already or not.
         let mut parts: Vec<(Seg2, bool)> = Vec::new();
         for w in &lp.segs {
+            stop.check()?;
             let mut at = 0.0;
             for (a, b) in shares_run(w, &ran) {
                 if (a - at) * w.length() > RING_GAP {
@@ -3132,7 +3135,7 @@ fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near
             out.push(lp);
         }
     }
-    out
+    Ok(out)
 }
 
 /// What leading onto and off one more stretch of wall costs, as a length of cutting in tool
@@ -3154,9 +3157,24 @@ fn share(s: &Seg2, a: f64, b: f64) -> Option<Seg2> {
     }
 }
 
+/// A box round `s`. An arc of up to half a turn stays within its height off the line between its
+/// ends: the box of its whole circle would take in half the part where a fitted edge is flat.
+fn run_box(s: &Seg2) -> [f64; 4] {
+    let (p, q) = (s.start(), s.end());
+    let (at, off) = match *s {
+        Seg2::Arc { center, radius, sweep, .. } if sweep.abs() > std::f64::consts::PI => ([center, center], radius),
+        Seg2::Arc { .. } => ([p, q], s.mid().dist((p + q) * 0.5)),
+        _ => ([p, q], 0.0),
+    };
+    let [a, b] = at;
+    [a.x.min(b.x) - off, a.y.min(b.y) - off, a.x.max(b.x) + off, a.y.max(b.y) + off]
+}
+
 /// The shares of `w` (0 to 1 along it, in order, none touching) that a segment of `ran` lies on.
-fn shares_run(w: &Seg2, ran: &[Seg2]) -> Vec<(f64, f64)> {
+fn shares_run(w: &Seg2, ran: &[(Seg2, [f64; 4])]) -> Vec<(f64, f64)> {
     let len = w.length();
+    let near = run_box(w);
+    let apart = |b: &[f64; 4]| b[0] > near[2] + 1e-6 || b[2] < near[0] - 1e-6 || b[1] > near[3] + 1e-6 || b[3] < near[1] - 1e-6;
     let along = |p: Vec2| -> Option<f64> {
         if w.distance_to(p) > 1e-6 {
             return None;
@@ -3176,8 +3194,11 @@ fn shares_run(w: &Seg2, ran: &[Seg2]) -> Vec<(f64, f64)> {
         }
     };
     let mut on: Vec<(f64, f64)> = Vec::new();
-    for s in ran.iter().filter(|s| s.length() > RING_GAP) {
-        let (Some(a), Some(m), Some(b)) = (along(s.start()), along(s.mid()), along(s.end())) else { continue };
+    for (s, _) in ran.iter().filter(|(_, b)| !apart(b)) {
+        // One after another: the first off the wall ends it.
+        let Some(a) = along(s.start()) else { continue };
+        let Some(m) = along(s.mid()) else { continue };
+        let Some(b) = along(s.end()) else { continue };
         // Across the start of a whole circle its ends say nothing: only a run as long as the
         // shares between them counts.
         let (lo, hi) = (a.min(m).min(b), a.max(m).max(b));
