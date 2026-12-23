@@ -213,11 +213,20 @@ fn save_built(s: &Session, r: BuiltFixtureSaveParams, reads: bool) -> Result<Val
 fn numbers(_s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.fixtures.built.numbers";
     let r: FixtureLibraryParams = crate::schema::read(CMD, p)?;
-    let shelf = shelf(CMD, &r.folder)?;
+    numbers_in(&r.folder)
+}
+
+/// [`numbers`] for the library `folder`: files only, so a window can run it beside its thread.
+///
+/// # Errors
+/// The folder can't be read.
+pub fn numbers_in(folder: &str) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.built.numbers";
+    let shelf = shelf(CMD, folder)?;
     let asking: Vec<BuiltFixture> = shelf.fixtures.into_iter().filter(|b| b.asked.is_some()).collect();
     // Thousands of small files at worst: only read while one waits.
     let waits = asking.iter().any(|b| b.proshop.is_none());
-    let (answers, mut problems) = if waits { answers::read(Path::new(&r.folder)) } else { Default::default() };
+    let (answers, mut problems) = if waits { answers::read(Path::new(folder)) } else { Default::default() };
     let mut fixtures = Vec::new();
     for b in asking {
         let found = if b.proshop.is_none() { number::answer(&b, &answers) } else { None };
@@ -225,7 +234,7 @@ fn numbers(_s: &mut Session, p: &Value) -> Result<Value> {
         let mut kept = b;
         if let Some((n, link)) = found.and_then(answers::Answer::linked) {
             (kept.number, kept.proshop) = (Some(n.into()), Some(link.into()));
-            if let Err(why) = keep_number(CMD, &r.folder, &kept) {
+            if let Err(why) = keep_number(CMD, folder, &kept) {
                 problems.push(format!("{}: {why}", kept.name));
             }
         }
