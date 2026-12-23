@@ -92,6 +92,55 @@ fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, Str
     generate_3d(&st, &mfg.setups, setup, op, tool, None, Stop::NEVER)
 }
 
+/// Fixtures read once the passes are made, with a stop asked for at that read when `ask` is set.
+struct StopAtFixtures {
+    ask: bool,
+    flag: std::sync::atomic::AtomicBool,
+}
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for StopAtFixtures {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.flag.store(self.ask, std::sync::atomic::Ordering::Relaxed);
+        Ok(Vec::new())
+    }
+    fn top(&self) -> Option<f64> {
+        Some(0.0)
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        vec!["vise".to_string()]
+    }
+}
+
+/// A stop is never answered with a toolpath, a finished one or an empty one saying why, also where
+/// nothing looks at it after it is set (2.5D did, 2026-12-23: a boolean stopped halfway came back as
+/// "No toolpath made").
+#[test]
+fn a_stop_in_a_3d_toolpath_is_an_error_not_a_finished_toolpath() {
+    let (mut s, setup) = boss();
+    let mut contour = steep_shallow();
+    contour["strategy"] = json!("contour3d");
+    let ops = [add_op(&mut s, &setup, steep_shallow()), add_op(&mut s, &setup, contour)];
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    for op_id in &ops {
+        let (si, oi) = mfg.find_operation(op_id).unwrap();
+        let (setup, op) = (&mfg.setups[si], &mfg.setups[si].operations[oi]);
+        let make = |ask: bool| {
+            let f = StopAtFixtures { ask, flag: std::sync::atomic::AtomicBool::new(false) };
+            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, Some(&f), Stop::on(&f.flag));
+            (got, f.flag.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let (whole, _) = make(false);
+        assert!(whole.unwrap().is_some_and(|(t, _)| !t.moves.is_empty()), "{op_id}: a toolpath with no stop");
+        let (stopped, asked) = make(true);
+        assert!(asked, "{op_id}: the fixtures were read");
+        assert_eq!(stopped.unwrap_err(), solidcraft_cam_surface::SurfaceError::Cancelled.to_string(), "{op_id}");
+    }
+}
+
 /// How far the tool centre at `p` is from the boss's square seen from above.
 fn off_boss(p: [f64; 3]) -> f64 {
     let dx = (15.0 - p[0]).max(p[0] - 25.0).max(0.0);

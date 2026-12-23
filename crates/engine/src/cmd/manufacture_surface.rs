@@ -112,10 +112,16 @@ pub(crate) fn generate_3d_with(
     fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
-    let stopped = stop.flag();
-    match make_3d(st, setups, setup, op, tool, stock, fixtures, stop) {
-        Err(why) if !stopped.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) => Ok(Some((nothing_made(op, tool, &why), Vec::new()))),
-        other => other,
+    let flag = stop.flag();
+    let made = make_3d(st, setups, setup, op, tool, stock, fixtures, stop);
+    // Asked for after the strategy answers too: a kernel call stopped halfway answers as if it had
+    // found nothing or could not, and either would read as a finished toolpath with nothing in it.
+    let stopped = flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
+    match made {
+        Ok(None) => Ok(None),
+        _ if stopped => Err(solidcraft_cam_surface::SurfaceError::Cancelled.to_string()),
+        Err(why) => Ok(Some((nothing_made(op, tool, &why), Vec::new()))),
+        made => made,
     }
 }
 
