@@ -264,3 +264,78 @@ fn what_was_filled_is_kept_when_the_design_is_saved() {
     assert_eq!(op(&mut again, &id), op(&mut s, &id));
     assert!(!op(&mut again, &id)["feeds_filled"].as_array().unwrap().is_empty());
 }
+
+/// A speed typed beside a preset's feeds, or on its own later, moves the feeds nobody typed with
+/// it: the feed for each turn stays. A feed somebody typed stays put.
+#[test]
+fn feeds_nobody_typed_follow_a_typed_speed() {
+    let mut s = session();
+    let none = folder("follow-none", None);
+    // The preset runs 600 mm/min at 3000 rpm and plunges at 200.
+    let id = create(&mut s, json!({"tool": "preset", "spindle_rpm": 1500.0, "feeds_folder": none}));
+    let o = op(&mut s, &id);
+    assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"]), num(&o["plunge_feed"])), (1500.0, 300.0, 100.0));
+    assert_eq!((from(&o, "spindle_rpm"), from(&o, "cutting_feed").as_deref()), (None, Some("tool_preset")));
+
+    let dir = folder("follow", Some(MADE_UP));
+    let id = create(&mut s, json!({"feeds_folder": dir}));
+    let was = op(&mut s, &id);
+    let half = num(&was["spindle_rpm"]) / 2.0;
+    run(&mut s, "cam.operation.update", json!({"operation": id, "spindle_rpm": half}));
+    let o = op(&mut s, &id);
+    assert_eq!(num(&o["spindle_rpm"]), half);
+    for f in ["cutting_feed", "plunge_feed"] {
+        assert!((num(&o[f]) - num(&was[f]) / 2.0).abs() < 1e-6, "{f}");
+        assert_eq!(from(&o, f).as_deref(), Some(if f == "cutting_feed" { "shop_row" } else { "built_in" }));
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": id, "cutting_feed": 777.0}));
+    let plunge = num(&op(&mut s, &id)["plunge_feed"]);
+    run(&mut s, "cam.operation.update", json!({"operation": id, "spindle_rpm": half / 2.0}));
+    let o = op(&mut s, &id);
+    assert_eq!(num(&o["cutting_feed"]), 777.0);
+    assert!((num(&o["plunge_feed"]) - plunge / 2.0).abs() < 1e-6);
+}
+
+/// With no row in the table: the preset made for the material, else the shop's materials file for
+/// what the tool is made of, else the built-in numbers. A preset for another material is not used.
+#[test]
+fn with_no_row_the_materials_file_goes_before_the_built_in_numbers() {
+    let mut s = session();
+    let dir = folder("materials", None);
+    let file = json!({"format": "solidcraft-materials/1", "materials": [{
+        "id": "al6061", "name": "6061 Aluminum", "group": "Aluminum", "aliases": ["Aluminum 6061-T6"],
+        "cutting": [{"tool_material": "carbide", "speed": {"low": 200.0, "high": 300.0}, "chip_load": [{"diameter": 12.7, "low": 0.04, "high": 0.06}]}]
+    }]});
+    std::fs::write(std::path::Path::new(&dir).join("materials.json"), file.to_string()).unwrap();
+    let id = create(&mut s, json!({"feeds_folder": dir}));
+    let o = op(&mut s, &id);
+    assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("materials_file"));
+    // The middle, 250 m/min on 12.7 mm, is 6266 rpm; 0.05 mm a tooth on 4 teeth, less for a long reach.
+    assert_eq!(num(&o["spindle_rpm"]), 6266.0);
+    assert!(num(&o["cutting_feed"]) <= 6266.0 * 0.2 + 1e-6 && num(&o["cutting_feed"]) > 600.0);
+
+    let mut hss = end_mill("hss", 4, 0.5, json!([]));
+    hss["material"] = json!("HSS");
+    let mut other = end_mill(
+        "other",
+        5,
+        0.375,
+        json!([{
+            "name": "Aluminum", "material": "Titanium", "spindle_rpm": 900.0, "ramp_spindle_rpm": null,
+            "cutting_feed": 100.0, "entry_feed": 50.0, "exit_feed": 50.0, "ramp_feed": 50.0, "plunge_feed": 50.0,
+            "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"
+        }]),
+    );
+    other["material"] = json!("HSS");
+    run(&mut s, "cam.tools.add", json!({"tools": [hss, other]}));
+    // The file has carbide numbers only, which are never taken for high-speed steel; nor is a
+    // preset made for another material.
+    for tool in ["hss", "other"] {
+        let id = create(&mut s, json!({"tool": tool, "feeds_folder": dir}));
+        let o = op(&mut s, &id);
+        assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("built_in"), "{tool}");
+        let inches = if tool == "hss" { 0.5 } else { 0.375 };
+        let sfm = num(&o["spindle_rpm"]) * std::f64::consts::PI * inches / 12.0;
+        assert!((sfm - 280.0).abs() < 1.0, "{tool}: {sfm}");
+    }
+}

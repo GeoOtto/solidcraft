@@ -470,6 +470,10 @@ pub struct SetupUpdated {
     /// The operations whose speeds and feeds were filled afresh for the changed material.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feeds_filled: Vec<String>,
+    /// The operations that kept the old material's speeds and feeds, because the new ones did not
+    /// fit the operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_kept: Vec<String>,
 }
 
 /// The result of the operation commands that make or change one.

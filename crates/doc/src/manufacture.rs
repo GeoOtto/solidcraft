@@ -328,6 +328,7 @@ fn check_feeds_filled(op: &Operation) -> Result<(), Refusal> {
                 row
             }
             FeedFrom::ToolPreset { name } => name,
+            FeedFrom::MaterialsFile { material } => material,
             FeedFrom::BuiltIn { why } => why,
         };
         if words.chars().count() > MAX_FEED_WORDS {
