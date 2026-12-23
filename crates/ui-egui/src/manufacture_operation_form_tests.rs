@@ -1822,12 +1822,12 @@ fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
         value("stepdown", 4.0, "shop_row"),
         value("stepover", 3.0, "shop_row"),
     ]});
-    let mut held: Held = None;
+    let mut held = Held::default();
     let tool = app.session.doc.manufacture.tools[0].clone();
     assert!(!tool.presets.is_empty(), "the test's end mill has its own feeds");
-    assert!(read_once(&mut app, &mut held, &setup, Some("pocket2d"), &tool));
-    assert!(!read_once(&mut app, &mut held, &setup, Some("pocket2d"), &tool), "asked once, not every frame");
-    held.as_mut().unwrap().1 = Some(ShopFeeds::read(&answer));
+    assert!(read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool));
+    assert!(!read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool), "asked once, not every frame");
+    held.set_answer(ShopFeeds::read(&answer));
     let doc = &app.session.doc;
 
     let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
@@ -1873,9 +1873,9 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     let (mut app, setup) = job();
     let p = program(&mut app);
     let tool = app.session.doc.manufacture.tools[0].clone();
-    let mut held: Held = None;
-    read_once(&mut app, &mut held, &setup, Some("face"), &tool);
-    held.as_mut().unwrap().1 = Some(ShopFeeds::read(&json!({"values": [{"field": "spindle_rpm", "value": 7640.0, "from": {"kind": "shop_row"}}]})));
+    let mut held = Held::default();
+    read_once(&app, None, &mut held, &setup, Some("face"), &tool);
+    held.set_answer(ShopFeeds::read(&json!({"values": [{"field": "spindle_rpm", "value": 7640.0, "from": {"kind": "shop_row"}}]})));
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
     form.shop_feeds = held;
     form.spindle_rpm = "900".into();
@@ -1928,7 +1928,18 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
     form.top = "20 mm".into();
     form.bottom = "10 mm".into();
-    read_shop_feeds(&mut app, &mut form);
+    // Asked beside the window: nothing yet, then the same answer as asked at once.
+    let ctx = egui::Context::default();
+    let mut beside = form.clone();
+    let until = web_time::Instant::now() + std::time::Duration::from_secs(60);
+    while beside.shop_feeds.answer().is_none() && web_time::Instant::now() < until {
+        read_shop_feeds(&app, Some(&ctx), &mut beside);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    read_shop_feeds(&app, None, &mut form);
+    assert!(form.shop_feeds.answer().is_some());
+    assert_eq!(beside.shop_feeds.answer(), form.shop_feeds.answer());
+    assert_eq!(beside.spindle_rpm, form.spindle_rpm);
     let rpm = form.spindle_rpm.clone();
     assert_ne!(rpm, "9000", "the table's speed goes before the tool's own");
     assert_eq!(form.optimal_load, "2 mm", "0.2 of the diameter");
@@ -1951,7 +1962,7 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
     std::thread::sleep(std::time::Duration::from_millis(2100));
     let p = program(&mut app);
     let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    read_shop_feeds(&mut app, &mut form);
+    read_shop_feeds(&app, None, &mut form);
     assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str()), (rpm.as_str(), "7 mm"));
     let (_, now) = form.shop_value(&app.session.doc, ShopField::Rpm).unwrap();
     assert_ne!(now, rpm);

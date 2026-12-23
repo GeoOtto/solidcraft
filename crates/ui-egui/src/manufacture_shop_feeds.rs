@@ -3,7 +3,10 @@
 //! A new operation starts at those values; each box says where its value came from, and one the
 //! person typed over has a button to go back. Shown in the design's unit.
 
+use std::sync::{Arc, OnceLock};
+
 use serde_json::{Value, json};
+use solidcraft_engine::Session;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::{FeedField, Tool, ToolKind};
 
@@ -168,8 +171,45 @@ pub(crate) struct Asked {
     tool: Tool,
 }
 
-/// The last answer and what it was asked for.
-pub(crate) type Held = Option<(Asked, Option<ShopFeeds>)>;
+/// The last answer and what it was asked for, and the question being asked now.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Held {
+    asked: Option<Asked>,
+    answer: Option<ShopFeeds>,
+    waiting: Option<Waiting>,
+}
+
+/// A question on its way: a thread puts the answer in `slot`, `None` when there is none.
+#[derive(Clone, Debug)]
+struct Waiting {
+    asked: Asked,
+    slot: Arc<OnceLock<Option<ShopFeeds>>>,
+    since: web_time::Instant,
+}
+
+/// How long a question may take before the form says it is reading the shop's table.
+const SAY_READING: std::time::Duration = std::time::Duration::from_millis(400);
+
+impl Held {
+    pub(crate) fn answer(&self) -> Option<&ShopFeeds> {
+        self.answer.as_ref()
+    }
+
+    /// The table is taking long enough to say so (a slow shared drive).
+    pub(crate) fn reading(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_READING)
+    }
+
+    /// The folder the answer came from; `None` when there is no answer.
+    pub(crate) fn folder(&self) -> Option<&str> {
+        self.answer.as_ref().and(self.asked.as_ref()).map(|a| a.folder.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_answer(&mut self, answer: ShopFeeds) {
+        self.answer = Some(answer);
+    }
+}
 
 /// `tool` without what the table doesn't look at, so typing a name or number in the tool form
 /// asks nothing.
@@ -177,29 +217,74 @@ fn sized(tool: &Tool) -> Tool {
     Tool { number: 0, length_offset: 0, diameter_offset: 0, source: None, description: String::new(), ..tool.clone() }
 }
 
-/// Ask for `tool` in `setup`, once each time something the answer depends on changes (the table
-/// is on the shared drive). Returns whether it asked. With no tool library folder there is no
-/// answer, and the forms keep their own starting values.
-pub(crate) fn read_once(app: &mut SolveApp, held: &mut Held, setup: &str, strategy: Option<&'static str>, tool: &Tool) -> bool {
+/// Ask for `tool` in `setup`, once each time something the answer depends on changes. The table is
+/// on the shared drive, so it is read beside the window: with `ctx`, a thread asks and wakes the
+/// form (one question at a time, the newest next); without it (and in the browser) the answer is
+/// there at once. Returns whether a new answer for these values came in. With no tool library
+/// folder there is no answer, and the forms keep their own starting values.
+pub(crate) fn read_once(
+    app: &SolveApp,
+    ctx: Option<&egui::Context>,
+    held: &mut Held,
+    setup: &str,
+    strategy: Option<&'static str>,
+    tool: &Tool,
+) -> bool {
+    let program = &app.session.doc.manufacture;
     let folder = app.preferences.cam_tool_library.trim().to_owned();
-    let material =
-        app.session.doc.manufacture.setup(setup).map(|s| [s.material.clone(), s.material_text.clone(), s.machine.clone()]).unwrap_or_default();
+    let material = program.setup(setup).map(|s| [s.material.clone(), s.material_text.clone(), s.machine.clone()]).unwrap_or_default();
     let asked = Asked { folder, setup: setup.to_owned(), material, strategy, tool: sized(tool) };
-    if held.as_ref().is_some_and(|(a, _)| *a == asked) {
-        return false;
+    let mut came = false;
+    if let Some(w) = held.waiting.take() {
+        let Some(answer) = w.slot.get().cloned() else {
+            held.waiting = Some(w);
+            if let Some(ctx) = ctx {
+                ctx.request_repaint_after(SAY_READING);
+            }
+            return false;
+        };
+        came = w.asked == asked;
+        (held.asked, held.answer) = (Some(w.asked), answer);
+    }
+    if held.asked.as_ref() == Some(&asked) {
+        return came;
     }
     let mut p = json!({"folder": asked.folder, "setup": setup, "tool": tool});
     if let (Some(word), Some(p)) = (strategy, p.as_object_mut()) {
         p.insert("strategy".into(), json!(word));
     }
-    let answer = if asked.folder.is_empty() { None } else { app.session.execute("cam.feeds.suggest", &p).ok() };
-    *held = Some((asked, answer.map(|v| ShopFeeds::read(&v))));
+    if asked.folder.is_empty() {
+        (held.asked, held.answer) = (Some(asked), None);
+        return true;
+    }
+    // Only the program is read, so the question needs no design.
+    let program = program.clone();
+    let ask = move || {
+        let mut s = Session::default();
+        s.doc_mut().manufacture = program;
+        s.execute("cam.feeds.suggest", &p).ok().map(|v| ShopFeeds::read(&v))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ctx) = ctx.cloned() {
+        let slot = Arc::new(OnceLock::new());
+        let put = Arc::clone(&slot);
+        let started = std::thread::Builder::new().name("shop speeds and feeds".into()).spawn(move || {
+            // A panic leaves no answer rather than a form that waits for ever.
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or(None);
+            let _ = put.set(answer);
+            ctx.request_repaint();
+        });
+        if started.is_ok() {
+            held.waiting = Some(Waiting { asked, slot, since: web_time::Instant::now() });
+            return false;
+        }
+        (held.asked, held.answer) = (Some(asked), None);
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = ctx;
+    (held.asked, held.answer) = (Some(asked), ask());
     true
-}
-
-/// The folder `held` was answered from; `None` when there is no answer.
-pub(crate) fn folder(held: &Held) -> Option<&str> {
-    held.as_ref().filter(|(_, answer)| answer.is_some()).map(|(asked, _)| asked.folder.as_str())
 }
 
 /// The hover: where the value came from, then the table row's tool, size, material and parts.

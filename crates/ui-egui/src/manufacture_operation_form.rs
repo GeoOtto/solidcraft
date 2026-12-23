@@ -820,7 +820,7 @@ impl OperationForm {
             auto_name: String::new(),
             named_for: None,
             filled: Filled::default(),
-            shop_feeds: None,
+            shop_feeds: Default::default(),
             shop_filled: Default::default(),
             shop_as_saved: false,
         };
@@ -1217,7 +1217,7 @@ impl OperationForm {
         }
         // The tool's own values, until the shop's table answers for it.
         self.shop_filled = ShopField::ALL.map(|f| Some(self.shop_text(f).clone()));
-        self.shop_feeds = None;
+        self.shop_feeds = Default::default();
         self.shop_as_saved = false;
     }
 
@@ -1250,7 +1250,7 @@ impl OperationForm {
 
     /// The table's value for a box, and its text as the box shows it.
     fn shop_value(&self, doc: &Document, field: ShopField) -> Option<(ShopValue, String)> {
-        let value = self.shop_feeds.as_ref()?.1.as_ref()?.value(field)?.clone();
+        let value = self.shop_feeds.answer()?.value(field)?.clone();
         let shown = match field {
             ShopField::Rpm => shown_rpm(value.value),
             ShopField::CuttingFeed | ShopField::PlungeFeed => mm_per_min(doc, value.value),
@@ -1884,7 +1884,7 @@ impl OperationForm {
     pub(crate) fn save_command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
         let (id, mut p) = self.command(doc)?;
         let fill = self.held_from_shop(doc);
-        if let (Some(folder), false, Some(p)) = (crate::manufacture_shop_feeds::folder(&self.shop_feeds), fill.is_empty(), p.as_object_mut()) {
+        if let (Some(folder), false, Some(p)) = (self.shop_feeds.folder(), fill.is_empty(), p.as_object_mut()) {
             p.insert("feeds_folder".into(), json!(folder));
             p.insert("fill".into(), json!(fill));
         }
@@ -2357,13 +2357,13 @@ fn library_key(app: &SolveApp, form: &OperationForm) -> Option<String> {
 
 /// Ask the shop's table for this tool, material and type, and fill the untouched boxes from a
 /// new answer. A probe has no speeds, and an engraving keeps the shop's own engraving feeds.
-pub(crate) fn read_shop_feeds(app: &mut SolveApp, form: &mut OperationForm) {
+pub(crate) fn read_shop_feeds(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
     let tool = app.session.doc.manufacture.tool(&form.tool).cloned();
     let (Some(tool), Some(word), None) = (tool, form.strategy.model_word(), &form.kept_kind) else {
-        form.shop_feeds = None;
+        form.shop_feeds = Default::default();
         return;
     };
-    if crate::manufacture_shop_feeds::read_once(app, &mut form.shop_feeds, &form.setup, Some(word), &tool) {
+    if crate::manufacture_shop_feeds::read_once(app, ctx, &mut form.shop_feeds, &form.setup, Some(word), &tool) {
         form.take_shop(&app.session.doc);
     }
 }
@@ -2491,7 +2491,7 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     form.name_by_default(&app.session.doc, program);
-    read_shop_feeds(app, form);
+    read_shop_feeds(app, Some(ui.ctx()), form);
     read_library(app, form);
     holes_for_tool(app, form);
     refresh_shown(app, form);
@@ -3818,6 +3818,9 @@ fn shop_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, field: 
 fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     let doc = &app.session.doc;
     let unit = length_input::unit(doc).to_string();
+    if form.shop_feeds.reading() {
+        ui_kit::status_line(ui, tr!("ui.cam_shop_feeds_reading"), ui_kit::StatusTone::Dim);
+    }
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| shop_row(doc, ui, form, ShopField::Rpm, tr!("ui.cam_op_spindle"), ""));
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::CuttingFeed, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), "")
