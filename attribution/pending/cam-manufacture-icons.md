@@ -1,0 +1,33 @@
+| File | Author | Source | Licence |
+|---|---|---|---|
+| crates/look/icons/design/svg/model/cam_adaptive.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_adaptive_3d.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_bore.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_chamfer.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_contour.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_contour_3d.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_dovetail.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_drill.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_engrave.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_face.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_fixture.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_generate.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_locked.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_manual_nc.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_parallel.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_pencil.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_pocket.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_post.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_probe.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_program.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_scallop.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_scribe.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_setup.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_simulate.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_slot.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_steep_shallow.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_stock.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_template.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_thread_mill.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_tool.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_trace.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |

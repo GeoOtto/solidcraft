@@ -24,6 +24,7 @@ static RESOLVE: TypedContract<ResolveHeightsParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] =
     &[CommandSpec::new("cam.operation.resolve_heights", "Update Heights", crate::checked!("cam.operation.resolve_heights", resolve_command))
+        .icon("measure")
         .contract(&RESOLVE)
         .output(output_schema_for::<HeightsResolved>)
         .params("setup?: id; operation?: id (every operation by default) → changed: [id], unresolved: [{operation, height, why}]")];
