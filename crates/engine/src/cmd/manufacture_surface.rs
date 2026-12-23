@@ -35,7 +35,6 @@ use solidcraft_doc::manufacture::model::{
     BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock, Strategy,
     SurfaceGroup, SurfaceRole, Tool, ToolKind, Toolpath,
 };
-use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 use solidcraft_math::{Rigid3, Vec3};
 
