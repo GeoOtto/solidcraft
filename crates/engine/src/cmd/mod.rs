@@ -323,6 +323,7 @@ pub(crate) mod manufacture_ceiling;
 pub mod manufacture_clear_top;
 pub mod manufacture_face_spots;
 mod manufacture_feeds;
+pub use manufacture_feeds::keep_shop_feeds;
 mod manufacture_filing;
 pub mod manufacture_fixture_edit;
 pub mod manufacture_fixture_files;
