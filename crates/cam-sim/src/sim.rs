@@ -850,7 +850,7 @@ impl Surface {
     }
     /// The widest any of `surfaces`, grown by `radial` and `axial` as [`surface_point`] grows
     /// them, is at or below height `h`: 0 with none of them that low. For surfaces that never
-    /// narrow going up ([`Cutter::flutes_widen`]).
+    /// narrow going up ([`Cutter::flutes_widen`]): a ball's zone then ends at or below its center.
     fn widest_below(surfaces: &[Surface], h: f64, radial: f64, axial: f64) -> f64 {
         let h = h + 1e-9;
         let mut widest = 0.0_f64;
@@ -1046,6 +1046,12 @@ const WHOLE_POSE_BANDS: u32 = 4;
 /// what the flutes are shrunk by clears it. A band the flutes are as wide all through is halved
 /// [`WHOLE_POSE_BANDS`] times at most: thinner gains nothing.
 const WHOLE_FLUTES_BAND: f64 = 0.25;
+
+/// The most bands [`PartPlan::cleared_whole`] asks at one pose for one shrink before the pose is
+/// searched instead. A corner on a slope takes some dozens. A tool that widens all the way up,
+/// lying flush on a face as steep as its side, takes a thousand or so, still a ninth of what the
+/// search costs (a 90° chamfer mill on a 7 mm chamfer); this only ends a very long one.
+const WHOLE_FLUTES_MOST: u32 = 4096;
 
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
@@ -1518,6 +1524,12 @@ impl PartPlan {
     /// the flutes' reach on the axis, a floor under the tool) gives up, and the surface is
     /// searched as before. Along a wall at the stock to leave this clears a pose in a few dozen
     /// distances instead of thousands of surface cells. Each distance asked is counted in `cells`.
+    ///
+    /// A solid that can say it misses a cylinder is asked that instead, and there no convexity is
+    /// needed: a point of the grown flutes at height `h`, moved up by `up` and in by `inward` (as
+    /// far as the axis where it is nearer that), is no further than the tolerance from where it
+    /// was. Were it deeper than the tolerance in the solid, the moved point would be in the solid
+    /// too, and it is in the band that holds `h + up`, whose radius is at least its own.
     fn cleared_whole(&self, obstacle: &dyn Obstacle, frame: &Frame, radial: f64, axial: f64, cells: &mut u64) -> bool {
         // Only for flutes that never narrow going up (not a lollipop's ball or a dovetail).
         if !self.cutter.flutes_widen() {
@@ -1637,12 +1649,17 @@ impl PartPlan {
 
     /// Whether `obstacle` misses the cylinders about the axis at `frame` that cover heights
     /// `h0..h1` in bands, each as wide as `reach` at its top: a band not missed is halved, down to
-    /// [`WHOLE_FLUTES_BAND`] where it widens. `None` when the solid cannot say. Each band asked is counted
+    /// [`WHOLE_FLUTES_BAND`] where it widens. False past [`WHOLE_FLUTES_MOST`] bands, `None` when the solid cannot say. Each band asked is counted
     /// in `cells`.
     fn cylinders_miss(&self, obstacle: &dyn Obstacle, frame: &Frame, h0: f64, h1: f64, reach: &dyn Fn(f64) -> f64, cells: &mut u64) -> Option<bool> {
         let mut bands = vec![(h0, h1, 0u32)];
+        let mut asked = 0u32;
         while let Some((a, b, depth)) = bands.pop() {
             *cells += 1;
+            asked += 1;
+            if asked > WHOLE_FLUTES_MOST {
+                return Some(false);
+            }
             match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, reach(b).max(0.0))? {
                 Ok(true) => {}
                 Ok(false) if depth < WHOLE_POSE_BANDS || (b - a > WHOLE_FLUTES_BAND * self.tol && reach(a) < reach(b)) => {
