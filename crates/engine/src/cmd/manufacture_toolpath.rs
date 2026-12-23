@@ -1099,7 +1099,8 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
     chain.into_iter().filter(|k| *k != si).filter_map(|k| m.setups.get(k)).collect()
 }
 
-/// What is there before each bore of operation `oi` of `setup` starts. Inside: the largest hole,
+/// What is there before each bore of operation `oi` of `setup` starts (`strategy`: its bore, the
+/// heights worked out). Inside: the largest hole,
 /// no wider than the bore, that a drilling cycle of an earlier operation in the same frame, or of
 /// a setup the stock comes from (from either side, along the same axis), cut
 /// on the same centre with a drill, reamer or end mill, read from that operation's current
@@ -1107,9 +1108,9 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 /// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
 /// left stock) is bored from solid. Outside: the stock round the boss, as the circle round the
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
-fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, g: &mut Geometry) {
+fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, g: &mut Geometry) {
     let op = &setup.operations[oi];
-    let Some(Strategy::Bore { internal, .. }) = strategy_of(op) else { return };
+    let Strategy::Bore { internal, passes, .. } = strategy else { return };
     let plane = match &op.kind {
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
@@ -1170,6 +1171,8 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             }
         }
     }
+    let (top, bottom) = (passes.top, passes.bottom + passes.axial_stock_to_leave);
+    let through = |m: &Made| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
         let there = made
             .iter()
@@ -1179,7 +1182,9 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
                     && m.diameter > 0.0
                     && m.diameter <= b.diameter + SAME_SIZE
             })
-            .max_by(|x, y| x.diameter.total_cmp(&y.diameter));
+            // The widest that goes from the bore's top to its bottom, else the widest there is
+            // (Verify Vera on #689): a wide blind hole never hides a narrower one right through.
+            .max_by(|x, y| through(x).cmp(&through(y)).then(x.diameter.total_cmp(&y.diameter)));
         if let Some(m) = there {
             // A drill the bore's own size (Bench Ben, #441) is trusted too: only the finishing
             // ring is left to cut.
@@ -1669,7 +1674,7 @@ fn strategy_toolpath(
             // A pick that can't be read is left out and named; the rest is cut.
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
-                bore_starts(s, st, setup, oi, frame, &mut geometry);
+                bore_starts(s, st, setup, oi, frame, strategy, &mut geometry);
             }
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
