@@ -1473,6 +1473,11 @@ pub struct Tokens {
     /// tangent with a curvature jump (G1), a crease (G0) and a gap. Bluish green, blue, yellow
     /// and reddish purple stay apart in every colour vision mode, so no mode changes them.
     pub continuity: [Color32; 4],
+    /// Manufacture toolpath moves, each kind its own colour (George, 2026-12-11), in the engine's
+    /// `ShownRole::ALL` order: cut (blue, the only blue), rapid, link, lead-in, lead-out, ramp,
+    /// plunge, retract, drill cycle, probe. Picked to stay apart on the grey part and the yellow
+    /// stock; rapids are dashed as well.
+    pub toolpath_moves: [Color32; 10],
     pub analysis: AnalysisColors,
     /// The Surface Types view (`inspect.surface_types`): each kind of face by the surface label the
     /// kernel stores it on, in the component colours' palette.
@@ -1747,6 +1752,7 @@ impl Tokens {
             comb_envelope: view.comb_envelope,
             comb_teeth: view.comb_teeth,
             continuity: view.continuity,
+            toolpath_moves: view.toolpath_moves,
             analysis: view.analysis,
             kernel_kinds: view.kernel_kinds,
             ..self
@@ -2266,6 +2272,20 @@ mod tests {
         for (t, values) in [(super::Tokens::light(), [0x2678da, 0x1a507f, 0xd6e6fa]), (super::Tokens::dark(), [0x3a88ee, 0x9cc7f5, 0x2a466e])] {
             let [color, ink, soft] = values.map(rgb);
             assert_eq!(super::TabAccent::for_ramp(&t, super::AccentRamp::Main), super::TabAccent { color, ink, soft });
+        }
+    }
+
+    /// George, 2026-12-23: "i think the light blue is too light for toolpaths".
+    #[test]
+    fn cutting_moves_are_a_deep_blue_in_both_themes() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            let cut = t.toolpath_moves[0];
+            let [r, g, b, _] = cut.to_array();
+            assert!(b >= 200 && r <= 40 && g <= 110, "{cut:?}");
+            // Reads on the view behind the part and apart from a selected body.
+            for (other, least) in [(t.viewport_top, 2.5), (t.viewport_bottom, 2.5), (t.body_selected, 1.8)] {
+                assert!(contrast_ratio(cut, other) >= least, "{cut:?} on {other:?}: {}", contrast_ratio(cut, other));
+            }
         }
     }
 
