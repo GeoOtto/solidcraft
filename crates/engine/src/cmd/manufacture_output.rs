@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
-use model::{FindingKind, Setup, Toolpath};
+use model::{FindingKind, NcTime, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -379,10 +379,10 @@ fn generator() -> String {
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, units: SheetUnits) -> SetupSheet {
-    build_sheet_with(s, setup, toolpaths, program, units, None)
+    build_sheet_with(s, setup, toolpaths, program, units, None, None)
 }
 
-/// [`build_sheet`] naming the pictures written beside it.
+/// [`build_sheet`] naming the pictures written beside it, with the posted program's time.
 fn build_sheet_with(
     s: &Session,
     setup: &Setup,
@@ -390,10 +390,11 @@ fn build_sheet_with(
     program: Option<&sheet::Program>,
     units: SheetUnits,
     pictures: Option<&Pictures>,
+    program_time: Option<NcTime>,
 ) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut setup_extras = workholding_extras(setup);
+    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup) };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -467,6 +468,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.feed_time = sh.feed_time;
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
+    out.cycle_time_leaves_out.clone_from(&sh.cycle_time_leaves_out);
     out.warnings = sheet.warnings.clone();
     // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
     // "Manual NC finish").
@@ -1097,7 +1099,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             }
         }
     }
-    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures));
+    let time = super::manufacture_machine_check::programs_time(&s.doc.manufacture, &setup, &programs);
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures), time);
     warnings.extend(built.warnings.iter().cloned());
     // A picture left out is said on the sheet too, where the operator looks for it.
     built.warnings.extend(pictures.warnings.iter().cloned());
@@ -1112,9 +1115,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup: setup.id,
         folder: folder.to_string_lossy().into_owned(),
         program: written.first().cloned(),
-        programs: written,
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
+        cycle_time: (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten(),
+        cycle_time_leaves_out: built.setups.first().map(|x| x.cycle_time_leaves_out.clone()).unwrap_or_default(),
+        programs: written,
         warnings,
         held: false,
         part_hits,

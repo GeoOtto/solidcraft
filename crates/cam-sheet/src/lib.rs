@@ -25,8 +25,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath,
-    Vec3, WorkOffset,
+    Compensation, Coolant, Finding, FindingKind, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool,
+    ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
 pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
@@ -191,6 +191,10 @@ pub struct SheetFixture {
     pub offset: Option<String>,
 }
 
+/// What the time worked out from the toolpaths alone does not count (before a program is posted).
+const TOOLPATH_TIME_LEAVES_OUT: [&str; 5] =
+    ["speeding up and slowing down", "tool changes and spindle starts", "moves between home and the part", "table turns", "program stops"];
+
 /// What a caller adds to a setup that only the model or the screen knows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetupExtras {
@@ -205,6 +209,8 @@ pub struct SetupExtras {
     /// What placing the workholding found that the machinist must know before loading (jaws
     /// picked for the stock, jaws wanted but missing); shown with the setup's own findings.
     pub placement_findings: Vec<SetupFinding>,
+    /// The posted program's time on the machine, when one was posted and could be read back.
+    pub program_time: Option<NcTime>,
 }
 
 /// One setup (one clamping of the part).
@@ -252,8 +258,17 @@ pub struct SheetSetup {
     pub feed_time: f64,
     /// Time at rapid, s, from the machine's rapid rate; `None` when no machine is known.
     pub rapid_time: Option<f64>,
-    /// `feed_time + rapid_time`; tool changes are not counted. `None` without a rapid time.
+    /// The posted program's time on the machine (`program_time`) when there is one, else
+    /// `feed_time + rapid_time`, `None` without a rapid time. Never the whole time: what it does
+    /// not count is in `cycle_time_leaves_out`, to be shown with it.
     pub cycle_time: Option<f64>,
+    /// What `cycle_time` does not count, in plain words. Never empty.
+    #[serde(default)]
+    pub cycle_time_leaves_out: Vec<String>,
+    /// The posted program's time by operation and by what the machine is doing. Left out before
+    /// a program is posted, or for a control whose programs are not read back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_time: Option<NcTime>,
     pub tool_changes: u32,
     /// A picture of the setup written beside this file (a file name, no folder), when there is one.
     pub picture: Option<String>,
@@ -520,7 +535,15 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         rapid_distance: total.rapid_distance,
         feed_time: total.feed_time,
         rapid_time,
-        cycle_time: rapid_time.map(|r| r + total.feed_time),
+        cycle_time: match &extras.program_time {
+            Some(t) => Some(t.total.total_s()),
+            None => rapid_time.map(|r| r + total.feed_time),
+        },
+        cycle_time_leaves_out: match &extras.program_time {
+            Some(t) => t.not_timed.iter().map(NotTimed::words).collect(),
+            None => TOOLPATH_TIME_LEAVES_OUT.iter().map(|w| (*w).to_string()).collect(),
+        },
+        program_time: extras.program_time,
         tool_changes,
         picture: extras.picture,
         plan_picture: extras.plan_picture,

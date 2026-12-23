@@ -12,9 +12,9 @@
 
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::SheetUnits;
-use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, check_posted};
+use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, NcTime, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -27,6 +27,22 @@ pub(crate) struct MachineLines {
     pub(crate) unchecked: Vec<String>,
     /// The offset ranges and what the check rests on.
     pub(crate) notes: Vec<String>,
+}
+
+/// The time of `setup`'s posted `programs` on its machine, one after the other. `None` with
+/// nothing posted, no machine, or a control whose programs are not read back (only Haas so far).
+pub(crate) fn programs_time(m: &Manufacture, setup: &Setup, programs: &[cam_post::Program]) -> Option<NcTime> {
+    let machine = m.machines.iter().find(|x| Some(x.id.as_str()) == setup.machine.as_deref()).filter(|x| x.post == "haas-ngc")?;
+    let options = TimeOptions {
+        timing: solidcraft_cam_kinematics::timing(machine),
+        offsets: setup.offset_place.as_ref().map(|p| (setup.wcs.offset, p.at)).into_iter().collect(),
+        tool_lengths: tool_lengths(&m.tools).0,
+    };
+    let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
+    programs.iter().map(|p| program_time(&cam_post::haas::read_back(&p.text, machine, &names), machine, &options)).reduce(|mut a, b| {
+        a.join(b);
+        a
+    })
 }
 
 /// The posted `programs` of `setup` checked on its machine, in `units`, asking `cancel` as the
