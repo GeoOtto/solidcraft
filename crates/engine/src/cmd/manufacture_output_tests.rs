@@ -415,6 +415,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         proshop_resources: vec![],
         tool_library: None,
         tool_setter: None,
+        timing: Default::default(),
     }
 }
 
@@ -571,6 +572,7 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
     assert!((r["cutting_distance"].as_f64().unwrap() - cut).abs() < 1e-6, "{r}");
     assert!(r["cycle_time"].as_f64().unwrap() > 0.0, "{r}");
+    assert!(r["cycle_time_leaves_out"].as_array().unwrap().iter().any(|w| w == "speeding up and slowing down"), "{r}");
     assert!(r["issues"].as_array().unwrap().iter().all(|i| i["kind"] != json!("not_generated")), "{r}");
     // Post writes the program beside its sheet, and the sheet names it.
     let dir = scratch("generated");
@@ -581,6 +583,23 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     assert!(text.contains("O00020") && text.contains("G54") && text.contains("S9000"), "{text}");
     let sheet = std::fs::read_to_string(dir.join("OP20.sheet.json")).unwrap();
     assert!(sheet.contains("OP20.nc"), "{sheet}");
+    // The posted time is the program's own, the same on the sheet, split by operation. This
+    // machine's tool change time is not known, so it is named and not counted.
+    let sheet: Value = serde_json::from_str(&sheet).unwrap();
+    let time = &sheet["setups"][0]["program_time"];
+    let parts = |v: &Value| ["feed_s", "rapid_s", "rotary_s", "tool_change_s", "dwell_s"].iter().map(|k| v[*k].as_f64().unwrap()).sum::<f64>();
+    let posted = p["cycle_time"].as_f64().unwrap();
+    assert!(posted > 0.0 && (parts(&time["total"]) - posted).abs() < 1e-6, "{p}");
+    assert_eq!(sheet["setups"][0]["cycle_time"], p["cycle_time"]);
+    assert!(time["sections"].as_array().unwrap().iter().any(|x| x["operation"] == json!(op)), "{time}");
+    assert_eq!(p["operation_times"][0]["operation"], json!(op), "{p}");
+    assert!(p["operation_times"][0]["feed"].as_f64().unwrap() > 0.0, "{p}");
+    // The cutting is the toolpath's own, to the program's rounding.
+    let (feed, made) = (time["total"]["feed_s"].as_f64().unwrap(), r["feed_time"].as_f64().unwrap());
+    assert!((feed - made).abs() < 0.02 * made, "{feed} against {made}");
+    assert_eq!(time["total"]["tool_change_s"], json!(0.0));
+    let left_out = p["cycle_time_leaves_out"].as_array().unwrap();
+    assert!(left_out.iter().any(|w| w.as_str().unwrap().starts_with("1 tool change (time not known")), "{left_out:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

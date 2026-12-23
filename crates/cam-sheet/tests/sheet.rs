@@ -366,6 +366,7 @@ fn machine() -> Machine {
         proshop_resources: Vec::new(),
         tool_library: None,
         tool_setter: None,
+        timing: Default::default(),
     }
 }
 
@@ -455,6 +456,10 @@ fn a_setup_sheet_from_a_document() {
     // Each toolpath's first move only places the tool, so no rapid is counted: 0 s.
     assert_eq!(s.rapid_time, Some(0.0));
     assert_eq!(s.cycle_time, Some(22.5));
+    // Worked out from the toolpaths alone, so the sheet says what that leaves out.
+    assert!(s.program_time.is_none());
+    assert!(s.cycle_time_leaves_out.iter().any(|w| w == "speeding up and slowing down"));
+    assert!(s.cycle_time_leaves_out.iter().any(|w| w.contains("tool changes")));
     assert_eq!(s.tool_changes, 1, "T1 then T2, the contour stays on T2");
     let numbers: Vec<u32> = s.tools.iter().map(|t| t.number).collect();
     assert_eq!(numbers, [1, 2]);
@@ -647,6 +652,7 @@ fn caller_extras_are_checked() {
                 FixtureGeometry { name: "vise".into(), bounds: good, top_faces: vec![1.0, f64::INFINITY] },
                 FixtureGeometry { name: "riser".into(), bounds: bad, top_faces: vec![] },
             ],
+            program_time: None,
         },
     )]);
     let tool_pictures = BTreeMap::from([("t1".to_string(), r"C:\x.png".to_string()), ("t2".to_string(), "T2.png".to_string())]);
@@ -1032,4 +1038,38 @@ fn saw_cuts_print_as_steps_before_loading() {
         tool_pictures: &pictures,
     });
     assert!(alone.setups[0].before_loading[0].contains("(design coordinates)"), "{:?}", alone.setups[0].before_loading);
+}
+
+#[test]
+fn a_posted_programs_time_is_the_cycle_time_and_says_what_it_leaves_out() {
+    use solidcraft_cam_model::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
+    let parts = NcTimeParts { feed_s: 60.0, rapid_s: 5.0, rotary_s: 0.0, tool_change_s: 2.8, dwell_s: 1.0 };
+    let program_time = NcTime {
+        total: parts,
+        sections: vec![NcTimeSection { name: Some("FACE".into()), operation: Some("face-1".into()), parts }],
+        tool_changes: 1,
+        not_timed: vec![NotTimed { kind: NotTimedKind::Acceleration, count: 0 }, NotTimed { kind: NotTimedKind::SpindleStart, count: 2 }],
+    };
+    let setups = [setup("OP50", vec![])];
+    let extras = BTreeMap::from([("s1".to_string(), SetupExtras { program_time: Some(program_time.clone()), ..SetupExtras::default() })]);
+    let sheet = build(&SheetInput {
+        generator: "SolidCraft test",
+        display_units: DisplayUnits::Inches,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &[],
+        toolpaths: &[],
+        machines: &[],
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &BTreeMap::new(),
+    });
+    let s = &sheet.setups[0];
+    assert!((s.cycle_time.unwrap() - 68.8).abs() < 1e-9);
+    assert_eq!(s.cycle_time_leaves_out, ["speeding up and slowing down", "2 spindle starts"]);
+    let back: solidcraft_cam_sheet::SetupSheet = serde_json::from_str(&to_json(&sheet).unwrap()).unwrap();
+    assert_eq!(back.setups[0].program_time.as_ref(), Some(&program_time));
 }

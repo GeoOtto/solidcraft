@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
-use model::{FindingKind, Setup, Toolpath};
+use model::{FindingKind, NcTime, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -326,19 +326,28 @@ fn generator() -> String {
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
 fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
-    build_sheet_with(s, setup, toolpaths, program, None)
+    build_sheet_with(s, setup, toolpaths, program, None, None)
 }
 
-/// [`build_sheet`] naming the pictures written beside it.
-fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, pictures: Option<&Pictures>) -> SetupSheet {
+/// [`build_sheet`] naming the pictures written beside it, with the posted program's time.
+fn build_sheet_with(
+    s: &Session,
+    setup: &Setup,
+    toolpaths: &[Toolpath],
+    program: Option<&sheet::Program>,
+    pictures: Option<&Pictures>,
+    program_time: Option<NcTime>,
+) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut extras = std::collections::BTreeMap::new();
+    let mut setup_extras = sheet::SetupExtras { program_time, ..Default::default() };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
-        extras.insert(setup.id.clone(), sheet::SetupExtras { picture: p.setup.clone(), plan_picture: p.top.clone(), ..Default::default() });
+        setup_extras.picture = p.setup.clone();
+        setup_extras.plan_picture = p.top.clone();
         tool_pictures = p.tools.clone();
     }
+    let extras = std::collections::BTreeMap::from([(setup.id.clone(), setup_extras)]);
     let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
     let created = utc_now();
     let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
@@ -385,6 +394,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.feed_time = sh.feed_time;
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
+    out.cycle_time_leaves_out.clone_from(&sh.cycle_time_leaves_out);
     out.warnings = sheet.warnings.clone();
     // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
     // "Manual NC finish").
@@ -718,6 +728,26 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     post_with(s, p, &Watch::NONE)
 }
 
+/// The time of each operation in the posted program: its sections added up.
+fn operation_times(time: &NcTime) -> Vec<OperationTime> {
+    let mut out: Vec<OperationTime> = Vec::new();
+    for s in &time.sections {
+        let Some(id) = &s.operation else { continue };
+        let i = out.iter().position(|o| o.operation == *id).unwrap_or_else(|| {
+            out.push(OperationTime { operation: id.clone(), ..OperationTime::default() });
+            out.len() - 1
+        });
+        if let Some(o) = out.get_mut(i) {
+            o.feed += s.parts.feed_s;
+            o.rapid += s.parts.rapid_s;
+            o.rotary += s.parts.rotary_s;
+            o.tool_change += s.parts.tool_change_s;
+            o.dwell += s.parts.dwell_s;
+        }
+    }
+    out
+}
+
 /// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
 fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
@@ -838,7 +868,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             }
         }
     }
-    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), Some(&pictures));
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), Some(&pictures), on_machine.time);
     warnings.extend(built.warnings.iter().cloned());
     // A picture left out is said on the sheet too, where the operator looks for it.
     built.warnings.extend(pictures.warnings.iter().cloned());
@@ -853,9 +883,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup: setup.id,
         folder: folder.to_string_lossy().into_owned(),
         program: written.first().cloned(),
-        programs: written,
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
+        cycle_time: (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten(),
+        cycle_time_leaves_out: built.setups.first().map(|x| x.cycle_time_leaves_out.clone()).unwrap_or_default(),
+        operation_times: built.setups.first().and_then(|x| x.program_time.as_ref()).map(operation_times).unwrap_or_default(),
+        programs: written,
         warnings,
         held: false,
         part_hits,

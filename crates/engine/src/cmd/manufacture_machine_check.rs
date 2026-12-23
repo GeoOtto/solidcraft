@@ -12,9 +12,9 @@
 
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::DisplayUnits;
-use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, check_posted};
+use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcTime, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -27,6 +27,28 @@ pub(crate) struct MachineLines {
     pub(crate) unchecked: Vec<String>,
     /// The offset ranges and what the check rests on.
     pub(crate) notes: Vec<String>,
+    /// How long the programs take on the machine, one after the other. `None` with nothing
+    /// posted, no machine, a control whose programs are not read back (only Haas so far), or the
+    /// check stopped.
+    pub(crate) time: Option<NcTime>,
+}
+
+/// Names each section's operation in `time`: the program carries only the operation's comment, so
+/// sections are matched in the order the operations are posted, and a name used twice goes to the
+/// next operation of that name. Operations left out of the program are in no section.
+fn name_operations(time: &mut NcTime, setup: &Setup) {
+    let posted: Vec<(&str, String)> =
+        setup.operations.iter().filter(|o| !o.suppressed).map(|o| (o.id.as_str(), cam_post::haas::operation_comment(&o.name))).collect();
+    let mut next = 0;
+    for s in &mut time.sections {
+        let Some(name) = &s.name else { continue };
+        // From after the last one found, else (a hand-loaded tool's own program) from the start.
+        let at = (next..posted.len()).chain(0..next.min(posted.len())).find(|i| posted.get(*i).is_some_and(|(_, c)| c == name));
+        if let Some((id, _)) = at.and_then(|i| posted.get(i)) {
+            s.operation = Some((*id).to_string());
+            next = at.map_or(next, |i| i + 1);
+        }
+    }
 }
 
 /// The posted `programs` of `setup` checked on its machine, in `units`, asking `cancel` as the
@@ -63,10 +85,20 @@ pub(crate) fn check_programs(
         ));
     }
     let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
+    let timing = TimeOptions {
+        timing: solidcraft_cam_kinematics::timing(machine),
+        offsets: offsets.clone().unwrap_or_default(),
+        tool_lengths: tool_lengths(&m.tools).0,
+    };
     for p in programs {
         // A setup with one program names no program; a hand-loaded tool's own program is named.
         let of = if programs.len() > 1 { format!("O{}: ", p.number) } else { String::new() };
         let read = cam_post::haas::read_back(&p.text, machine, &names);
+        match (program_time(&read, machine, &timing, cancel), &mut out.time) {
+            (Some(t), Some(all)) => all.join(t),
+            (Some(t), all) => *all = Some(t),
+            (None, all) => *all = None,
+        }
         let report = match check_posted(&read, machine, &m.tools, &offsets, None, cancel) {
             Ok(r) => r,
             Err(e) => {
@@ -128,6 +160,9 @@ pub(crate) fn check_programs(
                 out.notes.push(n);
             }
         }
+    }
+    if let Some(t) = &mut out.time {
+        name_operations(t, setup);
     }
     out
 }

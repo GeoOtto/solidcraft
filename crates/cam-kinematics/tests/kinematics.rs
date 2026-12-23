@@ -476,3 +476,26 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
     assert_eq!(vf2.proshop_resources, ["VM-05"]);
     assert!((travel(&vf_9(), 'X') + 84.0 * 25.4).abs() < 1e-9);
 }
+
+#[test]
+fn the_shop_machines_carry_haass_published_times_and_only_those() {
+    use solidcraft_cam_kinematics::timing;
+    let change = |id: &str| {
+        let m = haas_verticals().into_iter().chain([umc_750(), umc_500()]).find(|m| m.id == id).unwrap();
+        m.timing.tool_change_s
+    };
+    assert_eq!(change("haas-vf-2ss"), Some(1.6));
+    for id in ["haas-vm-3-2013", "haas-vm-3-2017", "haas-vm-6", "haas-vf-9", "haas-umc-750", "haas-umc-500"] {
+        assert_eq!(change(id), Some(2.8), "{id}");
+    }
+    // Haas publishes none for the Super Mini Mill 2 with its tool changer, so nothing is claimed.
+    assert_eq!(change("haas-smm2"), None);
+    assert!((umc_750().timing.rotary_rate.unwrap().to_degrees() - 50.0).abs() < 1e-9);
+    assert_eq!(haas_verticals()[0].timing.rotary_rate, None);
+    // A job saved before the times were kept carries a copy with none: the shop's machine says.
+    let mut old = umc_750();
+    old.timing = Default::default();
+    assert_eq!(timing(&old), umc_750().timing);
+    old.id = "someone-elses".into();
+    assert!(timing(&old).is_empty());
+}

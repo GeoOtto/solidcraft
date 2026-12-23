@@ -64,6 +64,12 @@ pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBa
     read_back_probed(text, machine, operations, &[])
 }
 
+/// An operation's name as its comment in the program, and as [`NcMotion::section`] gives it.
+#[must_use]
+pub fn operation_comment(name: &str) -> String {
+    comment_text(name)
+}
+
 /// [`read_back`], with the values the program's probed variables are taken to hold at the
 /// machine (`(520, 0.3)`: `#520` holds 0.3), for a "what if the part sits turned" reading.
 ///
