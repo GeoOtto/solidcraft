@@ -2504,6 +2504,10 @@ impl OperationForm {
         let fill = self.held_from_shop(doc);
         if let (Some(folder), false, Some(p)) = (self.shop_feeds.folder(), fill.is_empty(), p.as_object_mut()) {
             p.insert("feeds_folder".into(), json!(folder));
+            // The window never waits on the drive for the numbers it already shows.
+            if self.shop_feeds.unreachable() {
+                p.insert("feeds_folder_away".into(), json!(true));
+            }
             p.insert("fill".into(), json!(fill));
         }
         Ok((id, p))

@@ -435,7 +435,7 @@ fn a_folder_that_is_not_there_still_answers_and_says_so() {
     // Gone again between the form and OK: the numbers given are the ones saved.
     std::fs::remove_dir_all(&gone).unwrap();
     let all = json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]);
-    let given = json!({"feeds_folder": gone, "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all});
+    let given = json!({"feeds_folder": gone.clone(), "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all.clone()});
     let id = create(&mut s, given.clone());
     let o = op(&mut s, &id);
     assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"]), num(&o["plunge_feed"])), (7777.0, 700.0, 350.0));
@@ -444,4 +444,13 @@ fn a_folder_that_is_not_there_still_answers_and_says_so() {
     run(&mut s, "cam.operation.update", again);
     let o = op(&mut s, &id);
     assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"])), (8888.0, 700.0));
+
+    // A caller that says the folder is away gets the built-in values, marked, unread.
+    let away =
+        json!({"feeds_folder": gone, "feeds_folder_away": true, "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all});
+    let id = create(&mut s, away);
+    let o = op(&mut s, &id);
+    assert_ne!(num(&o["spindle_rpm"]), 7777.0);
+    assert_eq!(from(&o, "spindle_rpm").as_deref(), Some("built_in"));
+    assert!(o["feeds_filled"][0]["from"]["why"].as_str().unwrap().contains("can't be reached"));
 }

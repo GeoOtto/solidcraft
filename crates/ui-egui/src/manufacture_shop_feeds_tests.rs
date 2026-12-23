@@ -91,7 +91,7 @@ fn without_the_shops_folder_the_values_are_built_in_and_say_why() {
         let rpm = held.answer().unwrap().value(ShopField::Rpm).unwrap();
         assert_eq!(rpm.from, Source::BuiltIn);
         assert_eq!(why_text(&app.session.doc, rpm), format!("Built-in starting value\n{why}"));
-        assert_eq!((held.unreachable(), held.folder().is_none()), (away, away), "OK never works out an unreachable folder's again");
+        assert_eq!(held.unreachable(), away);
     }
 }
 
@@ -191,6 +191,21 @@ fn with_the_folder_gone_a_tap_feeds_its_pitch_and_a_saved_toolpath_is_unchanged(
     app.preferences.cam_tool_library = gone("saved").to_string_lossy().into_owned();
     let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
     let mut form = OperationForm::new(&app.session.doc, &program, &setup, StrategyChoice::Face);
+    // OK saves the numbers shown, marked as built in, and doesn't look at the drive for them.
+    read_shop_feeds(&app, None, &mut form);
+    let rpm = form.shop_feeds.answer().unwrap().value(ShopField::Rpm).unwrap().value;
+    let (id, params) = form.save_command(&app.session.doc).unwrap();
+    assert_eq!(params["feeds_folder_away"], true);
+    let mut copy = app.session.clone();
+    copy.execute(id, &params).unwrap();
+    let kept = &copy.doc.manufacture.setups[0].operations[0];
+    assert!((kept.spindle_rpm - rpm).abs() < 1e-9 && kept.feeds_filled.len() >= 3, "{kept:?}");
+    assert!(
+        kept.feeds_filled
+            .iter()
+            .all(|f| matches!(&f.from, solidcraft_engine::doc::manufacture::FeedFrom::BuiltIn { why } if why.contains("can't be reached")))
+    );
+
     (form.spindle_rpm, form.cutting_feed, form.plunge_feed) = ("4321".into(), "1234".into(), "321".into());
     let (id, params) = form.save_command(&app.session.doc).unwrap();
     let op = app.run(id, params).unwrap()["operation"].as_str().unwrap().to_string();
