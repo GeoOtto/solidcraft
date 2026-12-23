@@ -853,6 +853,8 @@ struct SweptPiece {
     zz: f64,
     zs: f64,
     ss: f64,
+    /// The lowest and highest the piece reaches on the move, from the tip's first place.
+    z_range: (f64, f64),
 }
 
 /// Where `a t² + 2 b t + c ≤ 0` within `lo..=hi`, as at most two intervals.
@@ -882,7 +884,19 @@ impl Sweep {
                     // |w|² − 2 hc H + hc² ≤ R²
                     Piece::Sphere { hc, radius, .. } => (0.0, hc, radius * radius - hc * hc),
                 };
-                SweptPiece { h0, h1, grow, lin, free, zz: 1.0 - grow * axis.z * axis.z, zs: -v.z + grow * axis.z * vd, ss: v.dot(v) - grow * vd * vd }
+                let r = piece.max_radius() * (axis.x * axis.x + axis.y * axis.y).sqrt() + 1e-9;
+                let (za, zb) = (axis.z * h0, axis.z * h1);
+                SweptPiece {
+                    h0,
+                    h1,
+                    grow,
+                    lin,
+                    free,
+                    zz: 1.0 - grow * axis.z * axis.z,
+                    zs: -v.z + grow * axis.z * vd,
+                    ss: v.dot(v) - grow * vd * vd,
+                    z_range: (za.min(zb) + v.z.min(0.0) - r, za.max(zb) + v.z.max(0.0) + r),
+                }
             })
             .collect();
         let l = (v.x * v.x + v.y * v.y).sqrt();
@@ -950,29 +964,26 @@ impl Sweep {
             };
             stand(0.0);
             stand(1.0);
-            // On an end face.
+            // On an end face: the straight stretch `az·z − vd·s = h − high` of the heights the
+            // piece can reach (z) by the move (s), from one edge of those to another. Only then is
+            // the quadratic written, along the stretch: written over all of z or of s, a tool a
+            // hair off level put its ends far off the tool (Verify Vera, 2026-12-23).
+            let (zl, zh) = p.z_range;
+            let q = |(z, s): (f64, f64)| (p.zz * z + 2.0 * (p.zs * s + bz)) * z + (p.ss * s + 2.0 * bs) * s + c;
             for h in [p.h0, p.h1] {
-                if az.abs() < 1e-12 {
-                    // A level tool: the face meets the line's plane at one place on the move.
-                    if vd.abs() > 1e-12 {
-                        let s = (high - h) / vd;
-                        if s > 0.0 && s < 1.0 {
-                            for (a, b) in within(p.zz, p.zs * s + bz, (p.ss * s + 2.0 * bs) * s + c, f64::NEG_INFINITY, f64::INFINITY) {
-                                take(a);
-                                take(b);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                // z = z0 + m·s on the face.
-                let (z0, m) = ((h - high) / az, vd / az);
-                let qa = (p.zz * m + 2.0 * p.zs) * m + p.ss;
-                let qb = (p.zz * z0 + bz) * m + p.zs * z0 + bs;
-                let qc = (p.zz * z0 + 2.0 * bz) * z0 + c;
-                for (a, b) in within(qa, qb, qc, 0.0, 1.0) {
-                    take(z0 + m * a);
-                    take(z0 + m * b);
+                let over = h - high;
+                let edges = [(zl, (az * zl - over) / vd), (zh, (az * zh - over) / vd), (over / az, 0.0), ((over + vd) / az, 1.0)];
+                let mut met = edges.into_iter().filter(|&(z, s)| (zl..=zh).contains(&z) && (0.0..=1.0).contains(&s));
+                let Some(a) = met.next() else { continue };
+                // The other end: the farthest, when the stretch passes through a corner.
+                let apart = |b: &(f64, f64)| (b.0 - a.0).abs() / (zh - zl) + (b.1 - a.1).abs();
+                let Some(b) = met.max_by(|x, y| apart(x).total_cmp(&apart(y))) else { continue };
+                let (dz, ds) = (b.0 - a.0, b.1 - a.1);
+                let qa = (p.zz * dz + 2.0 * p.zs * ds) * dz + p.ss * ds * ds;
+                let qb = (p.zz * a.0 + p.zs * a.1 + bz) * dz + (p.zs * a.0 + p.ss * a.1 + bs) * ds;
+                for (t0, t1) in within(qa, qb, q(a), 0.0, 1.0) {
+                    take(a.0 + t0 * dz);
+                    take(a.0 + t1 * dz);
                 }
             }
             // Where the side turns back within the move: s = −(zs·z + bs) / ss.
@@ -980,7 +991,9 @@ impl Sweep {
                 let (r, q) = (p.zs / p.ss, bs / p.ss);
                 let (a, b, c) = (p.zz - p.zs * r, bz - p.zs * q, c - bs * q);
                 let disc = b * b - a * c;
-                if a.abs() > 1e-15 && disc >= 0.0 {
+                // With one side of the swept piece standing straight up (`a` = 0: a 90° cone at 45°)
+                // the first root is endless and falls off the move, and the second is right.
+                if disc >= 0.0 {
                     let w = -(b + b.signum() * disc.sqrt());
                     for z in [w / a, c / w] {
                         let s = -(r * z + q);
@@ -991,6 +1004,8 @@ impl Sweep {
                     }
                 }
             }
+            // Whatever the rounding, never past the heights the piece itself has on the move.
+            let (lo, hi) = (lo.max(p.z_range.0), hi.min(p.z_range.1));
             if lo <= hi {
                 out.push((lo + self.from.z, hi + self.from.z));
             }
