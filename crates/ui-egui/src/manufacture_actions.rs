@@ -79,7 +79,13 @@ pub(crate) struct Check {
     pub(crate) all_made: bool,
     /// Preferences' "check every operation", as of this frame.
     pub(crate) every: bool,
+    /// The next check waits for memory, and when (frame time) that was last looked at: on a
+    /// computer low on it the check would take what the window and the toolpaths need.
+    pub(crate) waits: Option<f64>,
 }
+
+/// How often, s, a check waiting for memory looks again.
+const MEMORY_LOOK_S: f64 = 1.0;
 
 /// A background check that is running, and what it was started on.
 pub(crate) struct Started {
@@ -798,10 +804,20 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         }
     }
     let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
+    let c = &mut app.manufacture_actions.check;
+    let due = setup.is_some() && !making && should_start(c, setup, has_operations, at, time);
+    if !due {
+        c.waits = None;
+    } else if c.waits.is_none_or(|t| time - t >= MEMORY_LOOK_S) {
+        c.waits = solidcraft_engine::cmd::manufacture_memory::low().then_some(time);
+    }
+    if c.waits.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(MEMORY_LOOK_S));
+        return;
+    }
     let c = &app.manufacture_actions.check;
     if let Some(id) = setup
-        && !making
-        && should_start(c, setup, has_operations, at, time)
+        && due
         // Not while the playback is still being read: run together, the check took every core
         // and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
         && crate::manufacture_playback_view::check_may_start(ctx)
@@ -1111,12 +1127,15 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         answer_line(ui, done);
         return;
     }
-    let (off, all_made) = (c.off, c.all_made);
+    let (off, all_made, waits) = (c.off, c.all_made, c.waits.is_some());
     let mut now = false;
     ui.horizontal(|ui| {
         if off {
             now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
             ui_kit::status_line(ui, tr!("manufacture.output.check_off"), ui_kit::StatusTone::Dim);
+        } else if waits {
+            now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
+            ui_kit::status_line(ui, tr!("ui.cam.check_low_memory"), ui_kit::StatusTone::Dim);
         } else if !all_made {
             ui_kit::status_line(ui, tr!("manufacture.output.check_waiting"), ui_kit::StatusTone::Dim);
         } else {

@@ -4103,6 +4103,7 @@ fn key_with(
         // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
         let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
         let stock_box = if probing { fixture_stock_box(s, setup) } else { None };
+        let setup = &*super::manufacture_stock_joint::follow(s, setup);
         // Both or neither: there are files whenever a folder is set and a setup holds a fixture.
         super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), stock_box, &frame).hash(&mut h);
     }
@@ -5057,7 +5058,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     clock.report();
     stats.generate_time_s = started.elapsed().as_secs_f64();
     solidcraft_cam_surface::stage_times::print(&format!("generate (whole): {}: shown as the generate time", op.name), stats.generate_time_s);
-    let toolpath = Arc::new(toolpath);
+    // With no hand edits it is the strategy's own: held once, not twice.
+    let toolpath = if toolpath == *raw { raw.clone() } else { Arc::new(toolpath) };
     let bodies = match bodies_read {
         Some(b) => b,
         None => {
@@ -5705,6 +5707,7 @@ fn fixtures_of(
         return None;
     }
     let to_frame = wcs_to_operation(op)?;
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
@@ -5726,10 +5729,14 @@ pub(crate) fn library_fixture_hits(
     tool: &Tool,
     t: &Toolpath,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
-    use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
+    use super::manufacture_fixture_keepout::{fixture_keepout_as_cut, wcs_to_operation};
+    use super::manufacture_soft_jaws as soft_jaws;
     let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let mut keepout = fixture_keepout(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, &|| false);
+    // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
+    let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
+    let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), &|| false);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
     let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
     Ok((hits, more, keepout.unchecked.clone()))
@@ -5741,6 +5748,7 @@ pub(crate) fn library_fixture_hits(
 pub(crate) fn library_fixture_key(s: &Session, setup: &Setup, op: &Operation) -> Option<String> {
     use super::manufacture_fixture_keepout::{fixture_keepout_key, wcs_to_operation};
     let to_frame = wcs_to_operation(op)?;
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     Some(fixture_keepout_key(setup, folder, fixture_stock_box(s, setup), &to_frame))
 }
@@ -6517,6 +6525,7 @@ impl GenerateJob {
     }
 
     fn cores<R>(&self, make: impl FnOnce() -> R) -> R {
+        let _easy = super::manufacture_memory::watch();
         if self.beside { solidcraft_cam_par::with_threads((solidcraft_cam_par::threads() / 2).max(1), make) } else { make() }
     }
 
@@ -6743,6 +6752,26 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
     kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
     kept.push(e);
     true
+}
+
+/// Lets go of what is kept only to be quicker next time: the in-process stocks but each design's
+/// newest (`all`: that too), and the toolpaths open forms tried and moved on from (each form's
+/// newest stays). Any of it is made again when it is wanted. For a computer nearly out of memory;
+/// `only`: that session's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
+    let theirs = |session: u64| only.is_some_and(|o| o != session);
+    {
+        let mut kept = stocks();
+        let newest: Vec<bool> = kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session)).collect();
+        let mut at = newest.into_iter();
+        kept.retain(|e| (at.next().unwrap_or(false) && !all) || theirs(e.session));
+    }
+    let mut kept = store();
+    let newest: Vec<bool> =
+        kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
+    let mut at = newest.into_iter();
+    kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and

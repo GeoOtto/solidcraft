@@ -124,7 +124,7 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFi
     let known = rows.table.is_some();
     let mut tip = if known { tr!("ui.cam.on_machine_middle", name = name.as_str()) } else { tr!("ui.cam.on_machine_typed", name = name.as_str()) };
     if rows.table.as_ref().is_some_and(|t| !t.measured) {
-        tip = format!("{tip}\n{}", tr!("ui.cam.on_machine_nominal")).into();
+        tip = format!("{tip}\n{}", tr!("ui.cam.on_machine_nominal"));
     }
     ui_kit::text(ui, tr!("ui.cam.on_machine"), ui_kit::Text::Heading("cam_on_machine")).on_hover_text(tip.as_ref() as &str);
     let hint = tr!("ui.cam.on_machine_hint");

@@ -26,6 +26,7 @@
 //! shallow side's as before, so a badly placed loop costs finish, never a gouge.
 
 use cad_values::Seg2;
+use solidcraft_math::prelude::*;
 
 use crate::outline::fit_band;
 use crate::parallel;
@@ -212,6 +213,13 @@ impl SegIndex {
         best.filter(|b| b.0 <= r).map(|(d, _, left)| (d, left))
     }
 
+    /// The pieces that may be within `r` of `p`, with whose they are.
+    pub(crate) fn around(&self, p: [f64; 2], r: f64) -> impl Iterator<Item = ([f64; 2], [f64; 2], u32)> + '_ {
+        let (i0, j0) = self.bucket([p[0] - r, p[1] - r]);
+        let (i1, j1) = self.bucket([p[0] + r, p[1] + r]);
+        (i0..=i1).flat_map(move |i| (j0..=j1).flat_map(move |j| self.buckets[i * self.ny + j].iter().map(|&k| self.segs[k as usize])))
+    }
+
     /// The distance from `p` to the nearest piece not skipped, when at most `r`; else infinity.
     pub(crate) fn near(&self, p: [f64; 2], r: f64, skip: &dyn Fn(u32) -> bool) -> f64 {
         let (i0, j0) = self.bucket([p[0] - r, p[1] - r]);
@@ -241,8 +249,11 @@ pub(crate) fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 /// The band for the split `sp` inside `region`: `w` the shallow stepover, `tol` the tolerance,
-/// `climb` whether the uncut side goes on the right (else the left), `steepness` the part's own
-/// (to place the steep edge exactly; `None` reads it from the cells).
+/// `climb` whether the uncut side goes on the right (else the left), `both` whether open runs may be
+/// cut either way, `steepness` the part's own (to place the steep edge exactly; `None` reads it
+/// from the cells), `bare` where the steep contours leave a strip along that edge, `undipped` a
+/// loop as it is cut, straight past the outside corners the tool only rolls over: what the parallel
+/// passes find covered is what these loops really run over.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     region: &[Vec<[f64; 2]>],
@@ -251,7 +262,10 @@ pub(crate) fn plan(
     w: f64,
     tol: f64,
     climb: bool,
+    both: bool,
     steepness: Option<Steepness>,
+    bare: Option<Bare>,
+    undipped: Option<Undipped>,
     stop: Stop,
 ) -> Result<Planned, SurfaceError> {
     for (name, v) in [("edge band width", band.width), ("tool diameter", band.tool_diameter)] {
@@ -292,7 +306,7 @@ pub(crate) fn plan(
     // themselves are a staircase, and loops measured from a staircase wave with it (the first
     // pictures for George showed it). `d` is the exact distance to that edge, zero in a steep
     // cell. Only where passes go depends on it: coverage rests on the drawn runs.
-    let edge = steep_edge(sp, tol, steepness, stop)?;
+    let (edge, outlines) = steep_edge(sp, tol, steepness, stop)?;
     let mut d = vec![f64::INFINITY; (nb + 1) * (mb + 1)];
     for a in 0..=nb {
         stop.check()?;
@@ -384,6 +398,17 @@ pub(crate) fn plan(
     let in_narrow = |p: [f64; 2]| shallow(p) && near_narrow(p);
 
     let mut by_level: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
+    if let Some(bare) = bare {
+        let past: Vec<Vec<[f64; 2]>> = match undipped {
+            Some(f) => outlines.iter().map(|o| f(o.clone(), stop)).collect::<Result<_, _>>()?,
+            None => outlines.clone(),
+        };
+        let runs = past_the_edge(region, &past, e, w, min_run, band.tool_diameter, climb, bare, stop)?;
+        by_level.push(match undipped {
+            Some(f) => runs.into_iter().map(|run| f(run, stop)).collect::<Result<_, _>>()?,
+            None => runs,
+        });
+    }
     for (index, &level) in levels.iter().enumerate() {
         stop.check()?;
         let mut runs = Vec::new();
@@ -396,7 +421,10 @@ pub(crate) fn plan(
                     run.reverse();
                 }
                 if length(&run) > tol {
-                    runs.push(run);
+                    runs.push(match undipped {
+                        Some(f) => f(run, stop)?,
+                        None => run,
+                    });
                 }
             }
         }
@@ -408,9 +436,15 @@ pub(crate) fn plan(
     let mut at: Option<[f64; 2]> = None;
     for mut level in by_level {
         while !level.is_empty() {
-            let pick = |run: &Vec<[f64; 2]>| at.map_or(0.0, |p| start_distance(run, p));
+            // Both ways, an open run may start at either end: along a fillet the next loop comes back
+            // where this one went, not from the far end again.
+            let back = |run: &Vec<[f64; 2]>| both && !is_closed(run) && at.is_some_and(|p| end_distance(run, p) < start_distance(run, p));
+            let pick = |run: &Vec<[f64; 2]>| at.map_or(0.0, |p| if back(run) { end_distance(run, p) } else { start_distance(run, p) });
             let Some(k) = (0..level.len()).min_by(|&x, &y| pick(&level[x]).total_cmp(&pick(&level[y]))) else { break };
             let mut run = level.swap_remove(k);
+            if back(&run) {
+                run.reverse();
+            }
             if let Some(p) = at
                 && is_closed(&run)
             {
@@ -433,21 +467,31 @@ impl Band {
     /// Whether a parallel pass may cut at `q` (pass direction `dir`, unit): some point across the
     /// pass within `w/2` of `q` is on the shallow side of the steep edge and farther than `w/2`
     /// from every run (in `P`), so this pass is the nearest cover for it.
-    pub(crate) fn parallel_at(&self, q: [f64; 2], dir: [f64; 2], w: f64) -> bool {
+    pub(crate) fn parallel_at(&self, region: &[Vec<[f64; 2]>], sp: &Split, q: [f64; 2], dir: [f64; 2], w: f64) -> bool {
         if self.runs.is_empty() {
             return true;
         }
         let n = [-dir[1], dir[0]];
         let half = 0.5 * w;
         let k = (half / self.cell).ceil().max(1.0) as i32;
-        (-k..=k).any(|i| {
-            let t = half * i as f64 / k as f64;
-            let p = [q[0] + t * n[0], q[1] + t * n[1]];
+        let open = |p: [f64; 2]| {
             // Ground on the steep side of the edge (the shallow cells reach a little past it)
-            // is not the parallel passes' to cover: it left short stubs at a wall's foot.
-            let steep_side = matches!(self.edge.nearest_side(p, half + self.cell), Some((_, false)));
+            // is not the parallel passes' to cover: it left short stubs at a wall's foot. Too far
+            // from the edge to tell by it, the cell's own mark says so: read as shallow there, a
+            // fine stepover left a row of stubs up a big fillet (George, 2026-12-23).
+            let steep_side = match self.edge.nearest_side(p, half + self.cell) {
+                Some((_, shallow)) => !shallow,
+                None => sp.index_of(p).is_some_and(|k| !sp.shallow[k]),
+            };
             !steep_side && self.index.near(p, half, &|_| false) > half
-        })
+        };
+        // Ground outside the boundary is nobody's to cover.
+        open(q)
+            || (-k..=k).any(|i| {
+                let t = half * i as f64 / k as f64;
+                let p = [q[0] + t * n[0], q[1] + t * n[1]];
+                open(p) && parallel::inside(region, p, p)
+            })
     }
 }
 
@@ -455,17 +499,118 @@ impl Band {
 /// tip height's slope there, read from exact drops.
 pub(crate) type Steepness<'a> = &'a (dyn Fn([f64; 2], Stop) -> Result<f64, SurfaceError> + Sync);
 
+/// Where the steep contours leave a strip bare beside the steep edge: from the first loop, at the
+/// first point, up the steep side along the second (unit, seen from above), how far off passes
+/// should go to close it.
+pub(crate) type Bare<'a> = &'a (dyn Fn([f64; 2], [f64; 2], Stop) -> Result<Vec<f64>, SurfaceError> + Sync);
+
+/// A loop seen from above without the dips round outside corners where the tool only rolls over a
+/// sharp edge.
+pub(crate) type Undipped<'a> = &'a dyn Fn(Vec<[f64; 2]>, Stop) -> Result<Vec<[f64; 2]>, SurfaceError>;
+
+/// How far (in stepovers) one place of a loop past the edge may be from the next, off the edge.
+const PAST_EDGE_STEP: f64 = 0.35;
+
+/// Loops just past the steep edge, on its steep side, where `bare` says the contours lie too far
+/// apart: on a fillet contours a stepdown apart are up to two stepovers apart over the part where
+/// it is least steep, and left a strip along the whole fillet (George's part, 2026-12-23). In
+/// stretches at least `min_run` long, gaps shorter than the `tool` is wide cut through, so a loop goes
+/// on round a corner instead of lifting over it. `e`: how far off the edge
+/// the first loop runs.
+#[allow(clippy::too_many_arguments)]
+fn past_the_edge(
+    region: &[Vec<[f64; 2]>],
+    outlines: &[Vec<[f64; 2]>],
+    e: f64,
+    w: f64,
+    min_run: f64,
+    tool: f64,
+    climb: bool,
+    bare: Bare,
+    stop: Stop,
+) -> Result<Vec<Vec<[f64; 2]>>, SurfaceError> {
+    let mut out = Vec::new();
+    for outline in outlines {
+        stop.check()?;
+        let closed = is_closed(outline);
+        let edge = densified(outline, 0.5 * w);
+        let Some(last) = edge.len().checked_sub(1).filter(|&l| l >= 2) else { continue };
+        // At each point of the edge: on the first loop, and the way up the steep side, square to
+        // the edge.
+        let square = |i: usize| -> Option<([f64; 2], [f64; 2])> {
+            let before = i.checked_sub(1).unwrap_or(if closed { last - 1 } else { 0 });
+            let after = if i < last { i + 1 } else { [last, 1][usize::from(closed)] };
+            let (a, b, p) = (edge.get(before)?, edge.get(after)?, edge.get(i)?);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = dx.det_hypot(dy);
+            // The shallow side is on the edge's left.
+            let up = [dy / len, -dx / len];
+            (len > 0.0).then(|| ([p[0] - e * up[0], p[1] - e * up[1]], up))
+        };
+        let flag = stop.flag();
+        let asked = solidcraft_cam_par::try_map(edge.len(), |i| {
+            let stop = Stop::quiet(flag);
+            stop.check()?;
+            match square(i) {
+                Some((on, up)) if parallel::inside(region, on, on) => bare(on, up, stop),
+                _ => Ok(Vec::new()),
+            }
+        })?;
+        // Joined into loops: each place to the loop that was about as far off the edge just before,
+        // over a short stretch with none.
+        let long = (2.0 * min_run.max(tool) / w).ceil() as usize;
+        let mut runs: Vec<Vec<(usize, f64)>> = Vec::new();
+        for (i, offs) in asked.iter().enumerate() {
+            for &off in offs {
+                let before =
+                    runs.iter_mut().find(|r| r.last().is_some_and(|&(k, o)| k < i && i - k <= long && (o - off).abs() <= PAST_EDGE_STEP * w));
+                match before {
+                    Some(r) => {
+                        if let Some(&(k, o)) = r.last() {
+                            let share = |j: usize| (j - k) as f64 / (i - k) as f64;
+                            r.extend((k + 1..i).map(|j| (j, o + share(j) * (off - o))));
+                        }
+                        r.push((i, off));
+                    }
+                    None => runs.push(vec![(i, off)]),
+                }
+            }
+        }
+        for run in runs {
+            let mut pts: Vec<[f64; 2]> = run
+                .iter()
+                .filter_map(|&(i, off)| square(i).map(|(on, up)| [on[0] + off * up[0], on[1] + off * up[1]]))
+                .filter(|&p| parallel::inside(region, p, p))
+                .collect();
+            if closed && run.first().is_some_and(|r| r.0 == 0) && run.last().is_some_and(|r| r.0 == last) {
+                pts = closed_up(pts);
+            }
+            // The loops have the shallow side on their right.
+            if climb {
+                pts.reverse();
+            }
+            if length(&pts) >= min_run {
+                out.push(pts);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Halvings when placing the steep edge across the cells' outline.
 const EDGE_HALVINGS: u32 = 8;
 
-/// The steep part's outline as polylines, in an index for distances. Marching squares on the
+/// Polylines.
+type Lines = Vec<Vec<[f64; 2]>>;
+
+/// The steep part's outline as polylines, and in an index for distances. Marching squares on the
 /// cells' marks (read at their middles) say where the outline runs and in which order; each of
 /// its points is then moved, square to the outline, to where the part's own steepness reads 1,
 /// found by halving on exact drops (George, 2026-12-06: loops measured from the cells'
 /// staircase came out "really wiggly"). Moving each point along its own normal keeps the
 /// points in order (placing them along the grid's pairs did not: neighbouring points swapped
 /// and the edge zigzagged). A point the steepness does not change sign near stays put.
-fn steep_edge(sp: &Split, tol: f64, steepness: Option<Steepness>, stop: Stop) -> Result<SegIndex, SurfaceError> {
+fn steep_edge(sp: &Split, tol: f64, steepness: Option<Steepness>, stop: Stop) -> Result<(SegIndex, Lines), SurfaceError> {
     // The mask at the cells' middles, with a ring of shallow round it so every outline closes.
     let (n, m) = (sp.n + 2, sp.m + 2);
     let mut v = vec![0.0; (n + 1) * (m + 1)];
@@ -480,6 +625,7 @@ fn steep_edge(sp: &Split, tol: f64, steepness: Option<Steepness>, stop: Stop) ->
     let lo = middle(0, 0);
     let hi = middle(n, m);
     let mut index = SegIndex::new(lo, hi, 2.0 * sp.cell);
+    let mut lines = Vec::new();
     for (mut pts, closed) in contours(&v, n, m, 0.5, &middle, &linear) {
         if let Some(steep) = steepness {
             stop.check()?;
@@ -531,8 +677,9 @@ fn steep_edge(sp: &Split, tol: f64, steepness: Option<Steepness>, stop: Stop) ->
         let (take_in, leave_out) = if steepness.is_some() { (tol, tol) } else { (0.1 * sp.cell, 0.5 * sp.cell) };
         let line = if closed && pts.len() >= 3 { closed_up(sampled(&fit_band(&pts, take_in, leave_out).segs, tol)) } else { pts };
         index.add(&line, 0);
+        lines.push(line);
     }
-    Ok(index)
+    Ok((index, lines))
 }
 
 /// Marching squares on the corner values `d - level`: polylines with the near side (below the
@@ -656,7 +803,6 @@ fn sampled(segs: &[Seg2], tol: f64) -> Vec<[f64; 2]> {
             }
             // The fit makes lines and arcs only; any other piece is taken by its ends.
             other => {
-                use solidcraft_math::prelude::*;
                 let (a, b) = (other.start(), other.end());
                 out.push([a.x, a.y]);
                 out.push([b.x, b.y]);
@@ -733,6 +879,11 @@ fn length(run: &[[f64; 2]]) -> f64 {
     run.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
 }
 
+/// From `p` to the end of an open run.
+fn end_distance(run: &[[f64; 2]], p: [f64; 2]) -> f64 {
+    run.last().map_or(f64::INFINITY, |q| (q[0] - p[0]).det_hypot(q[1] - p[1]))
+}
+
 fn start_distance(run: &[[f64; 2]], p: [f64; 2]) -> f64 {
     if is_closed(run) {
         run.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min)
@@ -774,7 +925,9 @@ mod tests {
     #[test]
     fn loops_wrap_the_steep_square_at_their_levels_with_the_edge_on_the_left() {
         let band = EdgeBand { width: 3.0, tool_diameter: 10.0 };
-        let Planned::Band(b) = plan(&region(), &split(), &band, 1.0, 0.01, true, None, Stop::NEVER).unwrap() else { panic!("no band") };
+        let Planned::Band(b) = plan(&region(), &split(), &band, 1.0, 0.01, true, false, None, None, None, Stop::NEVER).unwrap() else {
+            panic!("no band")
+        };
         assert!(b.runs.len() >= 3, "{} runs", b.runs.len());
         // Each run is closed and keeps its own distance from the square (to the band cell, the
         // tolerance and a split cell, the smoothed edge cutting the square's corners), and
@@ -790,7 +943,7 @@ mod tests {
             assert!(area > 0.0, "clockwise round the steep square");
         }
         // Conventional runs the other way.
-        let Planned::Band(c) = plan(&region(), &split(), &band, 1.0, 0.01, false, None, Stop::NEVER).unwrap() else { panic!() };
+        let Planned::Band(c) = plan(&region(), &split(), &band, 1.0, 0.01, false, false, None, None, None, Stop::NEVER).unwrap() else { panic!() };
         let area: f64 = c.runs[0].windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum();
         assert!(area < 0.0);
     }
@@ -800,7 +953,7 @@ mod tests {
         // The boundary passes 1.5 off the square's right side: the outer loops cross it.
         let region = vec![vec![[0.5, 0.5], [13.5, 0.5], [13.5, 19.5], [0.5, 19.5]]];
         let band = EdgeBand { width: 3.0, tool_diameter: 10.0 };
-        let Planned::Band(b) = plan(&region, &split(), &band, 1.0, 0.01, true, None, Stop::NEVER).unwrap() else { panic!() };
+        let Planned::Band(b) = plan(&region, &split(), &band, 1.0, 0.01, true, false, None, None, None, Stop::NEVER).unwrap() else { panic!() };
         assert!(b.runs.iter().any(|r| !is_closed(r)), "no open run");
         for run in &b.runs {
             for &p in run {
@@ -812,10 +965,10 @@ mod tests {
     #[test]
     fn parallel_passes_stay_off_the_band_but_reach_its_last_loop() {
         let band = EdgeBand { width: 3.0, tool_diameter: 10.0 };
-        let Planned::Band(b) = plan(&region(), &split(), &band, 1.0, 0.01, true, None, Stop::NEVER).unwrap() else { panic!() };
+        let Planned::Band(b) = plan(&region(), &split(), &band, 1.0, 0.01, true, false, None, None, None, Stop::NEVER).unwrap() else { panic!() };
         // Along y = 10, from the square's side outwards: no pass inside the band, passes past it.
-        assert!(!b.parallel_at([12.6, 10.0], [0.0, 1.0], 1.0));
-        assert!(b.parallel_at([18.0, 10.0], [0.0, 1.0], 1.0));
+        assert!(!b.parallel_at(&region(), &split(), [12.6, 10.0], [0.0, 1.0], 1.0));
+        assert!(b.parallel_at(&region(), &split(), [18.0, 10.0], [0.0, 1.0], 1.0));
     }
 }
 
@@ -840,7 +993,7 @@ mod round_tests {
             .collect();
         let sp = Split::for_tests([0.0, 0.0], cell, n, m, shallow);
         let steep = move |p: [f64; 2], _s: Stop| -> Result<f64, SurfaceError> { Ok(r0 / (p[0] - c[0]).hypot(p[1] - c[1]).max(1e-9)) };
-        let edge = steep_edge(&sp, 0.01, Some(&steep), Stop::NEVER).unwrap();
+        let (edge, _) = steep_edge(&sp, 0.01, Some(&steep), Stop::NEVER).unwrap();
         let mut worst: f64 = 0.0;
         for a in 0..360 {
             let t = (a as f64).to_radians();
@@ -867,7 +1020,7 @@ mod round_tests {
         assert_eq!(bad, 0, "points read on the wrong side or at the wrong distance");
         let region = vec![vec![[0.25, 0.25], [19.75, 0.25], [19.75, 19.75], [0.25, 19.75]]];
         let band = EdgeBand { width: 3.0, tool_diameter: 10.0 };
-        let Planned::Band(b) = plan(&region, &sp, &band, 1.0, 0.01, true, Some(&steep), Stop::NEVER).unwrap() else { panic!() };
+        let Planned::Band(b) = plan(&region, &sp, &band, 1.0, 0.01, true, false, Some(&steep), None, None, Stop::NEVER).unwrap() else { panic!() };
         for run in &b.runs {
             let rr: Vec<f64> = run.iter().map(|p| (p[0] - c[0]).hypot(p[1] - c[1])).collect();
             let lo = rr.iter().copied().fold(f64::INFINITY, f64::min);
@@ -894,10 +1047,14 @@ mod round_tests {
         let middle: Vec<[f64; 2]> = (0..=10).flat_map(|i| (0..=10).map(move |j| [6.5 + 0.4 * i as f64, 4.0 + 1.2 * j as f64])).collect();
         let covered = |b: &Band| middle.iter().filter(|&&p| b.index.near(p, 0.5 * w + b.cell + 0.02, &|_| false).is_finite()).count();
         let wide = EdgeBand { width: 2.0, tool_diameter: 12.0 };
-        let Planned::Band(b) = plan(&strip_region, &sp, &wide, w, 0.01, true, None, Stop::NEVER).unwrap() else { panic!("no band") };
+        let Planned::Band(b) = plan(&strip_region, &sp, &wide, w, 0.01, true, false, None, None, None, Stop::NEVER).unwrap() else {
+            panic!("no band")
+        };
         assert_eq!(covered(&b), middle.len(), "loops fill the narrow strip");
         let small = EdgeBand { width: 2.0, tool_diameter: 2.0 };
-        let Planned::Band(c) = plan(&strip_region, &sp, &small, w, 0.01, true, None, Stop::NEVER).unwrap() else { panic!("no band") };
+        let Planned::Band(c) = plan(&strip_region, &sp, &small, w, 0.01, true, false, None, None, None, Stop::NEVER).unwrap() else {
+            panic!("no band")
+        };
         assert!(covered(&c) < middle.len() / 2, "the strip's middle stays parallel: {} of {}", covered(&c), middle.len());
         assert!(c.runs.len() < b.runs.len());
     }

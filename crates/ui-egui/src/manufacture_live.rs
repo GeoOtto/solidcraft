@@ -12,6 +12,7 @@ use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
 use crate::manufacture_generate::Generating;
+use crate::manufacture_operation_form::StrategyChoice;
 use crate::manufacture_warnings::Line;
 use crate::manufacture_window::{Checks, Then};
 use crate::ui_kit;
@@ -44,6 +45,10 @@ pub(crate) struct Live {
     /// The operation this form stopped a Generate's work on: closed without saving, or with live
     /// updates switched off, that toolpath is due again.
     pub(crate) took_over: Option<String>,
+    /// The type picked in the form.
+    choice: Option<StrategyChoice>,
+    /// The saved operation the form edits, while the form has it as another type.
+    other_type: Option<String>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -58,6 +63,25 @@ impl Live {
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
         self.shown.as_ref().map(|(t, current)| (t, *current))
+    }
+
+    /// The saved operation whose toolpath is of a type the open form has changed: not drawn.
+    pub(crate) fn other_type(&self) -> Option<&str> {
+        self.other_type.as_deref()
+    }
+
+    /// The form's type now, and the operation it edits. A toolpath of the type it had before says
+    /// nothing about the new one, so it is no longer drawn, not even faded, nor made.
+    pub(crate) fn type_is(&mut self, doc: &Document, editing: Option<&str>, choice: StrategyChoice) {
+        if self.choice.replace(choice).is_some_and(|was| was != choice) {
+            self.shown = None;
+            self.job = None;
+        }
+        let saved = editing.and_then(|id| {
+            let (si, oi) = doc.manufacture.find_operation(id)?;
+            StrategyChoice::of_kind(&doc.manufacture.setups.get(si)?.operations.get(oi)?.kind)
+        });
+        self.other_type = editing.filter(|_| saved.is_some_and(|s| s != choice)).map(str::to_string);
     }
 
     /// What to check on the form's toolpath, for the pop-up: why the form as it is now could not be
@@ -87,6 +111,7 @@ impl Live {
         if let Some(job) = &self.job {
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
             let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.work.elapsed()));
+            let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
             return Some(Checks { line, then: Then::Stop, tone: ui_kit::StatusTone::Dim });
         }
         if let Some(why) = self.why_not() {

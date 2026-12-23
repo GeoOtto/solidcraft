@@ -952,7 +952,10 @@ fn finishing_passes_over_a_hole_until_it_is_drilled() {
                 .map(|p| p[2])
                 .fold(f64::INFINITY, f64::min)
         };
-        let said = t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("1 hole(s) not drilled yet")));
+        let said = t
+            .findings
+            .iter()
+            .any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("1 hole not drilled yet was passed over (")));
         (low(15.0), low(42.0), said)
     };
     let (hole, pocket, said) = read(&s, &covered);

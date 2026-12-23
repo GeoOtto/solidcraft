@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
+use model::{Compensation, Coolant, DEFAULT_SIZE_TOLERANCE, Operation, OperationKind, ProbeUpdate, Setup, Stock, Tool, Wcs, WorkOffset};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
@@ -55,12 +55,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
-        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed); leave_on?: [{operation, walls?: mm, floors?: mm}] (stock earlier contours and pockets of the setup now leave for this one) → operation: id"),
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); feeds_folder_as_read? (fill from it as last read, without looking again); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed); leave_on?: [{operation, walls?: mm, floors?: mm}] (stock earlier contours and pockets of the setup now leave for this one) → operation: id"),
     CommandSpec::new("cam.operation.update", "Edit Toolpath", crate::checked!("cam.operation.update", operation_update))
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; fill?: [field] (take from the shop's table again); leave_on?: [{operation, walls?: mm, floors?: mm}] (as cam.operation.create) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again); leave_on?: [{operation, walls?: mm, floors?: mm}] (as cam.operation.create) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Toolpath", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
@@ -492,6 +492,9 @@ fn followed_words(setups: &[Setup], picks: &[model::ZeroPick], moved: &[String])
 /// Where `picks` put `setup`'s zero, in design coordinates, against the design and program as they
 /// stand, or why they do not, in words.
 fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick]) -> std::result::Result<[f64; 3], String> {
+    // A vise joined to the part stands where that is from this setup's zero, not from the one it was
+    // sent with.
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let st = s.world_state().map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
@@ -1122,6 +1125,10 @@ fn new_kind(v: &Value) -> Value {
     v
 }
 
+fn read_compensation(cmd: &str, v: &Value) -> Result<Compensation> {
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`compensation` must be computer, wear, inverse_wear or control"))
+}
+
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
     serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
@@ -1156,7 +1163,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Contour3d { .. } => "Contour",
         S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
-        S::Probe(_) => "Probe",
+        S::Probe(p) if p.update == ProbeUpdate::WorkOffset => "Probe",
+        S::Probe(_) => "Probe Geometry",
         S::Scribe { .. } => "Scribe",
         S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
@@ -1196,6 +1204,7 @@ pub const OPERATION_TYPES: &[(&str, &str, &str)] = &[
     ("cam.operation.bore", "bore", "Bore"),
     ("cam.operation.trace", "trace", "Trace"),
     ("cam.operation.probe", "probe", "Probe"),
+    ("cam.operation.probe_geometry", "probe", "Probe Geometry"),
     ("cam.operation.engrave", "engrave", "Engrave"),
     ("cam.operation.adaptive3d", "adaptive3d", "3D Adaptive"),
     ("cam.operation.parallel", "parallel3d", "Parallel"),
@@ -1229,6 +1238,10 @@ fn typed_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Valu
         Some(t) if t == tag => {}
         Some(t) => return Err(bad(cmd, format!("`kind` is a {t} operation: use cam.operation.create or this type's own command"))),
     }
+    // Probe Geometry measures a size: with nothing said it only checks it.
+    if cmd == "cam.operation.probe_geometry" {
+        strategy.entry("update").or_insert_with(|| json!({"set": "check_size", "tolerance": DEFAULT_SIZE_TOLERANCE}));
+    }
     create_operation(cmd, s, &p)
 }
 
@@ -1243,7 +1256,7 @@ macro_rules! typed_operations {
                 .icon($icon)
                 .contract(&OP_CREATE)
                 .output(output_schema_for::<OperationId>)
-                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before? → operation: id"),
+                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; before? → operation: id"),
         )*];
     };
 }
@@ -1260,6 +1273,7 @@ typed_operations! {
     "cam.operation.bore", "Bore", "cam_bore", operation_bore;
     "cam.operation.trace", "Trace", "cam_trace", operation_trace;
     "cam.operation.probe", "Probe", "cam_probe", operation_probe;
+    "cam.operation.probe_geometry", "Probe Geometry", "cam_probe_geometry", operation_probe_geometry;
     "cam.operation.adaptive3d", "3D Adaptive", "cam_adaptive_3d", operation_adaptive3d;
     "cam.operation.parallel", "Parallel", "cam_parallel", operation_parallel;
     "cam.operation.steep_shallow", "Steep and Shallow", "cam_steep_shallow", operation_steep_shallow;
@@ -1318,7 +1332,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
             Some(v) => read_coolant(cmd, v)?,
             None => coolant,
         },
-        compensation: Default::default(),
+        compensation: r.compensation.as_ref().map(|v| read_compensation(cmd, v)).transpose()?.unwrap_or_default(),
         kind,
         suppressed: false,
         edits: Vec::new(),
@@ -1332,7 +1346,8 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
         let mut fields = super::manufacture_feeds::untyped_of_new(typed, r.preset.is_some(), &r.fill);
-        let shop = super::manufacture_feeds::Shop::to_fill(folder, r.feeds_folder_away, &mut fields, typed, true);
+        let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
+        let shop = super::manufacture_feeds::Shop::to_fill(folder, look, &mut fields, typed, true);
         super::manufacture_feeds::fill(&mut op, &fields, r.coolant.is_some(), &shop, &s.doc.manufacture, &s.doc.manufacture.setups[si]);
     }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
@@ -1440,6 +1455,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = &r.coolant {
         op.coolant = read_coolant(CMD, v)?;
     }
+    if let Some(v) = &r.compensation {
+        op.compensation = read_compensation(CMD, v)?;
+    }
     if let Some(v) = r.suppressed {
         op.suppressed = v;
     }
@@ -1469,7 +1487,7 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
             kind: r.kind.is_some(),
             speeds: [r.spindle_rpm, r.cutting_feed, r.plunge_feed],
             folder: r.feeds_folder.as_deref(),
-            away: r.feeds_folder_away,
+            look: super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read),
             fill: &r.fill,
         },
         &s.doc.manufacture,

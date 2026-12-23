@@ -356,7 +356,7 @@ fn things_to_check_never_push_the_buttons_away() {
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
         let mut pressed = None;
         let mut out = ctx.run_ui(input, |ui| {
-            pressed = with_pinned_checks(ui, "test_checks", None, Some(&checks), |ui| {
+            pressed = with_pinned_checks(ui, "test_checks", false, None, Some(&checks), |ui| {
                 ui.label("a box");
                 form_buttons(ui, || Err("never pressed".into()), &mut None, &mut None);
             });
@@ -377,6 +377,48 @@ fn things_to_check_never_push_the_buttons_away() {
     let (pressed, at) = frame(vec![button(false)]);
     assert_eq!(pressed, Some(Then::Show));
     assert_eq!(at(tr!("ui.cam.save")), Some(save));
+}
+
+/// A form scrolled to its end keeps its rows in place when it gets a row shorter, and what is left
+/// of one that gets much shorter is in sight, not scrolled past.
+#[test]
+fn a_form_that_gets_shorter_is_never_scrolled_past() {
+    use crate::manufacture_window::with_pinned_checks;
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let mut time = 0.0;
+    // Where the last of `rows` rows is.
+    let mut frame = |rows: usize, events: Vec<egui::Event>| {
+        time += 0.5;
+        let mut last = Rect::NOTHING;
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            with_pinned_checks(ui, "test_rows", false, None, None, |ui| {
+                for _ in 0..rows {
+                    last = ui.allocate_exact_size(egui::vec2(50.0, 20.0), egui::Sense::hover()).0;
+                }
+            });
+        });
+        out.textures_delta.clear();
+        last
+    };
+    frame(60, vec![]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(60, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel]);
+    let end = (0..20).map(|_| frame(60, vec![])).last().unwrap();
+    assert!(end.bottom() < 400.0 && end.top() > 250.0, "at its end: {end:?}");
+    let shorter = (0..4).map(|_| frame(59, vec![])).last().unwrap();
+    assert!((shorter.top() - (end.top() - (end.height() + ctx.global_style().spacing.item_spacing.y))).abs() < 0.5, "{end:?} to {shorter:?}");
+    for rows in [30, 12, 3] {
+        let left = (0..4).map(|_| frame(rows, vec![])).last().unwrap();
+        assert!(left.top() >= 0.0 && left.bottom() <= 400.0, "{rows} rows left: {left:?}");
+    }
 }
 
 /// Nothing on a new operation's form is blank (George, 2026-12-23: "our rule that nothing is

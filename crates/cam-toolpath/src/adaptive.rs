@@ -50,6 +50,11 @@ use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_
 /// The entry helix's centre-path radius, as fractions of the tool radius, tried in turn.
 pub const HELIX_RADII: [f64; 2] = [0.5, 0.25];
 
+/// With no ramp angle the tool plunges at the entry and cuts its ring there at the floor: rings
+/// this much smaller (fractions of the tool radius) are tried after [`HELIX_RADII`], so a narrow
+/// piece a plunge can enter is cut rather than left out for want of a helix it never runs.
+pub const PLUNGE_RING_RADII: [f64; 2] = [0.125, 0.0625];
+
 /// Chains of new front shorter than this (mm) are rounding where two boundaries meet, not front.
 const MIN_CHAIN: f64 = 1e-3;
 
@@ -231,6 +236,23 @@ pub fn plan_with<K: Regions>(
     style: FrontStyle,
     stop: Stop,
 ) -> Result<Plan, ToolpathError> {
+    plan_entering(kernel, regions, cutter, radial_stock, ae, helix, style, false, stop)
+}
+
+/// [`plan_with`], told whether each piece is entered by a plunge (no ramp angle), which also
+/// tries the smaller rings of [`PLUNGE_RING_RADII`].
+#[allow(clippy::too_many_arguments)]
+fn plan_entering<K: Regions>(
+    kernel: &K,
+    regions: &[Region2],
+    cutter: Cutter,
+    radial_stock: f64,
+    ae: f64,
+    helix: Option<f64>,
+    style: FrontStyle,
+    plunge: bool,
+    stop: Stop,
+) -> Result<Plan, ToolpathError> {
     check_regions(regions)?;
     if regions.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -255,7 +277,7 @@ pub fn plan_with<K: Regions>(
         });
     }
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, cutter), style, stop, &|_| {}, spreader(), None)?;
+    let mut plan = plan_centres(kernel, l0, r, ae, &helix_radii(helix, cutter, plunge), style, stop, &|_| {}, spreader(), None)?;
     plan.asked_helix = helix;
     Ok(plan)
 }
@@ -265,13 +287,20 @@ pub fn plan_with<K: Regions>(
 /// uncut), or [`HELIX_RADII`] alone when none is asked for. A tool known not to cut at its centre
 /// keeps the asked helix only (Vera: a smaller orbit can leave a post its dead centre rides down
 /// onto); a piece it doesn't fit is left uncut and named ([`NoEntry`]).
-fn helix_radii(helix: Option<f64>, cutter: Cutter) -> Vec<f64> {
+///
+/// Entered by a plunge (`plunge`, no ramp angle), the smaller rings of [`PLUNGE_RING_RADII`]
+/// follow, for a tool not known to be unable to cut at its centre.
+fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> Vec<f64> {
     let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
-    match helix {
-        Some(h) if cutter.centre_cutting == Some(false) => vec![h],
+    let mut radii: Vec<f64> = match helix {
+        Some(h) if cutter.centre_cutting == Some(false) => return vec![h],
         Some(h) => std::iter::once(h).chain(smaller.filter(|s| *s < h)).collect(),
         None => smaller.collect(),
+    };
+    if plunge && cutter.centre_cutting != Some(false) {
+        radii.extend(PLUNGE_RING_RADII.iter().map(|f| f * cutter.radius));
     }
+    radii
 }
 
 /// The plan of the tool-centre region `l0` (its pieces each entered and cleared on their own).
@@ -1649,6 +1678,8 @@ fn piece_plan_rounding<K: Regions>(
     let limit_angle = side_cut_angle(ae, r);
     // The widest the next front may be: narrower after one that would leave a post standing.
     let mut widest = f64::INFINITY;
+    // What the fronts had cleared (mm²) when one last added next to nothing.
+    let mut idle: Option<f64> = None;
     while fronts.len() < MAX_LEVELS {
         stop.check()?;
         let (was_rounder, was_met) = (rounder, met);
@@ -1755,8 +1786,13 @@ fn piece_plan_rounding<K: Regions>(
             continue;
         }
         let built = built.map(|((next, chains), w, plain)| {
-            let more = next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + 1e-6;
-            if more || rounder <= air_round { ((next, chains), w, plain) } else { ((prev.clone(), Vec::new()), w, None) }
+            let (at, before) = (next.iter().map(area_of).sum::<f64>(), prev.iter().map(area_of).sum::<f64>());
+            let more = at > before + 1e-6;
+            // At today's round a front that clears next to nothing past the last is cut once and no
+            // more: the same sliver of chain came back front after front, up to the most there may
+            // be, and a whole face was left uncut (Bill's 30 x 12 in part, 2026-12-23).
+            let again = at <= before + POST_LEAST && idle.replace(at).is_some_and(|last| at <= last + POST_LEAST);
+            if !again && (more || rounder <= air_round) { ((next, chains), w, plain) } else { ((prev.clone(), Vec::new()), w, None) }
         });
         // Reaching farther than the tool's radius (its load, the thin walls it took, or a gap its
         // round closed), a front can leave a post between it and the last: again, narrower where
@@ -1810,7 +1846,7 @@ fn piece_plan_rounding<K: Regions>(
             continue;
         }
         if chains.is_empty() {
-            let unreached = match reached_the_wall(kernel, &piece, &prev, stop) {
+            let unreached = match reached_the_wall(kernel, &piece, &prev, r, stop) {
                 Err(ToolpathError::Kernel(_)) if go_back(&mut fronts, &mut prev, &mut settling) => {
                     base = None;
                     continue;
@@ -2682,14 +2718,34 @@ type Settled = ((Vec<Region2>, Vec<Chain>), f64, Option<(Vec<Region2>, Vec<Chain
 /// Checks exactly that the fronts, now ended, reached the whole piece: the fronts can stop
 /// growing short of the wall where their bands are built a little short (see [`chain_band`]),
 /// and stopping there silently would leave floor uncut. Anything of `piece` outside the last
-/// front region wider than [`MIN_FRONT_WIDTH`] is named by a point of it, to be reported and left.
-fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
+/// front region wider than [`MIN_FRONT_WIDTH`] is named by a point of it, to be reported and left,
+/// unless the tool (radius `r`) cut all it would cut there from beside it: where the fronts close
+/// in on the middle of a wide face, a spot the tool's centre never went over is no stock left (a
+/// plain 30 x 12 in face was red for one, 2026-12-23).
+fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], r: f64, stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
     let left = kernel.region_boolean(std::slice::from_ref(piece), last, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     if left.is_empty() {
         return Ok(None);
     }
     let wide = offset_regions_until(kernel, &left, -MIN_FRONT_WIDTH, stop)?;
-    Ok(wide.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()))
+    if wide.is_empty() {
+        return Ok(None);
+    }
+    let stands = |spot: &Region2| -> Result<f64, ToolpathError> {
+        let there = offset_regions_until(kernel, std::slice::from_ref(spot), r, stop)?;
+        let cut = offset_regions_until(kernel, last, r, stop)?;
+        let left = kernel.region_boolean(&there, &cut, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        Ok(left.iter().map(area_of).sum())
+    };
+    for spot in &wide {
+        match stands(spot) {
+            Ok(area) if area <= POST_LEAST => {}
+            // What the kernel can't measure is named.
+            Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(spot.outer.segs.first().map(|s| s.start())),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
 }
 
 /// The width of the front that grows from the tool-centre path `from`: `ae`, or less where an
@@ -3466,7 +3522,8 @@ pub fn adaptive_with<K: Regions>(
         (Some(_), Some(d)) => Some((d - 2.0 * cutter.radius) / 2.0),
         _ => None,
     };
-    let plan = plan_with(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, stop)?;
+    let plunge = passes.ramp_angle.is_none();
+    let plan = plan_entering(kernel, regions, cutter, passes.radial_stock_to_leave, ae, helix, style, plunge, stop)?;
     let levels = depth_levels(passes)?;
     cut_plan_spread(kernel, plan, regions, cutter, passes, &levels, ae, feeds, stop, spreader())
 }
@@ -4395,14 +4452,15 @@ pub fn clear_level_kept<K: Regions>(
     if let Some(m) = material {
         check_regions(m)?;
     }
+    let plunge = entry.ramp_angle.is_none();
     let work = || {
         // The floor is only read when no material is given.
         let (plan, floor) = match area {
-            Area::Floor(f) => (plan_with(kernel, f, cutter, entry.radial_stock, ae, helix, style, stop)?, f.to_vec()),
+            Area::Floor(f) => (plan_entering(kernel, f, cutter, entry.radial_stock, ae, helix, style, plunge, stop)?, f.to_vec()),
             Area::ToolCentre(t) => {
                 let began = slow_start();
                 let planning = |share: f64| progress(PLAN_SHARE * share);
-                let mut plan = plan_centres(kernel, t.to_vec(), r, ae, &helix_radii(helix, cutter), style, stop, &planning, spread, air)?;
+                let mut plan = plan_centres(kernel, t.to_vec(), r, ae, &helix_radii(helix, cutter, plunge), style, stop, &planning, spread, air)?;
                 slow_end(began, "clearing: planning the passes");
                 plan.asked_helix = helix;
                 (plan, if material.is_some() { Vec::new() } else { grow(kernel, t, r, stop)? })

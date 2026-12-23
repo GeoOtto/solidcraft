@@ -25,7 +25,7 @@ use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartR
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
 pub use place::{
-    Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, bottom_of, hold_stock_in, joints, mount_place,
+    Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, bottom_of, hold_stock_in, jaw_points, joints, mount_place,
     offset_on_machine, place, stock_bounds,
 };
 
