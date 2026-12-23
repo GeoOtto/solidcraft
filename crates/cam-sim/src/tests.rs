@@ -4948,3 +4948,31 @@ fn nothing_is_sure_after_a_move_that_could_not_be_followed() {
     let sure = sure_in_a_plate(plate(), 1.0, &[(slot(into), flat(10.0)), (next, flat(10.0))]);
     assert!(sure.len() == 1 && sure[0].1.iter().map(|e| e.move_index).eq([1]), "{sure:?}");
 }
+
+/// A boss on a plate shares a face with it, and the walk up a column lands on that face, where
+/// the distance is 0: the column is one run through both, not two a step apart (Verify Vera on
+/// #684). A real gap still splits it.
+#[test]
+fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
+    struct Stacked([BoxSolid; 2]);
+    impl Obstacle for Stacked {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            Ok(self.0[0].signed_distance(p)?.min(self.0[1].signed_distance(p)?))
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0[0].min, self.0[1].max)
+        }
+    }
+    let wide = |z0: f64, z1: f64| BoxSolid { min: Vec3::new(0.0, 0.0, z0), max: Vec3::new(200.0, 200.0, z1) };
+    let frame = Rigid3::frame(Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    for (gap, runs) in [(0.0, 1), (0.5, 2)] {
+        let solid = Stacked([wide(0.0, 24.0), wide(24.0 + gap, 36.0)]);
+        let s = DexelStock::from_solid(&solid, &frame, [80.0, 80.0, -1.0], [90.0, 90.0, 40.0], 1.0, &|| false).unwrap().unwrap();
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let col = s.column(i, j);
+            assert_eq!(col.len(), runs, "gap {gap}: {col:?}");
+            assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
+        }
+    }
+}
