@@ -41,7 +41,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
-use crate::engagement::{engagement, side_cut_angle, uncut_area};
+use crate::engagement::{engagement, side_cut_angle, uncut_area, uncut_area_near};
 use crate::geom2::{TOL, arc_meets_seg, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
 use crate::pocket::{link_inside, stay_down_within};
@@ -228,7 +228,7 @@ pub fn plan_with<K: Regions>(
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
     }
-    if !(ae.is_finite() && ae > 0.0 && ae <= r) {
+    if !(ae.is_finite() && ae > 0.0 && ae <= most_load(style) * r) {
         return Err(ToolpathError::Parameter { name: "radial width of cut", value: ae });
     }
     if !(radial_stock.is_finite() && r + radial_stock > 0.0) {
@@ -1620,8 +1620,11 @@ fn piece_plan_rounding<K: Regions>(
     let mut rounder = air_round;
     let mut met = !grow_round;
     let limit_angle = side_cut_angle(ae, r);
+    // The widest the next front may be: narrower after one that would leave a post standing.
+    let mut widest = f64::INFINITY;
     while fronts.len() < MAX_LEVELS {
         stop.check()?;
+        let (was_rounder, was_met) = (rounder, met);
         // After rounded fronts, what is left is the corners' rests beyond the smallest blends:
         // their width keeps to the blends' (the blends' arcs are too short for `front_width`).
         // (Not when the kernel refused the rounded fronts early: then much may be left.)
@@ -1629,7 +1632,8 @@ fn piece_plan_rounding<K: Regions>(
         let w0 = match last_rho {
             Some(rho) => width_from(&fronts).min(concave_width(rho, r, ae).max(MIN_WIDTH_FRACTION * ae)),
             None => width_from(&fronts),
-        };
+        }
+        .min(widest);
         let mut built = None;
         let mut last_err = None;
         // Where two fronts close round an island they can meet at a point, and the kernel
@@ -1727,6 +1731,27 @@ fn piece_plan_rounding<K: Regions>(
             let more = next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + 1e-6;
             if more || rounder <= air_round { ((next, chains), w, plain) } else { ((prev.clone(), Vec::new()), w, None) }
         });
+        // Reaching farther than the tool's radius (its load, the thin walls it took, or a gap its
+        // round closed), a front can leave a post between it and the last: again, narrower where
+        // its width did it, else less round.
+        if let Some(((next, chains), w, plain)) = &built
+            && !chains.is_empty()
+            && (*w > r + TOL || plain.is_some() && *w + rounder.max(air_round) > r + TOL)
+            && leaves_post(kernel, &piece, &prev, next, chains, (*w <= r + TOL).then_some(plain.as_ref()).flatten().map(|p| p.1.as_slice()), r, stop)?
+        {
+            if *w <= r + TOL && rounder > air_round {
+                rounder = stalled_round(rounder, air_round, ae);
+                met = true;
+                base = None;
+                continue;
+            }
+            if w0 > r / 2.0 {
+                widest = w0 * POST_NARROWER;
+                (rounder, met) = (was_rounder, was_met);
+                continue;
+            }
+        }
+        widest = f64::INFINITY;
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless
         // the kernel refuses that check too.
@@ -1792,7 +1817,7 @@ fn piece_plan_rounding<K: Regions>(
         // from here (George 2026-12-16, "cut like Fusion"; the fronts would be chopped into short
         // pieces against it).
         if style == FrontStyle::Sharp && !piece.holes.is_empty() {
-            match island_rings(kernel, &piece, &prev, r, ae, stop) {
+            match rings_whole(kernel, &piece, &prev, r, ae, stop) {
                 Ok(Some(rings)) => {
                     for (region, chains) in rings {
                         push(&mut fronts, &mut pos, region, chains, ae, 0.0);
@@ -1810,6 +1835,103 @@ fn piece_plan_rounding<K: Regions>(
         }
     }
     Err(ToolpathError::TooManyPasses)
+}
+
+/// The most side load [`plan`] takes, as a multiple of the tool radius: George's .600 in on a .75 in
+/// tool. Only the [`FrontStyle::Sharp`] passes are checked for posts, so the others keep to the radius.
+pub fn most_load(style: FrontStyle) -> f64 {
+    if style == FrontStyle::Sharp { MOST_LOAD } else { 1.0 }
+}
+
+/// See [`most_load`].
+pub const MOST_LOAD: f64 = 1.6;
+
+/// How much narrower a front is tried again when it would leave a post standing.
+const POST_NARROWER: f64 = 0.9;
+
+/// The least area (mm²) of stock standing between two passes that counts as a post, not rounding.
+const POST_LEAST: f64 = 0.01;
+
+/// Whether cutting `chains`, from the front `prev` to the front `next`, leaves stock standing
+/// between them that no pass reaches: possible once a front reaches farther than the tool's radius
+/// `r` (two passes meeting at a corner cover less of it than a straight pair). A post lies in
+/// `next`, farther than `r` from `prev` and from every chain: past a chain the tool's own radius
+/// covers it, and by the piece's edge the finish ring does. Exact ([`uncut_area_near`]), looked for
+/// round points a radius apart along the chains and along `prev`'s edge off the walls; for a front no
+/// wider than the radius only where its round closed a gap, along the chains `plain` it had there.
+#[allow(clippy::too_many_arguments)]
+fn leaves_post<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    prev: &[Region2],
+    next: &[Region2],
+    chains: &[Chain],
+    plain: Option<&[Chain]>,
+    r: f64,
+    stop: Stop,
+) -> Result<bool, ToolpathError> {
+    let walls: Vec<Seg2> = piece.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let mut swept = boundary_segs(prev);
+    swept.extend(chains.iter().flat_map(|c| c.segs.iter().copied()));
+    let along = plain.unwrap_or(chains).iter().map(|c| c.segs.as_slice());
+    let before = prev.iter().filter(|_| plain.is_none()).flat_map(|g| g.loops()).map(|l| l.segs.as_slice());
+    let mut looks: Vec<Vec2> = Vec::new();
+    for path in along.chain(before) {
+        // How far on the next point to look round is.
+        let mut to_go = 0.0;
+        for s in path {
+            let len = s.length();
+            while to_go <= len {
+                looks.push(s.point_at(if len > TOL { to_go / len } else { 0.0 }));
+                to_go += r;
+            }
+            to_go -= len;
+        }
+    }
+    looks.retain(|p| walls.iter().all(|w| w.distance_to(*p) > TOL));
+    if plain.is_some() {
+        looks.retain(|p| chains.iter().flat_map(|c| &c.segs).all(|s| s.distance_to(*p) > TOL));
+    }
+    swept.extend(walls);
+    for at in looks {
+        stop.check()?;
+        match uncut_area_near(kernel, next, prev, &swept, at, r, 2.0 * r) {
+            Ok(area) if area <= POST_LEAST => {}
+            // What the kernel can't measure is taken as a post: a narrower front, never a refusal.
+            Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(true),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
+/// [`island_rings`] no wider apart than leaves no post between them.
+fn rings_whole<K: Regions>(
+    kernel: &K,
+    piece: &Region2,
+    prev: &[Region2],
+    r: f64,
+    ae: f64,
+    stop: Stop,
+) -> Result<Option<Vec<(Vec<Region2>, Vec<Chain>)>>, ToolpathError> {
+    let mut width = ae;
+    loop {
+        let rings = island_rings(kernel, piece, prev, r, width, stop)?;
+        let Some(made) = rings.as_ref().filter(|_| width > r + TOL) else { return Ok(rings) };
+        let mut last = prev;
+        let mut post = false;
+        for (region, chains) in made {
+            if leaves_post(kernel, piece, last, region, chains, None, r, stop)? {
+                post = true;
+                break;
+            }
+            last = region;
+        }
+        if !post {
+            return Ok(rings);
+        }
+        width = (width * POST_NARROWER).max(r);
+    }
 }
 
 /// The radius of the arcs a pass eases out of the cut on and the next eases in on, as a multiple
@@ -3744,7 +3866,7 @@ pub fn clear_level_air<K: Regions>(
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
     }
-    if !(ae.is_finite() && ae > 0.0 && ae <= r) {
+    if !(ae.is_finite() && ae > 0.0 && ae <= most_load(style) * r) {
         return Err(ToolpathError::Parameter { name: "radial width of cut", value: ae });
     }
     if !(z.is_finite() && entry.from.is_finite() && entry.from >= z) {

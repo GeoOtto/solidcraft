@@ -286,9 +286,29 @@ pub fn uncut_area<K: Regions>(
     centre: Vec2,
     radius: f64,
 ) -> Result<f64, ToolpathError> {
-    let material = Material::new(kernel, floor, removed, swept, centre, radius)?;
-    let reach = radius + 1e-9;
-    let mut curves: Vec<Seg2> = vec![Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU }];
+    uncut_area_near(kernel, floor, removed, swept, centre, radius, radius)
+}
+
+/// [`uncut_area`] inside the disc of radius `disc` round `centre`, whatever the radius `tool` of the
+/// tool that made the sweeps.
+pub fn uncut_area_near<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    removed: &[Region2],
+    swept: &[Seg2],
+    centre: Vec2,
+    tool: f64,
+    disc: f64,
+) -> Result<f64, ToolpathError> {
+    if !(disc.is_finite() && disc > 0.0) {
+        return Err(ToolpathError::Parameter { name: "radius looked round", value: disc });
+    }
+    let mut material = Material::new(kernel, floor, removed, swept, centre, tool)?;
+    if disc > tool {
+        material.near = swept.iter().filter(|s| s.distance_to(centre) < tool + disc + 1e-9).collect();
+    }
+    let reach = disc + 1e-9;
+    let mut curves: Vec<Seg2> = vec![Seg2::Arc { center: centre, radius: disc, start: 0.0, sweep: TAU }];
     for c in material.curves() {
         if c.distance_to(centre) > reach {
             continue;
@@ -330,7 +350,7 @@ pub fn uncut_area<K: Regions>(
     for piece in &pieces {
         let Some(n) = piece.derivative(0.5).normalized().map(|u| u.perp()) else { continue };
         let m = piece.point_at(0.5);
-        let side = |q: Vec2| -> Result<bool, ToolpathError> { Ok(q.dist(centre) < radius && material.holds(q)?) };
+        let side = |q: Vec2| -> Result<bool, ToolpathError> { Ok(q.dist(centre) < disc && material.holds(q)?) };
         let (left, right) = (side(m + n * 1e-6)?, side(m - n * 1e-6)?);
         if left && !right {
             area += piece.area_term();
