@@ -3024,6 +3024,14 @@ fn a_cleared_box_is_not_filled_again_until_it_is_left() {
         }
     }
     let at = focused.expect("a box of the form has the cursor");
+    // A box that follows another keeps following while that one is typed in.
+    form.bottom = "12.5 mm".into();
+    frame(&mut form, vec![]);
+    let follows = form.stepdown.clone();
+    assert_ne!(follows, filled);
+    form.bottom = form.filled.bottom.clone().unwrap();
+    frame(&mut form, vec![]);
+    assert_eq!(form.stepdown, filled);
     form.stepdown.clear();
     frame(&mut form, vec![]);
     frame(&mut form, vec![]);
