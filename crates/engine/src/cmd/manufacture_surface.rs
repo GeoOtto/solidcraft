@@ -24,6 +24,7 @@ use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::search::Surface;
 use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
+use solidcraft_cam_toolpath::floor_left::floor_left;
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
@@ -411,7 +412,21 @@ fn make_3d(
         Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
-            let floors: Vec<[f64; 2]> = exact.flat_heights().into_iter().map(|h| [h, h + passes.axial_stock_to_leave.max(0.0)]).collect();
+            // Picked faces and those of a surface group too, each with its own group's stock.
+            let floors: Vec<[f64; 2]> = exact
+                .flat_heights()
+                .into_iter()
+                .filter_map(|(g, h)| {
+                    let left = match g.checked_sub(1).map(|g| surfaces.get(g).map(|g| &g.role)) {
+                        None => passes.axial_stock_to_leave,
+                        Some(Some(SurfaceRole::Cut { axial_stock_to_leave, .. })) => *axial_stock_to_leave,
+                        // Kept off or ridden on, never cut down to.
+                        Some(_) => return None,
+                    };
+                    Some([h, h + left.max(0.0)])
+                })
+                .collect();
+            let every_flat = *flats && surfaces.iter().all(|g| matches!(g.role, SurfaceRole::Cut { .. }));
             let flats = if *flats { floors.iter().map(|f| f[1]).collect() } else { Vec::new() };
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
@@ -482,6 +497,17 @@ fn make_3d(
             )
             .map_err(|e| e.to_string())?;
             let mut found = got.findings;
+            // A floor left high is red whatever the reason, read from the moves and the part itself.
+            // A fixture in the way is named already.
+            let standing = stock.or(prism.as_ref().map(|p| p as &dyn Remaining));
+            if let Some(standing) = standing
+                && !found.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
+                && let Some(floor) = floor_left(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, every_flat, &got.moves, stop)
+                    .map_err(|e| e.to_string())?
+            {
+                let why = "stock is left standing on a flat floor here: no roughing pass goes over it at the depth asked".to_string();
+                found.insert(0, Finding { at: floor.at, kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+            }
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
@@ -1303,16 +1329,22 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 Some(None) => f64::NEG_INFINITY,
                 None => f64::INFINITY,
             };
-            if to[2] >= floor
-                && to[2] < whole
+            // Where stock stands under the start as well (a floor the roughing left), the column
+            // goes down to over that floor and the rest is fed at the start itself: beside a boss
+            // the feed never starts over the boss's top (Bill's run, 2026-12-23).
+            let over = if floor > to[2] { [to[0], to[1], floor + OVER_FLOOR] } else { to };
+            if over[2] < whole.min(p[2])
                 && from.is_some()
-                && let Some((q, back)) = clear_column(tops, p, to, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
-                    .or_else(|| column_beside(tops, p, to, radius, clearance))
+                && let Some((q, back)) = clear_column(tops, p, over, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
+                    .or_else(|| column_beside(tops, p, over, radius, clearance))
             {
                 fed.changed += 1;
                 out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
-                out.push(Move { to: [q[0], q[1], to[2]], ..m.clone() });
+                out.push(Move { to: [q[0], q[1], over[2]], ..m.clone() });
                 out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed: plunge_feed, role: MoveRole::LeadIn, ..m.clone() }));
+                if over[2] > to[2] {
+                    out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+                }
                 continue;
             }
             // No such column: what stands within the disc may be a wall's leftover or stock no
@@ -1358,6 +1390,10 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     *moves = out;
     fed
 }
+
+/// How far (mm) over the height a rapid down may reach over a floor's stock a column beside is
+/// asked for, so the same floor under the column does not count as standing in it.
+const OVER_FLOOR: f64 = 0.05;
 
 /// How far to the side (mm) [`column_beside`] looks, nearest first: past a wall's leftover (its
 /// skin and [`WALL_LEFT`]), and little enough that the tool, feeding back, covers next to no floor

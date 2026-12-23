@@ -39,6 +39,7 @@ mod error;
 pub mod face;
 pub mod figures;
 pub mod fixtures;
+pub mod floor_left;
 pub mod keep_clear;
 mod geom2;
 mod grow;
