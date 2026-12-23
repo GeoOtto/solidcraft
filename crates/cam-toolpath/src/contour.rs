@@ -889,6 +889,15 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
     let Some(d) = first.start_tangent().normalized() else {
         return Ok(None);
     };
+    // An outline round this one (a floor picked with the boss on it) is no wall to a lead of this
+    // one, which stands on it: the floor's own walls are the fence's.
+    let mid = first.mid();
+    let mut own: Vec<&Region2> = Vec::new();
+    for region in keep {
+        if place != RegionPlace::Outside || kernel.region_place(region, mid).map_err(ToolpathError::kernel)? != RegionPlace::Inside {
+            own.push(region);
+        }
+    }
     let free = d.perp();
     let mut rho = radius;
     for _ in 0..4 {
@@ -898,7 +907,7 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         // Exact: neither arc meets a loop of the kept-out region except where it touches the
         // contour at `p`, and the lead-in's middle lies on the free side.
         let mut fits = true;
-        'loops: for region in keep {
+        'loops: for region in own.iter() {
             for lp in region.loops() {
                 for seg in &lp.segs {
                     let meets = arc_meets_seg(&lead_in, seg).into_iter().chain(arc_meets_seg(&lead_out, seg));
@@ -912,7 +921,7 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         if fits {
             let q = lead_in.mid();
             let mut inside_any = false;
-            for region in keep {
+            for region in own.iter() {
                 inside_any |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
             }
             fits = match place {
