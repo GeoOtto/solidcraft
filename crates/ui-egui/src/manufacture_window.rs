@@ -1195,9 +1195,7 @@ fn program_view(
                 });
             }
             // A toolpath's findings show as a badge under its operation, once it is made.
-            if w.generating.as_ref().and_then(|job| job.row(&oid)).is_none()
-                && crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid)
-            {
+            if w.generating.as_ref().and_then(|job| job.row(&oid)).is_none() && crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 3.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
@@ -1273,6 +1271,7 @@ fn program_view(
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+        crate::manufacture_toolpath_view::colour_key(app, ui);
         ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths"));
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {

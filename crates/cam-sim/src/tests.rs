@@ -390,6 +390,51 @@ fn a_horizontal_tool_cuts_its_cylinder_out_of_the_side() {
 }
 
 #[test]
+fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
+    // Cuts and overlaps look only at the band under the leaning tool: the answer is still each
+    // column's own line through the tool, whichever way it leans.
+    let flutes = |k: ToolPart| k == ToolPart::Flutes;
+    for t in [flat(10.0), tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 30.0, 6.0)] {
+        let c = Cutter::from_tool(&t).unwrap();
+        for k in 0..48 {
+            let turn = f64::from(k) * std::f64::consts::TAU / 24.0;
+            let lean: f64 = if k % 2 == 0 { 0.9553 } else { 0.3 };
+            let axis = Vec3::new(lean.det_sin() * turn.det_cos(), lean.det_sin() * turn.det_sin(), lean.det_cos());
+            let tip = Vec3::new(50.0 + 0.37 * f64::from(k), 20.0 - 0.21 * f64::from(k), 14.0);
+            let mut s = block();
+            // Uneven material: an earlier upright cut.
+            s.cut_pose(&c, Vec3::new(55.0, 18.0, 16.0), Vec3::Z);
+            let (nx, ny) = s.dims();
+            let before = s.clone();
+            let deepest = s.overlap(&c, tip, axis, flutes);
+            let removed = s.cut_pose(&c, tip, axis);
+            let (mut most, mut taken) = (0.0f64, 0.0);
+            for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                let (x, y) = before.center(i, j);
+                let mut cut = Vec::new();
+                c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
+                let held: f64 = before.column(i, j).iter().map(|(a, b)| b - a).sum();
+                let left: f64 = s.column(i, j).iter().map(|(a, b)| b - a).sum();
+                // Halfway up each piece left, no cut may reach.
+                for &(a, b) in s.column(i, j) {
+                    let mid = (a + b) / 2.0;
+                    assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
+                }
+                for &(p, q) in &cut {
+                    for &(a, b) in before.column(i, j) {
+                        most = most.max(q.min(b) - p.max(a));
+                    }
+                }
+                taken += held - left;
+            }
+            assert!(near(deepest.unwrap_or(0.0), most, 1e-9), "{k}: {deepest:?} for {most}");
+            // Each column stands for a 0.5 × 0.5 mm square.
+            assert!(taken > 1.0 && near(removed, taken * 0.25, 1e-6 * taken), "{k}: {taken} {removed}");
+        }
+    }
+}
+
+#[test]
 fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
     let mut s = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.1).unwrap();
     // A 118° drill of radius 5 to 10 deep: a cylinder down to where the cone starts,
@@ -3299,4 +3344,172 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     let mut cut_short = run_ends(&runs, &[], &opts, &|| false).unwrap();
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
+}
+
+/// The minimum of a convex function on `lo..=hi` by golden-section search.
+fn golden_min_reference(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    const G: f64 = 0.618_033_988_749_894_8;
+    let (mut a, mut b) = (lo, hi);
+    let mut c = b - G * (b - a);
+    let mut d = a + G * (b - a);
+    let (mut fc, mut fd) = (f(c), f(d));
+    for _ in 0..60 {
+        if (b - a).abs() < 1e-12 {
+            break;
+        }
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - G * (b - a);
+            fc = f(c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + G * (b - a);
+            fd = f(d);
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// The bottom of a vertical tool's sweep along a sloped line (cut_vertical) is the lowest of a
+/// few candidate points, never above the golden-section search it replaced or any of 4,000
+/// samples along the line, for every tool shape that widens (Sam's 3D speed measure
+/// 2026-12-21). Every candidate is a real height of the sweep, so it is never below either.
+#[test]
+fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 25.0, 40.0, 12.7),
+        tool(ToolKind::ChamferMill, 6.35, 0.0, 3.2, 20.0, 6.35),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let mut rng = Lcg(7);
+    let mut candidates = Vec::new();
+    for t in &tools {
+        let Ok(c) = Cutter::from_tool(t) else { continue };
+        if !c.flutes_widen() {
+            continue;
+        }
+        let radius = c.max_radius(|k| k == ToolPart::Flutes);
+        let flute = c.flute_length();
+        let profile = c.bottom_profile();
+        // The profile answers the cutter's own bottom, to the last bit, at every distance.
+        for k in 0..=20_000 {
+            let d = radius * 1.01 * k as f64 / 20_000.0;
+            assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+        }
+        for st in &profile {
+            for d in [st.from, st.to, st.to + 1e-13, st.to - 1e-13] {
+                assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+            }
+        }
+        for _ in 0..400 {
+            // A line `p` from the axis, the column's reach ±√(R² - p²) along it, a slope.
+            let p = rng.range(0.0, radius * 0.999);
+            let reach = (radius * radius - p * p).sqrt();
+            let (u0, u1) = (rng.range(-reach, reach), rng.range(-reach, reach));
+            let (u0, u1) = (u0.min(u1), u0.max(u1));
+            let s = [0.0, rng.range(-0.2, 0.2), rng.range(-3.0, 3.0), rng.range(-40.0, 40.0)][(rng.next() * 4.0) as usize % 4];
+            let f = |u: f64| s * u + c.flute_bottom(p.det_hypot(u).min(radius)).unwrap_or(flute);
+            candidates.clear();
+            crate::cutter::sweep_low_candidates(&profile, p, s, &mut candidates);
+            // A few points, however many pieces the corner is made of.
+            assert!(candidates.len() <= 3, "{:?}: {} candidates", t.kind, candidates.len());
+            let mut low = f(u0).min(f(u1));
+            for &u in &candidates {
+                if u > u0 && u < u1 {
+                    low = low.min(f(u));
+                }
+            }
+            let golden = f(golden_min_reference(f, u0, u1));
+            let sampled = (0..=4000).map(|k| f(u0 + (u1 - u0) * k as f64 / 4000.0)).fold(f64::INFINITY, f64::min);
+            assert!(
+                low <= golden + 1e-9 && low <= sampled + 1e-9,
+                "{:?}: p {p} s {s} u {u0}..{u1}: {low} vs golden {golden}, sampled {sampled}",
+                t.kind
+            );
+        }
+    }
+}
+
+/// A setup turned over cuts the stock with the tool pointing up from below: the same sweep as
+/// straight down, upside down, to the last bit, and what a tool stepped finely along the same
+/// lines takes (SurfCAM row 215, 2026-12-23: the stock of a flipped bar took 113 s stepped).
+#[test]
+fn a_cut_from_below_is_the_cut_from_above_upside_down() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 6.0, 40.0, 12.7),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let up = Vec3::Z;
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let turned = |v: Vec3| Vec3::new(v.x, v.y, -v.z);
+    let line = |from: Vec3, to: Vec3, axis: Vec3| crate::motion::Span {
+        move_index: 0,
+        from,
+        to,
+        axis_from: axis,
+        axis_to: axis,
+        rapid: false,
+        feed: 1000.0,
+    };
+    let mut rng = Lcg(11);
+    for t in &tools {
+        let c = Cutter::from_tool(t).unwrap();
+        assert!(c.flutes_widen(), "{:?}", t.kind);
+        let block = DexelStock::boxed([0.0, 0.0, -20.0], [40.0, 30.0, 0.0], 0.5).unwrap();
+        let mut above = block.clone();
+        let mut below = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+        let mut at = Vec3::new(5.0, 5.0, -3.0);
+        for k in 0..60 {
+            let to = Vec3::new(rng.range(-5.0, 45.0), rng.range(-5.0, 35.0), rng.range(-14.0, 2.0));
+            // Level, sloped, straight down and standing still.
+            let to = match k % 4 {
+                0 => Vec3::new(to.x, to.y, at.z),
+                1 => Vec3::new(at.x, at.y, to.z),
+                2 if k % 8 == 2 => at,
+                _ => to,
+            };
+            let part = |_: ToolPart| true;
+            assert_eq!(above.overlap(&c, to, up, part), below.overlap(&c, turned(to), down, part), "{:?} pose {k}", t.kind);
+            let (span, flipped) = (line(at, to, up), line(turned(at), turned(to), down));
+            let (took, took_below) = (above.cut_span(&c, &span), below.cut_span(&c, &flipped));
+            assert!(near(took, took_below, 1e-6), "{:?} cut {k}: {took} vs {took_below}", t.kind);
+            // Stepped finely from below, one cut on its own: never more than the sweep takes,
+            // and all of it but the slivers between the steps.
+            if k % 10 < 4 {
+                let fresh = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+                let (mut swept, mut stepped) = (fresh.clone(), fresh);
+                swept.cut_span(&c, &flipped);
+                let n = 1500;
+                for i in 0..=n {
+                    stepped.cut_pose(&c, flipped.at(i as f64 / n as f64).tip, down);
+                }
+                let (nx, ny) = swept.dims();
+                for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                    let long = |s: &DexelStock| s.column(i, j).iter().map(|(a, b)| b - a).sum::<f64>();
+                    let more = long(&stepped) - long(&swept);
+                    assert!((-1e-6..0.6).contains(&more), "{:?} cut {k} column {i},{j}: {more} mm", t.kind);
+                }
+                // On a slope a step stands up to one step's drop off the lowest place, anywhere
+                // over the block's 40 x 30 mm.
+                let drop = (span.to.z - span.from.z).abs() / n as f64 * 40.0 * 30.0;
+                let more = stepped.volume() - swept.volume();
+                assert!(more < 0.5 + drop, "{:?} cut {k}: {more} cubic mm against {drop}", t.kind);
+            }
+            at = to;
+        }
+        assert!(above.volume() < block.volume() * 0.95, "{:?} cut next to nothing", t.kind);
+        let (nx, ny) = above.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            let over: Vec<(f64, f64)> = below.column(i, j).iter().rev().map(|&(a, b)| (-b, -a)).collect();
+            assert_eq!(above.column(i, j), &over[..], "{:?} column {i},{j}", t.kind);
+        }
+    }
 }
