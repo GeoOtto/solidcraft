@@ -102,6 +102,7 @@ pub(crate) enum Field {
     FloorStock,
     Stepdown,
     Stepover,
+    OptimalLoad,
     FineStepdown,
     StepUp,
     Flats,
@@ -157,6 +158,7 @@ impl Field {
         F::FloorStock,
         F::Stepdown,
         F::Stepover,
+        F::OptimalLoad,
         F::FineStepdown,
         F::StepUp,
         F::Flats,
@@ -210,6 +212,7 @@ impl Field {
             F::FloorStock => "axial_stock",
             F::Stepdown => "stepdown",
             F::Stepover => "stepover",
+            F::OptimalLoad => "optimal_load",
             F::FineStepdown => "fine_stepdown",
             F::StepUp => "step_up",
             F::Flats => "flats",
@@ -257,14 +260,14 @@ impl Field {
         }
     }
 
-    /// Its label on the form for a toolpath of type `s`.
-    pub(crate) fn label(self, s: StrategyChoice) -> &'static str {
+    /// Its label on the form.
+    pub(crate) fn label(self) -> &'static str {
         match self {
             F::WallStock => tr!("ui.cam_op_radial_stock"),
             F::FloorStock => tr!("ui.cam_op_axial_stock"),
             F::Stepdown => tr!("ui.cam_op_stepdown"),
-            F::Stepover if matches!(s, S::Adaptive | S::Adaptive3d) => tr!("ui.cam_op_optimal_load"),
             F::Stepover => tr!("ui.cam_op_stepover"),
+            F::OptimalLoad => tr!("ui.cam_op_optimal_load"),
             F::FineStepdown => tr!("ui.cam_op_fine_stepdown"),
             F::StepUp => tr!("ui.cam_op_step_up"),
             F::Flats => tr!("ui.cam_op_flats"),
@@ -318,7 +321,7 @@ impl Field {
             // Never below 0: less than nothing left cuts into the part on every new toolpath.
             F::WallStock | F::FloorStock => from(1.0),
             F::Stepdown => over(10.0),
-            F::Stepover => over(1.0),
+            F::Stepover | F::OptimalLoad => over(1.0),
             F::FineStepdown | F::FinishStepover | F::Peck => over(5.0),
             F::BorePitch | F::CapWidth => over(20.0),
             F::LeadRadius => from(1.0),
@@ -375,7 +378,8 @@ impl Field {
         match self {
             F::WallStock | F::FloorStock | F::Ramp | F::RampAngle | F::LeadRadius | F::Clearance | F::Retract => s.has_passes(),
             F::Stepdown => s.has_passes() && !matches!(s, S::Parallel | S::Flow | S::Blend | S::Bore),
-            F::Stepover => s.has_passes() && !matches!(s, S::Slot | S::Contour3d),
+            F::Stepover => s.has_passes() && !matches!(s, S::Slot | S::Contour3d | S::Adaptive | S::Adaptive3d),
+            F::OptimalLoad => matches!(s, S::Adaptive | S::Adaptive3d),
             F::FineStepdown | F::StepUp | F::Flats => s == S::Adaptive3d,
             F::RoughPasses | F::FinishPasses | F::FinishStepover => s == S::Contour,
             F::LightCuts => matches!(s, S::Adaptive | S::Adaptive3d),
@@ -405,8 +409,8 @@ impl Field {
             F::WallStock => &mut f.radial_stock,
             F::FloorStock => &mut f.axial_stock,
             F::Stepdown => &mut f.stepdown,
-            F::Stepover if matches!(f.strategy, S::Adaptive | S::Adaptive3d) => &mut f.optimal_load,
             F::Stepover => &mut f.stepover,
+            F::OptimalLoad => &mut f.optimal_load,
             F::FineStepdown => &mut f.fine_stepdown,
             F::RoughPasses => &mut f.rough_passes,
             F::FinishPasses => &mut f.finish_passes,
@@ -688,25 +692,28 @@ impl Mine {
 }
 
 /// The boxes a new tool fills again whatever they held (`OperationForm::take_tool`).
-const TOOL_FILLS: [Field; 3] = [F::Stepdown, F::Stepover, F::LeadRadius];
+const TOOL_FILLS: [Field; 4] = [F::Stepdown, F::Stepover, F::OptimalLoad, F::LeadRadius];
 
 fn read_length(doc: &Document, form: &OperationForm, text: &str) -> Option<f64> {
     form.eval(doc, text, ValueKind::Length).ok().filter(|v| v.is_finite())
 }
 
 /// Put the person's defaults in the form's boxes: when it opens, and again when its tool or type
-/// changes. A box the person changed keeps what it holds, and so does every box of a toolpath
+/// changes, or the defaults themselves do (Reset all with a form open). A box the person changed keeps what it holds, and so does every box of a toolpath
 /// opened as it was saved, until another tool is picked for it.
 pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
-    if form.mine.saved != *saved {
+    let changed = form.mine.saved != *saved;
+    if changed {
         form.mine.saved.clone_from(saved);
     }
     if form.kept_kind.is_some() {
         return;
     }
     let now = (form.tool.clone(), form.strategy);
+    // Stepover and optimal load share the shop table's slot: the one just come to has none yet.
+    let mut spacing_swapped = false;
     match form.mine.filled_for.replace(now.clone()) {
-        Some(was) if was == now => return,
+        Some(was) if was == now && !changed => return,
         Some((tool, strategy)) => {
             if tool != now.0 {
                 for f in TOOL_FILLS {
@@ -717,6 +724,11 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
             if form.editing.is_none() && (strategy == S::Contour) != (now.1 == S::Contour) {
                 form.mine.typed.remove(&F::Stepdown);
             }
+            // It gives a 3D type its own tolerance again too.
+            if form.editing.is_none() && now.1.is_3d() && (!strategy.is_3d() || strategy.tolerance() != now.1.tolerance()) {
+                form.mine.typed.remove(&F::Tolerance);
+            }
+            spacing_swapped = F::OptimalLoad.applies(strategy) != F::OptimalLoad.applies(now.1);
         }
         None if form.editing.is_some() => {
             form.mine.typed = Field::ALL.iter().copied().collect();
@@ -738,7 +750,11 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
         let own = usable(doc, saved, field, now.1).and_then(|a| held(doc, form, field, &a));
         if let Some(own) = own {
             fill(form, field, own);
-        } else if form.mine.filled.remove(&field).is_some_and(|was| was == field.get(form)) {
+        } else if form.mine.filled.remove(&field).is_some_and(|was| was == field.get(form))
+            || (spacing_swapped
+                && matches!(field, F::Stepover | F::OptimalLoad)
+                && table_slot(field).and_then(|i| form.shop_filled.get(i)).is_some_and(Option::is_none))
+        {
             // The last type had a default of the person's, this one has none.
             let shop = shop_held(doc, form, field);
             fill_shop(form, field, shop);
@@ -762,7 +778,7 @@ fn held(doc: &Document, form: &OperationForm, field: Field, amount: &Amount) -> 
     let tool = doc.manufacture.tool(&form.tool);
     let diameter = tool.map(|t| t.diameter).filter(|d| *d > 0.0);
     let most = match field {
-        F::Stepover => diameter,
+        F::Stepover | F::OptimalLoad => diameter,
         F::Stepdown => tool.map(|t| t.flute_length).filter(|l| *l > 0.0),
         _ => None,
     };
@@ -784,7 +800,7 @@ fn held(doc: &Document, form: &OperationForm, field: Field, amount: &Amount) -> 
 fn table_slot(field: Field) -> Option<usize> {
     let field = match field {
         F::Stepdown => ShopField::Stepdown,
-        F::Stepover => ShopField::Stepover,
+        F::Stepover | F::OptimalLoad => ShopField::Stepover,
         _ => return None,
     };
     ShopField::ALL.iter().position(|f| *f == field)
@@ -967,9 +983,9 @@ pub(crate) fn row<R>(
         let was = field.get(form);
         let saved = form.mine.saved.get(&key(field, form.strategy)).cloned();
         let heading = if field.every() {
-            tr!("ui.cam_my_heading_every", field = field.label(form.strategy)).to_string()
+            tr!("ui.cam_my_heading_every", field = field.label()).to_string()
         } else {
-            tr!("ui.cam_my_heading", field = field.label(form.strategy), kind = form.strategy.label()).to_string()
+            tr!("ui.cam_my_heading", field = field.label(), kind = form.strategy.label()).to_string()
         };
         let shown = match &shop {
             Held::Text(_) if field.every() => {
@@ -1136,7 +1152,7 @@ pub(crate) fn setup_row(
     let now = if text.trim().is_empty() { Some(0.0) } else { read(text) }.map(Amount::Mm);
     let amounts = [(MAKE, now.clone())];
     let menu = if ui_kit::row_menu_wanted(ui.ctx()) {
-        let heading = tr!("ui.cam_my_heading_setup", field = field.label(S::Face));
+        let heading = tr!("ui.cam_my_heading_setup", field = field.label());
         let mut items = items(doc, &heading, field, &amounts, kept.as_ref(), Some(&shop));
         if let Some(back) = items.last_mut() {
             back.enabled = kept.is_some() || text.trim() != shop;

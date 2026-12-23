@@ -997,6 +997,29 @@ fn a_box_keeps_the_cursor_when_its_mark_arrives() {
     assert_eq!(frame(None, vec![]).matches('5').count(), 4);
 }
 
+/// A view turned or moved with the left or middle button held asks no row for its entries: only
+/// the right button does, held and let go.
+#[test]
+fn only_the_right_button_asks_a_row_for_its_entries() {
+    use egui::{Event, Modifiers, PointerButton};
+    for (button, wanted) in [(PointerButton::Primary, false), (PointerButton::Middle, false), (PointerButton::Secondary, true)] {
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<Event>| {
+            let mut asked = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| asked = crate::row_menu_wanted(ui.ctx()));
+            out.textures_delta.clear();
+            asked
+        };
+        let pos = egui::pos2(50.0, 50.0);
+        let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        assert!(!frame(vec![Event::PointerMoved(pos)]));
+        assert_eq!(frame(vec![press(true)]), wanted, "{button:?} down");
+        assert_eq!(frame(vec![Event::PointerMoved(pos + egui::vec2(30.0, 0.0))]), wanted, "{button:?} held");
+        assert_eq!(frame(vec![press(false)]), wanted, "{button:?} let go");
+        assert!(!frame(vec![]));
+    }
+}
+
 /// A right-click opens a form row's own entries on its name as well as in its box, whether the
 /// name is beside the box or over it, and picking one says so.
 #[test]

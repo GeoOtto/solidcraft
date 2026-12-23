@@ -51,10 +51,14 @@ pub struct RowMenu<R> {
 }
 
 /// Whether a row's entries are needed this frame: a right-click is under way or a menu is open.
-/// Rows whose entries take work to make pass none otherwise.
+/// Rows whose entries take work to make pass none otherwise. The other buttons ask for none: the
+/// view is turned and moved with them held, a frame at a time.
 pub fn row_menu_wanted(ctx: &egui::Context) -> bool {
     Menu::any_open(ctx)
-        || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released() || i.pointer.secondary_clicked() || i.key_pressed(egui::Key::F10))
+        || ctx.input(|i| {
+            let right = egui::PointerButton::Secondary;
+            i.pointer.button_down(right) || i.pointer.button_pressed(right) || i.pointer.button_released(right) || i.key_pressed(egui::Key::F10)
+        })
 }
 
 /// Draw a row whose right-click menu starts with `items`. `id` names the row and must stay the

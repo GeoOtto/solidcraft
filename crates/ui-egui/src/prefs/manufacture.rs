@@ -299,10 +299,6 @@ fn mine_list(ui: &mut egui::Ui, app: &mut SolveApp, labels: f32, shop_unit: &'st
 /// One of the person's defaults: its value to change, the shop's, and Reset.
 fn mine_row(ui: &mut egui::Ui, app: &mut SolveApp, group: Group, field: my_defaults::Field, key: &str, shop_unit: &'static str) {
     let Some(amount) = app.preferences.cam_my_defaults.get(key).cloned() else { return };
-    let strategy = match group {
-        Group::Type(s) => s,
-        _ => crate::manufacture_operation_form::StrategyChoice::Face,
-    };
     let at = (key.to_string(), shop_unit);
     if !app.prefs_window.cam_defaults.mine.shop.contains_key(&at) {
         let shop = crate::manufacture_window::shop_defaults(app);
@@ -312,7 +308,7 @@ fn mine_row(ui: &mut egui::Ui, app: &mut SolveApp, group: Group, field: my_defau
     let shop = app.prefs_window.cam_defaults.mine.shop.get(&at).cloned().unwrap_or_default();
     let mut now = None;
     let mut reset = false;
-    ui_kit::settings_row_help(ui, field.label(strategy), tr!("prefs.manufacture.mine_row_help"), |ui| {
+    ui_kit::settings_row_help(ui, field.label(), tr!("prefs.manufacture.mine_row_help"), |ui| {
         let width = Tokens::get().space_24 * 7.0;
         let value = match my_defaults::tick_or_list(field) {
             (true, _) => {

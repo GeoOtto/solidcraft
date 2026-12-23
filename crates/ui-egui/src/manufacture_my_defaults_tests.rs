@@ -193,6 +193,101 @@ fn another_type_gets_its_own_defaults_or_the_shops() {
     assert!(!form.mine.holds(F::WallStock));
 }
 
+/// Stepover and optimal load are two boxes: a pocket's own stepover is gone again on a Face come
+/// to by way of a 2D Adaptive, and one typed in never keeps an own optimal load out.
+#[test]
+fn stepover_and_optimal_load_never_stand_in_for_each_other() {
+    let (mut app, setup) = job();
+    let shops = |app: &mut SolveApp, s| new_form(app, &setup, s, "half");
+    let (face, adaptive) = (shops(&mut app, S::Face).stepover, shops(&mut app, S::Adaptive).optimal_load);
+    let mut form = shops(&mut app, S::Pocket);
+    let doc = &app.session.doc;
+    let to = |form: &mut OperationForm, s, mine: &Saved| {
+        form.switch_strategy(doc, doc.manufacture.tool("half"), s);
+        follow(doc, form, mine);
+    };
+    let mine = saved(&[(F::Stepover, S::Pocket, Amount::OfDiameter(0.3))]);
+    follow(doc, &mut form, &mine);
+    near(mm(doc, &form.stepover), 3.81);
+    to(&mut form, S::Adaptive, &mine);
+    assert_eq!(form.optimal_load, adaptive);
+    assert!(!form.mine.holds(F::OptimalLoad));
+    to(&mut form, S::Face, &mine);
+    assert_eq!(form.stepover, face);
+    assert!(!form.mine.holds(F::Stepover));
+    // Typed in a pocket, then a 2D Adaptive with an own load, and back.
+    let mine = saved(&[(F::OptimalLoad, S::Adaptive, Amount::OfDiameter(0.15))]);
+    let mut form = OperationForm::new(doc, &Value::Null, &setup, S::Pocket);
+    pick_tool(doc, &mut form, "half");
+    follow(doc, &mut form, &mine);
+    form.stepover = "0.111 in".into();
+    form.mine.typed.insert(F::Stepover);
+    to(&mut form, S::Adaptive, &mine);
+    near(mm(doc, &form.optimal_load), 1.905);
+    assert!(form.mine.holds(F::OptimalLoad));
+    to(&mut form, S::Pocket, &mine);
+    assert_eq!(form.stepover, "0.111 in");
+}
+
+/// Another type starts at its own tolerance again, so one typed for the last type doesn't keep
+/// the person's out.
+#[test]
+fn a_tolerance_typed_for_one_type_leaves_room_for_the_next_types_own() {
+    let (mut app, setup) = job();
+    let mine = saved(&[(F::Tolerance, S::Parallel, Amount::Mm(0.05))]);
+    let mut form = new_form(&mut app, &setup, S::Adaptive3d, "half");
+    let doc = &app.session.doc;
+    follow(doc, &mut form, &mine);
+    form.tolerance = "0.007 in".into();
+    form.mine.typed.insert(F::Tolerance);
+    form.switch_strategy(doc, doc.manufacture.tool("half"), S::Parallel);
+    follow(doc, &mut form, &mine);
+    assert!(form.mine.holds(F::Tolerance), "{}", form.tolerance);
+    assert!((mm(doc, &form.tolerance) - 0.05).abs() < 1e-3, "{}", form.tolerance);
+}
+
+/// Reset all in Preferences with a new toolpath's form open: its boxes go back to the shop's and
+/// lose their marks, and one typed in stays.
+#[test]
+fn reset_all_with_a_form_open_takes_the_marks_off() {
+    let (mut app, setup) = job();
+    let shops = new_form(&mut app, &setup, S::Pocket, "half");
+    let mut form = new_form(&mut app, &setup, S::Pocket, "half");
+    let doc = &app.session.doc;
+    let mine = saved(&[
+        (F::WallStock, S::Pocket, Amount::Mm(1.27)),
+        (F::Stepover, S::Pocket, Amount::OfDiameter(0.3)),
+        (F::Clearance, S::Pocket, Amount::Mm(50.8)),
+    ]);
+    follow(doc, &mut form, &mine);
+    assert_ne!((&form.radial_stock, &form.clearance), (&shops.radial_stock, &shops.clearance));
+    form.axial_stock = "0.033 in".into();
+    form.mine.typed.insert(F::FloorStock);
+    follow(doc, &mut form, &Saved::new());
+    assert_eq!((&form.radial_stock, &form.stepover, &form.clearance), (&shops.radial_stock, &shops.stepover, &shops.clearance));
+    assert!(form.mine.filled.is_empty() && form.mine.above == [None, None]);
+    assert_eq!(form.axial_stock, "0.033 in");
+}
+
+/// A contour's stepdown left alone is saved as 0, for Generate to work out; the person's own is a
+/// number they chose, and is saved as that.
+#[test]
+fn an_own_stepdown_is_saved_as_its_number() {
+    let (mut app, setup) = job();
+    let mine = saved(&[(F::Stepdown, S::Contour, Amount::Mm(5.08))]);
+    let mut form = new_form(&mut app, &setup, S::Contour, "half");
+    form.geometry = vec!["Part::F1:+z|F1:-x".into()];
+    (form.spindle_rpm, form.cutting_feed, form.plunge_feed) = ("6000".into(), "50".into(), "20".into());
+    let doc = &app.session.doc;
+    let stepdown = |form: &OperationForm| form.command(doc).expect("reads").1["kind"]["passes"]["stepdown"].as_f64();
+    follow(doc, &mut form, &Saved::new());
+    form.drive_defaults(doc);
+    assert_eq!(stepdown(&form), Some(0.0), "{}", form.stepdown);
+    follow(doc, &mut form, &mine);
+    form.drive_defaults(doc);
+    near(stepdown(&form).expect("a number"), 5.08);
+}
+
 /// A toolpath opened as it was saved shows its own numbers, whatever the person's defaults are
 /// (the coordinator's rule, and what every PC must agree on).
 #[test]

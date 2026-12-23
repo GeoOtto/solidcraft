@@ -200,7 +200,7 @@ impl StrategyChoice {
     }
 
     /// The tolerance a new operation starts at (mm): George's roughing or finishing one.
-    fn tolerance(self) -> f64 {
+    pub(crate) fn tolerance(self) -> f64 {
         if self == StrategyChoice::Adaptive3d { rough_tolerance() } else { finish_tolerance() }
     }
 
@@ -1775,7 +1775,6 @@ impl OperationForm {
     /// 2026-12-17): a contour's stepdown is the full depth (one pass) unless the tool gives one, a
     /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
     /// person typed in stays; one still holding the driven value follows its source.
-    #[cfg(test)]
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
     }
@@ -5210,8 +5209,9 @@ fn stepdown_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot
 
 /// The stepover (or optimal load) row; whether Enter was accepted in it.
 fn stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>, label: &str, help: &str) -> bool {
+    let own = if form.is_adaptive() { Own::OptimalLoad } else { Own::Stepover };
     layout::watch(ui, hot, CutDim::Stepover, |ui| {
-        my_defaults::row(doc, ui, form, Own::Stepover, |ui, form| tip(ui, help, |ui| shop_row(doc, ui, form, ShopField::Stepover, label, "")))
+        my_defaults::row(doc, ui, form, own, |ui, form| tip(ui, help, |ui| shop_row(doc, ui, form, ShopField::Stepover, label, "")))
     })
 }
 
