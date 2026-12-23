@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::json;
 use solidcraft_cam_sim::EventKind;
 use solidcraft_doc::manufacture::model::{
-    Coolant, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn, Toolpath,
+    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn, Toolpath,
 };
 
 use solidcraft_cam_sim::PartCheckOptions;
@@ -486,11 +486,20 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
 }
 
 /// One edge chamfered alone (Open chain): clean as asked, and .010 in deeper a gouge (Verify Vera,
-/// 2026-12-23).
+/// 2026-12-23). Also where the edge runs smoothly on into a rounded corner, and the tool's own round
+/// goes past its end: an orange note, no gouge (Vera on #697).
 #[test]
 fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
+    chamfer_one_edge(false);
+    chamfer_one_edge(true);
+}
+
+fn chamfer_one_edge(rounded_corners: bool) {
     const INCH: f64 = 25.4;
     let (mut s, setup) = plate();
+    if rounded_corners {
+        run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10], [60, 0, 10]], "radius": 0.375 * INCH, "body": "Part"}));
+    }
     let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
     mill["number"] = json!(2);
     mill["kind"] = json!("chamfer_mill");
@@ -504,7 +513,8 @@ fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
         let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).unwrap();
         crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])
     };
-    let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.02 * INCH, "open_chain": true});
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.02 * INCH, "open_chain": true});
     let op = run(
         &mut s,
         "cam.operation.create",
@@ -515,6 +525,8 @@ fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
         .to_string();
     let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
     let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let past_end = t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("goes on smoothly past this end")));
+    assert_eq!(past_end, rounded_corners, "{:?}", t.findings);
     let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
     let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
     assert_eq!(gouges(&check), 0, "{check:?}");
