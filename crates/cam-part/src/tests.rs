@@ -1690,6 +1690,62 @@ fn a_tool_beside_a_loose_corner_is_not_cleared_whole_off_the_facets() {
 }
 
 #[test]
+fn a_corner_radius_linking_over_a_dome_is_cleared_whole_and_every_gouge_is_still_found() {
+    // A face mill with a corner radius touches a slope low on its corner: the quick clear took it
+    // as wide there as its side, so every link of a 3D Adaptive was searched (minutes a job).
+    let base = PartCheckOptions::default();
+    let quick = PartCheckOptions { clearance_limit: base.tolerance, radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..base.clone() };
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 1.5, ..flat(20.0) };
+    let dome = || PartSolid::new(vec![solidcraft_kernel::build::sphere(Vec3::ZERO, 60.0).unwrap()]).unwrap();
+    let facets = crate::FacetSolid::from_part(dome(), base.tolerance / 8.0, base.tolerance).unwrap();
+    let at =
+        |x: f64, y: f64, z: f64, kind| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, z], axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    // The tip where the tool, its corner grown by `radial` and `axial`, touches the dome `deg`
+    // down its side, then `into` mm further in, square to the dome.
+    let tip = |tool: &Tool, deg: f64, radial: f64, axial: f64, into: f64| {
+        let (s, c) = (deg.to_radians().sin(), deg.to_radians().cos());
+        let r = tool.corner_radius;
+        ((60.0 - into) * s + tool.diameter / 2.0 - r + (r + radial) * s, (60.0 - into) * c + (r + axial) * c - r)
+    };
+    let pass = |tool: &Tool, from: f64, radial: f64, axial: f64, into: f64| {
+        let mut moves = Vec::new();
+        for k in 0..3 {
+            let (x, z) = tip(tool, from + 0.5 * f64::from(k), radial, axial, into);
+            // Turned about the dome, so the facets are met every way.
+            let (sn, cs) = (f64::from(k) * 1.9 + from).sin_cos();
+            moves.push(at(x * cs, x * sn, 65.0, MoveKind::Rapid));
+            moves.push(at(x * cs, x * sn, z + 0.5, MoveKind::Rapid));
+            moves.push(at(x * cs, x * sn, z, MoveKind::Linear));
+            moves.push(at(x * cs, x * sn, 65.0, MoveKind::Rapid));
+        }
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    for from in [3.0, 25.0, 50.0, 80.0] {
+        let r = check_part(&pass(&bull, from, 0.5, 0.5, 0.0), &bull, Some(&facets), None, &quick).unwrap();
+        assert!(r.events.is_empty(), "{from}: {:?}", r.events);
+        assert!(r.cells_searched < 5_000, "{from}: {} cells", r.cells_searched);
+    }
+    // Every way of growing the tool, on and into the dome: the check that clears poses whole says
+    // what the one that searches each (its clearances measured further out) says.
+    let mut hits = 0;
+    for (radial, axial) in [(0.5, 0.5), (0.0, 0.0), (0.4, 0.1), (0.1, 0.4), (-0.2, -0.2), (0.3, 0.0)] {
+        for tool in [bull.clone(), Tool { corner_radius: 4.0, ..bull.clone() }, flat(12.0)] {
+            for (from, into) in [(8.0, 0.0), (12.0, 0.013), (35.0, 0.013), (75.0, 0.013), (50.0, 0.2)] {
+                let t = pass(&tool, from, radial, axial, into);
+                let quick = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..quick.clone() };
+                let full = PartCheckOptions { clearance_limit: 2.0 * base.tolerance, ..quick.clone() };
+                let (got, want) =
+                    (check_part(&t, &tool, Some(&facets), None, &quick).unwrap(), check_part(&t, &tool, Some(&facets), None, &full).unwrap());
+                let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+                assert_eq!(moves(&got), moves(&want), "{:?} r{} grown {radial}/{axial} at {from} into {into}", tool.kind, tool.corner_radius);
+                hits += want.events.len();
+            }
+        }
+    }
+    assert!(hits > 20, "{hits}");
+}
+
+#[test]
 fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
     // What is left of the cone is a sliver at the drill's wall, under a millimetre across: in a
     // mesh as coarse as a part this size is first looked at in, it has no triangles.
