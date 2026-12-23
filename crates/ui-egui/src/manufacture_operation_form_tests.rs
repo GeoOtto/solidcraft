@@ -237,7 +237,7 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         form.text = "OP 20".into();
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
-            Geometry::Edges => edges.clone(),
+            Geometry::Edges | Geometry::Curve => edges.clone(),
             // Flow and Blend follow picked faces: they need some.
             Geometry::Surfaces if matches!(choice, StrategyChoice::Flow | StrategyChoice::Blend) => floors.clone(),
             Geometry::Surface | Geometry::Surfaces => Vec::new(),
@@ -346,6 +346,47 @@ fn a_blend_saves_and_reads_back() {
     assert_eq!(back.geometry, floors);
     let (_, again) = back.command(&app.session.doc).unwrap();
     assert_eq!(again["kind"]["extension"], 6.35);
+}
+
+/// Blend between two curves (Fusion's "Offset Passes Using: Curve Selection"): each curve takes
+/// its own edge clicks, the faces stay as picked, and the two save and read back.
+#[test]
+fn a_blend_between_two_curves_picks_each_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Blend);
+    form.geometry = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs
+    };
+    form.bottom = "15 mm".into();
+    let faces = form.geometry.clone();
+    form.blend_from = 1;
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_blend_start"));
+    let front = |q: &Vec3| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9;
+    let left = |q: &Vec3| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9;
+    form.pick_into = PickInto::BlendCurve(0);
+    click_edge(&mut app, front);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.blend_curves[0].len(), 1, "one side of the top, not its whole loop: {:?}", form.note);
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_blend_end"));
+    form.pick_into = PickInto::BlendCurve(1);
+    click_edge(&mut app, left);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.blend_curves[1].len(), 1, "{:?}", form.note);
+    assert_ne!(form.blend_curves[0], form.blend_curves[1]);
+    assert_eq!(form.geometry, faces);
+    refresh_shown(&app, &mut form);
+    assert_eq!(form.shown.curves.len(), 2, "both are lit on the model");
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.blend_from, &back.blend_curves), (1, &form.blend_curves));
+    // Back to the surface boundary, no curve is saved.
+    form.blend_from = 0;
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["curves"].is_null());
 }
 
 /// Bore (holes or bosses, one way round) and Trace (edges, an optional chamfer with no tip offset)

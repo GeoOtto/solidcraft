@@ -414,13 +414,28 @@ pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) 
 /// joins it.
 pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
     let lp = edge_loop(st, s, setup, plane, body, edge);
-    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };
+    let Some(b) = st.body(body).filter(|_| s.doc.manufacture.setup(setup).is_some()) else { return Chain::one(edge) };
     let all = b.body.edge_faces_and_points();
     let q = solidcraft_kernel::query::Query::of(&b.body);
     if lp.len() > 1 {
         let ends: Vec<Option<ChainEnds>> = lp.iter().map(|e| chain_ends(&q, all.get(*e).map(|(_, p)| p), *e)).collect();
         return Chain { reversed: loop_senses(&ends), edges: lp, closed: true, capped: false };
     }
+    run_through(st, s, setup, plane, body, edge, level)
+}
+
+/// The edges of `body` that run on smoothly from edge `edge` both ways, whatever their height:
+/// one click's worth of a curve on a surface (Blend's start and end curves). Never a whole loop
+/// round a face with corners in it, which would hold both curves.
+pub fn smooth_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
+    run_through(st, s, setup, plane, body, edge, false).edges
+}
+
+/// [`edge_chain`]'s smooth chain through `edge`.
+fn run_through(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };
+    let all = b.body.edge_faces_and_points();
+    let q = solidcraft_kernel::query::Query::of(&b.body);
     let Some(f) = frame_of(su, plane) else { return Chain::one(edge) };
     let seam = |e: usize| {
         let mut fs = q.edge_faces(e);

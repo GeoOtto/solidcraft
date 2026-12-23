@@ -426,6 +426,10 @@ pub enum Strategy {
         /// fantastic"). 0 stops at the outline.
         #[serde(default)]
         extension: f64,
+        /// Two curves along the picked faces' edges for the passes to run between, from `start` to
+        /// `end`. `None`: they step in from the faces' outline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curves: Option<BlendCurves>,
         #[serde(default)]
         order: BlendOrder,
         /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
@@ -713,11 +717,19 @@ pub enum FlowLines {
     V,
 }
 
+/// The two curves Blend's passes run between: edges of the picked faces, by name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlendCurves {
+    pub start: Vec<String>,
+    pub end: Vec<String>,
+}
+
 /// Which of Blend's passes are cut first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendOrder {
-    /// From the faces' outline to the middle.
+    /// From the faces' outline to the middle, or from the start curve to the end curve.
     #[default]
     OutsideIn,
     InsideOut,

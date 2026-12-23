@@ -306,6 +306,59 @@ fn flow_and_blend_cut_a_picked_face_that_a_group_keeps_more_stock_on() {
     }
 }
 
+/// Blend between two curves reads the picked edges: from the boss top's low-X edge to its high-X
+/// one, every pass runs straight along Y, the first on the start edge, the last on the end edge
+/// and none more than the stepover (1 mm) from the next.
+#[test]
+fn blend_between_two_picked_edges_runs_from_one_to_the_other() {
+    let (mut s, setup) = boss();
+    let top = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let at = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - 20.0).abs() < 1e-9);
+        format_geometry_ref("Part", &names[(0..names.len()).find(at).unwrap()])
+    };
+    let edge = |x: f64| -> String {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let all = b.body.edge_faces_and_points();
+        let i = all.iter().position(|(_, on)| on.len() >= 2 && on.iter().all(|p| (p.x - x).abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9)).unwrap();
+        format_geometry_ref("Part", &names[i])
+    };
+    let (low, high) = (edge(15.0), edge(25.0));
+    let passes = json!({"top": 20.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
+    let mut across = Vec::new();
+    for (start, end) in [(&low, &high), (&high, &low)] {
+        let kind = json!({"kind": "three_axis", "strategy": "blend3d", "faces": [&top], "curves": {"start": [start], "end": [end]}, "tolerance": 0.01,
+                          "direction": "both", "passes": passes.clone()});
+        let op = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let long: Vec<&[Move]> = t
+            .moves
+            .windows(2)
+            .filter(|w| w[1].kind == MoveKind::Linear && (w[1].to[1] - w[0].to[1]).abs() > 5.0 && (w[0].to[2] - 20.0).abs() < 0.021)
+            .collect();
+        assert!(long.iter().all(|w| (w[1].to[0] - w[0].to[0]).abs() < 0.011), "a pass turned from the edges");
+        let at: Vec<f64> = long.iter().map(|w| w[1].to[0]).collect();
+        assert!(at.len() >= 11, "{at:?}; {:?}", t.findings);
+        assert!(at.windows(2).all(|w| (w[1] - w[0]).abs() <= 1.0 + 1e-6), "{at:?}");
+        across.push((at[0], at[at.len() - 1]));
+    }
+    let ((a, b), (c, d)) = (across[0], across[1]);
+    assert!((b - a - 10.0).abs() < 0.03 && (d - c + 10.0).abs() < 0.03, "{across:?}");
+    assert!((a - d).abs() < 0.03 && (b - c).abs() < 0.03, "{across:?}");
+}
+
 /// An operation that cuts nothing always says why (George's go-through rule; Paul's 2-10865
 /// stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed wrong gave no moves
 /// and no finding): heights that miss the picked faces, or the whole part, are named red.

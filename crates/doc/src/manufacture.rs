@@ -704,7 +704,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
         }
-        Strategy::Blend3d { faces, passes, extension, cusp, tolerance, surfaces, .. } => {
+        Strategy::Blend3d { faces, passes, extension, curves, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = curves {
+                refs("curves.start", &c.start)?;
+                refs("curves.end", &c.end)?;
+            }
             if let Some(c) = cusp
                 && !(c.is_finite() && *c > 0.0)
             {
