@@ -4337,3 +4337,30 @@ fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
     assert!(hit.within_erosion && !hit.in_cut_skin, "{hit:?}");
     assert!(r.events.iter().filter(|e| e.move_index == down + 2).all(|e| e.in_cut_skin), "{:?}", r.events);
 }
+
+#[test]
+fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
+    use solidcraft_cam_par::with_threads;
+    // A slot, 1200 rapids back and forth along its floor (each in the skin the cut left), then a
+    // rapid 6 mm into solid stock beside it.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 1.0).unwrap();
+    let mut moves = vec![rapid([-10.0, 10.0, 30.0]), rapid([-10.0, 10.0, 15.0]), line([60.0, 10.0, 15.0])];
+    moves.extend((0..1200).map(|k| rapid([if k % 2 == 0 { 58.0 } else { 60.0 }, 10.0, 15.0])));
+    moves.push(rapid([60.0, 10.0, 30.0]));
+    moves.push(rapid([50.0, 30.0, 30.0]));
+    let last = moves.len();
+    moves.push(rapid([50.0, 30.0, 14.0]));
+    let t = path(moves);
+    let run = |cores: usize| {
+        let mut stock = first.clone();
+        let erode = crate::sim::Erosion::round(0.7072);
+        with_threads(cores, || crate::sim::simulate_eroded_from(&t, &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first))).unwrap()
+    };
+    let one = run(1);
+    assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
+    let plain: Vec<&SimEvent> = one.events.iter().filter(|e| !e.within_erosion).collect();
+    assert!(plain.len() == 1 && plain[0].move_index == last && near(plain[0].depth, 6.0, 1e-6), "{plain:?}");
+    for cores in [4, 8] {
+        assert_eq!(run(cores), one, "{cores} cores");
+    }
+}
