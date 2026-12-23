@@ -43,6 +43,7 @@ const COMPARE: TypedContract<CompareImportParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] =
     &[CommandSpec::new("cam.operation.compare_import", "Compare With Original", crate::checked!("cam.operation.compare_import", compare_import))
+        .icon("cam_locked")
         .contract(&COMPARE)
         .output(output_schema_for::<ImportCompared>)
         .params("operation: id of an operation rebuilt from an imported job → deeper, leaves, cell (mm), within_tolerance")];
@@ -84,10 +85,16 @@ pub(super) fn findings(c: &ImportCompare) -> Vec<Finding> {
     let tol = ImportedFrom::COMPARE_TOLERANCE;
     let mut out = Vec::new();
     if c.deeper > tol {
-        out.push(Finding { at: c.deeper_at.unwrap_or([0.0; 3]), kind: FindingKind::ImportCutsDeeper { by: c.deeper, cell: c.cell, at_least: c.deeper_at_least } });
+        out.push(Finding {
+            at: c.deeper_at.unwrap_or([0.0; 3]),
+            kind: FindingKind::ImportCutsDeeper { by: c.deeper, cell: c.cell, at_least: c.deeper_at_least },
+        });
     }
     if c.leaves > tol {
-        out.push(Finding { at: c.leaves_at.unwrap_or([0.0; 3]), kind: FindingKind::ImportLeavesMore { by: c.leaves, cell: c.cell, at_least: c.leaves_at_least } });
+        out.push(Finding {
+            at: c.leaves_at.unwrap_or([0.0; 3]),
+            kind: FindingKind::ImportLeavesMore { by: c.leaves, cell: c.cell, at_least: c.leaves_at_least },
+        });
     }
     if out.is_empty() {
         let kind = if c.cell > tol {
@@ -229,6 +236,23 @@ fn cut_extent(t: &Toolpath) -> Option<([f64; 2], [f64; 2], f64, f64)> {
 type Chain = Vec<(String, Vec<(String, Arc<Toolpath>)>)>;
 
 fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
+    chain_with(s, setup, op, |o| super::manufacture_toolpath::toolpath_as_made(s, st, o))
+}
+
+/// [`chain_toolpaths`] from the toolpaths kept, making none.
+fn kept_chain(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
+    chain_with(s, setup, op, |o| {
+        super::manufacture_toolpath::kept_toolpath(s, st, o).ok_or_else(|| "it has no current toolpath".to_string())
+    })
+}
+
+/// [`chain_toolpaths`], each operation's toolpath as `made` answers it.
+fn chain_with(
+    s: &Session,
+    setup: &Setup,
+    op: &Operation,
+    made: impl Fn(&str) -> std::result::Result<Arc<Toolpath>, String>,
+) -> std::result::Result<Chain, String> {
     let m = &s.doc.manufacture;
     let si = m.setups.iter().position(|x| x.id == setup.id).ok_or("its setup is not in the program")?;
     let mut chain = Vec::new();
@@ -237,7 +261,7 @@ fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) 
         let own = k == si;
         let mut paths = Vec::new();
         for o in su.operations.iter().take_while(|o| !own || o.id != op.id).filter(|o| !o.suppressed) {
-            let (t, _, _) = super::manufacture_toolpath::toolpath_of(s, st, &o.id).map_err(|e| format!("{}: {e}", o.name))?;
+            let t = made(&o.id).map_err(|e| format!("{}: {e}", o.name))?;
             paths.push((o.id.clone(), t));
         }
         chain.push((su.id.clone(), paths));
@@ -283,6 +307,21 @@ fn stock_key(m: &Manufacture, chain: &Chain) -> String {
 /// toolpath before it made again, or a setup its stock comes from changed. Asked every time a
 /// toolpath is handed out, since none of that is in this operation's own toolpath key.
 pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    stock_checked(s, op_id, toolpath, |setup, op| chain_toolpaths(s, st, setup, op))
+}
+
+/// [`with_stock_check`] for a command that only reads: no toolpath is made, so when one before it
+/// is not current the compare reads "not yet compared".
+pub(super) fn with_stock_check_as_kept(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    stock_checked(s, op_id, toolpath, |setup, op| kept_chain(s, st, setup, op))
+}
+
+fn stock_checked(
+    s: &Session,
+    op_id: &str,
+    toolpath: Arc<Toolpath>,
+    chain: impl Fn(&Setup, &Operation) -> std::result::Result<Chain, String>,
+) -> Arc<Toolpath> {
     let m = &s.doc.manufacture;
     let Some((si, oi)) = m.find_operation(op_id) else { return toolpath };
     let Some(setup) = m.setups.get(si) else { return toolpath };
@@ -293,7 +332,7 @@ pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpa
     if !shown.iter().all(|f| toolpath.findings.contains(f)) {
         return toolpath;
     }
-    let now = chain_toolpaths(s, st, setup, op).map(|chain| stock_key(m, &chain));
+    let now = chain(setup, op).map(|chain| stock_key(m, &chain));
     if now.as_ref() == Ok(kept) {
         return toolpath;
     }
@@ -467,7 +506,8 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     let original_tool = s.doc.manufacture.tool(&original.tool).cloned().ok_or_else(|| bad(CMD, "its original's tool is not in the program"))?;
     let st = s.world_state()?;
     let (rebuilt, _, _) = super::manufacture_toolpath::toolpath_of(s, &st, &op.id).map_err(|e| bad(CMD, e))?;
-    let theirs = locked::toolpath(&s.doc.plugin_data, &setup, &original, &original_tool, None).ok_or_else(|| bad(CMD, "its original is not an imported toolpath"))?;
+    let theirs = locked::toolpath(&s.doc.plugin_data, &setup, &original, &original_tool, None)
+        .ok_or_else(|| bad(CMD, "its original is not an imported toolpath"))?;
     if theirs.moves.is_empty() {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
