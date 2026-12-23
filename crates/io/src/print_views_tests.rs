@@ -128,11 +128,28 @@ fn a_plates_top_and_front_are_found_with_their_dimensions() {
     let (t, f) = (of(&found, Side::Top), of(&found, Side::Front));
     assert_eq!((t.axes, f.axes), ([1, 2], [1, 3]));
     assert!(t.fit > 0.99 && f.fit > 0.99);
+    // Each settles which side the other is.
+    assert!(t.also.is_empty() && f.also.is_empty(), "{:?} {:?}", t.also, f.also);
     assert_eq!((t.owned.spans.as_slice(), f.owned.spans.as_slice()), ([0usize].as_slice(), [1usize].as_slice()));
     assert!((dim..dim + 3).all(|i| t.owned.lines.contains(&i)) && (dim + 3..dim + 6).all(|i| f.owned.lines.contains(&i)));
     // Neither takes the border or the title block.
     assert!(t.owned.lines.iter().chain(&f.owned.lines).all(|i| *i >= 10));
     assert!(t.area[1] <= 118.6 && t.area[3] < 200.0, "{:?}", t.area);
+}
+
+#[test]
+fn a_view_alone_names_the_side_it_could_also_be() {
+    // Through holes only, the same from above and below, and no second view to tell by.
+    let models = plate();
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Top, 1.0, [70.0, 134.0]);
+    let found = find_views(&page, &[], &models, &[1.0]);
+    assert_eq!((sides(&found), found[0].also.as_slice()), (vec![Side::Top], [Side::Bottom].as_slice()), "{found:#?}");
+    // The step's top shows an edge its bottom does not.
+    let mut page = sheet();
+    draw(&mut page, &step(), Side::Top, 1.0, [60.0, 100.0]);
+    let found = find_views(&page, &[], &step(), &[1.0]);
+    assert_eq!((sides(&found), found[0].also.as_slice()), (vec![Side::Top], [].as_slice()), "{found:#?}");
 }
 
 #[test]

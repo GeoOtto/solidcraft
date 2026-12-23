@@ -96,6 +96,9 @@ pub struct FoundView {
     pub area: [f64; 4],
     /// The share of the part's visible lines from this side that the print draws here, 0 to 1.
     pub fit: f64,
+    /// The other sides that fit this place as well, when no other view in line with it settles
+    /// which one it is (a plate of through holes drawn in one view).
+    pub also: Vec<Side>,
     /// The page's lines, curves and text spans that belong to the view.
     pub owned: Owned,
 }
@@ -172,8 +175,9 @@ pub fn find_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView], st
         }
     }
     let Some((_, slots)) = best else { return Vec::new() };
-    let mut found: Vec<FoundView> = settle(&slots)
-        .into_iter()
+    let chosen = settle(&slots);
+    let mut found: Vec<FoundView> = chosen
+        .iter()
         .filter_map(|p| {
             let t = turned.get(p.view)?;
             Some(FoundView {
@@ -184,6 +188,7 @@ pub fn find_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView], st
                 outline: p.outline,
                 area: p.outline,
                 fit: p.fit,
+                also: also(&slots, &chosen, p),
                 owned: Owned::default(),
             })
         })
@@ -586,6 +591,19 @@ fn settle(slots: &[Slot]) -> Vec<Laid> {
         }
     }
     best.map(|(_, chosen)| chosen).unwrap_or_default()
+}
+
+/// The other sides that fit `one`'s place as well, unless a view in line with it settles its side.
+fn also(slots: &[Slot], chosen: &[Laid], one: &Laid) -> Vec<Side> {
+    let settles = |c: &Laid| [true, false].into_iter().any(|third| follows(c, one, third) || follows(one, c, third));
+    if chosen.iter().any(|c| c.side != one.side && settles(c)) {
+        return Vec::new();
+    }
+    let here = |s: &&Slot| s.fits.iter().any(|f| f.view == one.view && f.origin == one.origin);
+    // A side whose fewer lines all lie on this one's leaves some of the drawing unexplained: not it.
+    let alike = |f: &Laid| f.drawn_mm >= one.drawn_mm * (1.0 - ALIKE);
+    let fits = |side: Side| slots.iter().find(here).is_some_and(|s| s.fits.iter().any(|f| f.side == side && alike(f)));
+    Side::ALL.into_iter().filter(|s| chosen.iter().all(|c| c.side != *s) && fits(*s)).collect()
 }
 
 /// Whether `other` shows the side, turned the way, that a drawing puts there beside `anchor`.

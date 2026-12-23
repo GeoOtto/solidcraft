@@ -12,7 +12,7 @@
 
 use serde_json::Value;
 use solidcraft_doc::PlaneRef;
-use solidcraft_doc::manufacture_print::{LaidView, PrintRecord};
+use solidcraft_doc::manufacture_print::{LaidView, MAX_LAID, PrintRecord};
 use solidcraft_geom::prelude::*;
 
 use super::CommandSpec;
@@ -41,7 +41,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "plane (the print's), pdf (the print it was read from: the same bytes), stand_off_mm? (0: right on the part; the default is \
              where the views stand now), bodies? (default: every solid shown) → views: [{canvas, name, side, page, scale, fit, shown}], \
-             left: [why a page or view stays on the sheet], replaced. Lays each outside view of the part the print shows, with its \
+             left: [why a page or view stays on the sheet, or what to look at], replaced, switched_off: [another print's views on those \
+             sides, hidden so two sets of dimensions don't lie on one face]. Lays each outside view of the part the print shows, with its \
              dimensions, on that side of the part at true size, as a canvas; the views laid before are replaced. Only pictures: \
              nothing on the model changes. One undo step.",
         ),
@@ -344,11 +345,28 @@ mod desktop {
             // A part brought in in the wrong unit, or another size of it, fits at a scale the sheet
             // does not name: said, since the callouts will not match either.
             if let Some(v) = found.iter().find(|v| !stated.is_empty() && stated.iter().all(|s| (v.scale / s - 1.0).abs() > 0.01)) {
-                out.left
-                    .push(format!("page {n}: the views fit the part at {:.4} to 1, which the print does not name: check the part's size", v.scale));
+                out.left.push(format!(
+                    "page {n}: the views fit the part at {:.4} to 1, which the print does not name: the PDF may have been shrunk to fit its \
+                     page, or the part is the wrong size",
+                    v.scale
+                ));
+            }
+            // No more than the design keeps (`tidy_prints`): one past that would stay on the part with
+            // nothing to take it off.
+            let room = MAX_LAID.saturating_sub(out.ready.len());
+            if let Some(over) = found.get(room..).filter(|o| !o.is_empty()) {
+                let sides: Vec<&str> = over.iter().map(|v| v.side.word()).collect();
+                out.left.push(format!("page {n}: {} not laid: a print lays at most {MAX_LAID} views", sides.join(", ")));
+            }
+            if room == 0 {
+                continue;
+            }
+            for v in found.iter().take(room).filter(|v| !v.also.is_empty()) {
+                let sides: Vec<&str> = v.also.iter().map(|s| s.word()).collect();
+                out.left.push(format!("page {n}: {} could also be {}", v.side.word(), sides.join(" or ")));
             }
             let picture = page_picture(&bytes, n)?;
-            for (k, view) in found.iter().enumerate() {
+            for (k, view) in found.iter().enumerate().take(room) {
                 let cut = cut_view(&picture, &lines, &page.spans, &found, k).map_err(|e| e.to_string())?;
                 let Some(reach) = reach(&bodies, toward_reader(view.axes)) else {
                     out.left.push(format!("page {n}: the size of the part could not be measured"));
@@ -541,7 +559,30 @@ mod desktop {
             views.push(PrintLaidView { canvas, name, side, page: r.page, scale: v.scale, fit: v.fit, shown });
         }
         super::super::manufacture::manufacture(s).prints[index].laid = laid;
-        Ok(PrintViewsLaid { views, left: made.left.clone(), replaced })
+        let switched_off = switch_off_others(s, index, &views);
+        Ok(PrintViewsLaid { views, left: made.left.clone(), replaced, switched_off })
+    }
+
+    /// Hide every other print's view on a side this one now shows, so an older revision's sizes
+    /// don't lie on the same face. They stay laid, to be shown again from that print's own list.
+    fn switch_off_others(s: &mut Session, index: usize, views: &[PrintLaidView]) -> Vec<String> {
+        let shows = |side: &str| views.iter().any(|v| v.shown && v.side == side);
+        let others: Vec<(u64, String)> = (s.doc.manufacture.prints.iter().enumerate())
+            .filter(|(k, _)| *k != index)
+            .flat_map(|(_, r)| r.laid.iter().filter(|v| shows(&v.side)).map(move |v| (v.canvas, format!("{} of {}", v.side, print_name(r)))))
+            .collect();
+        let mut off = Vec::new();
+        for c in s.doc_mut().canvases.iter_mut().filter(|c| c.visible) {
+            if let Some((_, what)) = others.iter().find(|(id, _)| c.id.number() == Some(*id)) {
+                c.visible = false;
+                off.push(what.clone());
+            }
+        }
+        off
+    }
+
+    fn print_name(r: &PrintRecord) -> String {
+        r.revision.as_ref().map_or_else(|| r.part.clone(), |rev| format!("{} Rev {rev}", r.part))
     }
 
     /// `Print: Top`, with the page when the views are on several, and a number when the name is taken.
