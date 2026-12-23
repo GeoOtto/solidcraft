@@ -1030,6 +1030,39 @@ fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
     assert_eq!(moves.iter().map(|m| m.kind.clone()).collect::<Vec<_>>(), [MoveKind::Linear, MoveKind::Linear], "{moves:?}");
 }
 
+/// A low hop ends just over the face beside a deep step: too low to go across to a column clear of
+/// the wall's leftover, so the tool goes up over that face and down the column at a rapid. It fed
+/// the whole way down through air at the plunge feed (1224's joined build, 2026-12-23). Where there
+/// is only a little to feed, or going up opens no column, the way down is as it was.
+#[test]
+fn a_low_hop_beside_a_deep_step_goes_up_to_reach_a_clear_way_down() {
+    // The face at 10 for x <= 0, its leftover read by the whole disc only; the step's floor at 0.
+    let wall = |reach: f64| move |x: f64, _y: f64, r: f64| Some(Some(if x - reach * r <= 0.0 { 10.0 } else { 0.0 }));
+    let tops = StockTops::GivenWhole(Box::new(wall(0.5)), Box::new(wall(1.0)));
+    let link = |to: [f64; 3]| Move { role: MoveRole::Link, ..rapid(to) };
+    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() };
+    // The hop ended at 10.2 (fed there): down to `z` at the start of a pass along the wall.
+    let down = |tops: &StockTops<'_>, z: f64| {
+        let mut moves = vec![rapid([0.8, 0.0, 20.0]), line([0.8, 0.0, 10.2]), link([0.8, 0.0, z]), line([0.8, 30.0, z])];
+        feed_into_stock(&mut moves, tops, 1.0, FINISH_FROM, 1000.0, 300.0);
+        moves
+    };
+    let moves = down(&tops, 1.0);
+    assert!(moves.iter().all(|m| m.feed != 300.0), "nothing is fed down through air: {moves:?}");
+    let rapids_down: Vec<_> = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] - 1e-9).collect();
+    let last = rapids_down.last().unwrap();
+    // Over the face by the clearance before it goes across, and clear of it over the whole disc.
+    assert!(last[0].to[2] >= 10.0 + FINISH_FROM && last[1].to[2] == 1.0 && last[1].to[0] > 1.0, "{moves:?}");
+    // Every way across is a feed (a low hop is no rapid), or at the height of the retract.
+    let across = |w: &&[Move]| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]) > 1e-9;
+    assert!(moves.windows(2).filter(across).all(|w| w[1].kind == MoveKind::Linear), "{moves:?}");
+    // The face's leftover all round: no column however high it goes, so it feeds down from there.
+    let well = StockTops::GivenWhole(Box::new(wall(0.5)), Box::new(|_, _, r| Some(Some(if r > 0.9 { 10.0 } else { 0.0 }))));
+    let moves = down(&well, 1.0);
+    assert!(moves.iter().any(|m| m.feed == 300.0 && m.to[2] == 1.0) && moves.iter().all(|m| m.to[2] <= 20.0), "{moves:?}");
+    assert_eq!(moves.len(), 4, "{moves:?}");
+}
+
 /// Bill (2026-12-18, 102936): a pass start beside a wall's leftover, clear of it as read inside
 /// the leftover band but not over the whole disc, is not rapided down beside it: the tool comes
 /// down in a column on the pass's own path a little way on, clear of the whole disc, and feeds

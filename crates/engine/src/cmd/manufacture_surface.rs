@@ -1632,12 +1632,28 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             // goes down to over that floor and the rest is fed at the start itself: beside a boss
             // the feed never starts over the boss's top (Bill's run, 2026-12-23).
             let over = start_over(to, floor);
+            let ahead = src.get(i + 1..).unwrap_or(&[]);
+            let column = |p: [f64; 3]| {
+                clear_column(tops, p, over, ahead, radius, clearance).or_else(|| column_beside(tops, p, over, radius, clearance)).map(|c| (p, c))
+            };
+            // A low hop can end too low over a face beside the step to go across to the column:
+            // it goes up over that face first, where that is quicker than feeding all the way
+            // down through air (the engine's test of a finish from the side, 2026-12-23: .52 in
+            // at the plunge feed at every pass).
+            let from_higher = || {
+                let round = coming_down(radius, clearance).beside(BESIDE[BESIDE.len() - 1].min(0.5 * radius));
+                let high = floor_over(tops.near_whole(to[0], to[1], round), clearance) + OVER_FLOOR;
+                let quicker = 2.0 * hop::move_time(high - p[2], hop::LIFT_RAPID) < (p[2] - over[2]) / plunge_feed;
+                if high.is_finite() && high > p[2] && quicker { column([p[0], p[1], high]) } else { None }
+            };
             if over[2] < whole.min(p[2])
                 && from.is_some()
-                && let Some((q, back)) = clear_column(tops, p, over, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
-                    .or_else(|| column_beside(tops, p, over, radius, clearance))
+                && let Some((p, (q, back))) = column(p).or_else(from_higher)
             {
                 fed.changed += 1;
+                if out.last().is_some_and(|l| l.to[2] < p[2]) {
+                    out.push(Move { to: p, ..m.clone() });
+                }
                 out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
                 out.push(Move { to: [q[0], q[1], over[2]], ..m.clone() });
                 out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed, role: MoveRole::LeadIn, ..m.clone() }));
