@@ -857,12 +857,15 @@ fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
 fn a_chamfer_saved_before_width_meant_past_the_model_keeps_it_until_width_is_changed() {
     let (mut app, setup) = job();
     let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
     form.chamfer_width = "2 mm".into();
     let (id, mut params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["past_model"], json!(true), "a new operation means extra past the model");
-    // As an older file has it: no `past_model`.
-    params["kind"].as_object_mut().unwrap().remove("past_model");
+    // As an older file reads: false. (Left out of the command, it would be filled in as true.)
+    params["kind"]["past_model"] = json!(false);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p = program(&mut app);
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
