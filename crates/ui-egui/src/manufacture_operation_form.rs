@@ -4617,7 +4617,7 @@ fn read_by(kind: &Value, passes: &[&str]) -> Value {
     let mut by = kind.clone();
     let strategy = if by.get("strategy").is_some_and(Value::is_object) { by.get_mut("strategy") } else { Some(&mut by) };
     if let Some(at) = strategy.and_then(Value::as_object_mut) {
-        at.retain(|k, _| ["strategy", "faces", "edges", "side", "from_outside", "open_chain", "rest", "passes"].contains(&k.as_str()));
+        at.retain(|k, _| ["strategy", "faces", "edges", "side", "from_outside", "open_chain", "rest", "tabs", "passes"].contains(&k.as_str()));
         if let Some(p) = at.get_mut("passes").and_then(Value::as_object_mut) {
             p.retain(|k, _| passes.contains(&k.as_str()));
         }
@@ -4672,7 +4672,7 @@ pub(crate) fn refresh_finish_after(app: &SolveApp, ctx: Option<&egui::Context>, 
 fn leave_on_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let Some(read) = form.finish_after.read.clone() else { return };
     for c in &read.before {
-        let amount = format!("{} {}", length_input::shown(doc, c.leaves), length_input::unit(doc));
+        let amount = length_input::shown(doc, c.leaves);
         let mut on = form.leave_on.contains(&c.operation);
         tip(ui, &tr!("ui.cam_op_tip_leave_on", name = &c.name, amount = &amount), |ui| {
             light_cuts_row(ui, &tr!("ui.cam_op_leave_on", name = &c.name, amount = &amount), &mut on)
