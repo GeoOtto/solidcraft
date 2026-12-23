@@ -83,8 +83,9 @@ fn job_linked(s: &Session) -> std::result::Result<(), String> {
     if s.cam_job.link.is_some() { Ok(()) } else { Err(NOT_LINKED.to_string()) }
 }
 
-fn work_order(s: &mut Session, _p: &Value) -> Result<Value> {
+fn work_order(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.job.work_order";
+    crate::schema::read::<NoParams>(CMD, p)?;
     let url = s.cam_job.link.clone().ok_or_else(|| bad(CMD, NOT_LINKED))?;
     let host = s.cam_job.link_host().unwrap_or_default().to_string();
     serde_json::to_value(WorkOrderLink { url, host }).map_err(|e| bad(CMD, e.to_string()))
@@ -242,8 +243,9 @@ fn names_possible(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn names_preview(s: &mut Session, _p: &Value) -> Result<Value> {
+fn names_preview(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setups.name.preview";
+    crate::schema::read::<NoParams>(CMD, p)?;
     names_possible(s).map_err(|e| bad(CMD, e))?;
     serde_json::to_value(proposal(s)).map_err(|e| bad(CMD, e.to_string()))
 }
