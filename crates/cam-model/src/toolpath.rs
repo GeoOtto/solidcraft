@@ -95,6 +95,10 @@ pub enum FindingKind {
     /// holds it from below (a through hole), so it can come loose. Red. Decided 2026-12-23
     /// (integrator, Verify Vera).
     CoreLeft { diameter: f64, loose: bool },
+    /// A probing of the fixture alone comes down where the stock sits when it is loaded: it is
+    /// made for the empty fixture, and run with the stock in the probe comes down on the stock. Red.
+    /// Decided 2026-12-23 (Verify Vera).
+    ProbeEmptyFixture,
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -314,6 +318,7 @@ impl FindingKind {
             | Self::ImportLeavesMore { .. }
             | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
+            | Self::ProbeEmptyFixture
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }

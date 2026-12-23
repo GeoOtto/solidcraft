@@ -674,7 +674,9 @@ pub struct OperationForm {
     pub overtravel: String,
     pub probe_feed: String,
     pub probe_clearance: String,
-    pub from_stock: bool,
+    /// What the probe touches: the part, or the stock and the fixtures
+    /// (`manufacture_probe_pick`), whose faces are not in `geometry`.
+    pub probe_on: crate::manufacture_probe_pick::ProbePicks,
     /// Probing a bore or a boss: what the measurement corrects (0 the work offset, 1 a tool's
     /// offset), the tool whose offset it is (never a probe) and the null band (a length).
     pub probe_update: usize,
@@ -1082,7 +1084,7 @@ impl OperationForm {
             overtravel: len(DEFAULT_OVERTRAVEL),
             probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
-            from_stock: false,
+            probe_on: Default::default(),
             probe_angle: AngleSettings::default(),
             saved_passes: None,
             drag_grab: None,
@@ -1467,7 +1469,7 @@ impl OperationForm {
                 self.overtravel = len(probe.overtravel);
                 self.probe_feed = mm_per_min(doc, probe.feed);
                 self.probe_clearance = len(probe.clearance);
-                self.from_stock = probe.from_stock;
+                self.probe_on = crate::manufacture_probe_pick::ProbePicks::read(probe);
                 match &probe.update {
                     ProbeUpdate::WorkOffset => self.probe_update = 0,
                     ProbeUpdate::ToolOffset { tool, null_band } => {
@@ -1989,7 +1991,7 @@ impl OperationForm {
 
     /// Whether the probe measures the stock with nothing to pick (`ProbeKind::found_on_stock`).
     pub(crate) fn stock_alone(&self) -> bool {
-        self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock())
+        self.probe_on.whole_stock() && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock())
     }
 
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
@@ -1999,8 +2001,11 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        if self.strategy == StrategyChoice::Probe && !self.stock_alone() && self.geometry.is_empty() {
-            return Err(tr!("ui.cam_op_need_probe_target").to_string());
+        if self.strategy == StrategyChoice::Probe
+            && !self.stock_alone()
+            && let Some(need) = self.probe_on.needs(self.geometry.is_empty())
+        {
+            return Err(need.to_string());
         }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
             return Err(match self.strategy.geometry() {
@@ -2333,6 +2338,7 @@ impl OperationForm {
         } else {
             ProbeUpdate::WorkOffset
         };
+        let (target, picks) = self.probe_on.saved(target);
         Ok(Probe {
             probe,
             target,
@@ -2340,7 +2346,8 @@ impl OperationForm {
             feed: eval_feed(doc, &self.probe_feed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
-            from_stock: self.from_stock,
+            from_stock: self.probe_on.whole_stock(),
+            picks,
             update,
             angle: self.probe_angle,
         })
@@ -3536,6 +3543,9 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             pick_height(app, form, which);
         }
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
+        // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
+        // stock is not what was meant.
+        PickInto::Geometry if form.strategy == StrategyChoice::Probe && !form.probe_on.on_part() => {}
         PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) | PickInto::BlendCurve(_) => toggle_picks(app, form, alone || form.single_edges),
     }
     let _ = app.run("select.set", json!({"items": []}));
@@ -4362,6 +4372,10 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     let Some(crate::manufacture_window::Form::Operation(f)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else {
         return Vec::new();
     };
+    // Measured on the stock or a fixture, the part's picks are out of it, and so are unlit.
+    if f.strategy == StrategyChoice::Probe && !f.probe_on.on_part() {
+        return Vec::new();
+    }
     match f.hover_row.and_then(|r| f.shown.rows.get(r)) {
         Some(row) => row.sels.clone(),
         // Over something picked already, it goes unlit: the click would take it out.
@@ -4800,7 +4814,7 @@ fn draw_colours(ui: &mut egui::Ui, colours: &[([u8; 3], Vec<Sel>)], current: Opt
 }
 
 /// One row with its hover explanation on the label.
-fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
@@ -4864,7 +4878,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     // Geometry.
     let geometry = form.strategy.geometry();
-    if geometry != Geometry::None {
+    let elsewhere = form.strategy == StrategyChoice::Probe && crate::manufacture_probe_pick::rows(ui, &p, form);
+    if geometry != Geometry::None && !elsewhere {
         // A round face in two halves is one row, and counts once.
         let count = if form.shown.rows.is_empty() { form.geometry.len() } else { form.shown.rows.len() }.to_string();
         let what = match geometry {
@@ -4900,8 +4915,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tr!("ui.cam_op_pick_elsewhere")
         } else if geometry == Geometry::Edges {
             tr!("ui.cam_op_pick_edges_how")
-        } else if form.strategy == StrategyChoice::Probe && form.from_stock {
-            tr!("ui.cam_op_probe_from_stock_pick")
         } else {
             tr!("ui.cam_op_pick_how")
         };
@@ -5644,7 +5657,6 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     if matches!(PROBE_KINDS.get(form.probe_kind), Some(ProbeKind::AngleX | ProbeKind::AngleY)) {
         ui_kit::status_line(ui, tr!("ui.cam_op_probe_angle_not_posted"), ui_kit::StatusTone::Warning);
     }
-    tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
     let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
     // A bore or a boss can correct the tool that cut it instead (Post thread, 2026-12-08).
     let tool_offset = PROBE_KINDS.get(form.probe_kind).is_some_and(|k| updates_tool(*k));
