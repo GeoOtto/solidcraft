@@ -1814,14 +1814,14 @@ fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
     use crate::manufacture_shop_feeds::{Held, ShopFeeds, ShopField, read_once};
     let (mut app, setup) = job();
     let p = program(&mut app);
-    let value = |v: f64, from: &str| json!({"value": v, "from": from, "why": {"parts": 38}});
-    let answer = json!({"values": {
-        "spindle_rpm": value(7640.0, "shop_table"),
-        "cutting_feed": value(1500.0, "nearest_size"),
-        "plunge_feed": value(123.0, "built_in"),
-        "stepdown": value(4.0, "shop_table"),
-        "stepover": value(3.0, "shop_table"),
-    }});
+    let value = |field: &str, v: f64, from: &str| json!({"field": field, "value": v, "from": {"kind": from}, "why": {"parts": 38}});
+    let answer = json!({"values": [
+        value("spindle_rpm", 7640.0, "shop_row"),
+        value("cutting_feed", 1500.0, "nearest_diameter"),
+        value("plunge_feed", 123.0, "built_in"),
+        value("stepdown", 4.0, "shop_row"),
+        value("stepover", 3.0, "shop_row"),
+    ]});
     let mut held: Held = None;
     let tool = app.session.doc.manufacture.tools[0].clone();
     assert!(!tool.presets.is_empty(), "the test's end mill has its own feeds");
@@ -1875,7 +1875,7 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     let tool = app.session.doc.manufacture.tools[0].clone();
     let mut held: Held = None;
     read_once(&mut app, &mut held, &setup, Some("face"), &tool);
-    held.as_mut().unwrap().1 = Some(ShopFeeds::read(&json!({"values": {"spindle_rpm": {"value": 7640.0, "from": "shop_table", "why": {}}}})));
+    held.as_mut().unwrap().1 = Some(ShopFeeds::read(&json!({"values": [{"field": "spindle_rpm", "value": 7640.0, "from": {"kind": "shop_row"}}]})));
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
     form.shop_feeds = held;
     form.spindle_rpm = "900".into();
@@ -1903,4 +1903,69 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     };
     assert_eq!(press(&mut h), "7640");
     assert_eq!(press(&mut h), "7640", "the mark is not a button");
+}
+
+/// The whole way, with a made-up table in the library folder: a new operation starts at the
+/// table's numbers, the saved one remembers which are the table's, a typed one stays typed, and
+/// opening it later moves nothing until its tool changes.
+#[test]
+fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-op-form-shop-feeds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = |sfm: u32| {
+        json!({"format": "solidcraft-shop-feeds", "version": 1, "rows": [
+            {"group": "Aluminum", "band": "as supplied", "tool": "end mill", "cut": "adaptive", "size_in": 0.39370079, "sfm": sfm,
+                "chip": 0.004, "chip_is": "ipt", "woc_x_dia": 0.2, "doc_x_dia": 1.0, "parts": 12},
+        ]})
+    };
+    std::fs::write(dir.join("shop-feeds.json"), table(1000).to_string()).unwrap();
+    let (mut app, setup) = job();
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"}));
+    app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    form.top = "20 mm".into();
+    form.bottom = "10 mm".into();
+    read_shop_feeds(&mut app, &mut form);
+    let rpm = form.spindle_rpm.clone();
+    assert_ne!(rpm, "9000", "the table's speed goes before the tool's own");
+    assert_eq!(form.optimal_load, "2 mm", "0.2 of the diameter");
+    form.stepdown = "7 mm".into();
+
+    let (id, params) = form.save_command(&app.session.doc).unwrap();
+    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]), "{params}");
+    let shown = [params["spindle_rpm"].clone(), params["cutting_feed"].clone(), params["plunge_feed"].clone()];
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let saved = |app: &SolveApp| app.session.doc.manufacture.setups[0].operations[0].clone();
+    let o = saved(&app);
+    for (got, shown) in [o.spindle_rpm, o.cutting_feed, o.plunge_feed].into_iter().zip(shown) {
+        let shown = shown.as_f64().unwrap();
+        assert!((got - shown).abs() <= 1e-6 * shown, "saved {got}, shown {shown}");
+    }
+    assert_eq!(o.feeds_filled.len(), 4, "{:?}", o.feeds_filled);
+
+    // The table changes; the saved operation opens as it was saved, and says what it is now.
+    std::fs::write(dir.join("shop-feeds.json"), table(500).to_string() + " ").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let p = program(&mut app);
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    read_shop_feeds(&mut app, &mut form);
+    assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str()), (rpm.as_str(), "7 mm"));
+    let (_, now) = form.shop_value(&app.session.doc, ShopField::Rpm).unwrap();
+    assert_ne!(now, rpm);
+    let (_, params) = form.save_command(&app.session.doc).unwrap();
+    assert!(!params["fill"].as_array().is_some_and(|f| f.contains(&json!("spindle_rpm"))), "an old number is not the table's now: {params}");
+
+    // A speed typed over: its feeds are saved as shown, not scaled to it.
+    form.use_shop(&app.session.doc, ShopField::Rpm);
+    form.use_shop(&app.session.doc, ShopField::CuttingFeed);
+    form.spindle_rpm = "3000".into();
+    let (id, params) = form.save_command(&app.session.doc).unwrap();
+    let feed = params["cutting_feed"].as_f64().unwrap();
+    run(&mut app, id, params);
+    let o = saved(&app);
+    assert_eq!((o.spindle_rpm, o.cutting_feed), (3000.0, feed));
+    std::fs::remove_dir_all(&dir).ok();
 }

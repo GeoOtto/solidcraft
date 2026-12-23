@@ -1,11 +1,11 @@
 //! The shop's speeds and feeds on the operation and tool forms (George, 2026-12-22): what the
-//! shop's own table gives for a tool, material and operation type, as `cam.feeds.shop` answers.
+//! shop's own table gives for a tool, material and operation type, as `cam.feeds.suggest` answers.
 //! A new operation starts at those values; each box says where its value came from, and one the
 //! person typed over has a button to go back. Shown in the design's unit.
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
-use solidcraft_engine::doc::manufacture::model::{Tool, ToolKind};
+use solidcraft_engine::doc::manufacture::model::{FeedField, Tool, ToolKind};
 
 use crate::{SolveApp, length_input, ui_kit};
 
@@ -23,7 +23,18 @@ pub(crate) enum ShopField {
 impl ShopField {
     pub(crate) const ALL: [ShopField; 5] = [ShopField::Rpm, ShopField::CuttingFeed, ShopField::PlungeFeed, ShopField::Stepdown, ShopField::Stepover];
 
-    fn key(self) -> &'static str {
+    pub(crate) fn of(field: FeedField) -> ShopField {
+        match field {
+            FeedField::SpindleRpm => ShopField::Rpm,
+            FeedField::CuttingFeed => ShopField::CuttingFeed,
+            FeedField::PlungeFeed => ShopField::PlungeFeed,
+            FeedField::Stepdown => ShopField::Stepdown,
+            FeedField::Stepover => ShopField::Stepover,
+        }
+    }
+
+    /// The field's name in the commands.
+    pub(crate) fn key(self) -> &'static str {
         match self {
             ShopField::Rpm => "spindle_rpm",
             ShopField::CuttingFeed => "cutting_feed",
@@ -41,8 +52,17 @@ pub(crate) enum Source {
     ShopTable,
     /// The table's nearest size, scaled to this tool.
     NearestSize,
-    /// The table has nothing for it: the app's own starting value.
+    /// The table has nothing for it: the tool's own speeds and feeds.
+    ToolPreset,
+    /// Nor has the tool: the app's own starting value.
     BuiltIn,
+}
+
+impl Source {
+    /// Whether the number is the shop table's, for this size or a near one.
+    fn is_table(self) -> bool {
+        matches!(self, Source::ShopTable | Source::NearestSize)
+    }
 }
 
 /// The table row behind a value; what the answer leaves out is not shown.
@@ -64,14 +84,14 @@ pub(crate) struct ShopValue {
     pub why: Why,
 }
 
-/// One answer of `cam.feeds.shop`.
+/// One answer of `cam.feeds.suggest`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ShopFeeds {
     pub material: Option<String>,
     /// m/min.
     pub surface_speed: Option<f64>,
-    /// mm.
-    pub feed_per_tooth: Option<f64>,
+    /// mm for each turn.
+    pub feed_per_rev: Option<f64>,
     values: [Option<ShopValue>; 5],
 }
 
@@ -83,21 +103,40 @@ fn words(v: &Value) -> Option<String> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
+/// The table's word for a tool type, as the type this build has a (translated) name for.
+fn tool_kind(word: &str) -> Option<ToolKind> {
+    Some(match word {
+        "end mill" => ToolKind::FlatEndMill,
+        "ball mill" => ToolKind::BallEndMill,
+        "face mill" => ToolKind::FaceMill,
+        "chamfer mill" => ToolKind::ChamferMill,
+        "dovetail mill" => ToolKind::DovetailMill,
+        "slot mill" => ToolKind::SlotMill,
+        "drill" => ToolKind::Drill,
+        "reamer" => ToolKind::Reamer,
+        "boring bar" => ToolKind::BoringBar,
+        "thread mill" => ToolKind::ThreadMill,
+        "tap" => ToolKind::Tap,
+        _ => return None,
+    })
+}
+
 impl ShopFeeds {
     /// The command's answer. A value that is missing, not a positive number, or from a source
     /// this build doesn't know is left out rather than shown as the shop's.
     pub(crate) fn read(answer: &Value) -> ShopFeeds {
         let value = |field: ShopField| {
-            let v = &answer["values"][field.key()];
-            let from = match v["from"].as_str()? {
-                "shop_table" => Source::ShopTable,
-                "nearest_size" => Source::NearestSize,
+            let v = answer["values"].as_array()?.iter().find(|v| v["field"] == field.key())?;
+            let from = match v["from"]["kind"].as_str()? {
+                "shop_row" => Source::ShopTable,
+                "nearest_diameter" => Source::NearestSize,
+                "tool_preset" => Source::ToolPreset,
                 "built_in" => Source::BuiltIn,
                 _ => return None,
             };
             let why = &v["why"];
             let why = Why {
-                kind: serde_json::from_value(why["tool_kind"].clone()).ok(),
+                kind: why["tool_kind"].as_str().and_then(tool_kind),
                 diameter: positive(&why["diameter"]),
                 material: words(&why["material"]),
                 parts: why["parts"].as_u64().filter(|n| *n > 0),
@@ -105,9 +144,9 @@ impl ShopFeeds {
             Some(ShopValue { value: positive(&v["value"])?, from, why })
         };
         ShopFeeds {
-            material: words(&answer["material"]),
+            material: words(&answer["material_group"]),
             surface_speed: positive(&answer["surface_speed"]),
-            feed_per_tooth: positive(&answer["feed_per_tooth"]),
+            feed_per_rev: positive(&answer["feed_per_rev"]),
             values: ShopField::ALL.map(value),
         }
     }
@@ -120,8 +159,11 @@ impl ShopFeeds {
 /// What an answer was asked for: asked again only when one of these changes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Asked {
+    /// The tool library folder, where the table is.
+    folder: String,
     setup: String,
-    material: Option<String>,
+    /// The setup's material, the job's words for it, and its machine (its top speed).
+    material: [Option<String>; 3],
     strategy: Option<&'static str>,
     tool: Tool,
 }
@@ -129,25 +171,35 @@ pub(crate) struct Asked {
 /// The last answer and what it was asked for.
 pub(crate) type Held = Option<(Asked, Option<ShopFeeds>)>;
 
-/// `tool` without what the table doesn't look at, so typing a name, number or feed in the tool
-/// form asks nothing.
+/// `tool` without what the table doesn't look at, so typing a name or number in the tool form
+/// asks nothing.
 fn sized(tool: &Tool) -> Tool {
-    Tool { number: 0, length_offset: 0, diameter_offset: 0, source: None, description: String::new(), presets: Vec::new(), ..tool.clone() }
+    Tool { number: 0, length_offset: 0, diameter_offset: 0, source: None, description: String::new(), ..tool.clone() }
 }
 
 /// Ask for `tool` in `setup`, once each time something the answer depends on changes (the table
-/// is on the shared drive). Returns whether it asked. A build without the command answers nothing.
+/// is on the shared drive). Returns whether it asked. With no tool library folder there is no
+/// answer, and the forms keep their own starting values.
 pub(crate) fn read_once(app: &mut SolveApp, held: &mut Held, setup: &str, strategy: Option<&'static str>, tool: &Tool) -> bool {
-    let material = app.session.doc.manufacture.setup(setup).and_then(|s| s.material.clone());
-    let sized = sized(tool);
-    let same = held.as_ref().is_some_and(|(a, _)| a.setup == setup && a.strategy == strategy && a.material == material && a.tool == sized);
-    if same {
+    let folder = app.preferences.cam_tool_library.trim().to_owned();
+    let material =
+        app.session.doc.manufacture.setup(setup).map(|s| [s.material.clone(), s.material_text.clone(), s.machine.clone()]).unwrap_or_default();
+    let asked = Asked { folder, setup: setup.to_owned(), material, strategy, tool: sized(tool) };
+    if held.as_ref().is_some_and(|(a, _)| *a == asked) {
         return false;
     }
-    let asked = Asked { setup: setup.to_owned(), material, strategy, tool: sized };
-    let answer = app.session.execute("cam.feeds.shop", &json!({"setup": setup, "tool": tool, "strategy": strategy}));
-    *held = Some((asked, answer.ok().map(|v| ShopFeeds::read(&v))));
+    let mut p = json!({"folder": asked.folder, "setup": setup, "tool": tool});
+    if let (Some(word), Some(p)) = (strategy, p.as_object_mut()) {
+        p.insert("strategy".into(), json!(word));
+    }
+    let answer = if asked.folder.is_empty() { None } else { app.session.execute("cam.feeds.suggest", &p).ok() };
+    *held = Some((asked, answer.map(|v| ShopFeeds::read(&v))));
     true
+}
+
+/// The folder `held` was answered from; `None` when there is no answer.
+pub(crate) fn folder(held: &Held) -> Option<&str> {
+    held.as_ref().filter(|(_, answer)| answer.is_some()).map(|(asked, _)| asked.folder.as_str())
 }
 
 /// The hover: where the value came from, then the table row's tool, size, material and parts.
@@ -155,6 +207,7 @@ pub(crate) fn why_text(doc: &Document, v: &ShopValue) -> String {
     let source = match v.from {
         Source::ShopTable => tr!("ui.cam_shop_feeds_table"),
         Source::NearestSize => tr!("ui.cam_shop_feeds_nearest"),
+        Source::ToolPreset => return tr!("ui.cam_shop_feeds_preset").to_string(),
         Source::BuiltIn => return tr!("ui.cam_shop_feeds_built_in").to_string(),
     };
     let mut lines = vec![source.to_string()];
@@ -183,12 +236,12 @@ pub(crate) fn row(
 ) -> (bool, bool) {
     let Some((value, shown, holds)) = shop else { return ui_kit::marked_expr_row(ui, label, text, hint, None) };
     let why = why_text(doc, value);
-    let built_in = value.from == Source::BuiltIn;
-    let (icon, tip) = match (holds, built_in) {
-        (true, false) => ("library", why),
-        (true, true) => ("cam_tool", why),
-        (false, false) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use", value = shown))),
-        (false, true) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use_built_in", value = shown))),
+    let (icon, tip) = match (holds, value.from) {
+        (true, Source::ShopTable | Source::NearestSize) => ("library", why),
+        (true, Source::ToolPreset | Source::BuiltIn) => ("cam_tool", why),
+        (false, Source::ShopTable | Source::NearestSize) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use", value = shown))),
+        (false, Source::ToolPreset) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use_preset", value = shown))),
+        (false, Source::BuiltIn) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use_built_in", value = shown))),
     };
     ui_kit::marked_expr_row(ui, label, text, hint, Some(ui_kit::RowMark { icon, tip: &tip, button: !holds }))
 }
@@ -197,8 +250,9 @@ pub(crate) fn row(
 /// with IPT, or IPR for hole tools (`per_rev`), in the design's unit. Nothing when the table has
 /// neither.
 pub(crate) fn tool_rows(ui: &mut egui::Ui, doc: &Document, feeds: &ShopFeeds, flutes: u32, per_rev: bool) {
-    // Built-in numbers are not the shop's, so the tool form leaves them out.
-    let Some(value) = [ShopField::Rpm, ShopField::CuttingFeed].iter().filter_map(|f| feeds.value(*f)).find(|v| v.from != Source::BuiltIn) else {
+    // The tool's own numbers are in the boxes above and built-in ones are not the shop's, so
+    // neither is shown here.
+    let Some(value) = [ShopField::Rpm, ShopField::CuttingFeed].iter().filter_map(|f| feeds.value(*f)).find(|v| v.from.is_table()) else {
         return;
     };
     let inch = length_input::unit(doc) == "in";
@@ -207,14 +261,15 @@ pub(crate) fn tool_rows(ui: &mut egui::Ui, doc: &Document, feeds: &ShopFeeds, fl
         let unit = if inch { tr!("ui.cam_feeds_sfm") } else { tr!("ui.cam_feeds_m_min") };
         (unit, trimmed(s / surf, 0))
     });
-    let load = feeds.feed_per_tooth.and_then(|f| {
+    let load = feeds.feed_per_rev.and_then(|f| {
         let places = if inch { 5 } else { 4 };
+        let per_tooth = f / f64::from(flutes.max(1)) / len;
         match (per_rev, inch) {
-            (true, _) if flutes == 0 => None,
-            (true, true) => Some((tr!("ui.cam_feeds_ipr"), trimmed(f * f64::from(flutes) / len, places))),
-            (true, false) => Some((tr!("ui.cam_feeds_mm_rev"), trimmed(f * f64::from(flutes) / len, places))),
-            (false, true) => Some((tr!("ui.cam_feeds_ipt"), trimmed(f / len, places))),
-            (false, false) => Some((tr!("ui.cam_feeds_mm_tooth"), trimmed(f / len, places))),
+            (true, true) => Some((tr!("ui.cam_feeds_ipr"), trimmed(f / len, places))),
+            (true, false) => Some((tr!("ui.cam_feeds_mm_rev"), trimmed(f / len, places))),
+            (false, _) if flutes == 0 => None,
+            (false, true) => Some((tr!("ui.cam_feeds_ipt"), trimmed(per_tooth, places))),
+            (false, false) => Some((tr!("ui.cam_feeds_mm_tooth"), trimmed(per_tooth, places))),
         }
     });
     if speed.is_none() && load.is_none() {

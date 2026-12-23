@@ -561,6 +561,9 @@ pub struct OperationForm {
     /// The speeds, feeds and cuts as the form last filled them itself, in [`ShopField::ALL`]'s
     /// order; `None` for a box it never filled. One still holding that text follows the table.
     pub(crate) shop_filled: [Option<String>; 5],
+    /// An operation opened as it was saved, its tool and type not changed yet: its numbers stay
+    /// as they are, even one the table gave and would give differently now.
+    pub(crate) shop_as_saved: bool,
 }
 
 /// The heights the form filled in by itself, as text; `None` for one it never filled (an edited
@@ -819,6 +822,7 @@ impl OperationForm {
             filled: Filled::default(),
             shop_feeds: None,
             shop_filled: Default::default(),
+            shop_as_saved: false,
         };
         form.filled = Filled {
             top: Some(form.top.clone()),
@@ -897,7 +901,6 @@ impl OperationForm {
         form.editing = Some(o.id.clone());
         form.measured = true;
         form.filled = Filled::default();
-        // Saved speeds, feeds and cuts are the person's: the shop's table never moves them.
         form.shop_filled = Default::default();
         form.name = o.name.clone();
         form.tool = o.tool.clone();
@@ -926,6 +929,17 @@ impl OperationForm {
                 form.orientation = 0;
             }
         }
+        // The boxes the shop's table filled follow it again once the tool or type changes.
+        for filled in &o.feeds_filled {
+            let field = ShopField::of(filled.field);
+            if let Some(i) = ShopField::ALL.iter().position(|f| *f == field) {
+                let text = form.shop_text(field).clone();
+                if let Some(slot) = form.shop_filled.get_mut(i) {
+                    *slot = Some(text);
+                }
+            }
+        }
+        form.shop_as_saved = true;
         // A saved name the form made is the form's: it follows the tool and type, and an old
         // one (the size in mm, the description's lead) is made again on opening.
         if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
@@ -1204,6 +1218,7 @@ impl OperationForm {
         // The tool's own values, until the shop's table answers for it.
         self.shop_filled = ShopField::ALL.map(|f| Some(self.shop_text(f).clone()));
         self.shop_feeds = None;
+        self.shop_as_saved = false;
     }
 
     /// The box a table value goes in.
@@ -1277,6 +1292,9 @@ impl OperationForm {
     /// starting value never replaces the tool's preset, and a contour keeps its one full-depth
     /// pass (George, 2026-12-07): there the table's stepdown is only offered.
     pub(crate) fn take_shop(&mut self, doc: &Document) {
+        if self.shop_as_saved {
+            return;
+        }
         let preset = doc.manufacture.tool(&self.tool).is_some_and(|t| !t.presets.is_empty());
         for (i, field) in ShopField::ALL.into_iter().enumerate() {
             if field == ShopField::Stepdown && self.strategy == StrategyChoice::Contour {
@@ -1338,6 +1356,7 @@ impl OperationForm {
             *ours = last.as_ref() == Some(self.shop_text(field));
         }
         self.strategy = choice;
+        self.shop_as_saved = false;
         self.note = None;
         // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
         // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
@@ -1859,8 +1878,42 @@ impl OperationForm {
         serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
     }
 
-    /// The command and parameters OK runs: `cam.operation.create` for a new operation, else
-    /// `cam.operation.update`.
+    /// What Save runs: [`OperationForm::command`], naming the boxes that still hold what the
+    /// shop's table gave, so the operation remembers where they came from and follows a later
+    /// change of its tool or material. The numbers shown are sent with them.
+    pub(crate) fn save_command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
+        let (id, mut p) = self.command(doc)?;
+        let fill = self.held_from_shop(doc);
+        if let (Some(folder), false, Some(p)) = (crate::manufacture_shop_feeds::folder(&self.shop_feeds), fill.is_empty(), p.as_object_mut()) {
+            p.insert("feeds_folder".into(), json!(folder));
+            p.insert("fill".into(), json!(fill));
+        }
+        Ok((id, p))
+    }
+
+    /// The boxes the form filled from the table and nobody typed in since. A feed beside a typed
+    /// speed is left out: the command would scale it to that speed, and what is saved must be
+    /// what is shown. So are the tool's own values, which would bring its coolant with them.
+    fn held_from_shop(&self, doc: &Document) -> Vec<&'static str> {
+        let ours = |field: ShopField| {
+            let last = ShopField::ALL.iter().position(|f| *f == field).and_then(|i| self.shop_filled.get(i)).and_then(Option::as_ref);
+            last == Some(self.shop_text(field))
+                && self.shop_value(doc, field).is_some_and(|(v, shown)| v.from != Source::ToolPreset && self.holds_shop(doc, field, &shown))
+        };
+        let (rpm, cutting) = (ours(ShopField::Rpm), ours(ShopField::CuttingFeed));
+        ShopField::ALL
+            .into_iter()
+            .filter(|f| match f {
+                ShopField::CuttingFeed => rpm && cutting,
+                ShopField::PlungeFeed => rpm && cutting && ours(*f),
+                f => ours(*f),
+            })
+            .map(ShopField::key)
+            .collect()
+    }
+
+    /// The command and parameters for the form's values: `cam.operation.create` for a new
+    /// operation, else `cam.operation.update`.
     pub(crate) fn command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
         if self.tool.is_empty() {
             return Err(tr!("ui.cam_op_need_tool").to_string());
@@ -2465,12 +2518,12 @@ pub(crate) fn show(
         let doc = &app.session.doc;
         let f = &*form;
         if save {
-            match f.command(doc) {
+            match f.save_command(doc) {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),
             }
         }
-        let open = crate::manufacture_window::form_buttons(ui, || f.command(doc), run, error);
+        let open = crate::manufacture_window::form_buttons(ui, || f.save_command(doc), run, error);
         // A deep or tall engraving: the same Save again keeps it.
         let warning = f.engrave_warning(doc);
         if warning.is_some() && *error == warning {
