@@ -394,7 +394,8 @@ fn a_probe_or_a_manual_line_out_of_date_leaves_the_stock_up() {
         .as_str()
         .unwrap()
         .to_string();
-    let line = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the part"}));
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the part"});
+    let line = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}))["operation"].as_str().unwrap().to_string();
     let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
     run(&mut s, "cam.operation.generate", json!({"operation": face}));
     let before = stock_toolpaths(&s, &face);
@@ -403,7 +404,6 @@ fn a_probe_or_a_manual_line_out_of_date_leaves_the_stock_up() {
     let faced = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 20.0]));
     assert!(shown.notes.is_empty() && (volume(&shown) - faced).abs() < 1.0, "{} vs {faced}, {:?}", volume(&shown), shown.notes);
     run(&mut s, "cam.operation.update", json!({"operation": probe, "cutting_feed": 900.0}));
-    run(&mut s, "cam.operation.update", json!({"operation": line, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip the part"}}));
     run(&mut s, "cam.operation.move", json!({"operation": line, "before": probe}));
     let now = stock_toolpaths(&s, &face);
     assert!(!now.missing && now.still_holds(&before) && now.key == before.key);
