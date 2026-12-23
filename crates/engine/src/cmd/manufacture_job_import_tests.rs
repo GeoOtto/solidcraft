@@ -474,7 +474,7 @@ fn open_chain_ends_are_counted_and_a_full_circle_closes_on_itself() {
     assert_eq!(open_ends(&square[..3]), 2);
     // A side listed twice, the same way or reversed, closes nothing and opens nothing.
     let doubled = |k: usize, reversed: bool| {
-        let PickCurve::Line { from, to } = square[k].clone() else { panic!("a square has lines") };
+        let PickCurve::Line { from, to } = square[k] else { panic!("a square has lines") };
         if reversed { PickCurve::Line { from: to, to: from } } else { PickCurve::Line { from, to } }
     };
     for reversed in [false, true] {
