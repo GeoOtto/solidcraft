@@ -3848,6 +3848,57 @@ fn a_run_of_the_ends_only_keeps_the_same_ends_and_reports_as_the_whole_run() {
 }
 
 #[test]
+fn another_feed_or_speed_is_the_same_cut_and_anything_a_run_reads_is_not() {
+    use solidcraft_cam_model::{EngraveContent, MoveRole};
+    let engrave = |plunge_feed: f64, stroke_feed: f64, depth: f64| MoveKind::TextEngrave {
+        content: EngraveContent::Text { text: "A1".into() },
+        height: 3.0,
+        angle: 0.0,
+        depth,
+        retract: 21.0,
+        plunge_feed,
+        sharp_corners: false,
+        strokes: vec![mv(MoveKind::Linear, [12.0, 5.0, 19.8], stroke_feed)],
+    };
+    let (setups, mut paths) = three_setups();
+    paths[1].moves.push(mv(engrave(100.0, 200.0, 0.2), [10.0, 5.0, 20.0], 200.0));
+    let mut other = paths[1].clone();
+    other.spindle_rpm += 500.0;
+    other.coolant = solidcraft_cam_model::Coolant::Mist;
+    other.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind: solidcraft_cam_model::FindingKind::Note { text: "a note".into(), lengths: Vec::new() } });
+    other.moves.iter_mut().for_each(|m| m.feed *= 3.0);
+    other.moves.last_mut().unwrap().kind = engrave(50.0, 90.0, 0.2);
+    assert!(other != paths[1] && same_cut(&paths[1], &other));
+    let tool = flat(10.0);
+    let opts = ProcessOptions { cell: Some(0.5), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let ends = |p: &[Toolpath]| run_ends(&runs_of(&setups, p, &tool, [2, 0, 2]), &[], &opts, &|| false).unwrap();
+    let was = ends(&paths);
+    let mut changed = paths.clone();
+    changed[1] = other;
+    assert!(ends(&changed) == was, "the same stock and the same reports");
+
+    let edits: [(&str, fn(&mut Toolpath)); 9] = [
+        ("operation", |t| t.operation.push('x')),
+        ("tool", |t| t.tool.push('x')),
+        ("work plane", |t| t.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]))),
+        ("a move less", |t| drop(t.moves.remove(1))),
+        ("a place", |t| t.moves[1].to[0] += 1e-9),
+        ("an axis", |t| t.moves[1].axis = [0.0, 1e-9, 1.0]),
+        ("a rapid", |t| t.moves.iter_mut().find(|m| m.kind == MoveKind::Linear).unwrap().kind = MoveKind::Rapid),
+        ("a role", |t| t.moves[1].role = if t.moves[1].role == MoveRole::Link { MoveRole::Cut } else { MoveRole::Link }),
+        ("a mark", |t| t.moves.insert(1, mv(MoveKind::Section { name: "Depth 2".into(), finishing: false }, [0.0; 3], 0.0))),
+    ];
+    for (what, edit) in edits {
+        let mut t = paths[1].clone();
+        edit(&mut t);
+        assert!(!same_cut(&paths[1], &t), "{what}");
+    }
+    let mut deeper = paths[1].clone();
+    deeper.moves.last_mut().unwrap().kind = engrave(100.0, 200.0, 0.3);
+    assert!(!same_cut(&paths[1], &deeper), "a deeper engraving");
+}
+
+#[test]
 fn a_run_going_on_from_any_start_of_the_job_ends_as_the_whole_run() {
     use solidcraft_cam_par::with_threads;
     let (setups, paths) = three_setups();

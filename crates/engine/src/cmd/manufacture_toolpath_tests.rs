@@ -1677,6 +1677,33 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
     let again = run(&mut s, "cam.operation.generate", json!({"operation": rest}));
     assert_eq!(again["generated"][0]["reused"], json!(false), "{again}");
     assert_eq!(kept(&s), one, "nothing before it changed: no new stock");
+    // The operation before it made again at another feed and speed: it cuts the same.
+    run(&mut s, "cam.operation.update", json!({"operation": first, "cutting_feed": 777.0, "spindle_rpm": 7000.0, "name": "Same cut"}));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(moves_of(&mut s, &first).iter().any(|m| m.feed == 777.0));
+    assert_eq!(kept(&s), one, "a feed, a speed and a name cut nothing else");
+    // The oldest go past the most for one design, or past the columns of all, the first few never.
+    let each = stocks().iter().find(|e| e.session == s.uid).unwrap().columns();
+    let (ends, options) = stocks().iter().find(|e| e.session == s.uid).map(|e| (e.ends.clone(), e.options.clone())).unwrap();
+    let left = |most: usize, columns: usize| {
+        let stock = |session: u64, n: usize| KeptStock {
+            session,
+            setup: n.to_string(),
+            setups: Vec::new(),
+            bodies: Vec::new(),
+            runs: Vec::new(),
+            skipped: Vec::new(),
+            options: options.clone(),
+            ends: ends.clone(),
+        };
+        let mut many: Vec<KeptStock> = [(1, 0), (2, 0), (1, 1), (1, 2), (1, 3), (1, 4), (2, 1)].map(|(s, n)| stock(s, n)).into();
+        trim_stocks(&mut many, [3, most], columns);
+        many.iter().map(|e| format!("{}.{}", e.session, e.setup)).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(left(9, 7 * each), "1.0 2.0 1.1 1.2 1.3 1.4 2.1");
+    assert_eq!(left(4, 7 * each), "2.0 1.1 1.2 1.3 1.4 2.1");
+    assert_eq!(left(9, 6 * each), "2.0 1.1 1.2 1.3 1.4 2.1");
+    assert_eq!(left(9, 0), "2.0 1.2 1.3 1.4 2.1");
     // The operation before it changed: the stock is simulated again, and what the rest cuts
     // follows it (a shallower roughing leaves the levels below it).
     let full = cut_length(&moves_of(&mut s, &first));

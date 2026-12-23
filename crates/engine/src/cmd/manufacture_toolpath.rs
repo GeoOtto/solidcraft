@@ -3751,6 +3751,11 @@ impl KeptStock {
         self.runs.iter().map(Vec::len).sum()
     }
 
+    /// How many columns its stocks have.
+    fn columns(&self) -> usize {
+        self.ends.setups.iter().map(|s| s.end.dexels.dims()).map(|(nx, ny)| nx * ny).sum()
+    }
+
     /// Whether it is the start of a job of `setups`, `shapes` and `runs`, exactly: its setups
     /// the first of them, each whole and the same; its stock bodies the first of them, the same
     /// shapes; every operation it simulated the same (id, tool, toolpath), all of each setup's
@@ -3758,7 +3763,7 @@ impl KeptStock {
     /// stock a run of the whole job has at that point (`cam_sim::run_from`).
     fn starts(&self, setups: &[String], shapes: &[(String, Body)], runs: &[Vec<(String, String, Arc<Toolpath>)>]) -> bool {
         let same = |was: &[(String, String, Arc<Toolpath>)], is: &[(String, String, Arc<Toolpath>)]| {
-            was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_toolpath(pa, pb))
+            was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_cut(pa, pb))
         };
         !self.runs.is_empty()
             && self.runs.len() == self.setups.len()
@@ -3774,9 +3779,25 @@ impl KeptStock {
     }
 }
 
-/// How many stocks are kept for each open design (each is one in-process stock for every setup
-/// of its chain).
-const MAX_KEPT_STOCKS: usize = 3;
+/// How many stocks are kept for each open design whatever their size (each is one in-process
+/// stock for every setup of its chain), and at most.
+const MAX_KEPT_STOCKS: [usize; 2] = [3, 24];
+
+/// Past the first few of each design, the columns of every kept stock together (some 60 bytes
+/// each, so about half a gigabyte): a job of many operations that read the stock keeps the stock
+/// before each, so a change that leaves a stock as it was has nothing to cut again.
+const MOST_KEPT_COLUMNS: usize = 8_000_000;
+
+/// Lets go of the stocks used longest ago, past `most` for one design (the first few of each
+/// always stay) and past `columns` for all of them together.
+fn trim_stocks(kept: &mut Vec<KeptStock>, [few, most]: [usize; 2], columns: usize) {
+    loop {
+        let mine = |s: u64| kept.iter().filter(|e| e.session == s).count();
+        let heavy = kept.iter().map(KeptStock::columns).sum::<usize>() > columns;
+        let Some(oldest) = kept.iter().position(|e| mine(e.session) > if heavy { few } else { most }) else { return };
+        kept.remove(oldest);
+    }
+}
 
 /// The in-process stocks rest roughing last read, newest last: an operation generated again with
 /// nothing before it changed (every value of its own form that is tried) reads the same stock
@@ -3787,9 +3808,10 @@ fn stocks() -> std::sync::MutexGuard<'static, Vec<KeptStock>> {
     STOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Whether two toolpaths are the same: the very same one, or equal move for move.
-fn same_toolpath(a: &Arc<Toolpath>, b: &Arc<Toolpath>) -> bool {
-    Arc::ptr_eq(a, b) || **a == **b
+/// Whether two toolpaths cut the same: the very same one, or equal but for what no simulation
+/// reads (feeds, speeds, notes).
+fn same_cut(a: &Arc<Toolpath>, b: &Arc<Toolpath>) -> bool {
+    Arc::ptr_eq(a, b) || solidcraft_cam_sim::same_cut(a, b)
 }
 
 /// The conservative in-process stock after the operations before `oi` of setup `si` (those of
@@ -3918,7 +3940,7 @@ pub(crate) fn kept_process(
                 && e.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
                 && e.runs.len() == runs.len()
                 && e.runs.iter().zip(runs).all(|(was, is)| {
-                    was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_toolpath(pa, pb))
+                    was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_cut(pa, pb))
                 })
         });
         if let Some(i) = found {
@@ -3961,7 +3983,8 @@ pub(crate) fn kept_process(
         return Err(STOPPED.into());
     }
     let seconds = began.elapsed().as_secs_f64();
-    let said = format!("in-process stock: {} of {all} operations simulated ({moves} moves in all, {from_kept} kept)", all.saturating_sub(from_kept));
+    let columns: usize = stock.iter().flat_map(|e| &e.setups).map(|s| s.end.dexels.dims()).map(|(nx, ny)| nx * ny).sum();
+    let said = format!("in-process stock ({columns} columns): {} of {all} operations simulated ({moves} moves in all, {from_kept} kept)", all.saturating_sub(from_kept));
     solidcraft_cam_surface::stage_times::print(&said, seconds);
     log::info!("{said}: {seconds:.2} s");
     let stock = Arc::new(stock.map_err(|e| e.to_string())?);
@@ -3969,12 +3992,6 @@ pub(crate) fn kept_process(
         && let Some((setups, runs)) = from
     {
         let mut kept = stocks();
-        let mine = kept.iter().filter(|e| e.session == s.uid).count();
-        if mine >= MAX_KEPT_STOCKS
-            && let Some(oldest) = kept.iter().position(|e| e.session == s.uid)
-        {
-            kept.remove(oldest);
-        }
         kept.push(KeptStock {
             session: s.uid,
             setup: asked.to_string(),
@@ -3985,6 +4002,7 @@ pub(crate) fn kept_process(
             options,
             ends: stock.clone(),
         });
+        trim_stocks(&mut kept, MAX_KEPT_STOCKS, MOST_KEPT_COLUMNS);
     }
     Ok(stock)
 }
