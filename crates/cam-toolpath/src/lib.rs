@@ -1241,7 +1241,7 @@ fn floors_run_off<K: Regions>(
         Ok((regions, ran_off)) => Ok(FloorsRunOff { regions, ran_off, outline, note: None }),
         // Cut as picked, and said: a toolpath, never a refusal.
         Err(e) => {
-            let at = geometry.regions.iter().find_map(|r| r.outer.segs.first()).map(|s| solidcraft_math::Seg2Geom::start(s)).unwrap_or_default();
+            let at = geometry.regions.iter().find_map(|r| r.outer.segs.first()).map(solidcraft_math::Seg2Geom::start).unwrap_or_default();
             let text = format!("The open sides of this floor could not be worked out ({e}), so they are cut as walls");
             Ok(as_picked(Some(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::note(&text, &[]) })))
         }
