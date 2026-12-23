@@ -145,6 +145,12 @@ pub struct WorkholdingFields {
     /// The fixture holding the stock and its typed offset, when the setup's own offset last
     /// followed it (or as the form opened), so the setup's offset follows a change only.
     pub holder_was: Option<(String, String)>,
+    /// The setup's own offset as the fixtures last took it ([`follow_offsets`]): what a vise added
+    /// next is numbered from. Empty until the form's setup is first worked out.
+    pub setup_offset: String,
+    /// Fixtures left out of the view by the eye on their card (use ids), while the form is open.
+    /// The view only: the check still keeps the tool clear of them.
+    pub hidden: Vec<String>,
     /// The setup's stock height along its Z, mm, from the drawn stock: with no shop height,
     /// ticked parallels start tall enough that the part stands [`PARALLEL_SHOWS`] above the jaws.
     pub stock_height: Option<f64>,
@@ -264,6 +270,7 @@ pub(crate) fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields)
         id: if id == def.id { String::new() } else { id },
         table: beside.is_some(),
         place_beside: beside,
+        offset: if seated(def) { next_offset(f, holder_of(f).is_none()) } else { String::new() },
         ..use_fields(doc, def.clone(), &config, None)
     }
 }
@@ -271,6 +278,99 @@ pub(crate) fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields)
 /// A fixture's work offset as its row shows it: `G55`, `G154 P3`, blank for none.
 fn offset_shown(offset: Option<WorkOffset>) -> String {
     offset.and_then(|o| serde_json::to_value(o).ok()).map(|v| crate::manufacture_window::offset_text(&v)).unwrap_or_default()
+}
+
+/// Every work offset there is, as a row shows it: G54 to G59, then G154 P1 to P99.
+fn all_offsets() -> impl Iterator<Item = String> {
+    (54..=59).map(|n| format!("G{n}")).chain((1..=99).map(|p| format!("G154 P{p}")))
+}
+
+/// `typed` as a row shows it; `None` when it is blank or no work offset.
+fn offset_read(typed: &str) -> Option<String> {
+    crate::manufacture_window::parse_offset(typed).map(|v| crate::manufacture_window::offset_text(&v))
+}
+
+/// The offsets the fixtures of `f` other than use `but` run in: two never share one.
+fn offsets_taken(f: &WorkholdingFields, but: &str) -> Vec<String> {
+    f.uses.iter().filter(|u| u.use_id() != but).filter_map(|u| offset_read(&u.offset)).collect()
+}
+
+/// The offset a vise added now starts in: the setup's for the first, the next free one for each
+/// after it (G54, G55, G56 on a table with three vises).
+fn next_offset(f: &WorkholdingFields, holds: bool) -> String {
+    let Some(setup) = offset_read(&f.setup_offset) else { return String::new() };
+    let taken = offsets_taken(f, "");
+    if holds && !taken.contains(&setup) {
+        return setup;
+    }
+    all_offsets().find(|o| *o != setup && !taken.contains(o)).unwrap_or_default()
+}
+
+/// Gives the vises among `ids`, the pieces of a saved fixture just added, the offsets
+/// [`next_offset`] says: those with none, and those whose own another vise here already runs in.
+pub(crate) fn give_offsets(f: &mut WorkholdingFields, ids: &[String]) {
+    for id in ids {
+        let taken = offsets_taken(f, id);
+        let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == id && seated(&u.def)) else { continue };
+        if offset_read(&u.offset).is_some_and(|o| !taken.contains(&o)) {
+            continue;
+        }
+        u.offset.clear();
+        let holds = u.holds();
+        let offset = next_offset(f, holds);
+        if let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == id) {
+            u.offset = offset;
+        }
+    }
+}
+
+/// Keeps the setup's offset and that of the vise holding the stock one: a new holder, or a new
+/// offset on it, moves the setup's; the setup's typed anew moves the holder's when it had the
+/// setup's. A vise the stock leaves keeps the offset it ran in.
+pub fn follow_offsets(f: &mut WorkholdingFields, setup: &mut String) {
+    let was = f.setup_offset.clone();
+    if let Some(now) = offset_read(setup) {
+        if offset_read(&was).is_some_and(|w| w != now)
+            && let Some((id, typed)) = holder_of(f)
+            && f.holder_was.as_ref().is_some_and(|(h, o)| *h == id && *o == typed)
+            && offset_read(&typed) == offset_read(&was)
+            && !offsets_taken(f, &id).contains(&now)
+        {
+            if let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == id) {
+                u.offset = now.clone();
+            }
+            f.holder_was = holder_of(f);
+        }
+        f.setup_offset = now;
+    }
+    let left = f.holder_was.as_ref().map(|(id, _)| id.clone());
+    if let Some(left) = left
+        && holder_of(f).is_some_and(|(id, typed)| id != left && offset_read(&typed).is_some_and(|o| o != f.setup_offset))
+        && !offsets_taken(f, &left).contains(&f.setup_offset)
+        && let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == left && u.offset.trim().is_empty())
+    {
+        u.offset = f.setup_offset.clone();
+    }
+    if let Some(offset) = followed_offset(f) {
+        f.setup_offset = offset.clone();
+        *setup = offset;
+    }
+}
+
+/// A vise's work offset: picked from the ones no other vise has.
+fn offset_row(ui: &mut egui::Ui, u: &mut UseFields, taken: &[String]) {
+    let none = if u.holds() { tr!("ui.cam.fix_offset_setup") } else { tr!("ui.cam.box_none") };
+    let now = offset_read(&u.offset);
+    let offsets: Vec<String> = all_offsets().filter(|o| !taken.contains(o) || now.as_ref() == Some(o)).collect();
+    let mut at = now.and_then(|n| offsets.iter().position(|o| *o == n)).map_or(0, |i| i + 1);
+    let was = at;
+    let names: Vec<&str> = std::iter::once(none).chain(offsets.iter().map(String::as_str)).collect();
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_offset_tip"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_offset"), "cam_fix_offset", &mut at, &names);
+    });
+    if at != was {
+        u.offset = at.checked_sub(1).and_then(|i| offsets.get(i)).cloned().unwrap_or_default();
+    }
 }
 
 /// A fixture's typed work offset: `None` when blank.
@@ -673,7 +773,7 @@ fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
 
 /// The top of a piece's card: its picture and name, where it stands, whether it holds the stock,
 /// and the button that takes it out. True when that was pressed.
-fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>) -> bool {
+fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bool) -> bool {
     let t = Tokens::get();
     let mut remove = false;
     let row = ui_kit::row_height();
@@ -690,7 +790,7 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>) -> bool {
     };
     // In a narrow panel the name keeps the line to itself, never cut short for the badge.
     let long = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(t.font_label), t.form_ink).size().x;
-    let room = ui.available_width() - row * 2.3 - t.space_16 * 2.0;
+    let room = ui.available_width() - row * 3.3 - t.space_16 * 2.0;
     let beside = holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
     let mut holds = holds;
     ui.horizontal(|ui| {
@@ -700,6 +800,12 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>) -> bool {
             let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
             remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();
             crate::scenario::publish_target(&format!("cam:fix-remove:{}", u.use_id()), at);
+            let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
+            let label = if *hidden { tr!("ui.cam.fix_piece_show") } else { tr!("ui.cam.fix_piece_hide") };
+            if ui_kit::icon_button_colored(ui, at, "eye", label, hidden.then_some(t.text_dim)).clicked() {
+                *hidden = !*hidden;
+            }
+            crate::scenario::publish_target(&format!("cam:fix-eye:{}", u.use_id()), at);
             if let Some(words) = holds.take_if(|_| beside) {
                 badge(ui, words);
             }
@@ -811,9 +917,12 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut joints_were = None;
     let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| o.def.name.clone());
     let stock_height = f.stock_height;
+    let taken = f.uses.get(i).map(|u| offsets_taken(f, u.use_id())).unwrap_or_default();
+    let mut hidden = f.uses.get(i).is_some_and(|u| f.hidden.iter().any(|h| h == u.use_id()));
+    let was_hidden = hidden;
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height);
-    let remove = card_head(ui, u, on_name.as_deref());
+    let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
     }
@@ -914,13 +1023,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 }
             }
         }
-        // The setup runs in the offset of the vise holding the stock and no other: a box on
-        // another vise would read as if its parts ran in it (Felix, 2026-12-23).
-        if u.holds() || !u.offset.trim().is_empty() {
-            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_offset_tip"), |ui| {
-                ui_kit::hint_row(ui, tr!("ui.cam.fix_offset"), &mut u.offset, tr!("ui.cam.box_none"));
-            });
-        }
+        offset_row(ui, u, &taken);
         if typed_offset(u).is_err() {
             ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
         }
@@ -993,6 +1096,13 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     });
     let id = u.use_id().to_string();
     let now_on = u.on.clone();
+    if hidden != was_hidden {
+        f.hidden.retain(|h| *h != id);
+        if hidden {
+            f.hidden.push(id.clone());
+        }
+        ui.ctx().request_repaint();
+    }
     // A row changed since a saved setup was picked: it is now set here.
     if let Some(saved) = u.config.checked_sub(1).and_then(|k| u.def.configs.get(k))
         && config_of(doc, u).is_ok_and(|c| c.name != saved.name)

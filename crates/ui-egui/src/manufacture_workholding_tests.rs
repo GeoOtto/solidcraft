@@ -277,6 +277,42 @@ fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
     }
 }
 
+/// A vise added starts in the setup's offset, the next ones in the next free ones; the setup's
+/// offset and the holding vise's move together; the vise the stock leaves keeps the one it ran in.
+#[test]
+fn each_vise_added_gets_its_own_work_offset() {
+    let doc = inch_doc();
+    let mut setup = String::from("G54");
+    let mut f = WorkholdingFields::default();
+    follow_offsets(&mut f, &mut setup);
+    for _ in 0..3 {
+        build::add(&doc, &mut f, &vise());
+        follow_offsets(&mut f, &mut setup);
+    }
+    let offsets = |f: &WorkholdingFields| f.uses.iter().map(|u| u.offset.clone()).collect::<Vec<_>>();
+    assert_eq!(offsets(&f), ["G54", "G55", "G56"]);
+    // Typed on the way to G58: the holding vise follows once it reads.
+    for typed in ["G5", "G58"] {
+        setup = typed.into();
+        follow_offsets(&mut f, &mut setup);
+    }
+    assert_eq!((offsets(&f), setup.as_str()), (vec!["G58".into(), "G55".into(), "G56".into()], "G58"));
+    // One another vise has is not taken from it: the setup says it differs.
+    setup = "G55".into();
+    follow_offsets(&mut f, &mut setup);
+    assert_eq!((offsets(&f)[0].as_str(), setup.as_str()), ("G58", "G55"));
+
+    // The stock goes to another vise: the setup runs in its offset, and one with none keeps
+    // the offset it ran in.
+    setup = "G54".into();
+    f.uses[0].offset.clear();
+    follow_offsets(&mut f, &mut setup);
+    f.uses[0].table = true;
+    (f.uses[2].table, f.uses[2].place_beside) = (false, None);
+    follow_offsets(&mut f, &mut setup);
+    assert_eq!((offsets(&f), setup.as_str()), (vec!["G54".into(), "G55".into(), "G56".into()], "G56"));
+}
+
 /// Three vises, one per work offset: each typed offset is sent and read back, a wrong one is
 /// refused by the fixture's name, and the setup's offset follows the vise holding the stock
 /// only when that vise (or its offset) changes.
