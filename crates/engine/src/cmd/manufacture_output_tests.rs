@@ -92,7 +92,7 @@ fn hand_path(op: &str) -> Toolpath {
             mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
             mv(MoveKind::Linear, [30.0, 0.0, 0.0], 600.0),
         ],
-        control_profile: Default::default(),
+        control_profile: None,
     }
 }
 
@@ -433,27 +433,26 @@ fn a_casting_change_that_no_longer_works_is_red_on_every_operation_that_starts_f
 
 #[test]
 fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted() {
-    use solidcraft_doc::manufacture::model::Compensation;
     let (mut s, setup, op) = session_with_setup("OP20");
     with_machine(&mut s, &setup);
-    // A second face, compensated at the control: the Haas post has no G41/G42 yet, so it is left
-    // out with a comment where it would have been (#314), and the first face is posted.
+    // A second face with no spindle speed: no correct code, so it is left out with a comment
+    // where it would have been (#314), and the first face is posted.
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
-    let mut comp = su.operations.iter().find(|o| o.id == op).unwrap().clone();
-    comp.id = "comp".into();
-    comp.name = "Control comp face".into();
-    comp.compensation = Compensation::Control;
-    su.operations.push(comp);
+    let mut stopped = su.operations.iter().find(|o| o.id == op).unwrap().clone();
+    stopped.id = "stopped".into();
+    stopped.name = "No speed face".into();
+    stopped.spindle_rpm = 0.0;
+    su.operations.push(stopped);
     let dir = scratch("post-left-out");
     let path = dir.join("a.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
     let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(alerts.first().is_some_and(|a| a.starts_with("Control comp face is left out of the program: cutter compensation")), "{r}");
+    assert!(alerts.first().is_some_and(|a| a.starts_with("No speed face is left out of the program: ")), "{r}");
     let program = std::fs::read_to_string(&path).unwrap();
     assert!(program.contains("O02001") && program.contains("LEFT OUT"), "{program}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
-    assert!(sheet.contains("WARNING: Control comp face is left out of the program"), "the sheet says it: {sheet}");
+    assert!(sheet.contains("WARNING: No speed face is left out of the program"), "the sheet says it: {sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1174,7 +1173,7 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         cut: None,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
-    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None });
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None });
 }
 
 /// A setup with a library fixture: its operations were checked against the part, so Simulate

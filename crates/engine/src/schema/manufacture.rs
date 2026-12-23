@@ -258,6 +258,10 @@ pub struct SetupUpdateParams {
     /// material or machine fills afresh every value the table filled in this setup's operations.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it. A changed material then fills from the
+    /// tool's own speeds or the built-in ones, marked so; a changed machine alone changes none.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -328,6 +332,12 @@ pub struct OperationCreateParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer (the path allows for the tool, no G41/G42), wear (G41/G42,
+    /// D holds the difference from the tool's size), inverse_wear, or control (G41/G42 on the
+    /// part's edge, D holds the tool's size). Computer when left out.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     /// What to cut, in the CAM model's form, for example
     /// `{"kind": "three_axis", "strategy": "face", "passes": {...}}`.
     #[schemars(with = "Value")]
@@ -354,6 +364,10 @@ pub struct OperationCreateParams {
     /// built-in ones, marked so.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values given in this call that nobody typed (a form's own starting
     /// steps), so the table may fill them too.
     #[serde(default)]
@@ -392,6 +406,10 @@ pub struct OperationUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer, wear, inverse_wear or control. Left out: kept.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub kind: Option<Value>,
@@ -425,6 +443,10 @@ pub struct OperationUpdateParams {
     /// built-in ones, marked so.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values to take from the shop's table again, typed or not.
     #[serde(default)]
     pub fill: Vec<FillField>,

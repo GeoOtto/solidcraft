@@ -35,7 +35,7 @@ fn groups() -> [(&'static str, &'static str, &'static [StrategyChoice]); 4] {
         ("2d", tr!("ui.cam_op_group_2d"), &[S::Face, S::Adaptive, S::Pocket, S::Contour, S::Slot, S::Chamfer, S::Trace, S::Engrave]),
         ("holes", tr!("ui.cam_op_group_holes"), &[S::Drill, S::Bore, S::ThreadMill]),
         ("3d", tr!("ui.cam_op_group_3d"), &[S::Adaptive3d, S::Contour3d, S::Parallel, S::SteepShallow, S::Flow, S::Blend]),
-        ("check", tr!("ui.cam_op_group_check"), &[S::Probe]),
+        ("check", tr!("ui.cam_op_group_check"), &[S::Probe, S::ProbeGeometry]),
     ]
 }
 
@@ -60,6 +60,7 @@ fn about(s: StrategyChoice) -> &'static str {
         StrategyChoice::Flow => tr!("ui.cam_op_about_flow"),
         StrategyChoice::Blend => tr!("ui.cam_op_about_blend"),
         StrategyChoice::Probe => tr!("ui.cam_op_about_probe"),
+        StrategyChoice::ProbeGeometry => tr!("ui.cam_op_about_probe_geometry"),
     }
 }
 
@@ -67,6 +68,7 @@ fn about(s: StrategyChoice) -> &'static str {
 pub(crate) fn picture(s: StrategyChoice) -> &'static str {
     match s {
         StrategyChoice::Probe => "cam_probe",
+        StrategyChoice::ProbeGeometry => "cam_probe_geometry",
         StrategyChoice::Engrave => "cam_engrave",
         s => crate::manufacture_window::strategy_icon(s.model_word().unwrap_or("")),
     }
@@ -423,16 +425,18 @@ pub(crate) fn follows(doc: &Document, form: &OperationForm) -> String {
 
 /// The closed More fold's line: the settings most often looked for in it, with their values.
 pub(crate) fn more_line(form: &OperationForm) -> String {
+    let comp = form.compensation_word().map(|word| (tr!("ui.cam_op_compensation"), word));
     if !form.strategy.has_passes() {
-        return String::new();
+        return page::more_line(comp.as_slice());
     }
     let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
-    page::more_line(&[
+    let rest = [
         (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
         (tr!("ui.cam_op_ramp"), ramp),
         (tr!("ui.cam_op_retract"), form.retract.trim()),
         (tr!("ui.cam_op_clearance"), form.clearance.trim()),
-    ])
+    ];
+    page::more_line(&comp.into_iter().chain(rest).collect::<Vec<_>>())
 }
 
 #[cfg(test)]

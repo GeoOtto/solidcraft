@@ -28,6 +28,7 @@ use crate::manufacture_fixture_build::{self as build, Build};
 use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
+use crate::manufacture_stock_joint::{self as joint, Joined};
 use crate::ui_kit;
 
 const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
@@ -42,6 +43,8 @@ pub struct UseFields {
     pub def: FixtureDef,
     /// Where a fixture with no seat stands, kept as it was made.
     pub at: Option<Frame>,
+    /// Where it is joined to the part or stock, when it is; else it is placed by itself.
+    pub joined: Option<Joined>,
     /// 0: as set here; `i`: the fixture's saved setup `i - 1`, as it was picked.
     pub config: usize,
     /// 0: the jaws the model shows (picked by themselves where the fixture has gripper or
@@ -194,6 +197,7 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
     UseFields {
         id: String::new(),
         at,
+        joined: None,
         config: saved,
         jaw_set,
         gripper: config.gripper,
@@ -236,7 +240,8 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
 
 /// The fields showing use `u` as a setup holds it.
 pub(crate) fn fields_of(doc: &Document, u: FixtureUse) -> UseFields {
-    UseFields { id: u.id, offset: offset_shown(u.offset), idle: u.idle, group: u.group, ..use_fields(doc, u.def, &u.config, u.at) }
+    let joined = u.joined.map(|j| Joined::of(doc, j));
+    UseFields { id: u.id, offset: offset_shown(u.offset), idle: u.idle, group: u.group, joined, ..use_fields(doc, u.def, &u.config, u.at) }
 }
 
 /// Whether a fixture holds stock in jaws or on a seat (else it stands on the table, or on
@@ -387,7 +392,9 @@ fn typed_offset(u: &UseFields) -> Result<Option<WorkOffset>, String> {
 /// The fixture holding the stock (one with a seat that is not set to hold nothing) and its
 /// typed offset.
 pub(crate) fn holder_of(f: &WorkholdingFields) -> Option<(String, String)> {
-    f.uses.iter().find(|u| u.holds()).map(|u| (u.use_id().to_string(), u.offset.trim().to_string()))
+    // The one placed by itself first, as the engine takes it: one joined beside it runs in its offset.
+    let holds = || f.uses.iter().filter(|u| u.holds());
+    holds().find(|u| u.joined.is_none()).or_else(|| holds().next()).map(|u| (u.use_id().to_string(), u.offset.trim().to_string()))
 }
 
 /// The setup's offset as it should now read, when the fixture holding the stock changed, or its
@@ -412,6 +419,11 @@ impl UseFields {
     /// Whether it is the one the stock goes in.
     pub(crate) fn holds(&self) -> bool {
         seated(&self.def) && !self.table && !self.idle && self.place_beside.is_none()
+    }
+
+    /// Whether where it is joined says how high the stock sits in it, not its grip.
+    fn height_joined(&self) -> bool {
+        self.holds() && !self.parallels && self.joined.as_ref().is_some_and(|j| !j.keep_grip)
     }
 }
 
@@ -592,6 +604,7 @@ pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value,
 pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<FixtureUse>, String> {
     let mut out = Vec::with_capacity(f.uses.len());
     let waiting = build::waiting(f);
+    let holder = holder_of(f).map(|(id, _)| id);
     for u in &f.uses {
         // Its place, or that of what it stands on, still being worked out: sent once it has one.
         if waiting.contains(&u.use_id()) {
@@ -599,8 +612,15 @@ pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<Fixtu
         }
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
         let at = if u.table { Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?) } else { None };
-        let offset = typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone() });
+        let joined = match &u.joined {
+            Some(j) if u.holds() => Some(j.read(doc).map_err(|e| format!("{}: {e}", u.def.name))?),
+            _ => None,
+        };
+        // One joined beside the holder runs in the holder's offset: its own is kept for when it
+        // holds something else.
+        let shares = joined.is_some() && holder.as_deref() != Some(u.use_id());
+        let offset = if shares { None } else { typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))? };
+        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone(), joined });
     }
     Ok(out)
 }
@@ -729,6 +749,15 @@ fn full_jaw(doc: &Document, u: &UseFields) -> String {
     seat_of(u).map(|s| length_input::shown(doc, s.jaw_height)).unwrap_or_default()
 }
 
+/// How far the stock held by its grip alone sits above the vise's bed, mm: nothing carries it there
+/// but parallels that high (Verify Vera, 2026-12-23). `None` on the bed, on parallels, in jaws cut
+/// to the part, and while the grip doesn't read.
+fn above_bed(doc: &Document, u: &UseFields) -> Option<f64> {
+    let jaw = seat_of(u)?.jaw_height;
+    let grip = length_input::eval(doc, &u.grip, Kind::Length).ok()?;
+    (u.holds() && !u.parallels && !u.cut && jaw - grip > 0.01).then_some(jaw - grip)
+}
+
 /// Whether the grip is still the one that follows the stock, not a typed one.
 fn follows_stock(u: &UseFields) -> bool {
     u.holds() && !u.grip.is_empty() && u.grip == u.grip_shown
@@ -778,7 +807,7 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
     let mut remove = false;
     let row = ui_kit::row_height();
     let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
-    let name = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
+    let mut name = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
     let holds = u.holds().then(|| {
         let words = tr!("ui.cam.fix_holds_stock").to_owned();
         ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success)
@@ -789,8 +818,14 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
         ui.painter().galley(at.center() - words.size() / 2.0, words, t.form_success);
     };
     // In a narrow panel the name keeps the line to itself, never cut short for the badge.
-    let long = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(t.font_label), t.form_ink).size().x;
+    // What it stands on is left off first: its own row below says that too.
+    let width = |words: &str| ui.painter().layout_no_wrap(words.to_owned(), egui::FontId::proportional(t.font_label), t.form_ink).size().x;
     let room = ui.available_width() - row * 3.3 - t.space_16 * 2.0;
+    let mut long = width(&name);
+    if long > room {
+        name.clone_from(&u.def.name);
+        long = width(&name);
+    }
     let beside = holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
     let mut holds = holds;
     ui.horizontal(|ui| {
@@ -890,8 +925,13 @@ fn jaw_rows(
         let follows = !u.parallel_length.is_empty() && u.parallel_length == u.length_shown;
         let mark = follows.then(|| page::follows(tr!("ui.cam.fix_follows_jaws")));
         ui_kit::marked_expr_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"), mark);
-    } else if !u.cut {
+    } else if !u.cut && !u.height_joined() {
         grip_row(ui, u, tr!("ui.cam.fix_grip"));
+        if let Some(up) = above_bed(doc, u) {
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_above_bed_tip"), |ui| {
+                ui_kit::value_row(ui, tr!("ui.cam.fix_above_bed"), &crate::manufacture_window::tenths(doc, up));
+            });
+        }
     }
     asked
 }
@@ -908,7 +948,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let was_on = f.uses.get(i).and_then(|u| u.on.clone());
     let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
     // The fixture holding the stock, when it is another, and where one put on the table starts.
-    let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && o.holds()).map(|(_, o)| o.use_id().to_string());
+    let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && o.holds() && o.joined.is_none()).map(|(_, o)| o.use_id().to_string());
     let beside = build::beside(f, true);
     let mut moving = f.uses.get(i).is_some_and(|u| f.build.moving.as_deref() == Some(u.use_id()));
     let mut takes_stock = false;
@@ -917,6 +957,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut joints_were = None;
     let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| o.def.name.clone());
     let stock_height = f.stock_height;
+    let main = holder_of(f).map(|(id, _)| id);
+    let was_joined = joint::holds(f);
+    let (mut back, mut role) = (false, false);
     let taken = f.uses.get(i).map(|u| offsets_taken(f, u.use_id())).unwrap_or_default();
     let mut hidden = f.uses.get(i).is_some_and(|u| f.hidden.iter().any(|h| h == u.use_id()));
     let was_hidden = hidden;
@@ -952,6 +995,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         *u = UseFields {
             id: u.id.clone(),
             at: u.at,
+            joined: u.joined.clone(),
             on: u.on.clone(),
             station: u.station,
             on_turn: u.on_turn,
@@ -973,10 +1017,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         // With gripper or dovetail jaws, the first choice picks them by itself for the stock.
         let auto = u.def.jaw_sets.iter().any(|j| !j.grips.is_plain());
         jaw_tiles(ui, u, auto);
-        if u.jaw_set == 0 && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper) {
-            if ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip")) {
-                u.gripper = !u.gripper;
-            }
+        if u.jaw_set == 0
+            && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper)
+            && ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip"))
+        {
+            u.gripper = !u.gripper;
         }
     }
     if seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle) {
@@ -989,7 +1034,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             }
         }
         if u.cut {
-            grip_row(ui, u, tr!("ui.cam.fix_cut_depth"));
+            if !u.height_joined() {
+                grip_row(ui, u, tr!("ui.cam.fix_cut_depth"));
+            }
             page::pair(
                 ui,
                 u,
@@ -1008,6 +1055,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         let mut empty = was;
         ui_kit::choice_row(ui, tr!("ui.cam.fix_role"), "cam_fix_role", &mut empty, &kinds);
         if empty != was {
+            role = true;
             if empty == 0 && holder.is_some() && u.place_beside.is_none() {
                 // Another vise holds the stock: the stock moves into this one and the vises
                 // all stay where they stand (worked out with the rest of the setup).
@@ -1015,17 +1063,26 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             } else if empty == 0 {
                 takes_stock = true;
             } else if u.on.is_some() {
-                u.idle = true;
+                (u.idle, u.joined) = (true, None);
             } else {
-                u.table = true;
+                (u.table, u.joined) = (true, None);
                 if u.table_x.trim().is_empty() {
                     u.place_beside = beside.clone().filter(|b| b != u.use_id());
                 }
             }
         }
-        offset_row(ui, u, &taken);
-        if typed_offset(u).is_err() {
-            ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
+        // Joined beside the one that holds the stock, it runs in that one's offset.
+        if u.joined.is_none() || main.as_deref().is_none_or(|m| m == u.use_id()) {
+            offset_row(ui, u, &taken);
+            if typed_offset(u).is_err() {
+                ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
+            }
+        }
+        if u.def.seat.is_some() {
+            let was = f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
+            back = joint::show_rows(ui, u, &mut f.build.joining);
+            // The points to click are on its jaws: it has to be seen.
+            hidden &= was || !f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
         }
         if let Some((_, why)) = hold_note.as_ref().filter(|(id, _)| id == u.use_id()) {
             ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
@@ -1129,6 +1186,14 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if takes_stock {
         build::take_stock(f, &id);
+    }
+    // (The stock moved into another vise, `hold`, really moves: the setup then takes that one's
+    // offset, as between vises placed by themselves.)
+    if role && (was_joined || joint::holds(f)) {
+        joint::keep_offset(f, main);
+    }
+    if back {
+        joint::back_to_automatic(f, &id);
     }
     if hold.is_some() {
         f.hold = hold;
@@ -1282,6 +1347,7 @@ pub fn settle_places(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
             offset: None,
             idle: u.idle,
             group: None,
+            joined: None,
         });
         let found = solidcraft_engine::cmd::manufacture_fixture_solids::table_place(&app.session, params, &beside, new.as_ref(), folder.as_deref());
         let len = |mm: f64| length_input::shown(&app.session.doc, mm);
@@ -1309,6 +1375,9 @@ pub fn settle_holder(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
     for u in f.uses.iter_mut() {
         let Some(w) = moved.iter().find(|w| w.use_id() == u.use_id()) else { continue };
         u.idle = w.idle;
+        if w.joined.is_none() {
+            u.joined = None;
+        }
         // Picked so the table does not turn under the machine.
         u.turn = turn_index(w.config.turn);
         match w.at {

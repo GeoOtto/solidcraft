@@ -1183,7 +1183,7 @@ pub(crate) fn measure_items(s: &Session, items: &Value) -> Result<Value> {
         for item in &mut described {
             if let Shape::Point(p) = item.shape {
                 item.json["setup"] = json!(name);
-                item.json["setup_position"] = json!(frame.from_zero(p));
+                item.json["setup_position"] = json!(frame.seen_from_zero(p));
             }
         }
     }

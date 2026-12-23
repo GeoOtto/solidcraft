@@ -66,6 +66,25 @@ fn the_last_copy_shows_at_once_and_only_changed_files_are_read_again() {
     assert_eq!(shown(&files), [one("500", &["kept"]), one("750", &["b", "c"]), one("VF9", &["d"])]);
     assert_eq!(files.look(), Ok(false));
 
+    // A file that can't be read, or is cut off partway, keeps showing what was last read of it,
+    // and is named once, also after the next start, until it reads again.
+    let whole = library_text(&["d", "e"]);
+    for broken in [&[0xff, 0xfe][..], &whole.as_bytes()[..whole.len() / 2]] {
+        std::fs::write(shop.join("VF9.json"), broken).unwrap();
+        for _ in 0..2 {
+            assert_eq!(files.look(), Ok(true));
+            assert_eq!(shown(&files).last(), Some(&one("VF9", &["d"])));
+            assert_eq!(files.libraries().1, ["VF9"]);
+            let next = dir.path().join("next.json");
+            files.keep(&next);
+            files = ToolFiles::kept(&folder, Some(&next));
+        }
+    }
+    write("VF9.json", &library_text(&["d", "e"]));
+    assert_eq!(files.look(), Ok(true));
+    assert_eq!(shown(&files).last(), Some(&one("VF9", &["d", "e"])));
+    assert!(files.libraries().1.is_empty());
+
     // Another folder's copy is never this one's, and a drive that is gone leaves the last copy.
     assert!(ToolFiles::kept("elsewhere", Some(&kept)).is_empty());
     std::fs::remove_dir_all(&shop).unwrap();

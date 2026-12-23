@@ -284,6 +284,7 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.placement";
     let r: SetupPlacementParams = crate::schema::read(CMD, p)?;
     let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let stock_box = match (&setup.stock, r.stock_box) {
         (Stock::Body { .. } | Stock::FromSetup { .. }, Some([min, max])) => Some((min, max)),
         (_, Some(_)) => return Err(bad(CMD, "`stock_box` is only for a body stock or an earlier setup's result")),

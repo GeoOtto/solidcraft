@@ -81,7 +81,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MeasureResult>)
         .noundo()
         .read_only()
-        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS)"),
+        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS); clear?: bool (also what its clearance and retract must stand over; before?: operation id, fixtures_ignored?: [name]) → clear {clearance, retract: {top, by: part|stock|fixture, fixture?}, stock: left|raw|raw_for_now|unread, ignored?, unread: [{name, why}]}"),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -251,7 +251,7 @@ impl Frame {
 
     /// A design point as read from this frame's zero: [`Frame::point_in`] with what is only
     /// rounding taken as 0, so a point at zero never reads "-0.000".
-    pub(crate) fn from_zero(&self, p: Vec3) -> [f64; 3] {
+    pub(crate) fn seen_from_zero(&self, p: Vec3) -> [f64; 3] {
         self.point_in([p.x, p.y, p.z]).map(|v| if v.abs() < 1e-9 { 0.0 } else { v })
     }
 
@@ -954,6 +954,10 @@ pub(crate) struct EdgeChains {
 /// below its height (mm).
 const CHAIN_PROBE: f64 = 1e-3;
 
+/// Why an open contour's edge is left out when its body can't be read beside it.
+const CHAIN_UNREAD: &str =
+    "the shape of the part could not be read just over or under this pick, so the open contour cannot tell which side to cut from";
+
 /// A body standing less than this over the edge of another (mm, under .001 in) is level with it.
 const CHAIN_HAIR: f64 = 0.02;
 
@@ -1035,6 +1039,19 @@ pub(crate) fn edge_chains(
     edges: &[String],
     side: Side,
     groups: Option<&dyn Fn(&str) -> usize>,
+) -> std::result::Result<EdgeChains, String> {
+    edge_chains_read(st, bodies, frame, edges, side, groups, &|b, heights| section_clear(frame, b, heights))
+}
+
+/// [`edge_chains`] with the bodies' sections read by `read`.
+fn edge_chains_read(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    edges: &[String],
+    side: Side,
+    groups: Option<&dyn Fn(&str) -> usize>,
+    read: &dyn Fn(&ModelBody, &[f64]) -> std::result::Result<Vec<Region2>, String>,
 ) -> std::result::Result<EdgeChains, String> {
     use solidcraft_cam_toolpath::open_chain::OpenChain;
     use solidcraft_math::prelude::*;
@@ -1179,11 +1196,14 @@ pub(crate) fn edge_chains(
         let mut all = Vec::new();
         for b in solids.iter().filter(|b| only.is_none_or(|name| b.name == name)) {
             let first = up.abs().max(section_clearance(b)) * up.signum();
-            all.extend(section_clear(frame, b, &[z + first, z + 3.0 * first, z + 10.0 * first])?);
+            all.extend(read(b, &[z + first, z + 3.0 * first, z + 10.0 * first])?);
         }
         Ok(all)
     };
-    let mut beside: Vec<(u64, Vec<Region2>, Vec<Region2>)> = Vec::new();
+    // Each body's sections just over and just under one height, `None` where it can't be read: one
+    // body lost every open contour of the setup (George's weldment, 2026-12-23). Read once a height.
+    type Beside = (Option<Vec<Region2>>, Option<Vec<Region2>>);
+    let mut beside: Vec<(u64, Vec<Region2>, Vec<Region2>, Vec<Beside>)> = Vec::new();
     let meets = |strip: &[Region2], solid: &[Region2]| -> std::result::Result<bool, String> {
         if strip.is_empty() || solid.is_empty() {
             return Ok(false);
@@ -1222,9 +1242,16 @@ pub(crate) fn edge_chains(
                 continue;
             }
             if !beside.iter().any(|(at, ..)| *at == z.to_bits()) {
-                beside.push((z.to_bits(), sections(z, CHAIN_PROBE, None)?, sections(z, -CHAIN_PROBE, None)?));
+                let each = |b: &&ModelBody| -> Beside {
+                    let one = |up: f64| sections(z, up, Some(&b.name)).ok();
+                    (one(CHAIN_PROBE), one(-CHAIN_PROBE))
+                };
+                let each: Vec<Beside> = solids.iter().map(each).collect();
+                let above = each.iter().filter_map(|(above, _)| above.as_ref()).flatten().cloned().collect();
+                let below = each.iter().filter_map(|(_, below)| below.as_ref()).flatten().cloned().collect();
+                beside.push((z.to_bits(), above, below, each));
             }
-            let Some((_, above, below)) = beside.iter().find(|(at, ..)| *at == z.to_bits()) else { continue };
+            let Some((_, above, below, each)) = beside.iter().find(|(at, ..)| *at == z.to_bits()) else { continue };
             // Thin strips just left (inside the area) and just right of the chain.
             let Some((inner, outer)) = strips(&area, &segs, CHAIN_PROBE)? else {
                 leave(&mut out, "this pick is too short to read which side of it is air");
@@ -1233,17 +1260,38 @@ pub(crate) fn edge_chains(
             let hits = |strip: &[Region2], above: &[Region2], below: &[Region2]| -> std::result::Result<f64, String> {
                 Ok(f64::from(u8::from(meets(strip, above)?) + u8::from(meets(strip, below)?)))
             };
-            let (mut left, mut right) = (hits(&inner, above, below)?, hits(&outer, above, below)?);
-            let both_air = left == 0.0;
             let own = |up: f64| sections(z, up, Some(&body));
+            // The picked body read on one side of the edge only: that side says where its metal is
+            // when it is beside the edge on one hand and not on the other. The other bodies are not
+            // asked, as what the unread side holds of this one is not known.
+            let own_read = solids.iter().zip(each).find(|(b, _)| b.name == body).map(|(_, read)| read);
+            let none: &[Region2] = &[];
+            let (own_above, own_below, one_side) = match own_read {
+                Some((Some(above), Some(below))) => (above.as_slice(), below.as_slice(), false),
+                Some((Some(one), None) | (None, Some(one))) => (one.as_slice(), none, true),
+                _ => {
+                    leave(&mut out, CHAIN_UNREAD);
+                    continue;
+                }
+            };
+            let (mut left, mut right) = match one_side {
+                true => (hits(&inner, own_above, &[])?, hits(&outer, own_above, &[])?),
+                false => (hits(&inner, above, below)?, hits(&outer, above, below)?),
+            };
+            if one_side {
+                if left == right {
+                    leave(&mut out, CHAIN_UNREAD);
+                    continue;
+                }
+                let text = "The part could be read on one side of this edge only: check which side is cut";
+                out.notes.push(Finding { at: [s.x, s.y, z], kind: FindingKind::note(text, &[]) });
+            }
+            let both_air = left == 0.0;
             // The picked body alone has air above the edge and metal below it on both sides: its
             // flat face runs smoothly into a radius there. Which way the radius goes is read
             // further out. (Another body standing flush against the edge is not that: no side of
             // the edge is air then.)
-            let smooth = left == right && !meets(&inner, above)? && !meets(&outer, above)? && {
-                let below = own(-CHAIN_PROBE)?;
-                meets(&inner, &below)? && meets(&outer, &below)?
-            };
+            let smooth = left == right && !meets(&inner, above)? && !meets(&outer, above)? && meets(&inner, own_below)? && meets(&outer, own_below)?;
             if smooth {
                 for width in CHAIN_LOOK {
                     let Ok(Some((inner, outer))) = strips(&area, &segs, width) else { continue };
@@ -1268,15 +1316,22 @@ pub(crate) fn edge_chains(
                 }
             }
             // With more than one body, what the edge's own body alone says.
-            if solids.len() > 1 {
-                let (own_above, own_below) = (own(CHAIN_PROBE)?, own(-CHAIN_PROBE)?);
-                let (l, r) = (hits(&inner, &own_above, &own_below)?, hits(&outer, &own_above, &own_below)?);
+            if solids.len() > 1 && !one_side {
+                let (l, r) = (hits(&inner, own_above, own_below)?, hits(&outer, own_above, own_below)?);
+                let turned = (left < right && r < l) || (right < left && l < r);
+                let over = if turned || (left == right && l != r) { sections(z, CHAIN_HAIR, None).ok() } else { None };
                 // Another body a hair higher than this one's top edge, as a STEP's welded parts
-                // are, is no wall to run along: the side it leaves is this body's own metal.
-                if ((left < right && r < l) || (right < left && l < r))
-                    && let Ok(above) = sections(z, CHAIN_HAIR, None)
-                {
-                    let (over_l, over_r) = (hits(&inner, &above, below)?, hits(&outer, &above, below)?);
+                // are, is no wall to run along: the side it leaves is this body's own metal. Not
+                // read there, nothing says which it is.
+                if turned {
+                    let Some(over) = &over else {
+                        leave(
+                            &mut out,
+                            "the bodies beside this pick could not be read just over it, so the open contour cannot tell which side to cut from",
+                        );
+                        continue;
+                    };
+                    let (over_l, over_r) = (hits(&inner, over, below)?, hits(&outer, over, below)?);
                     if over_l == over_r {
                         (left, right) = (over_l, over_r);
                     }
@@ -1284,12 +1339,13 @@ pub(crate) fn edge_chains(
                 // Another body stands against a stretch of the edge: the edge's own body says which
                 // side is out, and the tool is kept off the other body, so the rest of the edge is
                 // cut. Room is looked for only at the level where its own body has metal on one side
-                // and none on the other: over a wall's foot, not in the base it stands on.
+                // and none on the other: over a wall's foot, not in the base it stands on, nor in a
+                // base a hair higher than the foot.
                 if left == right && l != r {
                     let out = if r < l { &outer } else { &inner };
                     let whole = out.iter().map(region_area).sum::<f64>();
                     let mut room = false;
-                    for (own, all) in [(&own_above, above), (&own_below, below)] {
+                    for (own, all) in [(own_above, over.as_ref().unwrap_or(above)), (own_below, below)] {
                         room |= meets(&inner, own)? != meets(&outer, own)? && metal(out, all)? < 0.99 * whole;
                     }
                     if room {
@@ -3937,6 +3993,7 @@ fn key_with(
         // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
         let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
         let stock_box = if probing { fixture_stock_box(s, setup) } else { None };
+        let setup = &*super::manufacture_stock_joint::follow(s, setup);
         // Both or neither: there are files whenever a folder is set and a setup holds a fixture.
         super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), stock_box, &frame).hash(&mut h);
     }
@@ -3993,8 +4050,6 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if !rest && !finish {
         return None;
     }
-    let mut chain = vec![si];
-    let mut k = si;
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
@@ -4002,6 +4057,14 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
         return None;
     }
+    Some(stock_chain(mfg, si))
+}
+
+/// The setups whose operations make setup `si`'s stock, first to run first: itself, and before it
+/// each setup whose leftover stock that one starts from.
+fn stock_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize) -> Vec<usize> {
+    let mut chain = vec![si];
+    let mut k = si;
     while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
         // Only a setup that runs earlier, each once: a loop of setups is a broken design.
         match mfg.setups.iter().position(|su| su.id == *earlier) {
@@ -4013,7 +4076,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
         }
     }
     chain.reverse();
-    Some(chain)
+    chain
 }
 
 /// The setup whose own stock the setups of `chain` (first to run first) cut, or `None` when a face
@@ -4171,6 +4234,21 @@ fn stock_before(
         }
         made.push((k, runs));
     }
+    stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped))
+}
+
+/// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`
+/// ([`kept_process`]).
+fn stock_of(
+    s: &Session,
+    st: &ModelState,
+    chain: &[usize],
+    asked: &str,
+    made: &[(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)],
+    skipped: &[(String, String)],
+    stop: Stop<'_>,
+) -> std::result::Result<Arc<ProcessEnds>, String> {
+    let mfg = &s.doc.manufacture;
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for &k in chain {
@@ -4184,14 +4262,57 @@ fn stock_before(
     }
     let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
         solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
-    let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
+    let stock = kept_process(s, asked, made, skipped, &shapes, &bodies, &|| stopped(stop))?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }
-    if stock.after_setup(&asked).is_none() {
+    if stock.after_setup(asked).is_none() {
         return Err("the simulation did not reach this setup".into());
     }
-    Ok((stock, skipped))
+    Ok(stock)
+}
+
+/// The highest point of the stock the operations before `oi` of setup `si` left, along the Z of
+/// `work_plane` (or the WCS). Makes no toolpath: `Ok(None)` while one of them has no current one,
+/// to be asked again when [`toolpaths_made`] moves. Else the stock's top and how much of it can be
+/// the conservative copy's own skin over a floor that was cut; `None` inside when nothing is left.
+///
+/// # Errors
+/// The simulation's refusal, or that it was stopped.
+pub(crate) fn stock_left_top(
+    s: &Session,
+    st: &ModelState,
+    si: usize,
+    oi: usize,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> std::result::Result<Option<Option<(f64, f64)>>, String> {
+    let mfg = &s.doc.manufacture;
+    let setup = mfg.setups.get(si).ok_or("the setup is not in the program")?;
+    let chain = stock_chain(mfg, si);
+    let mut skipped = Vec::new();
+    let mut made = Vec::new();
+    for &k in &chain {
+        let Some(su) = mfg.setups.get(k) else { continue };
+        let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
+        let mut runs = Vec::new();
+        for o in ops.iter().filter(|o| !o.suppressed && !matches!(strategy_of(o), Some(Strategy::ManualNc(_)))) {
+            let Some(tool) = mfg.tool(&o.tool) else {
+                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                continue;
+            };
+            let Some(t) = current_toolpath_in(s, st, &o.id) else { return Ok(None) };
+            match t.findings.iter().find_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why.clone()) } else { None }) {
+                Some(why) => skipped.push((o.name.clone(), why)),
+                None => runs.push((t, tool, o.id.as_str())),
+            }
+        }
+        made.push((k, runs));
+    }
+    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, stop.map_or(Stop::NEVER, Stop::on))?;
+    let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
+    let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
+    Ok(Some(Remaining::top(&left).map(|top| (top, left.floor_skin()))))
 }
 
 /// The conservative in-process stock (each setup's end and every operation's report) of the
@@ -4923,7 +5044,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     clock.report();
     stats.generate_time_s = started.elapsed().as_secs_f64();
     solidcraft_cam_surface::stage_times::print(&format!("generate (whole): {}: shown as the generate time", op.name), stats.generate_time_s);
-    let toolpath = Arc::new(toolpath);
+    // With no hand edits it is the strategy's own: held once, not twice.
+    let toolpath = if toolpath == *raw { raw.clone() } else { Arc::new(toolpath) };
     let bodies = match bodies_read {
         Some(b) => b,
         None => {
@@ -5625,6 +5747,7 @@ fn fixtures_of(
         return None;
     }
     let to_frame = wcs_to_operation(op)?;
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
@@ -5646,10 +5769,14 @@ pub(crate) fn library_fixture_hits(
     tool: &Tool,
     t: &Toolpath,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
-    use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
+    use super::manufacture_fixture_keepout::{fixture_keepout_as_cut, wcs_to_operation};
+    use super::manufacture_soft_jaws as soft_jaws;
     let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let mut keepout = fixture_keepout(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, &|| false);
+    // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
+    let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
+    let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), &|| false);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
     let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
     Ok((hits, more, keepout.unchecked.clone()))
@@ -5661,6 +5788,7 @@ pub(crate) fn library_fixture_hits(
 pub(crate) fn library_fixture_key(s: &Session, setup: &Setup, op: &Operation) -> Option<String> {
     use super::manufacture_fixture_keepout::{fixture_keepout_key, wcs_to_operation};
     let to_frame = wcs_to_operation(op)?;
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     Some(fixture_keepout_key(setup, folder, fixture_stock_box(s, setup), &to_frame))
 }
@@ -5670,7 +5798,7 @@ const LIBRARY_HITS: usize = 200;
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
-pub(super) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+pub(crate) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
     match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
@@ -6117,7 +6245,7 @@ pub(crate) fn operation_setup_frame(s: &Session, operation: &str) -> Option<(Str
 /// Z. `None` as [`operation_setup_frame`] gives it.
 pub fn design_to_operation_setup(s: &Session, operation: &str, p: Vec3) -> Option<(String, [f64; 3])> {
     let (name, frame) = operation_setup_frame(s, operation)?;
-    Some((name, frame.from_zero(p)))
+    Some((name, frame.seen_from_zero(p)))
 }
 
 /// Where a design ray (`origin`, `direction`, as the viewport's pick ray gives it) meets the plane
@@ -6437,6 +6565,7 @@ impl GenerateJob {
     }
 
     fn cores<R>(&self, make: impl FnOnce() -> R) -> R {
+        let _easy = super::manufacture_memory::watch();
         if self.beside { solidcraft_cam_par::with_threads((solidcraft_cam_par::threads() / 2).max(1), make) } else { make() }
     }
 
@@ -6665,6 +6794,26 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
     true
 }
 
+/// Lets go of what is kept only to be quicker next time: the in-process stocks but each design's
+/// newest (`all`: that too), and the toolpaths open forms tried and moved on from (each form's
+/// newest stays). Any of it is made again when it is wanted. For a computer nearly out of memory;
+/// `only`: that session's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
+    let theirs = |session: u64| only.is_some_and(|o| o != session);
+    {
+        let mut kept = stocks();
+        let newest: Vec<bool> = kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session)).collect();
+        let mut at = newest.into_iter();
+        kept.retain(|e| (at.next().unwrap_or(false) && !all) || theirs(e.session));
+    }
+    let mut kept = store();
+    let newest: Vec<bool> =
+        kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
+    let mut at = newest.into_iter();
+    kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
+}
+
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
 /// the design: what the view draws for that operation while its form is open. Each call works a
 /// key out, so ask it when the form, the design, [`toolpaths_made`] or
@@ -6781,7 +6930,12 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
-    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
+    let clear = r.clear.then(|| {
+        let plane = r.work_plane.map(|w| (w.origin, w.x_axis, w.z_axis));
+        super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, None)
+    });
+    let clear = clear.transpose().map_err(|e| bad(CMD, e))?;
+    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom, clear }))
 }
 
 /// Runs `job(0..n)` on the kernel's own threads, one for each core CAM work may take (adaptive clearing's separate

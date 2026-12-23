@@ -220,6 +220,16 @@ pub enum OperationKind {
     MultiAxis(MultiAxisStrategy),
 }
 
+impl OperationKind {
+    /// The strategy a 3-axis or 3+2 operation runs; `None` for simultaneous multi-axis.
+    pub fn strategy(&self) -> Option<&Strategy> {
+        match self {
+            OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. } => Some(strategy),
+            OperationKind::MultiAxis(_) => None,
+        }
+    }
+}
+
 /// The 2.5D and 3D strategies. Geometry is named by design face and edge ids, resolved through
 /// `kernel-api` by the strategy crate. `Engrave` is text cut on a flat face ([`Engrave`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1208,6 +1218,12 @@ pub struct HeightRefs {
 pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
+    /// The clearance or the retract as the form filled it in, over the part, the stock and the
+    /// fixtures: nobody typed it, so the form fills it in again when the operation is opened
+    /// (George, 2026-12-23: as much as possible is set by the stock, the tool and the fixture).
+    /// The height itself is `from` and `offset`. Older files have none: typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
 }
 
 /// What a height is measured from.
@@ -1400,6 +1416,22 @@ impl EdgeProfile {
 
 /// A drilling cycle's R plane above each hole's top when the operation names none, mm.
 pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
+
+impl Strategy {
+    /// For a strategy that cuts walls to size with the tool's side: what it leaves on them (mm,
+    /// the finished wall 0) and the geometry it was picked by. `None` for every other (a drill, a
+    /// chamfer, a face): a size probed later isn't theirs. Read by Probe Geometry, which measures
+    /// what the last such cut left and corrects its tool.
+    pub fn wall_cut(&self) -> Option<(f64, &[String])> {
+        let (passes, picked) = match self {
+            Strategy::Contour2d { passes, edges, .. } | Strategy::Slot { passes, edges, .. } => (passes, edges),
+            Strategy::Pocket2d { passes, faces, .. } | Strategy::Adaptive2d { passes, faces, .. } => (passes, faces),
+            Strategy::Bore { passes, holes, .. } => (passes, holes),
+            _ => return None,
+        };
+        Some((passes.radial_stock_to_leave, picked))
+    }
+}
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

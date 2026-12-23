@@ -92,16 +92,30 @@ pub(crate) fn grow_loosely(regions: &[Region2], d: f64, clear: impl Fn(&[Region2
             if stop.check().is_err() {
                 return None;
             }
-            let Some(grown) = grow_within(regions, d + nudge, near, stop) else { continue };
-            // A sliver left in a corner stops it closing, or reads as a pinch: longer ones go too.
-            let sliver = near.joint.max(4e-5);
-            let shut = [sliver, 10.0 * sliver].into_iter().find_map(|side| crate::weld::without(&grown, side).filter(|g| clear(g)));
-            if let Some(shut) = shut.or_else(|| Some(grown).filter(|g| clear(g))) {
-                return Some(shut);
+            if let Some(grown) = grow_near(regions, d + nudge, near, &clear, stop) {
+                return Some(grown);
             }
         }
     }
     None
+}
+
+/// [`grow_any`] where only slivers under a few millionths of a millimetre stop it: a corner that
+/// turns right by a hair, where the two moved curves run past each other, or sides that all but
+/// lie on one line. The finest of what [`grow_loosely`] tries, at the distance asked.
+pub(crate) fn grow_over_slivers(regions: &[Region2], d: f64, clear: impl Fn(&[Region2]) -> bool, stop: Stop) -> Option<Vec<Region2>> {
+    let [finest, ..] = LOOSE;
+    grow_near(regions, d, finest, &clear, stop)
+}
+
+/// `regions` grown by `d` telling points apart as `near` says, with what slivers are left taken
+/// out, once `clear` takes it.
+fn grow_near(regions: &[Region2], d: f64, near: Near, clear: &impl Fn(&[Region2]) -> bool, stop: Stop) -> Option<Vec<Region2>> {
+    let grown = grow_within(regions, d, near, stop)?;
+    // A sliver left in a corner stops it closing, or reads as a pinch: longer ones go too.
+    let sliver = near.joint.max(4e-5);
+    let shut = [sliver, 10.0 * sliver].into_iter().find_map(|side| crate::weld::without(&grown, side).filter(|g| clear(g)));
+    shut.or_else(|| Some(grown).filter(|g| clear(g)))
 }
 
 fn grow_within(regions: &[Region2], d: f64, near_by: Near, stop: Stop) -> Option<Vec<Region2>> {
@@ -241,7 +255,7 @@ fn bounds_of(lp: &Loop2) -> Option<(Vec2, Vec2)> {
 }
 
 /// The curves the grown boundary of `lp` is made of: each side moved `d` to its right, and a
-/// round corner at each joint that turns left. `None` for a joint that doubles back.
+/// round corner at each joint that turns left or doubles back.
 fn curves_of(lp: &Loop2, d: f64, near: Near, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 2]>) -> Option<()> {
     let n = lp.segs.len();
     // Where each side's moved curve and each joint's round corner are in `out`, if made.
@@ -270,9 +284,16 @@ fn curves_of(lp: &Loop2, d: f64, near: Near, out: &mut Vec<Seg2>, tangent: &mut 
         }
         let next = &lp.segs[(i + 1) % n];
         let (t0, t1) = (s.end_tangent(), next.start_tangent());
-        let turn = t0.cross(t1).atan2(t0.dot(t1));
-        if !turn.is_finite() || turn.abs() > std::f64::consts::PI - 1e-6 {
+        let mut turn = t0.cross(t1).atan2(t0.dot(t1));
+        if !turn.is_finite() {
             return None;
+        }
+        // The side after runs back along this one: the point of a sickle, where an arc touches
+        // the line it ends on. Which way it turned is lost in the rounding, and needn't be known:
+        // the half circle about the point is the round end of a point of material, and round a
+        // slot's end it lies inside the region or nearer the sides, where none of it is kept.
+        if turn < -(std::f64::consts::PI - 1e-6) {
+            turn += std::f64::consts::TAU;
         }
         if turn <= 1e-12 {
             continue;

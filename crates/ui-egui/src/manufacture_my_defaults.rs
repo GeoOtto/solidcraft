@@ -402,7 +402,7 @@ impl Field {
             F::CutDirection => s.is_3d() && s != S::Adaptive3d,
             F::CoverUndrilled | F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow),
             F::Spiral => matches!(s, S::SteepShallow | S::Contour3d),
-            F::ProbeClearance | F::Overtravel => s == S::Probe,
+            F::ProbeClearance | F::Overtravel => s.is_probe(),
             F::LetterHeight | F::EngraveDepth | F::EngraveClearance | F::SharpCorners => s == S::Engrave,
             F::TenonHeight | F::StockRoundTo | F::ParallelsHeight => false,
         }
@@ -563,6 +563,7 @@ fn degrees(v: f64) -> String {
 fn word(s: StrategyChoice) -> &'static str {
     match s {
         S::Probe => "probe",
+        S::ProbeGeometry => "probe_geometry",
         S::Engrave => "engrave",
         s => s.model_word().unwrap_or("other"),
     }
@@ -639,7 +640,7 @@ pub(crate) fn typed(doc: &Document, field: Field, text: &str) -> Result<Amount, 
             Amount::OfDiameter(number.trim().parse::<f64>().map_err(|_| unread())? / 100.0)
         }
         (Measure::Length { .. }, _) => {
-            // The heights are shown with "over the top" after them.
+            // The heights are shown with "above the highest point" after them.
             let shown = tr!("ui.cam_my_over_top", value = "\u{1}").to_string();
             let (before, after) = shown.split_once('\u{1}').unwrap_or_default();
             let bare = text.trim().strip_prefix(before.trim()).unwrap_or(text.trim());
@@ -850,7 +851,7 @@ fn fill_shop(form: &mut OperationForm, field: Field, value: Held) {
     }
 }
 
-/// Clearance and retract start at the person's own heights above the top (`None`: the shop's):
+/// Clearance and retract start at the person's own heights above what stands highest (`None`: the shop's):
 /// the two boxes move by the difference, unless typed in.
 fn lift(doc: &Document, form: &mut OperationForm, own: [Option<f64>; 2]) {
     let before = form.above(doc);
@@ -877,9 +878,13 @@ fn lift(doc: &Document, form: &mut OperationForm, own: [Option<f64>; 2]) {
 fn shop_held(doc: &Document, form: &OperationForm, field: Field) -> Held {
     let mut plain = plain(doc, form.strategy, form.shop.clone());
     if field.every() {
-        let top = read_length(doc, form, &form.top).unwrap_or(0.0);
         let (clearance, retract) = plain.above(doc);
-        return Held::Text(length_input::shown(doc, top + if field == F::Clearance { clearance } else { retract }));
+        let above = if field == F::Clearance { clearance } else { retract };
+        let at = match form.stands_highest(field == F::Clearance) {
+            Some(over) => crate::manufacture_clear_heights::height(over, above),
+            None => read_length(doc, form, &form.top).unwrap_or(0.0) + above,
+        };
+        return Held::Text(length_input::shown(doc, at));
     }
     plain.top.clone_from(&form.top);
     plain.bottom.clone_from(&form.bottom);
@@ -913,7 +918,14 @@ fn as_it_stands(doc: &Document, form: &mut OperationForm, field: Field) -> Optio
     Some(match field.measure() {
         Measure::Length { .. } => {
             let mm = read_length(doc, form, &text)?;
-            Amount::Mm(if field.every() { mm - read_length(doc, form, &form.top)? } else { mm })
+            if !field.every() {
+                return Some(Amount::Mm(mm));
+            }
+            // Kept as a height over what it stands over.
+            match form.stands_highest(field == F::Clearance) {
+                Some(over) => Amount::Mm(mm - over.top),
+                None => Amount::Mm(mm - read_length(doc, form, &form.top)?),
+            }
         }
         Measure::Angle(..) => Amount::Deg(length_input::eval(doc, &text, ValueKind::Angle).ok()?.to_degrees()),
         _ => Amount::Number(text.trim().trim_end_matches('%').trim().parse().ok()?),
