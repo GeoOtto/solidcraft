@@ -127,3 +127,55 @@ fn a_refused_save_reads_again_and_a_broken_file_is_saved_over() {
     assert_eq!(app.prefs_window.cam_defaults.saved.lead_radius, 4.0);
     assert!(app.prefs_window.cam_defaults.bad.is_empty());
 }
+
+/// Turn the wheel over the page until `target` is inside it.
+fn reveal(h: &mut crate::scenario::Harness, target: &str) {
+    for _ in 0..60 {
+        let page = crate::scenario::rect_of("prefs:page_body").expect("the page").shrink(20.0);
+        let at = crate::scenario::rect_of(target).unwrap_or_else(|| panic!("{target} is drawn"));
+        if page.top() <= at.top() && at.bottom() <= page.bottom() {
+            return;
+        }
+        let delta = if at.top() < page.top() { 80 } else { -80 };
+        h.call("ui.scroll", serde_json::json!({"x": page.center().x, "y": page.center().y, "delta": delta}));
+        h.frames(20);
+    }
+    panic!("{target} could not be scrolled into the page: {:?}", crate::scenario::rect_of(target));
+}
+
+/// The person's own defaults: listed by toolpath type, changed by typing, taken back one at a
+/// time or all together, and put back.
+#[test]
+fn my_defaults_are_listed_changed_and_reset() {
+    let press = |h: &mut crate::scenario::Harness, target: &str| {
+        reveal(h, target);
+        h.step(&serde_json::json!({"click": {"handle": target}})).unwrap_or_else(|e| panic!("{target}: {e}"));
+        h.frames(3);
+    };
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    let kept = my_defaults::Saved::from([
+        ("pocket2d.stepover".to_string(), Amount::OfDiameter(0.45)),
+        ("pocket2d.radial_stock".to_string(), Amount::Mm(0.254)),
+        ("setup.tenon_height".to_string(), Amount::Mm(6.35)),
+        ("later.box".to_string(), Amount::Mm(1.0)),
+    ]);
+    h.app.preferences.cam_my_defaults = kept.clone();
+    open_at(&mut h.app, PAGE_MANUFACTURE);
+    h.frames(4);
+    assert!(crate::scenario::rect_of("prefs:cam_mine:later.box").is_none(), "an unknown one is not listed");
+    // Drawing changes nothing.
+    assert_eq!(h.app.preferences.cam_my_defaults, kept);
+    reveal(&mut h, "prefs:cam_mine_reset:pocket2d.stepover");
+    let page = crate::scenario::rect_of("prefs:page_body").expect("the page");
+    let button = crate::scenario::rect_of("prefs:cam_mine_reset:pocket2d.stepover").expect("Reset");
+    assert!(page.left() <= button.left() && button.right() <= page.right(), "Reset is on the page: {button:?} in {page:?}");
+    press(&mut h, "prefs:cam_mine_reset:pocket2d.stepover");
+    assert!(!h.app.preferences.cam_my_defaults.contains_key("pocket2d.stepover"));
+    assert_eq!(h.app.preferences.cam_my_defaults.len(), 3, "only that one");
+    press(&mut h, "prefs:cam_mine_reset_all");
+    assert!(h.app.preferences.cam_my_defaults.is_empty());
+    press(&mut h, "prefs:cam_mine_put_back");
+    assert_eq!(h.app.preferences.cam_my_defaults.len(), 3);
+}

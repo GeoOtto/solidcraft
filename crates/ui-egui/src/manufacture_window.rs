@@ -233,7 +233,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
         "cam.setup.create" | "cam.setup.from_template" => {
             let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
-            let shop = shop_defaults(app);
+            let shop = setup_defaults(app);
             let mut form = new_setup_form(app, &p, n).seeded(&app.session.doc, shop);
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
@@ -398,6 +398,12 @@ pub(crate) fn shop_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library
     })();
     SHOP_DEFAULTS.with(|c| *c.borrow_mut() = Some((folder, web_time::Instant::now(), read.clone())));
     read
+}
+
+/// A setup form's starting values: the shop's, with the person's own over them.
+fn setup_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library::shop_defaults::ShopDefaults> {
+    let shop = shop_defaults(app);
+    crate::manufacture_my_defaults::over_shop(&app.session.doc, shop, &app.preferences.cam_my_defaults)
 }
 
 fn import_tools(app: &mut SolveApp) {
@@ -1539,7 +1545,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
         RowAction::EditSetup(id) => {
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
-                let shop = shop_defaults(app);
+                let shop = setup_defaults(app);
                 w.open_form(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
@@ -2633,7 +2639,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
             // The unit in the label: the hint shows only while the row is empty (Bench Ben, #448).
             ui_kit::text_row(ui, &format!("{} ({unit})", tr!("ui.cam.offset_place")), &mut f.offset_place, tr!("ui.cam.not_known"));
         });
-        crate::manufacture_stock::show_more(ui, &mut f.stock);
+        crate::manufacture_stock::show_more(app, ui, &mut f.stock);
     })
     .is_none()
     {

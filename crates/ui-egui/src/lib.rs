@@ -234,6 +234,7 @@ mod manufacture_label_icons;
 mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
+pub mod manufacture_my_defaults;
 mod manufacture_on_machine;
 pub mod manufacture_operation_form;
 mod manufacture_operation_layout;

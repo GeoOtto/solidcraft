@@ -974,6 +974,75 @@ fn a_box_keeps_the_cursor_when_its_mark_arrives() {
     assert_eq!(frame(None, vec![]).matches('5').count(), 4);
 }
 
+/// A view turned or moved with the left or middle button held asks no row for its entries: only
+/// the right button does, held and let go.
+#[test]
+fn only_the_right_button_asks_a_row_for_its_entries() {
+    use egui::{Event, Modifiers, PointerButton};
+    for (button, wanted) in [(PointerButton::Primary, false), (PointerButton::Middle, false), (PointerButton::Secondary, true)] {
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<Event>| {
+            let mut asked = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| asked = crate::row_menu_wanted(ui.ctx()));
+            out.textures_delta.clear();
+            asked
+        };
+        let pos = egui::pos2(50.0, 50.0);
+        let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        assert!(!frame(vec![Event::PointerMoved(pos)]));
+        assert_eq!(frame(vec![press(true)]), wanted, "{button:?} down");
+        assert_eq!(frame(vec![Event::PointerMoved(pos + egui::vec2(30.0, 0.0))]), wanted, "{button:?} held");
+        assert_eq!(frame(vec![press(false)]), wanted, "{button:?} let go");
+        assert!(!frame(vec![]));
+    }
+}
+
+/// A right-click opens a form row's own entries on its name as well as in its box, whether the
+/// name is beside the box or over it, and picking one says so.
+#[test]
+fn a_right_click_on_a_rows_name_or_box_opens_its_menu() {
+    use egui::{Event, Modifiers, PointerButton};
+    for above in [false, true] {
+        for on_name in [true, false] {
+            let ctx = egui::Context::default();
+            let mut text = "0.5".to_string();
+            let mut time = 0.0;
+            let mut frame = |events: Vec<Event>| {
+                time += 0.05;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 400.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = None;
+                ctx.run_ui(input, |ui| {
+                    // Made only when wanted, as the forms do.
+                    let items = if crate::row_menu_wanted(ui.ctx()) { vec![crate::Item::action("mine", "Mine", "star")] } else { Vec::new() };
+                    let row = |ui: &mut egui::Ui| crate::with_row_menu(ui, egui::Id::unique("row_under_test"), items, |ui| expr_row(ui, "Stock", &mut text));
+                    out = Some(if above { with_labels_above(ui, row) } else { row(ui) });
+                })
+                .textures_delta
+                .clear();
+                let row = out.expect("the row");
+                (row.rect, row.text_box.expect("its box"), row.picked.map(|i| i.id), crate::Menu::any_open(&ctx))
+            };
+            let (row, text_box, ..) = frame(vec![]);
+            frame(vec![]);
+            let name = if above { egui::pos2(row.left() + 20.0, row.top() + 6.0) } else { egui::pos2(row.left() + 20.0, row.center().y) };
+            let at = if on_name { name } else { text_box.center() };
+            assert_eq!(text_box.contains(at), !on_name);
+            let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            frame(vec![Event::PointerMoved(at)]);
+            frame(vec![press(true)]);
+            frame(vec![press(false)]);
+            frame(vec![]);
+            assert!(frame(vec![]).3, "the menu stays open: name over the box {above}, on the name {on_name}");
+            let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            let mut picked = frame(vec![key(egui::Key::ArrowDown, true), key(egui::Key::ArrowDown, false)]).2;
+            picked = picked.or(frame(vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]).2);
+            picked = picked.or(frame(vec![]).2);
+            assert_eq!(picked.as_deref(), Some("mine"), "name over the box {above}, on the name {on_name}");
+        }
+    }
+}
+
 /// A long line in a strip of one row stays on that row.
 #[test]
 fn a_short_status_line_takes_one_row() {
