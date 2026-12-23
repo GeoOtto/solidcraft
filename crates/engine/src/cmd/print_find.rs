@@ -1,10 +1,10 @@
 //! `print.find`: the part's approved print, found where ProShop keeps it, so Read print needs
 //! no browsing (George, 2026-12-21: "it should be reading it directly from proshop not need me to
-//! navigate to it"). ProShop files a part's approved print on its file server (the shop's K:
-//! drive) as `<customers folder>\<customer>\<part>\Approved_Prints\<part>_Rev_<rev>.pdf`. The part
+//! navigate to it"). ProShop files a part's approved print on its file server as `<customers folder>\<customer>\<part>\Approved_Prints\<part>_Rev_<rev>.pdf`. The part
 //! folder is found from the job the design was opened for (its sheet folder sits in the part
 //! folder), from where the design is saved (the part folder or a folder in it, such as
-//! `CAM_Data`), else by the part number under the customers folder. Of the prints there the one
+//! `CAM_Data`), else by the part number under the customers folder the shop names in
+//! Preferences. Of the prints there the one
 //! for the job's revision is taken, else the newest revision, else the only PDF; when that does
 //! not settle it the choices are listed for a person. Nothing is read, written or copied here.
 
@@ -13,14 +13,13 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::CommandSpec;
+use crate::params::bad;
 use crate::schema::print_features::{PrintFindParams, PrintFound};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "print.find";
 const CONTRACT: TypedContract<PrintFindParams> = TypedContract::new();
-/// Where ProShop's file server keeps the customers' part folders in the shop.
-pub const CUSTOMERS_FOLDER: &str = r"K:\Current Projects";
 /// The folder in a part folder holding its approved prints.
 const APPROVED: &str = "Approved_Prints";
 /// Most customer folders looked through, most PDFs listed, and most folders up from the design.
@@ -29,6 +28,8 @@ const MAX_PRINTS: usize = 200;
 const MAX_UP: usize = 3;
 /// Longest part number, revision or folder taken.
 const MAX_TEXT: usize = 1024;
+/// Where the shop keeps the customers' part folders, until Preferences names another (Preview only).
+const CUSTOMERS_FOLDER: &str = r"K:\Current Projects";
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Find Approved Print", crate::checked!("print.find", find))
     .icon("search")
@@ -38,26 +39,77 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Find Approved Pri
     .output(output_schema_for::<PrintFound>)
     .params(
         "part? (default: the job's part number, else the part folder the design is saved in), revision? (default: the job's), \
-         customers_folder? (default K:\\Current Projects) → path? (the print to read), how? (revision|newest|only), part?, \
+         customers_folder? (the shop's, from Preferences; none: only the job's and the design's folders are looked in) → path? (the print to read), how? (revision|newest|only), part?, \
          revision?, folder? (its Approved_Prints folder), choices: [paths] (when a person must pick), why? (when none was found). \
          Finds the part's approved print where ProShop keeps it; reads and changes nothing.",
     )];
 
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let request: PrintFindParams = crate::schema::read(CMD, p)?;
-    let clean =
-        |t: Option<&str>| t.map(str::trim).filter(|t| !t.is_empty() && t.len() <= MAX_TEXT && !t.chars().any(char::is_control)).map(str::to_owned);
     let job = &s.cam_job;
-    let mut part = clean(request.part.as_deref()).or_else(|| clean(job.part_number.as_deref()));
-    let revision = clean(request.revision.as_deref()).or_else(|| clean(job.revision.as_deref()));
-    let customers = clean(request.customers_folder.as_deref()).unwrap_or_else(|| CUSTOMERS_FOLDER.to_owned());
+    let input = FindInput {
+        part: request.part.or_else(|| job.part_number.clone()),
+        revision: request.revision.or_else(|| job.revision.clone()),
+        customers_folder: request.customers_folder,
+        sheet_folder: job.sheet_folder.clone(),
+        design: s.path.clone(),
+    };
+    let found = find_print(&input).map_err(|e| bad(CMD, e))?;
+    serde_json::to_value(found).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// What `print.find` looks from, taken from the session so the looking can run on a worker
+/// thread (a miss on a share lists every customer folder: George's window must keep drawing).
+#[derive(Clone, Debug, Default)]
+pub struct FindInput {
+    pub part: Option<String>,
+    pub revision: Option<String>,
+    /// The folder holding the customers' part folders, from the shop's Preferences: none, no
+    /// scan (the job's and the design's folders are still looked in).
+    pub customers_folder: Option<String>,
+    pub sheet_folder: Option<String>,
+    /// The design's own file.
+    pub design: Option<String>,
+}
+
+/// The input for [`find_print`] as the session holds it now (for the worker).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn find_input(s: &Session, customers_folder: Option<String>) -> FindInput {
+    let job = &s.cam_job;
+    FindInput {
+        part: job.part_number.clone(),
+        revision: job.revision.clone(),
+        customers_folder,
+        sheet_folder: job.sheet_folder.clone(),
+        design: s.path.clone(),
+    }
+}
+
+/// A part number or revision names one folder or file: never a path (`..\x`, `C:`, `a/b`).
+fn plain(field: &str, text: Option<String>) -> std::result::Result<Option<String>, String> {
+    let Some(t) = clean(text.as_deref()) else { return Ok(None) };
+    if t.contains(['/', '\\', ':']) || t.contains("..") {
+        return Err(format!("the {field} \"{t}\" has a path in it (a slash, a colon or \"..\"): it must name one part"));
+    }
+    Ok(Some(t))
+}
+
+fn clean(t: Option<&str>) -> Option<String> {
+    t.map(str::trim).filter(|t| !t.is_empty() && t.len() <= MAX_TEXT && !t.chars().any(char::is_control)).map(str::to_owned)
+}
+
+/// Finds the part's approved print where ProShop keeps it; reads and changes nothing.
+pub fn find_print(input: &FindInput) -> std::result::Result<PrintFound, String> {
+    let mut part = plain("part number", input.part.clone())?;
+    let revision = plain("revision", input.revision.clone())?;
+    let customers = clean(input.customers_folder.as_deref()).or_else(|| Some(CUSTOMERS_FOLDER.to_owned()));
 
     // Part folders: beside the job's sheet folder, then the design's folder and those above it.
     let mut starts: Vec<PathBuf> = Vec::new();
-    if let Some(sheet) = clean(job.sheet_folder.as_deref()) {
+    if let Some(sheet) = clean(input.sheet_folder.as_deref()) {
         starts.push(PathBuf::from(sheet));
     }
-    if let Some(design) = s.path.as_deref().and_then(|d| Path::new(d).parent()) {
+    if let Some(design) = input.design.as_deref().and_then(|d| Path::new(d).parent()) {
         starts.push(design.to_path_buf());
     }
     let mut folders: Vec<PathBuf> = Vec::new();
@@ -72,10 +124,12 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     if part.is_none() {
         part = folders.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
     }
-    // Else the part folder by its number, in any customer's folder.
+    // Else the part folder by its number, in any customer's folder (only where the shop named
+    // its customers folder).
     if let Some(number) = part.as_deref()
         && folders.iter().all(|f| !same_name(f, number))
-        && let Ok(entries) = std::fs::read_dir(&customers)
+        && let Some(customers) = &customers
+        && let Ok(entries) = std::fs::read_dir(customers)
     {
         for customer in entries.flatten().take(MAX_CUSTOMERS) {
             let candidate = customer.path().join(number);
@@ -86,7 +140,7 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let Some(number) = part.clone() else {
-        return reply(PrintFound {
+        return Ok(PrintFound {
             why: Some("no part to look for: the design was not opened for a job, and is not saved in a part folder".into()),
             ..PrintFound::default()
         });
@@ -113,7 +167,7 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             format!("there is no PDF in {}", folder.unwrap_or_default())
         };
-        return reply(PrintFound { why: Some(why), ..base });
+        return Ok(PrintFound { why: Some(why), ..base });
     }
     let named: Vec<&(PathBuf, Option<String>)> = prints.iter().filter(|(_, r)| r.is_some()).collect();
     let pick = |path: &Path, rev: Option<&String>, how: &str| PrintFound {
@@ -125,27 +179,24 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(want) = &revision {
         let same: Vec<_> = named.iter().filter(|(_, r)| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(want))).collect();
         if let [(path, rev)] = same.as_slice() {
-            return reply(pick(path, rev.as_ref(), "revision"));
+            return Ok(pick(path, rev.as_ref(), "revision"));
         }
+    }
+    let choices: Vec<String> = prints.iter().map(|(p, _)| p.display().to_string()).collect();
+    // The job wants a revision there is no print for: a person picks, never another revision's
+    // tolerances read by themselves (Vera).
+    if let Some(want) = &revision {
+        return Ok(PrintFound { choices, why: Some(format!("there is no print for revision {want}: pick the one to read")), ..base });
     }
     if named.len() == 1 || (!named.is_empty() && distinct_newest(&named)) {
         let (path, rev) = named.iter().max_by(|a, b| rev_order(a.1.as_deref(), b.1.as_deref())).copied().unwrap_or(named[0]);
         let how = if named.len() == 1 && prints.len() == 1 { "only" } else { "newest" };
-        let mut found = pick(path, rev.as_ref(), how);
-        if let Some(want) = &revision {
-            found.why = Some(format!("no print for revision {want}: the newest is taken"));
-        }
-        return reply(found);
+        return Ok(pick(path, rev.as_ref(), how));
     }
     if prints.len() == 1 {
-        return reply(pick(&prints[0].0, None, "only"));
+        return Ok(pick(&prints[0].0, None, "only"));
     }
-    let choices = prints.iter().map(|(p, _)| p.display().to_string()).collect();
-    reply(PrintFound { choices, why: Some("more than one print could be the one: pick it".into()), ..base })
-}
-
-fn reply(found: PrintFound) -> Result<Value> {
-    serde_json::to_value(found).map_err(|e| EngineError::Other(e.to_string()))
+    Ok(PrintFound { choices, why: Some("more than one print could be the one: pick it".into()), ..base })
 }
 
 fn same_name(folder: &Path, part: &str) -> bool {
