@@ -124,7 +124,7 @@ pub fn slot_around<K: Regions>(
     let mut clear = true;
     for chain in paths {
         for fence in fences.iter().filter(|f| !f.is_empty()) {
-            clear &= clip::clear_of(kernel, chain, fence)?;
+            clear &= clip::clear_of(kernel, chain, fence, stop)?;
         }
     }
     if clear {
@@ -138,7 +138,7 @@ pub fn slot_around<K: Regions>(
         for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
             stop.check()?;
             path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
-            for r in clip::runs(kernel, &chain, false, fence)? {
+            for r in clip::runs(kernel, &chain, false, fence, stop)? {
                 match &r.dropped {
                     Some(fixture) => {
                         if i + 1 == levels.len()

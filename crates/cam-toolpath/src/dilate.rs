@@ -19,6 +19,7 @@ use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_math::prelude::*;
 
+use crate::Stop;
 use crate::geom2::seg_meets_seg;
 
 /// Ends this close (mm) are one joint: well inside what the kernel closes when it reads a loop.
@@ -45,7 +46,7 @@ const MAX_UNSURE: usize = 64;
 /// `regions` (outer loops counter-clockwise, holes clockwise, none overlapping another) grown by
 /// `d` (> 0): every point within `d` of them. `None` where the construction cannot be sure of
 /// its answer; the regions' union by booleans is then the way.
-pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+pub(crate) fn grow_any(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
     if !(d.is_finite() && d > 0.0) || regions.is_empty() {
         return None;
     }
@@ -73,6 +74,10 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
     let mut kept: Vec<Seg2> = Vec::new();
     let mut unsure: Vec<Seg2> = Vec::new();
     for (k, c) in curves.iter().enumerate() {
+        // Stopped: no answer, and what asks next hears the stop itself.
+        if stop.check().is_err() {
+            return None;
+        }
         let len = c.length();
         if !(len.is_finite() && len > SHORT) {
             continue;
@@ -563,7 +568,7 @@ mod tests {
     /// The same region as the booleans' offset: neither holds area the other lacks.
     fn same_as_booleans(regions: &[Region2], d: f64) -> Vec<Region2> {
         let k = Solidcore;
-        let quick = grow_any(regions, d).expect("grown without booleans");
+        let quick = grow_any(regions, d, Stop::NEVER).expect("grown without booleans");
         let slow = offset_by_booleans(&k, regions, d, crate::Stop::NEVER).expect("grown by booleans");
         for (a, b, what) in [(&quick, &slow, "more"), (&slow, &quick, "less")] {
             let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
@@ -776,7 +781,7 @@ mod tests {
                 continue;
             }
             for d in [0.635, 1.5875, 3.175, 6.35] {
-                let Some(got) = grow_any(&regions, d) else { continue };
+                let Some(got) = grow_any(&regions, d, Stop::NEVER) else { continue };
                 grown_ones += 1;
                 // One shape in four is also held against the booleans' growth, area for area.
                 if shape % 4 == 0 && d < 4.0 {
@@ -868,7 +873,7 @@ mod tests {
         let strip = [Region2 { outer: Loop2 { segs }, holes: Vec::new() }];
         assert!(crate::geom2::check_regions(&strip).is_ok());
         for d in [0.6228480003062771, 0.3, 1.0] {
-            let got = grow_any(&strip, d).expect("grown without booleans");
+            let got = grow_any(&strip, d, Stop::NEVER).expect("grown without booleans");
             assert_eq!(sampled_wrong(&strip, &got, d, 20_000), 0, "at d {d}");
         }
     }
@@ -877,11 +882,11 @@ mod tests {
     #[test]
     fn what_it_cannot_grow_is_none() {
         let sq = Region2 { outer: rect(0.0, 0.0, 10.0, 10.0), holes: Vec::new() };
-        assert!(grow_any(std::slice::from_ref(&sq), 0.0).is_none());
-        assert!(grow_any(std::slice::from_ref(&sq), f64::NAN).is_none());
-        assert!(grow_any(&[], 1.0).is_none());
+        assert!(grow_any(std::slice::from_ref(&sq), 0.0, Stop::NEVER).is_none());
+        assert!(grow_any(std::slice::from_ref(&sq), f64::NAN, Stop::NEVER).is_none());
+        assert!(grow_any(&[], 1.0, Stop::NEVER).is_none());
         let inside_out = Region2 { outer: rect(0.0, 0.0, 10.0, 10.0).reversed(), holes: Vec::new() };
-        assert!(grow_any(&[inside_out], 1.0).is_none());
+        assert!(grow_any(&[inside_out], 1.0, Stop::NEVER).is_none());
     }
 
     /// Two adaptive fronts from the sample plate's rest roughing (2026-12-10) that the booleans
@@ -896,7 +901,7 @@ mod tests {
             (0.4188987188201896, vec![Region2 { outer: Loop2 { segs: vec![Seg2::Arc { center: Vec2 { x: 76.2, y: 101.1101903944102 }, radius: 77.30278580337692, start: 3.109378545590254, sweep: 0.07220754282718884 }, Seg2::Arc { center: Vec2 { x: 6.723838011482229, y: 98.33011766098473 }, radius: 7.771024074956014, start: -3.1015992187621544, sweep: 0.16950077933558727 }, Seg2::Arc { center: Vec2 { x: 4.933127531240262, y: 97.94938801246631 }, radius: 5.9402867673912825, start: -2.9320984394265728, sweep: 0.025488240934832262 }, Seg2::Arc { center: Vec2 { x: 4.351361974110069, y: 97.7555127800566 }, radius: 5.329634363248187, start: 3.36661232174753, sweep: 0.021968997631106525 }, Seg2::Arc { center: Vec2 { x: 5.535408885399487, y: 98.05405446612559 }, radius: 6.55073805518222, start: -2.89460398780095, sweep: 0.2365411148164495 }, Seg2::Arc { center: Vec2 { x: 4.994940086508198, y: 97.77025127341871 }, radius: 5.9402867673912825, start: -2.6580628729845044, sweep: 0.04731340552977993 }, Seg2::Arc { center: Vec2 { x: 4.468325357752653, y: 97.46110197915546 }, radius: 5.329634363248187, start: -2.6107494674547245, sweep: 0.25686821589707076 }, Seg2::Arc { center: Vec2 { x: 4.037389283694724, y: 97.02816756293963 }, radius: 4.718784047157084, start: -2.3538812515576537, sweep: 0.25070764262285783 }, Seg2::Arc { center: Vec2 { x: 3.727233150941287, y: 96.50168937173355 }, radius: 4.107738948575812, start: -2.103173608934796, sweep: 0.14178313002998677 }, Seg2::Arc { center: Vec2 { x: 3.4945121354479354, y: 95.93648906716362 }, radius: 3.496502124310294, start: -1.961390478904809, sweep: 0.05262815096235185 }, Seg2::Arc { center: Vec2 { x: 3.291782469535943, y: 95.35965121961216 }, radius: 2.88507656072255, start: -1.9087623279424595, sweep: 0.3022946621971174 }, Seg2::Arc { center: Vec2 { x: 3.2699700990454286, y: 94.74842891423413 }, radius: 2.2734651758562707, start: -1.6064676657453423, sweep: 0.035671338950444165 }, Seg2::Line { a: Vec2 { x: 3.269970099045425, y: 92.47496373837785 }, b: Vec2 { x: 3.2699700990454277, y: 95.3045340558183 } }, Seg2::Arc { center: Vec2 { x: 0.7771610368855131, y: 96.32292672314459 }, radius: 2.692809062159915, start: -0.3878399780921552, sweep: 0.1883872382764315 }, Seg2::Arc { center: Vec2 { x: 1.0771610368855131, y: 97.12292672314459 }, radius: 2.692809062159915, start: -0.5180886007254264, sweep: 0.23774118519376233 }, Seg2::Arc { center: Vec2 { x: 1.277161036885513, y: 97.62292672314459 }, radius: 2.692809062159915, start: -0.4806653386930696, sweep: 0.04872743089066639 }, Seg2::Arc { center: Vec2 { x: 1.5771610368855131, y: 98.12292672314459 }, radius: 2.692809062159915, start: -0.64890109273876, sweep: 0.26638009696458 }, Seg2::Arc { center: Vec2 { x: 2.077161036885513, y: 98.92292672314458 }, radius: 2.692809062159915, start: -0.7346776349129546, sweep: 0.028138408205746045 }, Seg2::Arc { center: Vec2 { x: 2.3771610368855134, y: 99.22292672314458 }, radius: 2.692809062159915, start: -0.8642571000876943, sweep: 0.1314012611405558 }, Seg2::Line { a: Vec2 { x: 4.378636864400901, y: 97.42145089562922 }, b: Vec2 { x: 4.382280153477394, y: 97.42473613659757 } }, Seg2::Arc { center: Vec2 { x: 3.3771610368855134, y: 99.92292672314458 }, radius: 2.692809062159915, start: -1.188275331020724, sweep: 0.2663800969645808 }, Seg2::Arc { center: Vec2 { x: 3.8771610368855134, y: 100.22292672314458 }, radius: 2.692809062159915, start: -1.1388584189924973, sweep: 0.19683122663390645 }, Seg2::Arc { center: Vec2 { x: 5.177161036885513, y: 100.72292672314458 }, radius: 2.692809062159915, start: -1.4652177935947677, sweep: 0.3709509826449401 }, Seg2::Line { a: Vec2 { x: 6.4123474346797735, y: 98.33011766098467 }, b: Vec2 { x: 145.94197463909092, y: 98.33011766098485 } }, Seg2::Arc { center: Vec2 { x: 147.17716103688554, y: 100.72292672314458 }, radius: 2.692809062159915, start: -2.047325842640116, sweep: 0.37095098264507825 }, Seg2::Arc { center: Vec2 { x: 148.47716103688552, y: 100.22292672314458 }, radius: 2.692809062159915, start: -2.1995654612312023, sweep: 0.19683122663390928 }, Seg2::Arc { center: Vec2 { x: 148.97716103688552, y: 99.92292672314458 }, radius: 2.692809062159915, start: -2.219697419533649, sweep: 0.26638009696458986 }, Seg2::Arc { center: Vec2 { x: 149.77716103688553, y: 99.42292672314458 }, radius: 2.692809062159915, start: -2.3054739617078406, sweep: 0.08095503075453733 }, Seg2::Arc { center: Vec2 { x: 150.27716103688553, y: 98.92292672314458 }, radius: 2.692809062159915, start: -2.487870049431394, sweep: 0.08095503075454863 }, Seg2::Arc { center: Vec2 { x: 150.77716103688553, y: 98.12292672314459 }, radius: 2.692809062159915, start: -2.7590716578156207, sweep: 0.2663800969645653 }, Seg2::Arc { center: Vec2 { x: 151.0771610368855, y: 97.62292672314459 }, radius: 2.692809062159915, start: -2.709654745787413, sweep: 0.19683122663393016 }, Seg2::Arc { center: Vec2 { x: 151.5771610368855, y: 96.32292672314459 }, radius: 2.692809062159915, start: -3.036014120389657, sweep: 0.3709509826449466 }, Seg2::Line { a: Vec2 { x: 149.18435197472562, y: 95.0877403253503 }, b: Vec2 { x: 149.18435197472562, y: 92.4513283945626 } }, Seg2::Arc { center: Vec2 { x: 149.18435197472562, y: 94.72479357041887 }, radius: 2.2734651758562707, start: 4.71238898038469, sweep: 0.1790300738823416 }, Seg2::Arc { center: Vec2 { x: 149.07543913445002, y: 95.32662949433929 }, radius: 2.88507656072255, start: -1.3917662529125552, sweep: 0.08618748507330037 }, Seg2::Arc { center: Vec2 { x: 148.91517273868078, y: 95.91667686717958 }, radius: 3.496502124310294, start: -1.3055787678392432, sweep: 0.19108123517155268 }, Seg2::Arc { center: Vec2 { x: 148.64584431316644, y: 96.46537774611834 }, radius: 4.107738948575812, start: -1.1144975326676905, sweep: 0.0794727734852509 }, Seg2::Arc { center: Vec2 { x: 148.33390295324804, y: 96.99080014806981 }, radius: 4.718784047157084, start: -1.0350247591824395, sweep: 0.19832826846833762 }, Seg2::Arc { center: Vec2 { x: 147.9246826502396, y: 97.44431624731467 }, radius: 5.329634363248187, start: -0.8366964907141019, sweep: 0.3191577696522276 }, Seg2::Arc { center: Vec2 { x: 146.8634952955511, y: 98.04844837251923 }, radius: 6.55073805518222, start: -0.5175387210618743, sweep: 0.2846159482398005 }, Seg2::Arc { center: Vec2 { x: 145.67616198851778, y: 98.33011766098485 }, radius: 7.771024074956014, start: -0.2329227728220961, sweep: 0.19292933799444575 }, Seg2::Arc { center: Vec2 { x: 76.2, y: 101.1101903944102 }, radius: 77.30278580337692, start: -0.0399934348276478, sweep: 0.07220754282718725 }, Seg2::Line { a: Vec2 { x: 153.4626788371377, y: 103.6 }, b: Vec2 { x: -1.0626788371376676, y: 103.6 } }] }, holes: vec![] }]),
         ];
         for (k, (ae, prev)) in cases.iter().enumerate() {
-            let Some(got) = grow_any(prev, *ae) else { panic!("front {k} was not grown") };
+            let Some(got) = grow_any(prev, *ae, Stop::NEVER) else { panic!("front {k} was not grown") };
             assert_eq!(sampled_wrong(prev, &got, *ae, 20_000), 0, "front {k}");
         }
     }
