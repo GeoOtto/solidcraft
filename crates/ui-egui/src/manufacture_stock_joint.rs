@@ -191,6 +191,17 @@ pub(crate) fn joining(app: &SolveApp) -> Option<&Joining> {
     }
 }
 
+/// Esc puts down a vise being joined, or a joint point being made, and nothing else: called before
+/// a panel reads the key, so the open form is not lost with it.
+pub(crate) fn escape(app: &mut SolveApp, ctx: &egui::Context) {
+    if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut())
+        && (f.workholding.build.joining.is_some() || f.workholding.build.joint.is_some())
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        (f.workholding.build.joining, f.workholding.build.joint) = (None, None);
+    }
+}
+
 /// The setup as the open form last made it.
 fn made(app: &SolveApp) -> Option<Made> {
     match app.manufacture.as_ref()?.form.as_ref()? {

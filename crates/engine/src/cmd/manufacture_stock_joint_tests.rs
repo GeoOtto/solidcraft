@@ -7,6 +7,7 @@ use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{DatumKind, FixtureDatum, FixtureDef, FixtureUse, Frame, JawPoint, JointMiss, StockJoint};
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
+use super::super::manufacture_zero::{ZeroCheck, check_setup};
 use super::*;
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
@@ -104,9 +105,9 @@ fn a_joined_vise_goes_with_the_part_and_the_stock() {
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "stock": {"kind": "box", "min": [0, 0, -30], "max": [90, 50, 5]}}));
     assert!(same(at(&s), [90.0, 0.0, 5.0]) && findings(&s).is_empty(), "{:?} {:?}", at(&s), findings(&s));
-    run(&mut s, "cam.setup.update", json!({"setup": id, "origin": [10, 0, 0]}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [10, 0, 0]}}));
     assert!(same(at(&s), [80.0, 0.0, 5.0]), "{:?}", at(&s));
-    run(&mut s, "cam.setup.update", json!({"setup": id, "origin": [0, 0, 0]}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [0, 0, 0]}}));
 
     // A spot of the stock's side past where the stock now ends: at its end.
     let spot = JointTarget {
@@ -168,8 +169,9 @@ fn on_vise(datum: &str) -> Value {
     json!({"on": "datum", "fixture": "vise", "datum": datum})
 }
 
-/// The zero picked on the joined vise itself: neither moves the other. The part changes, both go
-/// with it in one pass, and stay put on the next.
+/// The zero picked on the joined vise itself: neither moves the other. The part changes: the vise
+/// goes with it and the zero is said to have moved (it never does by itself). Picked again, both
+/// are right in one pass, and stay put on the next.
 #[test]
 fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
     let dir = folder();
@@ -181,7 +183,8 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
     let front = json!({"on": "stock", "geometry": {"kind": "face", "name": "-y"}});
-    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [on_vise("center"), front, on_vise("bed")]}}}));
+    let zero = json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [on_vise("center"), front, on_vise("bed")]}}});
+    run(&mut s, "cam.setup.update", zero.clone());
     let origin = |s: &Session| setup(s).wcs.origin;
     // The middle of the jaws' top is at the corner, and the bed 40 mm under it.
     assert!(same(origin(&s), [50.0, 0.0, -45.0]), "{:?}", origin(&s));
@@ -190,12 +193,16 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
 
     let block = s.doc.features[0].id;
     run(&mut s, "timeline.edit", json!({"feature": block, "set": {"length": 45}}));
+    assert!(same(corner(&s), [55.0, 10.0, -5.0]), "{:?}", corner(&s));
+    let moved = check_setup(&s, setup(&s));
+    assert!(matches!(moved, ZeroCheck::Moved { by } if (by - 5.0).abs() < 1e-6), "{moved:?}");
+    run(&mut s, "cam.setup.update", zero.clone());
+    assert_eq!(check_setup(&s, setup(&s)), ZeroCheck::Holds);
     for pass in 0..2 {
-        // An update that changes nothing is refused: then both stayed put.
-        let again = s.execute("cam.setup.update", &json!({"setup": id}));
-        assert_eq!(again.is_err(), pass == 1, "{again:?}");
         assert!(same(origin(&s), [55.0, 0.0, -45.0]), "pass {pass}: {:?}", origin(&s));
         assert!(same(corner(&s), [55.0, 10.0, -5.0]), "pass {pass}: {:?}", corner(&s));
+        // Nothing to change the second time: refused.
+        assert!(s.execute("cam.setup.update", &zero).is_err());
     }
 }
 

@@ -1075,6 +1075,7 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
+    crate::manufacture_stock_joint::escape(app, ui.ctx());
     crate::frame_watch::step(app, "window up to the Manufacture form");
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
     crate::frame_watch::step(app, "Manufacture form");
@@ -1195,6 +1196,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
+    crate::manufacture_stock_joint::escape(app, ui.ctx());
     in_shop_unit(app, |app| panel_content_in_unit(app, ui));
 }
 

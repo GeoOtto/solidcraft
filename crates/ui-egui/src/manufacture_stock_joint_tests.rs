@@ -161,6 +161,12 @@ fn a_click_on_the_vise_and_one_on_the_part_join_it() {
         h.step(&json!({"click": {"handle": "cam-jaw-0-top"}})).unwrap();
         h.frames(2);
         assert_eq!(rows(&h).build.joining.as_ref().and_then(|j| j.point), Some(JawPoint::default()), "saved: {saved}");
+        // Esc puts the vise down and leaves the form open.
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(2);
+        assert_eq!(rows(&h).build.joining, None, "saved: {saved}");
+        typed(&mut h, |_, f| f.workholding.build.joining = Some(Joining { id: "vise".into(), point: Some(JawPoint::default()), wrong: None }));
+        h.frames(2);
         // The middle of the block.
         h.step(&json!({"click": {"world": [20, 15, 20]}})).unwrap();
         h.frames(3);
