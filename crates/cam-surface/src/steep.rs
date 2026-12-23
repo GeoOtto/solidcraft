@@ -859,6 +859,34 @@ fn steep_passes(
     Ok(())
 }
 
+/// The findings with every "holder or shank kept the tool up" folded into one, at the worst
+/// (George, 2026-12-09: 103 near-identical lines on one Steep & Shallow).
+pub(crate) fn held_once(found: Vec<Finding>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::with_capacity(found.len());
+    let mut one: Option<usize> = None;
+    for f in found {
+        let FindingKind::HolderLimited { lift } = f.kind else {
+            out.push(f);
+            continue;
+        };
+        match one.and_then(|i| out.get_mut(i)) {
+            Some(kept) => {
+                if let FindingKind::HolderLimited { lift: worst } = &mut kept.kind
+                    && lift > *worst
+                {
+                    *worst = lift;
+                    kept.at = f.at;
+                }
+            }
+            None => {
+                one = Some(out.len());
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
 /// Where the flutes alone (widened as the pushed points were) could stand further towards the
 /// part than a piece does: the holder or shank held it off. The first such point, with how far.
 fn held_off(part: &dyn Surface, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow, stop: Stop) -> Result<Option<Finding>, SurfaceError> {

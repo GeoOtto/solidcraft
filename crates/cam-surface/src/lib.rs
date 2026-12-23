@@ -18,11 +18,13 @@
 
 pub mod band;
 pub mod bezier;
+pub mod blend;
 mod boxes;
 mod cells;
 pub mod cusp;
 mod error;
 pub mod facets;
+pub mod flow;
 pub mod outline;
 pub mod parallel;
 pub mod part;

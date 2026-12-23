@@ -71,6 +71,10 @@ pub(crate) fn line_clear(
     Ok(part.check_move(stack, a, b, 0.25 * tol, stop)? == MoveCheck::Clear)
 }
 
+/// The share of the tolerance an arc's chords may sag from it (the proof widens and lowers the
+/// tool by that sag).
+pub(crate) const SAG_SHARE: f64 = 0.25;
+
 /// Whether a cutting arc is proved clear and inside `region`.
 pub(crate) fn arc_clear(
     part: &dyn Surface,
@@ -92,7 +96,7 @@ pub(crate) fn arc_clear(
         return Ok(false);
     }
     // Chords sagging at most a quarter of the tolerance, at least 1e-6 mm.
-    let sag = (0.25 * tol).max(1.0e-6);
+    let sag = (SAG_SHARE * tol).max(1.0e-6);
     let grown = widened(stack, sag);
     // A helix (its ends at different heights along the plane's normal) climbs evenly with the
     // angle, as its chords do between their ends: the chords sag from it only in the plane.

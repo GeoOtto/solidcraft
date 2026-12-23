@@ -3,7 +3,7 @@
 //! side of the trim a (u, v) point or rectangle is on is decided on the pieces' control hulls, so
 //! an answer is never a guess: a rectangle a trim may cross is reported as crossed.
 
-use crate::bezier::{H, split};
+use crate::bezier::{H, eval, split};
 
 /// One Bézier piece of a trim curve, in (u, v), homogeneous `[u w, v w, w, 0]`.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +115,42 @@ pub fn winding(pieces: &[TrimPiece], u: f64, v: f64) -> Option<i32> {
         work.push((b, depth + 1));
     }
     Some(w)
+}
+
+/// Where the trim crosses the line at `c` across (v = c, or u = c where not `along_u`): the other
+/// parameter at each crossing, in no order, a piece lying on the line giving both its ends.
+pub fn crossings(pieces: &[TrimPiece], along_u: bool, c: f64) -> Vec<f64> {
+    let (along, across) = if along_u { (0, 1) } else { (1, 0) };
+    let mut out = Vec::new();
+    let mut work: Vec<(TrimPiece, u32)> = pieces.iter().map(|p| (p.clone(), 0)).collect();
+    while let Some((p, depth)) = work.pop() {
+        let h = &p.hull;
+        if h[across] > c || h[across + 2] < c {
+            continue;
+        }
+        let fine = 1e-13 * (1.0 + c.abs());
+        let halves = if depth >= MAX_SPLIT || h[across + 2] - h[across] <= fine || h[along + 2] - h[along] <= fine { None } else { p.halves() };
+        match halves {
+            Some((a, b)) => work.extend([(a, depth + 1), (b, depth + 1)]),
+            None => out.extend([h[along], h[along + 2]]),
+        }
+    }
+    out
+}
+
+/// The (u, v) box the trim reaches, `[u_min, v_min, u_max, v_max]`, read at points of it (so never
+/// past it).
+pub fn reach(pieces: &[TrimPiece]) -> Option<[f64; 4]> {
+    const POINTS: usize = 256;
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for p in pieces {
+        for k in 0..=POINTS {
+            let h = eval(&p.pts, k as f64 / POINTS as f64);
+            let (u, v) = (h[0] / h[2], h[1] / h[2]);
+            b = [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)];
+        }
+    }
+    b.iter().all(|x| x.is_finite()).then_some(b)
 }
 
 /// Which side of the trim the rectangle `r` is on, given the pieces near it ([`near`]) and all
