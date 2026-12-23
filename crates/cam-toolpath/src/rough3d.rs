@@ -1162,7 +1162,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         progress: &(dyn Fn(f64) + Sync),
         seed: Option<&[Region2]>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines, sums, kept, .. } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, pieces, outside, sums, kept, .. } = *self;
         let mut t = Sums::start();
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
@@ -1171,12 +1171,11 @@ impl<K: Regions + Sync> Job<'_, K> {
         stop.check()?;
         let mut out =
             LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false, area: None, quiet: None, missed: None };
-        // Every move in a level's area stands at least `margin` off the part, so the last check, which
+        // Every move in a level's area stands at least half the tolerance off the part ([`Job::outline`]), so the last check, which
         // resolves to a quarter of the tolerance, can prove it.
-        let margin = 0.5 * s.tolerance;
         // The level's outline is fitted with lines and arcs that may take in up to `slack` past it,
         // so it is worked out for the tool widened by that as well: any point within `slack` of a
-        // proved one is still `margin` off the part. The kernel's fronts refuse some outlines; a
+        // proved one is still that far off the part. The kernel's fronts refuse some outlines; a
         // coarser fit, on an outline worked out for a tool widened by more, is then tried.
         let slacks = [s.tolerance, 2.0 * s.tolerance];
         // Cells no finer than the kernel takes, and fine enough that the area stands within about the
