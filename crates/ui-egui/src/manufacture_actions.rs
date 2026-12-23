@@ -301,6 +301,9 @@ pub(crate) struct Hit {
     pub(crate) may_touch: bool,
     /// It is on a rapid: listed before every hit at feed.
     pub(crate) rapid: bool,
+    /// Which toolpath and kind of hit, as the check's red lines count them: a red line stands for
+    /// every hit of its own. Blank when the answer names no toolpath.
+    pub(crate) sort: String,
 }
 
 /// Half the size of the box the view frames around a hit, mm.
@@ -335,13 +338,16 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
                 Some((head, tail)) if depth.is_some() && tail.ends_with(" deep") => head.to_string(),
                 _ => message,
             };
+            let rapid = i.get("rapid").and_then(Value::as_bool).unwrap_or(false);
+            let operation = text(i, "operation");
             Hit {
                 what,
                 depth,
                 at: point(i.get("at")),
                 design_at: point(i.get("design_at")),
                 may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
-                rapid: i.get("rapid").and_then(Value::as_bool).unwrap_or(false),
+                rapid,
+                sort: if operation.is_empty() { String::new() } else { format!("{operation} {} {rapid}", text(i, "kind")) },
             }
         })
         .collect()
@@ -952,7 +958,7 @@ fn since_id() -> egui::Id {
     egui::Id::unique("sc_cam_output_since")
 }
 
-/// Draws the two buttons for `setup`; [`show`] draws the lines that go under them. With no setup
+/// Draws the two buttons for `setup`; [`show`] draws the lines that go with them. With no setup
 /// picked (several setups, none chosen) the buttons are greyed and say to pick one.
 pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let found = setup.and_then(|id| app.session.doc.manufacture.setup(id));
@@ -1201,8 +1207,12 @@ impl<'a> Found<'a> {
 
     fn lines(&self, unit: &str) -> Vec<crate::manufacture_warnings::Line> {
         use crate::manufacture_warnings::Line;
-        let alerts = self.alerts.iter().map(|(a, h)| Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at)));
-        let hits = self.hits.iter().map(|h| Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at));
+        // The other hits a red line counts go under it, not on a second line that says the same.
+        let sort = |h: &Hit| h.sort.clone();
+        let alerts = self.alerts.iter().map(|(a, h)| {
+            Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at)).leading(h.map(sort).unwrap_or_default())
+        });
+        let hits = self.hits.iter().map(|h| Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at).under(sort(h)));
         alerts.chain(hits).chain(self.notes.iter().map(|n| Line::words(n, false))).collect()
     }
 }

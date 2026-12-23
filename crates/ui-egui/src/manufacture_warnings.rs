@@ -108,17 +108,32 @@ pub(crate) struct Line {
     /// The words before this byte name a toolpath and never fold: "Pocket 1" and "Pocket 2" are
     /// two toolpaths, not one line with another number.
     pub(crate) named: usize,
+    /// Lines with the same one go together whatever their words; blank: by their words.
+    pub(crate) sort: String,
+    /// Its words already count the lines that go with it: it stands before them as it is.
+    pub(crate) leads: bool,
 }
 
 impl Line {
     pub(crate) fn words(text: &str, red: bool) -> Self {
-        Self { text: text.to_string(), red, size: None, at: None, named: 0 }
+        Self { text: text.to_string(), red, size: None, at: None, named: 0, sort: String::new(), leads: false }
     }
 
     /// A line of the check or of Post, which starts with the name of its toolpath.
     pub(crate) fn of_toolpath(text: String, size: Option<f64>, at: Option<[f64; 3]>) -> Self {
         let named = text.find(", move ").or_else(|| text.find(": ")).unwrap_or(0);
-        Self { text, red: true, size, at, named }
+        Self { text, red: true, size, at, named, sort: String::new(), leads: false }
+    }
+
+    /// The line goes with the others of `sort`.
+    pub(crate) fn under(self, sort: String) -> Self {
+        Self { sort, ..self }
+    }
+
+    /// The line stands for the others of `sort` and counts them in its words.
+    pub(crate) fn leading(self, sort: String) -> Self {
+        let leads = !sort.is_empty();
+        Self { sort, leads, ..self }
     }
 }
 
@@ -132,6 +147,9 @@ pub(crate) struct Group {
 /// `line`'s words with every number (its sign and decimal point too) as `#`: what lines that say
 /// the same share. A toolpath's name in it stays as it is.
 fn fold_key(line: &Line) -> String {
+    if !line.sort.is_empty() {
+        return format!("={}", line.sort);
+    }
     let (name, words) = line.text.split_at_checked(line.named).unwrap_or(("", &line.text));
     let mut key = String::from(if line.red { "!" } else { "" });
     key.push_str(name);
@@ -165,18 +183,19 @@ pub(crate) fn fold(lines: Vec<Line>) -> Vec<Group> {
     }
     let size = |l: &Line| l.size.unwrap_or(f64::NEG_INFINITY);
     for g in &mut groups {
-        g.lines.sort_by(|a, b| size(b).total_cmp(&size(a)));
+        g.lines.sort_by(|a, b| b.leads.cmp(&a.leads).then(size(b).total_cmp(&size(a))));
     }
     groups.sort_by_key(|g| !g.lines.iter().any(|l| l.red));
     groups
 }
 
 /// The one line of a group: its worst, and how many there are.
-fn head_text(group: &Group) -> String {
+pub(crate) fn head_text(group: &Group) -> String {
     let Some(first) = group.lines.first() else { return String::new() };
     let count = group.lines.len().to_string();
     match (group.lines.len(), first.size) {
         (0 | 1, _) => first.text.clone(),
+        _ if first.leads => first.text.clone(),
         (_, Some(_)) => tr!("ui.cam.warnings.worst_of", text = &first.text, count = &count).to_string(),
         (_, None) => tr!("ui.cam.warnings.first_of", text = &first.text, count = &count).to_string(),
     }
@@ -235,6 +254,8 @@ pub(crate) fn finding_lines(findings: &[ShownFinding], unit: &str) -> Vec<Line> 
             size: size_of(&f.kind),
             at: Some([f.at.x, f.at.y, f.at.z]).filter(|p| has_place(&f.kind) && p.iter().all(|x| x.is_finite())),
             named: 0,
+            sort: String::new(),
+            leads: false,
         })
         .collect()
 }
