@@ -537,12 +537,16 @@ mod fields {
         let mut frame = |events: Vec<egui::Event>| {
             registry::clear_handles();
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
-            crate::ui_kit::test_support::raw_frame(&ctx, egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() }, |ui| {
-                ui.set_width(280.0);
-                scope(ui, |ui| {
-                    expr_row(ui, "Distance", &mut value);
-                });
-            });
+            crate::ui_kit::test_support::raw_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() },
+                |ui| {
+                    ui.set_width(280.0);
+                    scope(ui, |ui| {
+                        expr_row(ui, "Distance", &mut value);
+                    });
+                },
+            );
             value.clone()
         };
         frame(vec![]);
@@ -550,7 +554,9 @@ mod fields {
         for (button, dx) in [(egui::PointerButton::Primary, 0.0), (egui::PointerButton::Secondary, 0.0), (egui::PointerButton::Secondary, 40.0)] {
             let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
             let end = at + egui::vec2(dx, 0.0);
-            for events in [vec![egui::Event::PointerMoved(at)], vec![press(at, true)], vec![egui::Event::PointerMoved(end)], vec![press(end, false)], vec![]] {
+            for events in
+                [vec![egui::Event::PointerMoved(at)], vec![press(at, true)], vec![egui::Event::PointerMoved(end)], vec![press(end, false)], vec![]]
+            {
                 assert_eq!(frame(events), "0.2257 mm", "{button:?}, moved {dx}");
             }
         }
