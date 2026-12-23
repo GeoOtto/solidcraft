@@ -708,20 +708,16 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
-    with_pinned_buttons(ui, "cam_form", |ui| {
-        if let Some(e) = &w.error {
-            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
+    let error = w.error.clone();
+    with_pinned_buttons(ui, "cam_form", error.as_deref().map(shop_error), |ui| match w.form.take() {
+        Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+        Some(Form::Operation(mut f)) => {
+            w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
         }
-        match w.form.take() {
-            Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
-            Some(Form::Operation(mut f)) => {
-                w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
-            }
-            Some(Form::SaveTemplate(mut f)) => {
-                w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
-            }
-            None => {}
+        Some(Form::SaveTemplate(mut f)) => {
+            w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
         }
+        None => {}
     });
     if w.form.is_none() {
         w.error = None;
@@ -1618,6 +1614,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let read = f.zero_read.as_ref().and_then(|(_, _, read)| read.clone());
     let moved = zero_moved_words(app, &mut *f);
     setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
+        f.place.no_stock_box = f.stock.stock_type() == crate::manufacture_stock::StockType::FromSetup;
         crate::manufacture_setup::show_origin(ui, &mut f.place, editing, &fixtures, read.as_ref(), moved.as_deref());
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     });
@@ -1657,16 +1654,32 @@ fn footer_id() -> egui::Id {
 /// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
 /// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
 /// window").
-pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+///
+/// `error` is why the last Save was refused. It shows in the same strip, over the buttons, so it
+/// is in view wherever the form is scrolled to.
+pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
     let full = ui.available_rect_before_wrap();
     let height = ui_kit::row_height() * 1.6;
     let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
-    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
-    egui::ScrollArea::vertical().id_salt(salt).max_height((full.height() - height).max(0.0)).auto_shrink([false, false]).show(ui, add);
-    ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
     let t = solidcraft_theme::Tokens::get();
-    ui.painter().hline(footer.x_range(), footer.top(), egui::Stroke::new(1.0, t.border));
-    ui.allocate_rect(footer, egui::Sense::hover());
+    // The reason's own lines; a very long one scrolls instead of taking over the form.
+    let reason = error.map_or(0.0, |e| {
+        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width()).size().y;
+        (lines + 2.0 * t.space_8).min(full.height() * 0.4)
+    });
+    let strip = egui::Rect::from_min_max(egui::pos2(full.left(), footer.top() - reason), full.max);
+    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
+    egui::ScrollArea::vertical().id_salt(salt).max_height((strip.top() - full.top()).max(0.0)).auto_shrink([false, false]).show(ui, add);
+    ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
+    ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
+    if let Some(e) = error {
+        let at = egui::Rect::from_min_max(strip.min, egui::pos2(strip.right(), footer.top())).shrink2(egui::vec2(0.0, t.space_4));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            ui.set_clip_rect(at);
+            egui::ScrollArea::vertical().id_salt((salt, "error")).show(ui, |ui| ui_kit::text(ui, e, ui_kit::Text::Error("cam_error")));
+        });
+    }
+    ui.allocate_rect(strip, egui::Sense::hover());
 }
 
 /// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
