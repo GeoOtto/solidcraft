@@ -1833,6 +1833,64 @@ fn a_face_that_comes_down_over_the_stock_says_so() {
     assert_eq!([said(None), said(Some(1.0)), said(Some(0.99)), said(Some(0.0))], [0, 0, 1, 1]);
 }
 
+/// A picked face smaller than the stock (Verify Vera): the passes run past the pick, but the tool
+/// comes down over the stock beside it, and that is said. Past the stock's edge by half the tool,
+/// or above everything the stock holds, nothing is.
+#[test]
+fn a_picked_face_smaller_than_the_stock_says_the_tool_comes_down_on_it() {
+    const IN: f64 = 25.4;
+    let said = |x0: f64, extension: f64, bottom: f64| {
+        let mut su = setup();
+        su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [6.0 * IN, 3.0 * IN, 0.0], tenon: None };
+        let mut mill = tool();
+        (mill.diameter, mill.shaft_diameter) = (2.0 * IN, 2.0 * IN);
+        let top = bottom + 0.1 * IN;
+        let passes = Passes { retract_height: top + 0.2 * IN, clearance_height: top + 0.6 * IN, ..passes(top, bottom, 0.05 * IN, 1.4 * IN) };
+        let ends = Some(solidcraft_cam_model::FaceEnds { extension: extension * IN, arc_radius: 0.0 });
+        let geo = Geometry { regions: vec![region(rect(x0 * IN, 0.0, 6.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
+        let tp = generate_with(&K, &su, &op(Strategy::Face { passes, ends }), &mill, &geo, None, None, Stop::NEVER).unwrap();
+        let notes = tp.findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.as_str()) } else { None });
+        notes.filter(|t| t.contains("smaller than the stock")).map(|t| t.contains("short of")).collect::<Vec<_>>()
+    };
+    assert_eq!(said(2.0, 1.1, -0.1 * IN), [true], "down on solid stock");
+    assert_eq!(said(0.5, 1.1, -0.1 * IN), [false], "its edge over the stock");
+    assert!(said(0.05, 1.1, -0.1 * IN).is_empty() && said(0.0, 1.1, -0.1 * IN).is_empty());
+    assert!(said(2.0, 1.1, 0.0).is_empty(), "nothing stands there");
+}
+
+/// Stock that can't be read costs a picked face its note, never its toolpath; a stop that cut the
+/// read short is still a stop (Verify Vera).
+#[test]
+fn a_picked_face_on_unreadable_stock_is_still_made_and_a_stopped_read_still_stops() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    /// Refuses its section, and sets the flag first when `stops`.
+    struct Unreadable<'a> {
+        flag: &'a AtomicBool,
+        stops: bool,
+    }
+    impl solidcraft_cam_toolpath::remaining::Remaining for Unreadable<'_> {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            self.flag.store(self.stops, Ordering::Relaxed);
+            Err("no stock".into())
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.0)
+        }
+    }
+    const IN: f64 = 25.4;
+    let mut su = setup();
+    su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [6.0 * IN, 3.0 * IN, 0.0], tenon: None };
+    let face = op(Strategy::Face { passes: passes(0.0, -0.1 * IN, 0.05 * IN, 0.3 * IN), ends: None });
+    let geo = Geometry { regions: vec![region(rect(2.0 * IN, 0.0, 6.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
+    let flag = AtomicBool::new(false);
+    let made =
+        |rem: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining>| generate_with(&K, &su, &face, &tool(), &geo, rem, None, Stop::on(&flag));
+    let read = made(None).unwrap();
+    assert!(!read.moves.is_empty());
+    assert_eq!(made(Some(&Unreadable { flag: &flag, stops: false })).unwrap().moves, read.moves);
+    assert!(matches!(made(Some(&Unreadable { flag: &flag, stops: true })), Err(ToolpathError::Cancelled)));
+}
+
 /// A width of a whole number of stepovers: the last row still hangs over the far edge, so stock
 /// a hair over size keeps no fin there, and no row is added. As wide as one stepover, one row.
 #[test]
