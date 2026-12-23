@@ -1718,9 +1718,6 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
             }
         }
     }
-    // A view lying flat in the stock's XY is told to read sections.
-    let level = Rigid3::frame(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
-    assert!(stock.view(&level).top_at(0.0, 0.0).is_err());
 }
 
 #[test]
@@ -1729,21 +1726,25 @@ fn a_tilted_view_reads_the_highest_material_near_its_line() {
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
     let cell = stock.dexels.cell();
-    // Tilted 22° and 37° about X (a 3+2 setup), its origin over the block.
-    for (sin, cos) in [(0.375f64, 0.927f64), (0.6, 0.8)] {
+    // Tilted 22° and 37° about X (a 3+2 setup), its origin over the block; then 90°, onto the
+    // front and the back (P-4142's side cuts, 2026-12-23: not read at all, so every plunge fed from
+    // the raw stock's top), a hair off 90°, and 90° onto a corner.
+    let turned = [(0.375f64, 0.927f64, 0.0f64), (0.6, 0.8, 0.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (1.0, 1e-7, 0.0), (1.0, 0.0, 0.6)];
+    for (sin, cos, round) in turned {
         let n = (sin * sin + cos * cos).sqrt();
         let (sin, cos) = (sin / n, cos / n);
-        let frame = Rigid3::frame(Vec3::new(50.0, 20.0, 30.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, cos, sin)).unwrap();
+        let along = Vec3::new((1.0 - round * round).sqrt(), round, 0.0);
+        let frame = Rigid3::frame(Vec3::new(50.0, 20.0, 30.0), along, Vec3::new(-round * cos, along.x * cos, sin)).unwrap();
         let v = stock.view(&frame);
         let zs = frame.vector(Vec3::Z);
         let (xs, ys) = (frame.vector(Vec3::X), frame.vector(Vec3::Y));
-        for (x, y, r) in [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (10.0, -5.0, 5.0), (-30.0, 8.0, 2.0), (0.0, 40.0, 3.0), (200.0, 0.0, 3.0)] {
+        for (x, y, r) in [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (10.0, -5.0, 5.0), (-30.0, 8.0, 2.0), (0.0, 40.0, 3.0), (200.0, 0.0, 3.0), (5.0, -12.0, 3.0), (-20.0, -17.0, 2.0), (12.0, 13.0, 4.0)] {
             let got = v.top_near(x, y, r).unwrap();
             // The highest material point found by sampling within `rr` of the line.
             let o = frame.point(Vec3::new(x, y, 0.0));
             let sampled = |rr: f64| {
                 let mut seen: Option<f64> = None;
-                for k in 0..=1200 {
+                for k in 0..=2400 {
                     let t = -60.0 + 0.05 * k as f64;
                     for a in 0..48 {
                         let ang = a as f64 * std::f64::consts::PI / 24.0;
@@ -4947,4 +4948,32 @@ fn nothing_is_sure_after_a_move_that_could_not_be_followed() {
     let next = named("next", vec![rapid([20.0, 20.0, 5.0]), rapid([20.0, 20.0, -4.0])]);
     let sure = sure_in_a_plate(plate(), 1.0, &[(slot(into), flat(10.0)), (next, flat(10.0))]);
     assert!(sure.len() == 1 && sure[0].1.iter().map(|e| e.move_index).eq([1]), "{sure:?}");
+}
+
+/// A boss on a plate shares a face with it, and the walk up a column lands on that face, where
+/// the distance is 0: the column is one run through both, not two a step apart (Verify Vera on
+/// #684). A real gap still splits it.
+#[test]
+fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
+    struct Stacked([BoxSolid; 2]);
+    impl Obstacle for Stacked {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            Ok(self.0[0].signed_distance(p)?.min(self.0[1].signed_distance(p)?))
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0[0].min, self.0[1].max)
+        }
+    }
+    let wide = |z0: f64, z1: f64| BoxSolid { min: Vec3::new(0.0, 0.0, z0), max: Vec3::new(200.0, 200.0, z1) };
+    let frame = Rigid3::frame(Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    for (gap, runs) in [(0.0, 1), (0.5, 2)] {
+        let solid = Stacked([wide(0.0, 24.0), wide(24.0 + gap, 36.0)]);
+        let s = DexelStock::from_solid(&solid, &frame, [80.0, 80.0, -1.0], [90.0, 90.0, 40.0], 1.0, &|| false).unwrap().unwrap();
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let col = s.column(i, j);
+            assert_eq!(col.len(), runs, "gap {gap}: {col:?}");
+            assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
+        }
+    }
 }

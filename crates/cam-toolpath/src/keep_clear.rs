@@ -315,7 +315,12 @@ pub fn keep_moves_clear<K: Regions>(
     {
         out.push(Move::rapid([cur[0], cur[1], link_z]));
     }
-    let findings = taken.into_iter().map(|(fixture, p, length)| Finding { at: p, kind: FindingKind::FixtureBlocked { fixture, length } }).collect();
+    // A link moved over a fixture took no cutting away: nothing to say.
+    let findings = taken
+        .into_iter()
+        .filter(|(_, _, length)| *length > 1e-9)
+        .map(|(fixture, p, length)| Finding { at: p, kind: FindingKind::FixtureBlocked { fixture, length } })
+        .collect();
     Ok((out, findings))
 }
 

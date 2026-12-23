@@ -382,8 +382,7 @@ fn a_taps_own_preset_feeds_one_pitch_a_turn() {
     let setup = setup_id(&s);
     let none = folder("tap-preset", None);
     let mut ask = |pitch: Option<f64>| -> [f64; 3] {
-        let preset =
-            json!([{"name": "own", "material": null, "spindle_rpm": 500.0, "cutting_feed": 900.0, "plunge_feed": 300.0, "coolant": "flood"}]);
+        let preset = json!([{"name": "own", "material": null, "spindle_rpm": 500.0, "ramp_spindle_rpm": null, "cutting_feed": 900.0, "entry_feed": 900.0, "exit_feed": 900.0, "ramp_feed": 300.0, "plunge_feed": 300.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"}]);
         let mut tool = end_mill("tap", 7, 0.5, preset);
         tool["kind"] = json!("tap");
         tool["thread_pitch"] = json!(pitch);

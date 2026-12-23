@@ -1231,7 +1231,7 @@ mod tests {
     }
 
     fn feeds() -> Feeds {
-        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Off, feed_plane: None }
+        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Off, feed_plane: None, light_cuts: 1.0 }
     }
 
     fn box_of(w: f64, h: f64) -> Region2 {

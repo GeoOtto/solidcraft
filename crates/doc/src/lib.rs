@@ -118,7 +118,7 @@ pub mod progress;
 pub mod routes;
 pub mod worker_scope;
 pub use thread_forms::ScrewThread;
-pub use thread_forms::read_thread;
+pub use thread_forms::{read_shop_thread, read_thread};
 pub use thread_forms::series_sizes;
 pub use thread_forms::tapped_thread;
 pub use thread_forms::thread_series;
