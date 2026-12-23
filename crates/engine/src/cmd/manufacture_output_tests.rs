@@ -976,6 +976,44 @@ fn operations_the_post_refused_count_with_those_a_program_left_out() {
     assert!(!nothing_posted(&both, &[], &by_post));
 }
 
+/// Verify Vera on #719: one operation the post refuses (tilted, on a vertical) and one the program
+/// leaves out (control comp it can't have) cut nothing between them, so nothing is moved or written.
+#[test]
+fn a_refused_operation_and_one_left_out_leave_the_folder_as_it_is() {
+    use solidcraft_doc::manufacture::model::Compensation;
+    let (mut s, setup, _) = session_with_setup("OP50-1A");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "refused-and-left-out");
+    let op = gcode.join("OP50");
+    let mut kind = json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -1.0, 0.0]});
+    kind["strategy"] = json!({"strategy": "face", "passes": face()["passes"].clone()});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "name": "Side face", "kind": kind, "spindle_rpm": 9000.0, "cutting_feed": 600.0, "plunge_feed": 300.0}),
+    );
+    // The first operation posts, so a program is there to be left alone.
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(says(&r, "alerts", "Side face is left out of the program"), "refused by the post, not for want of a toolpath: {r}");
+    assert_eq!(r["programs"].as_array().unwrap().len(), 1, "{r}");
+    run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+    let there = files_in(&op);
+    assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
+    let texts = || ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc"].map(|f| std::fs::read(op.join(f)).unwrap());
+    let before = texts();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].compensation = Compensation::Control;
+    for post_as in ["program", "proven"] {
+        let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": post_as}));
+        assert_eq!(r["programs"], json!([]), "{r}");
+        assert!(says(&r, "alerts", "Side face is left out of the program"), "{r}");
+        assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+        assert_eq!(files_in(&op), there);
+        assert_eq!(texts(), before);
+        assert!(!gcode.join("Archive G-code").exists(), "{r}");
+    }
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 #[test]
 fn a_replaced_programs_sheet_goes_to_the_archive_with_it() {
     let (mut s, setup, _) = session_with_setup("OP50-1A");
