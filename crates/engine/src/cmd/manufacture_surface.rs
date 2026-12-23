@@ -1048,9 +1048,11 @@ pub(crate) struct Fed {
 /// Every rapid straight down (the first move counts as one) stops [`PLUNGE_FROM`] above the stock
 /// within `radius` of it, and the rest of the way is fed at `plunge_feed`; one that ends above it
 /// is left as it is, and so is every other move. For a thread mill or a bore, which comes down in
-/// a hole that may not be open yet.
-pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, plunge_feed: f64) {
+/// a hole that may not be open yet. Answers where it feeds through stock: the point it comes down
+/// to, at the stock's top, and how much stands there (mm).
+pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, plunge_feed: f64) -> Vec<([f64; 3], f64)> {
     let mut out = Vec::with_capacity(moves.len());
+    let mut through = Vec::new();
     let mut at: Option<[f64; 3]> = None;
     for m in std::mem::take(moves) {
         if m.kind.is_marker() {
@@ -1062,7 +1064,10 @@ pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, 
         let down = matches!(m.kind, MoveKind::Rapid) && (to[0] - p[0]).hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2];
         // Read to the tool's edge less the skin a cut wall shows: beside a finished wall is open.
         let floor = match tops.near(to[0], to[1], radius).filter(|_| down) {
-            Some(Some(top)) if to[2] < top => top + PLUNGE_FROM,
+            Some(Some(top)) if to[2] < top => {
+                through.push(([to[0], to[1], top], top - to[2]));
+                top + PLUNGE_FROM
+            }
             _ => f64::NEG_INFINITY,
         };
         if to[2] >= floor {
@@ -1075,6 +1080,7 @@ pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, 
         out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
     }
     *moves = out;
+    through
 }
 
 /// Finishing passes (Parallel, Steep and shallow, 3D Contour) are planned against the part

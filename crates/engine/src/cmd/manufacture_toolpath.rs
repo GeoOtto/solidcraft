@@ -2989,7 +2989,8 @@ fn strategy_toolpath(
                     && !matches!(strategy, Strategy::Drill { .. })
                     && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
                 {
-                    super::manufacture_surface::feed_down_into_stock(&mut raw.moves, tops, 0.5 * tool.diameter.max(0.0), feeds.plunge);
+                    let through = super::manufacture_surface::feed_down_into_stock(&mut raw.moves, tops, 0.5 * tool.diameter.max(0.0), feeds.plunge);
+                    raw.findings.extend(fed_through_stock(strategy, tops, &through));
                 }
                 if trims && let Some(why) = unread.take() {
                     let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
@@ -3042,7 +3043,7 @@ fn start_over_stock<'a>(
 ) -> Option<Lifted<'a>> {
     use super::manufacture_surface::StockTops;
     use solidcraft_cam_toolpath::drill::Standing;
-    let first = g.holes.first().map(|h| h.at).or_else(|| g.bores.first().map(|b| b.at)).unwrap_or(Vec2::new(0.0, 0.0));
+    let first = g.holes.first().map(|h| h.at).or_else(|| g.bores.first().map(|b| b.at)).or_else(|| g.threads.first().map(|t| t.at)).unwrap_or(Vec2::new(0.0, 0.0));
     let radius = 0.5 * tool.diameter.max(0.0);
     let mut notes = Vec::new();
     let (tops, skin) = match left.filter(|l| l.top_near(first.x, first.y, radius).is_ok()) {
@@ -3072,7 +3073,7 @@ fn start_over_stock<'a>(
             notes.push(Finding {
                 at: [at.x, at.y, p.top],
                 kind: FindingKind::note(
-                    "Starts {} above its top: that much material still stands over the hole (a counterbore or face not cut yet)",
+                    "Starts {} above its top: that much material may still stand over the hole (a counterbore or face not cut yet)",
                     &[up],
                 ),
             });
@@ -3082,6 +3083,34 @@ fn start_over_stock<'a>(
         }
     }
     Some(Lifted { op, tops, notes })
+}
+
+/// What to say where a thread mill or an outside bore feeds down `through` stock that may still
+/// stand where it comes down (point, how much): red at each hole a thread mill is to thread
+/// inside, which nothing has opened; an orange note at the first place for a tool that comes
+/// down beside a boss, which only cuts more than it should. Nothing when the stock itself could
+/// not be read (its own note says so), nor for less than the reader's skin.
+fn fed_through_stock(strategy: &Strategy, tops: &super::manufacture_surface::StockTops<'_>, through: &[([f64; 3], f64)]) -> Vec<Finding> {
+    let super::manufacture_surface::StockTops::Left(left) = tops else { return Vec::new() };
+    let mut spots: Vec<([f64; 3], f64)> = Vec::new();
+    for &(at, stands) in through.iter().filter(|(_, d)| *d > left.floor_skin()) {
+        match spots.iter_mut().find(|(p, _)| (p[0] - at[0]).hypot(p[1] - at[1]) <= 1e-6) {
+            Some((_, most)) => *most = most.max(stands),
+            None => spots.push((at, stands)),
+        }
+    }
+    match strategy {
+        Strategy::ThreadMill { internal: true, .. } => {
+            spots.into_iter().map(|(at, stands)| Finding { at, kind: FindingKind::HoleNotOpen { stands } }).collect()
+        }
+        Strategy::ThreadMill { .. } | Strategy::Bore { internal: false, .. } => {
+            let Some(&(at, _)) = spots.first() else { return Vec::new() };
+            let most = spots.iter().map(|(_, d)| *d).fold(0.0, f64::max);
+            let text = "Feeds down through up to {} of material that may still stand beside the boss: rough round it first";
+            vec![Finding { at, kind: FindingKind::note(text, &[most]) }]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// A 3D finishing toolpath's plunges stopped above the stock before it (`left`, the
