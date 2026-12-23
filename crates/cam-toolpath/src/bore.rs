@@ -28,6 +28,7 @@ use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Tool, ToolKind};
 use std::f64::consts::PI;
 
+use crate::bore_cone::{Cone, Setting, bore_cone};
 use crate::build::Path;
 use crate::{Feeds, Stop, ToolpathError};
 
@@ -62,6 +63,9 @@ pub struct BoreHole {
     pub floor: bool,
     /// Whether the picked face is a whole cylinder. A half hole or a slot end is not bored.
     pub full: bool,
+    /// Inside: the wall is this cone (a countersink, a chamfer round the hole's edge), cut by the
+    /// point where a ball or bull nose touches it ([`crate::bore_cone`]); `diameter` is its top's.
+    pub cone: Option<Cone>,
 }
 
 /// What the operation asks, read from `Strategy::Bore`.
@@ -205,11 +209,11 @@ fn ring_step(passes: &Passes, d: f64) -> f64 {
 }
 
 /// How many passes [`bore`] takes in the round hole `hole`, finishing passes counted and the
-/// spring pass not; `None` when it can't bore it. For a form to say what "All" makes.
+/// spring pass not; `None` when it can't bore it, or for a cone (its layers follow its wall). For a form to say what "All" makes.
 pub fn passes_in(hole: &BoreHole, spec: &BoreSpec, passes: &Passes, tool: &Tool) -> Option<usize> {
     let d = positive("tool diameter", tool.diameter).ok()?;
     let end = positive("hole diameter", hole.diameter).ok()? / 2.0 - finite("radial stock to leave", passes.radial_stock_to_leave).ok()?;
-    if !spec.internal || !hole.full || spec.finishing_passes == 0 || spec.radial_passes == Some(0) {
+    if !spec.internal || !hole.full || hole.cone.is_some() || spec.finishing_passes == 0 || spec.radial_passes == Some(0) {
         return None;
     }
     let pilot = open_through(hole, passes.top, passes.bottom + passes.axial_stock_to_leave).filter(|s| *s >= d / 2.0 + MIN_ORBIT);
@@ -272,6 +276,14 @@ pub fn bore(
         if !hole.full {
             // A half hole or a slot end: boring it as a whole circle would cut past its sides.
             findings.push(Finding { at: at3, kind: FindingKind::Unreached });
+            continue;
+        }
+        if let Some(cone) = &hole.cone {
+            if !spec.internal {
+                findings.push(Finding { at: at3, kind: FindingKind::note("A cone is bored inside a hole only: it is left uncut", &[]) });
+                continue;
+            }
+            bore_cone(&mut path, hole, cone, spec, passes, tool, Setting { step, ae_limit, retract, clearance }, &mut findings, stop)?;
             continue;
         }
         // The holder must stay above the top.

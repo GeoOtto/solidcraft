@@ -6,6 +6,7 @@ use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, T
 use solidcraft_cam_toolpath::bore::{
     BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
 };
+use solidcraft_cam_toolpath::bore_cone::{Cone, DEFAULT_CUSP, SPIRAL_TOLERANCE, cusp_pitch};
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
 const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood, feed_plane: None };
@@ -73,7 +74,7 @@ fn spec(internal: bool) -> BoreSpec {
 }
 
 fn hole(diameter: f64, start: Option<f64>) -> BoreHole {
-    BoreHole { at: AT, diameter, start_diameter: start, start_bottom: None, start_top: None, floor: false, full: true }
+    BoreHole { at: AT, diameter, start_diameter: start, start_bottom: None, start_top: None, floor: false, full: true, cone: None }
 }
 
 fn dist(p: [f64; 3]) -> f64 {
@@ -762,4 +763,214 @@ fn the_first_helix_of_two_is_as_small_as_leaves_no_ring_more() {
     is(&radii(34.0, 4.0, &mill(10.0)), &[4.0, 8.0, 12.0]);
     // One ring that clears the hole is still one ring.
     is(&radii(19.0, 4.0, &mill(10.0)), &[4.5]);
+}
+
+/// A cone 10 mm across at height 0, its wall leaning `lean` degrees from upright, `depth` deep.
+fn cone(lean: f64, depth: f64) -> Cone {
+    Cone { top_diameter: 10.0, bottom_diameter: 10.0 - 2.0 * depth * lean.to_radians().tan(), top: 0.0, bottom: -depth, reach: None }
+}
+
+fn cone_hole(c: Cone, open: Option<f64>) -> BoreHole {
+    BoreHole { cone: Some(c), ..hole(c.top_diameter, open) }
+}
+
+fn ball(diameter: f64) -> Tool {
+    Tool { kind: ToolKind::BallEndMill, corner_radius: 0.0, ..mill(diameter) }
+}
+
+fn bull(diameter: f64, corner_radius: f64) -> Tool {
+    Tool { kind: ToolKind::BullNoseEndMill, corner_radius, ..mill(diameter) }
+}
+
+/// The path's points in order, arcs and lines both sampled finely, with whether each is at feed.
+fn sampled(moves: &[Move]) -> Vec<([f64; 3], bool)> {
+    let mut out: Vec<([f64; 3], bool)> = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    for m in moves {
+        let feed = !matches!(m.kind, MoveKind::Rapid);
+        if let Some(q) = at {
+            match &m.kind {
+                MoveKind::Section { .. } => continue,
+                MoveKind::Arc { center, ccw, .. } => {
+                    let (a0, a1) = ((q[1] - center[1]).atan2(q[0] - center[0]), (m.to[1] - center[1]).atan2(m.to[0] - center[0]));
+                    let full = 2.0 * std::f64::consts::PI;
+                    let sweep = if *ccw { (a1 - a0).rem_euclid(full) } else { -(a0 - a1).rem_euclid(full) };
+                    let r = (q[0] - center[0]).hypot(q[1] - center[1]);
+                    for i in 1..=64 {
+                        let t = f64::from(i) / 64.0;
+                        let a = a0 + sweep * t;
+                        out.push(([center[0] + r * a.cos(), center[1] + r * a.sin(), q[2] + (m.to[2] - q[2]) * t], feed));
+                    }
+                }
+                _ => {
+                    for i in 1..=4 {
+                        let t = f64::from(i) / 4.0;
+                        out.push(([0, 1, 2].map(|k| q[k] + (m.to[k] - q[k]) * t), feed));
+                    }
+                }
+            }
+        }
+        if !matches!(m.kind, MoveKind::Section { .. }) {
+            at = Some(m.to);
+        }
+    }
+    out
+}
+
+/// How far the tool, tip at `p`, stands off the cone's wall carried on both ways (mm; negative:
+/// in the part), and the height it is nearest at. A ball or bull nose touches a cone round its own
+/// axis with the corner circle straight out from the hole's axis: the distance from that circle's
+/// middle to the wall's line, less the corner.
+fn off_cone(p: [f64; 3], c: &Cone, tool: &Tool) -> (f64, f64) {
+    let r = tool.diameter / 2.0;
+    let corner = if tool.kind == ToolKind::BallEndMill { r } else { tool.corner_radius };
+    let lean = (c.top_diameter - c.bottom_diameter) / 2.0 / (c.top - c.bottom);
+    let (cos, sin) = (1.0 / (1.0 + lean * lean).sqrt(), lean / (1.0 + lean * lean).sqrt());
+    let out = (p[0] - AT.x).hypot(p[1] - AT.y) + r - corner;
+    let z = p[2] + corner;
+    let wall = c.top_diameter / 2.0 + lean * (z - c.top);
+    let d = (wall - out) * cos;
+    (d - corner, z - d * sin)
+}
+
+/// 45 and 30 degree walls, a ball and a bull nose, wall to wall within the cusp and the lines'
+/// .0002 in, and never past it: one lift for the hole, and no core.
+#[test]
+fn a_cone_is_cut_to_its_wall_and_never_past_it() {
+    for (lean, depth) in [(45.0, 2.0), (30.0, 3.0)] {
+        for tool in [ball(4.0), bull(4.0, 0.5)] {
+            let c = cone(lean, depth);
+            let s = BoreSpec { pitch: None, ..spec(true) };
+            let (moves, found) = run(&[cone_hole(c, Some(c.bottom_diameter))], &s, &passes(), &tool);
+            let at = sampled(&moves);
+            let low = at.iter().map(|(p, _)| off_cone(*p, &c, &tool).0).fold(f64::INFINITY, f64::min);
+            assert!(low > -1e-9, "{lean} {:?}: {low} into the wall", tool.kind);
+            // The tip goes as deep as touching the bottom edge puts it: the corner's middle is
+            // `corner` along the wall's normal, so `corner sin` up, and the tip `corner` under it.
+            let corner = if tool.kind == ToolKind::BallEndMill { 2.0 } else { 0.5 };
+            let deepest = at.iter().map(|(p, _)| p[2]).fold(f64::INFINITY, f64::min);
+            assert!((deepest - (c.bottom - corner * (1.0 - lean.to_radians().sin()))).abs() < 1e-9, "{lean}: {deepest}");
+            // The heights the wall is touched at, all the way round: within the tolerance of the
+            // wall, no two a turn apart further than leaves the cusp between them.
+            let pitch = cusp_pitch(corner, DEFAULT_CUSP, lean.to_radians().cos());
+            for side in 0..8 {
+                let mut touched: Vec<f64> = at
+                    .iter()
+                    .filter(|(p, feed)| {
+                        let a = (p[1] - AT.y).atan2(p[0] - AT.x).rem_euclid(2.0 * std::f64::consts::PI);
+                        *feed && (a / (std::f64::consts::PI / 4.0) - f64::from(side)).abs() < 0.2
+                    })
+                    .map(|(p, _)| off_cone(*p, &c, &tool))
+                    .filter(|(d, _)| *d <= SPIRAL_TOLERANCE + 1e-9)
+                    .map(|(_, z)| z)
+                    .collect();
+                touched.sort_by(f64::total_cmp);
+                // Down to the bottom edge. Stepping off level, the tool's nearest point runs down the
+                // wall by up to the tolerance while it is still that near it, cutting nothing.
+                assert!((c.bottom - SPIRAL_TOLERANCE..=c.bottom + 1e-6).contains(&touched[0]), "{lean}: down to the bottom, {}", touched[0]);
+                assert!(touched[touched.len() - 1] > c.top - pitch - 1e-6, "{lean}: up to the top");
+                let gap = touched.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+                assert!(gap <= pitch + 1e-6, "{lean} {side}: {gap} apart, {pitch} asked");
+            }
+            assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::CoreLeft { .. } | FindingKind::Note { .. })), "{found:?}");
+            let lifts = moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1e-9).count();
+            assert!(lifts <= 2, "up to retract and clearance once: {lifts}");
+        }
+    }
+}
+
+/// The default pitch on a 1/4 ball and a 45 degree wall: 2 sqrt(.001 (.25 - .001)) = .03156 in
+/// down the slope, .0223 in down Z.
+#[test]
+fn a_cones_default_pitch_leaves_a_thou() {
+    let z = cusp_pitch(3.175, DEFAULT_CUSP, std::f64::consts::FRAC_1_SQRT_2) / 25.4;
+    assert!((z - 0.022_315).abs() < 1e-5, "{z}");
+}
+
+/// A cone to a point: the tool's middle would reach the axis before its bottom, so it stops there
+/// and says how much is left; what it can't cut at all is left out by name.
+#[test]
+fn a_cone_too_small_at_its_bottom_is_stopped_at_and_said() {
+    let c = cone(45.0, 5.0);
+    let (moves, found) = run(&[cone_hole(c, None)], &spec(true), &passes(), &ball(4.0));
+    // The 2 mm corner's middle is on the axis 2 / sin 45 over the point; it touches 1 / sin 45
+    // of that back down the wall: 2 sin 45 = 1.414 up from the point (0.01 more for the orbit).
+    let left = 2.0 * std::f64::consts::FRAC_1_SQRT_2 + 0.01;
+    assert!(
+        found
+            .iter()
+            .any(|f| matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("too small") && (lengths[0] - left).abs() < 1e-9)),
+        "{found:?}"
+    );
+    assert!(sampled(&moves).iter().all(|(p, _)| off_cone(*p, &c, &ball(4.0)).0 > -1e-9));
+    // An 11 mm ball never fits.
+    let (moves, found) = run(&[cone_hole(c, None)], &spec(true), &passes(), &ball(15.0));
+    assert!(moves.is_empty() && found.iter().any(|f| matches!(f.kind, FindingKind::TooNarrow { .. })), "{found:?}");
+    // A flat end mill, an upside-down cone, a boss.
+    let (moves, found) = run(&[cone_hole(cone(45.0, 2.0), None)], &spec(true), &passes(), &mill(4.0));
+    assert!(moves.is_empty() && matches!(&found[0].kind, FindingKind::Note { text, .. } if text.contains("ball or bull")), "{found:?}");
+    let under = Cone { top_diameter: 6.0, bottom_diameter: 10.0, ..cone(45.0, 2.0) };
+    let (moves, found) = run(&[cone_hole(under, None)], &spec(true), &passes(), &ball(4.0));
+    assert!(moves.is_empty() && found.len() == 1, "{found:?}");
+}
+
+/// A floor under the bottom edge (the reach read from the part) stops the tool above it.
+#[test]
+fn a_floor_under_a_cone_is_not_cut() {
+    // Floor at -2, the cone's own bottom: a 4 mm ball's tip is 2 (1 - sin 45) = 0.586 under
+    // where it touches, so it stops touching at -1.414.
+    let low = -2.0 + 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    let c = Cone { reach: Some((low, 0.0)), ..cone(45.0, 2.0) };
+    let (moves, found) = run(&[cone_hole(c, Some(6.0))], &spec(true), &passes(), &ball(4.0));
+    let deepest = moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((deepest + 2.0).abs() < 1e-9, "{deepest}");
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("under this cone"))), "{found:?}");
+}
+
+/// From solid: cleared whole from the middle out, or with a number of passes, round a core that
+/// is named, never crossing it, and no rapid below the top.
+#[test]
+fn a_cone_in_solid_is_cleared_or_its_core_is_named() {
+    let c = cone(45.0, 2.0);
+    let p = Passes { stepover: 1.0, ..passes() };
+    let (moves, found) = run(&[cone_hole(c, None)], &spec(true), &p, &ball(4.0));
+    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::CoreLeft { .. })), "{found:?}");
+    let first = sampled(&moves).iter().find(|(q, feed)| *feed && q[2] < -0.1).map(|(q, _)| (q[0] - AT.x).hypot(q[1] - AT.y));
+    assert!(first.is_some_and(|rc| rc < 2.0), "the first ring cuts the centre: {first:?}");
+    let big = Cone { top_diameter: 30.0, bottom_diameter: 26.0, ..c };
+    let one = BoreSpec { radial_passes: Some(1), ..spec(true) };
+    let (moves, found) = run(&[cone_hole(big, None)], &one, &p, &ball(4.0));
+    // The middle goes round at 15 - 2 cos 45 = 13.586, its edge in to 11.586.
+    let core = 2.0 * (15.0 - 2.0 * std::f64::consts::FRAC_1_SQRT_2 - 2.0);
+    assert!(found.iter().any(|f| matches!(f.kind, FindingKind::CoreLeft { diameter, loose: true } if (diameter - core).abs() < 1e-9)), "{found:?}");
+    for (q, feed) in sampled(&moves) {
+        if q[2] < -1e-9 {
+            assert!(feed, "a rapid at {q:?}");
+            // Off the wall by at most the lead's .010 in, on top of the spiral's own way in.
+            assert!((q[0] - AT.x).hypot(q[1] - AT.y) > 13.586 - 2.0 - 0.6, "{q:?}");
+        }
+    }
+}
+
+/// Stock to leave stands off the wall square to it; hostile numbers never panic.
+#[test]
+fn a_cones_stock_is_left_square_and_hostile_cones_never_panic() {
+    let c = cone(45.0, 2.0);
+    let p = Passes { radial_stock_to_leave: 0.2, axial_stock_to_leave: 0.2, ..passes() };
+    let (moves, _) = run(&[cone_hole(c, Some(6.0))], &spec(true), &p, &ball(3.0));
+    let low = sampled(&moves).iter().map(|(q, _)| off_cone(*q, &c, &ball(3.0)).0).fold(f64::INFINITY, f64::min);
+    assert!((low - 0.4 * std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9, "{low}");
+    for v in [f64::NAN, f64::INFINITY, 0.0, -1.0, 1e300, 1e-300] {
+        for bad in [
+            Cone { top_diameter: v, ..c },
+            Cone { bottom_diameter: v, ..c },
+            Cone { top: v, ..c },
+            Cone { bottom: v, ..c },
+            Cone { reach: Some((v, v)), ..c },
+        ] {
+            for s in [spec(true), BoreSpec { pitch: None, finishing_passes: 3, ..spec(true) }] {
+                let _ = bore(&[BoreHole { diameter: 10.0, ..cone_hole(bad, Some(v)) }], &s, &passes(), &ball(4.0), &FEEDS, Stop::NEVER);
+            }
+        }
+    }
 }

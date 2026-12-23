@@ -409,6 +409,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
             start_top: None,
             floor: false,
             full: true,
+            cone: None,
         }],
         ..Default::default()
     };
@@ -4650,6 +4651,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
             start_top: None,
             floor: false,
             full: true,
+            cone: None,
         }],
         ..Default::default()
     };
@@ -4903,6 +4905,7 @@ fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
         start_top: None,
         floor: true,
         full: true,
+        cone: None,
     };
     let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
     let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
@@ -5240,6 +5243,7 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
         start_top: None,
         floor: false,
         full: true,
+        cone: None,
     };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
@@ -5633,7 +5637,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true };
+    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [

@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sim::process::{OperationRun, ProcessEnds, ProcessOptions, SetupRun, StockModel};
 use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
+use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -1360,6 +1361,7 @@ fn geometry(
                     // side or round end, a pocket's) is bored round the loop of walls it is on.
                     match bore_hole(frame, b, i, reference, *internal) {
                         Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
+                        Ok(h) if h.cone.is_some() => Err(format!("`{reference}`: the cone does not go all the way round, so it can't be bored")),
                         Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), b.name.clone())),
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
@@ -1621,11 +1623,37 @@ fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft
 /// How far under a hole's foot its floor is looked for (mm).
 const UNDER_FLOOR: f64 = 0.01;
 
-/// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
+/// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis, or a cone round
+/// a hole (a countersink, a chamfered edge). Its centre and
 /// diameter in `frame`, whether it is a whole cylinder (a closed edge round it), and nothing yet
 /// of what is there before it ([`bore_starts`] fills that from the program).
 fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool) -> std::result::Result<BoreHole, String> {
-    let (h, diameter) = hole(frame, b, face, reference)?;
+    let (h, diameter, cone) = match cone_of(frame, b, face, reference)? {
+        Some((at, cone)) => {
+            (Hole { at, top: cone.top, depth: cone.top - cone.bottom, diameter: Some(cone.top_diameter) }, cone.top_diameter, Some(cone))
+        }
+        None => {
+            let (h, diameter) = hole(frame, b, face, reference)?;
+            (h, diameter, None)
+        }
+    };
+    let (is_hole, full) = round_wall(frame, b, face, reference, h.at)?;
+    if is_hole != internal {
+        return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
+    }
+    if cone.is_some() && !internal {
+        return Err(format!("`{reference}` is a cone round a boss: only a cone in a hole is bored"));
+    }
+    // Part metal on the axis just under the wall's foot is the hole's floor.
+    let under = frame.point_out([h.at.x, h.at.y, h.top - h.depth - UNDER_FLOOR]);
+    let floor =
+        internal && matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside));
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone })
+}
+
+/// Whether the round wall `face` about `at` is a hole's (its metal outside it), and whether it
+/// goes all the way round.
+fn round_wall(frame: &Frame, b: &ModelBody, face: usize, reference: &str, at: Vec2) -> std::result::Result<(bool, bool), String> {
     // The wall's edges, each read off its own exact curve (never points sampled along it).
     let edges: Vec<Vec<[f64; 3]>> = b
         .body
@@ -1646,23 +1674,113 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
         .flatten()
         .ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
     let p = frame.point_in(on);
-    let out = [p[0] - h.at.x, p[1] - h.at.y];
+    let out = [p[0] - at.x, p[1] - at.y];
     let n = frame.point_in(add(frame.origin, arr(normal)));
-    let is_hole = n[0] * out[0] + n[1] * out[1] < 0.0;
-    if is_hole != internal {
-        return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
-    }
     // A whole cylinder has a closed edge going all the way round: its exact curve starts and
     // ends at one point and goes somewhere between. A half hole or a slot end has none.
     let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
         (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
         _ => false,
     });
-    // Part metal on the axis just under the wall's foot is the hole's floor.
-    let under = frame.point_out([h.at.x, h.at.y, h.top - h.depth - UNDER_FLOOR]);
-    let floor =
-        internal && matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside));
-    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full })
+    Ok((n[0] * out[0] + n[1] * out[1] < 0.0, full))
+}
+
+/// The cone `face` is, opening up the tool axis: its axis in `frame`'s XY plane, and its sizes and
+/// heights there. `None` for any other surface.
+fn cone_of(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Option<(Vec2, Cone)>, String> {
+    let Some(FaceSurface::Cone { apex, axis, half_angle }) = solidcraft_kernel::face_surface(&b.body, face) else {
+        return Ok(None);
+    };
+    let up = dot(arr(axis.vec()), frame.z);
+    if up.abs() < 1.0 - 1e-9 {
+        return Err(format!("`{reference}`: the cone is not along the tool axis"));
+    }
+    if up < 0.0 {
+        return Err(format!("`{reference}`: the cone opens away from the tool, so it can't be cut from this side"));
+    }
+    let (lo, hi) = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)))
+        .ok_or_else(|| format!("`{reference}`: the cone's ends could not be read"))?;
+    let point = frame.point_in(arr(apex));
+    // One edge only: the cone runs down to its point.
+    let lo = if hi - lo < 1e-6 { point[2] } else { lo };
+    let across = |z: f64| 2.0 * (z - point[2]).max(0.0) * half_angle.tan();
+    let cone = Cone { top_diameter: across(hi), bottom_diameter: across(lo), top: hi, bottom: lo, reach: None };
+    Ok(Some((Vec2::new(point[0], point[1]), cone)))
+}
+
+/// How deep (mm) a tool may read into the part where it touches a cone and still be clear: the
+/// arithmetic of the exact distances.
+const CLEAR_WITHIN: f64 = 1e-4;
+
+/// Fills each cone's `reach`: the lowest and highest the tool may touch its wall with none of the
+/// rest of it (the ball or corner, the flat, the side of the flutes) in the part, by the part's
+/// exact faces. Read at 16 places round the hole; the part check looks at every move after.
+fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, passes: &solidcraft_doc::manufacture::model::Passes, g: &mut Geometry) {
+    use solidcraft_cam_sim::Obstacle;
+    if g.bores.iter().all(|h| h.cone.is_none()) {
+        return;
+    }
+    let part: Vec<_> = bodies.iter().filter_map(|n| st.body(n)).map(|b| b.body.clone()).collect();
+    let Ok(part) = solidcraft_cam_part::PartSolid::new(part) else { return };
+    let part = super::manufacture_part_check::Framed { inner: &part, frame: *frame };
+    let (r, Some(corner)) = (tool.diameter / 2.0, bore_cone::corner_of(tool)) else { return };
+    let flat = (r - corner).max(0.0);
+    let turn = 2.0 * std::f64::consts::PI;
+    for hole in &mut g.bores {
+        let Some(cone) = &mut hole.cone else { continue };
+        let Some(touch) = bore_cone::Touch::new(cone, r, corner) else { continue };
+        // The highest the side of the flutes is looked at: up out of the cut.
+        let over = passes.top.max(cone.top);
+        // Whether the tool is clear of the part where it touches the wall at height `z`.
+        let clear = |z: f64| -> bool {
+            let (rc, tip) = touch.tool(z, 0.0);
+            let rc = rc.max(0.0);
+            let mut points = Vec::new();
+            for i in 0..16 {
+                let (ax, ay) = ((turn * f64::from(i) / 16.0).cos(), (turn * f64::from(i) / 16.0).sin());
+                let middle = [hole.at.x + rc * ax, hole.at.y + rc * ay];
+                // The corner's middles: straight out, and round the flat of a bull nose.
+                let round = if flat > 1e-9 { 8 } else { 1 };
+                for k in 0..round {
+                    let (kx, ky) = ((turn * f64::from(k) / f64::from(round)).cos(), (turn * f64::from(k) / f64::from(round)).sin());
+                    let at = [middle[0] + flat * (kx * ax - ky * ay), middle[1] + flat * (kx * ay + ky * ax)];
+                    points.push(Vec3::new(at[0], at[1], tip + corner));
+                    // Up the side of the flutes, a corner's radius at a time.
+                    let steps = (((over - tip - corner) / corner).ceil()).clamp(0.0, 12.0);
+                    for up in 1..=steps as usize {
+                        points.push(Vec3::new(at[0], at[1], tip + corner + (over - tip - corner) * up as f64 / steps));
+                    }
+                }
+                // The flat's middle: metal standing up under it.
+                if flat > 1e-9 {
+                    points.push(Vec3::new(middle[0], middle[1], tip + corner));
+                }
+            }
+            // A part that can't be measured is left to the part check, which says so.
+            part.signed_distances(&points).map_or(true, |d| d.iter().all(|d| *d >= corner - CLEAR_WITHIN))
+        };
+        let (low, high) = (cone.bottom.max(passes.bottom), cone.top.min(passes.top));
+        if high <= low {
+            continue;
+        }
+        // Somewhere up the wall the tool is clear, if anywhere; from there down, and up.
+        let Some(good) = (0..=8).map(|k| low + (high - low) * f64::from(k) / 8.0).find(|z| clear(*z)) else {
+            cone.reach = Some((high, low));
+            continue;
+        };
+        let end = |bad: f64| {
+            if clear(bad) {
+                return bad;
+            }
+            let (mut ok, mut no) = (good, bad);
+            for _ in 0..14 {
+                let m = 0.5 * (ok + no);
+                if clear(m) { ok = m } else { no = m }
+            }
+            ok
+        };
+        cone.reach = Some((end(low), end(high)));
+    }
 }
 
 /// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,
@@ -1722,6 +1840,33 @@ struct Made {
     top: Option<f64>,
 }
 
+/// The holes a bore's `toolpath` opened with `tool`: the middle of each flat circle it goes round
+/// (two level half turns), up where the tool cuts its full diameter, and how wide that leaves the
+/// hole. None when it left a core standing.
+fn bored_feet(toolpath: &Toolpath, tool: &Tool) -> Vec<([f64; 3], f64)> {
+    if toolpath.findings.iter().any(|f| matches!(f.kind, FindingKind::CoreLeft { .. })) {
+        return Vec::new();
+    }
+    let corner = bore_cone::corner_of(tool).unwrap_or(0.0);
+    // Half a level circle from `from` to `to`: the ends stand opposite about the middle.
+    let half = |from: [f64; 3], m: &solidcraft_doc::manufacture::model::Move| match &m.kind {
+        MoveKind::Arc { center, .. }
+            if len(sub(add(sub(from, *center), m.to), *center)) < 1e-6 && (from[2] - m.to[2]).abs() < 1e-9 && (center[2] - m.to[2]).abs() < 1e-9 =>
+        {
+            Some((*center, len(sub(m.to, *center))))
+        }
+        _ => None,
+    };
+    let moves = &toolpath.moves;
+    (2..moves.len())
+        .filter_map(|i| {
+            let (c, r) = half(moves[i - 2].to, &moves[i - 1])?;
+            let (c2, _) = half(moves[i - 1].to, &moves[i])?;
+            (len(sub(c, c2)) < 1e-6).then_some(([c[0], c[1], c[2] + corner], 2.0 * r + tool.diameter))
+        })
+        .collect()
+}
+
 /// The setups the stock of setup `setup` comes from (`Stock::FromSetup`, followed back), not
 /// itself; none when the chain can't be followed.
 fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<&'a Setup> {
@@ -1767,13 +1912,17 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         return;
     }
     let program = &s.doc.manufacture;
+    let cones = g.bores.iter().any(|b| b.cone.is_some());
     let mut made: Vec<Made> = Vec::new();
     let here = setup.operations.iter().take(oi).map(|o| (setup, o));
     let before = setups_before(program, setup);
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
-        if !matches!(strategy_of(earlier), Some(Strategy::Drill { .. })) {
-            continue;
-        }
+        // A cone sits on a hole that is often bored, not drilled: for one, earlier bores count too.
+        let bored = match strategy_of(earlier) {
+            Some(Strategy::Drill { .. }) => false,
+            Some(Strategy::Bore { internal: true, .. }) if cones => true,
+            _ => continue,
+        };
         let Ok(f) = Frame::of_operation(&from.wcs, earlier) else { continue };
         let same_setup = from.id == setup.id;
         // Along the bore's own axis, one way up or the other.
@@ -1786,20 +1935,22 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             continue;
         }
         let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
-        for m in &toolpath.moves {
-            if let MoveKind::Cycle { depth, .. } = &m.kind
-                && let Some(full) = full_diameter_depth(tool, *depth)
-            {
-                let end = [m.to[0], m.to[1], m.to[2] - full];
-                made.push(if same_setup {
-                    Made { at: Vec2::new(end[0], end[1]), diameter: tool.diameter, bottom: Some(end[2]), top: None }
-                } else {
-                    let end = frame.point_in(f.point_out(end));
-                    // Drilled from the other side, the hole is open below and ends above.
-                    let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
-                    Made { at: Vec2::new(end[0], end[1]), diameter: tool.diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
-                });
-            }
+        // Each hole it made: the middle of its full diameter's foot, and that diameter.
+        let feet: Vec<([f64; 3], f64)> = if bored {
+            bored_feet(&toolpath, tool)
+        } else {
+            let cycles = toolpath.moves.iter().filter_map(|m| if let MoveKind::Cycle { depth, .. } = &m.kind { Some((m.to, *depth)) } else { None });
+            cycles.filter_map(|(to, depth)| full_diameter_depth(tool, depth).map(|full| ([to[0], to[1], to[2] - full], tool.diameter))).collect()
+        };
+        for (end, diameter) in feet {
+            made.push(if same_setup {
+                Made { at: Vec2::new(end[0], end[1]), diameter, bottom: Some(end[2]), top: None }
+            } else {
+                let end = frame.point_in(f.point_out(end));
+                // Cut from the other side, the hole is open below and ends above.
+                let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
+                Made { at: Vec2::new(end[0], end[1]), diameter: diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
+            });
         }
     }
     let (top, bottom) = (passes.top, passes.bottom + passes.axial_stock_to_leave);
@@ -3073,6 +3224,9 @@ fn strategy_toolpath(
                 // Before `start_over_stock`, with the operation's own heights: under a raised top a
                 // hole drilled right through would not count as through (Verify Vera on #689).
                 bore_starts(s, st, setup, oi, frame, strategy, &mut geometry);
+                if let Strategy::Bore { passes, .. } = strategy {
+                    cone_reaches(st, &setup.part_bodies, frame, tool, passes, &mut geometry);
+                }
                 let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
                 used.extend(others.iter().map(|o| o.name.clone()));
                 geometry.other_parts = others;
