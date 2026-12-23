@@ -4846,7 +4846,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     clock.report();
     stats.generate_time_s = started.elapsed().as_secs_f64();
     solidcraft_cam_surface::stage_times::print(&format!("generate (whole): {}: shown as the generate time", op.name), stats.generate_time_s);
-    let toolpath = Arc::new(toolpath);
+    // With no hand edits it is the strategy's own: held once, not twice.
+    let toolpath = if toolpath == *raw { raw.clone() } else { Arc::new(toolpath) };
     let bodies = match bodies_read {
         Some(b) => b,
         None => {
@@ -6306,6 +6307,7 @@ impl GenerateJob {
     }
 
     fn cores<R>(&self, make: impl FnOnce() -> R) -> R {
+        let _easy = super::manufacture_memory::watch();
         if self.beside { solidcraft_cam_par::with_threads((solidcraft_cam_par::threads() / 2).max(1), make) } else { make() }
     }
 
@@ -6532,6 +6534,26 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
     kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
     kept.push(e);
     true
+}
+
+/// Lets go of what is kept only to be quicker next time: the in-process stocks but each design's
+/// newest (`all`: that too), and the toolpaths open forms tried and moved on from (each form's
+/// newest stays). Any of it is made again when it is wanted. For a computer nearly out of memory;
+/// `only`: that session's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
+    let theirs = |session: u64| only.is_some_and(|o| o != session);
+    {
+        let mut kept = stocks();
+        let newest: Vec<bool> = kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session)).collect();
+        let mut at = newest.into_iter();
+        kept.retain(|e| (at.next().unwrap_or(false) && !all) || theirs(e.session));
+    }
+    let mut kept = store();
+    let newest: Vec<bool> =
+        kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
+    let mut at = newest.into_iter();
+    kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
