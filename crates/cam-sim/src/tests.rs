@@ -4189,6 +4189,79 @@ fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
     }
 }
 
+/// Passing quickly over the columns a straight-down move takes nothing from (`Glide`) changes no
+/// column: random moves of every tool shape that widens, short and long, level, sloped, steep
+/// and straight down, into stock with columns of several pieces, leave what cutting every column
+/// in full leaves, to the last bit, volumes included, on one core and on four. The height a
+/// column is passed over by is never above the lowest of the sweep there.
+#[test]
+fn a_quick_pass_over_columns_takes_what_cutting_every_column_in_full_takes() {
+    use crate::motion::Span;
+    let span = |from: Vec3, to: Vec3, axis: Vec3| Span { move_index: 0, from, to, axis_from: axis, axis_to: axis, rapid: false, feed: 1000.0 };
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 12.0, 30.0, 6.35),
+        tool(ToolKind::BallEndMill, 25.4, 12.7, 14.0, 40.0, 25.4),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 9.0, 40.0, 12.7),
+        tool(ToolKind::BullNoseEndMill, 50.8, 1.524, 9.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 9.0, 40.0, 12.7),
+        tool(ToolKind::ChamferMill, 6.35, 0.0, 3.2, 20.0, 6.35),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let mut rng = Lcg(1223);
+    for t in &tools {
+        let cutter = Cutter::from_tool(t).unwrap();
+        assert!(cutter.flutes_widen(), "{:?}", t.kind);
+        let mut start = block();
+        // Slots right through from the side: columns of two and three pieces.
+        let side = Cutter::from_tool(&tool(ToolKind::FlatEndMill, 4.0, 0.0, 60.0, 80.0, 4.0)).unwrap();
+        for (x, z) in [(30.0, 6.0), (34.0, 14.0), (70.0, 10.0)] {
+            start.cut_span(&side, &span(Vec3::new(x, -5.0, z), Vec3::new(x + 12.0, -5.0, z), Vec3::Y));
+        }
+        assert!((0..200).any(|i| start.column(i, 20).len() > 1));
+        let mut at = Vec3::new(50.0, 20.0, 12.0);
+        let mut spans = Vec::new();
+        for k in 0..400 {
+            let to = match k % 8 {
+                0 => Vec3::new(rng.range(-9.0, 109.0), rng.range(-9.0, 49.0), at.z),
+                1 => Vec3::new(rng.range(-9.0, 109.0), rng.range(-9.0, 49.0), rng.range(-2.0, 19.0)),
+                2 => Vec3::new(at.x, at.y, rng.range(2.0, 19.0)),
+                3 => Vec3::new(at.x + rng.range(-1e-3, 1e-3), at.y, rng.range(2.0, 19.0)),
+                4 => Vec3::new(at.x + 5.0, at.y, at.z),
+                _ => at + Vec3::new(rng.range(-0.8, 0.8), rng.range(-0.8, 0.8), rng.range(-0.3, 0.3)),
+            };
+            spans.push(span(at, to, Vec3::Z));
+            at = if k % 40 == 39 { Vec3::new(rng.range(0.0, 100.0), rng.range(0.0, 40.0), rng.range(8.0, 19.5)) } else { to };
+        }
+        let (mut quick, mut plain) = (start.clone(), start.clone());
+        for s in &spans {
+            let (a, b) = (quick.cut_span(&cutter, s), plain.cut_span_plain(&cutter, s));
+            assert_eq!(a.to_bits(), b.to_bits(), "{:?}: {s:?}", t.kind);
+        }
+        assert!(quick == plain, "{:?}", t.kind);
+        for cores in [1, 4] {
+            let mut together = start.clone();
+            solidcraft_cam_par::with_threads(cores, || together.cut_spans(&cutter, &spans, &|| false));
+            assert!(together == plain, "{:?} on {cores} cores", t.kind);
+        }
+        // The height itself, against the bottom at 200 places along the move.
+        for s in &spans {
+            let Some(glide) = crate::cutter::Glide::new(cutter.bottom(), s.from, s.to) else { continue };
+            let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+            for _ in 0..4 {
+                let on = s.from + (s.to - s.from) * rng.next();
+                let (turn, out) = (rng.range(0.0, std::f64::consts::TAU), radius * rng.range(0.0, 1.0).sqrt());
+                let (x, y) = (on.x + out * turn.cos(), on.y + out * turn.sin());
+                let floor = glide.floor((x - s.from.x, y - s.from.y));
+                for k in 0..=200 {
+                    let p = s.from + (s.to - s.from) * (f64::from(k) / 200.0);
+                    let Some(h) = cutter.flute_bottom((p.x - x).hypot(p.y - y)) else { continue };
+                    assert!(floor <= p.z + h, "{:?} at {x} {y}: {floor} over {} of {s:?}", t.kind, p.z + h);
+                }
+            }
+        }
+    }
+}
+
 /// A setup turned over cuts the stock with the tool pointing up from below: the same sweep as
 /// straight down, upside down, to the last bit, and what a tool stepped finely along the same
 /// lines takes (SurfCAM row 215, 2026-12-23: the stock of a flipped bar took 113 s stepped).

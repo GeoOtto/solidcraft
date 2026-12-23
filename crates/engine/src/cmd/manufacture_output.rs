@@ -852,6 +852,7 @@ pub(crate) fn zero_line(kind: &FindingKind, units: impl Into<SheetUnits>) -> Opt
 /// can't be made is left out and said in the second list (George, 2026-12-08: Post and Simulate
 /// go through; the programmer takes responsibility for what is sent out).
 pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(String, Arc<Toolpath>)>, Vec<String>)> {
+    super::manufacture_fixture_files::read_again(s);
     let st = s.world_state()?;
     let mut made = Vec::new();
     let mut left_out = Vec::new();

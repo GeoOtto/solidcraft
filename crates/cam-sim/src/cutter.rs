@@ -212,6 +212,8 @@ pub struct Cutter {
     pub tool: String,
     pieces: Vec<(ToolPart, Piece)>,
     flute_length: f64,
+    #[serde(skip)]
+    bottom: BottomOnce,
 }
 
 impl Cutter {
@@ -221,6 +223,7 @@ impl Cutter {
         Cutter {
             tool: tool.to_string(),
             pieces: vec![(ToolPart::Holder, Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
+            bottom: BottomOnce::default(),
             flute_length: 0.0,
         }
     }
@@ -464,7 +467,7 @@ impl Cutter {
                 }
             }
         }
-        Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: flute_top })
+        Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: flute_top, bottom: BottomOnce::default() })
     }
 
     /// The flutes shrunk by `delta` all round: every point of the result lies at least `delta`
@@ -676,7 +679,7 @@ impl Cutter {
             }
         }
         let flute_length = pieces.iter().filter(|(k, _)| *k == ToolPart::Flutes).map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
-        Ok(Cutter { tool: self.tool.clone(), pieces, flute_length })
+        Ok(Cutter { tool: self.tool.clone(), pieces, flute_length, bottom: BottomOnce::default() })
     }
 
     /// The pieces, tip first.
@@ -749,6 +752,11 @@ impl Cutter {
             last = Some((h1, p.radius_at(h1)));
         }
         last.is_some()
+    }
+
+    /// What a straight-down sweep asks of the flutes for every column, made once per tool.
+    pub(crate) fn bottom(&self) -> &Bottom {
+        self.bottom.0.get_or_init(|| Box::new(Bottom::new(self)))
     }
 
     /// The flutes' bottom ([`Cutter::flute_bottom`]) as a function of the distance from the
@@ -1047,6 +1055,143 @@ impl Sweep {
             }
             joined
         });
+    }
+}
+
+/// A cutter's [`Bottom`], worked out the first time it is asked for. It follows from the pieces,
+/// so it is no part of what two cutters are compared by, and a copy works out its own.
+#[derive(Default)]
+struct BottomOnce(std::sync::OnceLock<Box<Bottom>>);
+
+impl Clone for BottomOnce {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for BottomOnce {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for BottomOnce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BottomOnce")
+    }
+}
+
+/// The flutes of a tool pointing straight down, as its sweep along a straight move asks for them.
+pub(crate) struct Bottom {
+    /// The flutes' largest radius.
+    pub radius: f64,
+    /// [`Cutter::flutes_widen`].
+    pub widen: bool,
+    /// [`Cutter::bottom_profile`].
+    pub profile: Vec<BottomStretch>,
+    /// The flutes' lowest height.
+    pub lowest: f64,
+    /// The flutes are one ball out to their full radius.
+    ball: bool,
+    /// The bottom at distance `radius · √(k / STEPS)`, for `k` in `0..=STEPS`: as it only rises
+    /// with distance, none is above the bottom anywhere from there on. By the distance squared,
+    /// which needs no root to look up.
+    steps: Vec<f64>,
+}
+
+/// How finely [`Bottom::steps`] is made.
+const STEPS: u32 = 512;
+
+/// What is taken off [`Glide::floor`], mm: far more than its rounding, far less than a cut anyone sees.
+const FLOOR_SLACK: f64 = 1e-9;
+
+impl Bottom {
+    fn new(cutter: &Cutter) -> Bottom {
+        let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+        let profile = cutter.bottom_profile();
+        let flute = cutter.flute_length();
+        let at = |d: f64| bottom_in(&profile, d).unwrap_or(flute).min(flute);
+        let steps = (0..=STEPS).map(|k| at(radius * (f64::from(k) / f64::from(STEPS)).sqrt())).collect();
+        let ball = matches!(profile.as_slice(), [flat, st, ..] if flat.to == 0.0
+            && matches!(st.piece, Piece::Sphere { hc, radius: r, h0, h1 } if r == radius && hc == r && h0 == 0.0 && h1 >= r));
+        Bottom { radius, widen: cutter.flutes_widen(), lowest: at(0.0), ball, steps, profile }
+    }
+
+    /// A height the bottom is never below, from the distance whose square is `d2` outwards.
+    fn least_from(&self, d2: f64) -> f64 {
+        let k = d2 / (self.radius * self.radius) * f64::from(STEPS) * (1.0 - 1e-9);
+        self.steps.get((k as usize).min(STEPS as usize)).copied().unwrap_or(f64::NEG_INFINITY)
+    }
+}
+
+/// A move of a tool pointing straight down, from `a` to `b`, for passing quickly over the
+/// columns it takes nothing from ([`Glide::floor`]).
+pub(crate) struct Glide<'a> {
+    bottom: &'a Bottom,
+    a: Vec3,
+    /// The way the move goes seen from above, unit, and how far.
+    u: (f64, f64),
+    length: f64,
+    /// How much it climbs per unit of that.
+    climb: f64,
+    /// `climb / √(1 + climb²)`: where along its reach a ball is lowest.
+    lean: f64,
+    /// The radius squared and a hair, more than the rounding of a squared distance.
+    reach2: f64,
+}
+
+impl<'a> Glide<'a> {
+    /// `None` for a move that is all but straight up or down, or not a number.
+    pub fn new(bottom: &'a Bottom, a: Vec3, b: Vec3) -> Option<Glide<'a>> {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let length = (dx * dx + dy * dy).sqrt();
+        let climb = (b.z - a.z) / length;
+        if !(length > 1e-9 && climb.abs() <= 100.0 && bottom.radius > 0.0) {
+            return None;
+        }
+        let far = bottom.radius + length;
+        Some(Glide {
+            bottom,
+            a,
+            u: (dx / length, dy / length),
+            length,
+            climb,
+            lean: climb / (1.0 + climb * climb).sqrt(),
+            reach2: bottom.radius * bottom.radius + 1e-12 * far * far,
+        })
+    }
+
+    /// A height the flutes stay above over the whole move at the point `e` off its start
+    /// (point less start, seen from above): never above the true lowest height, and for a ball
+    /// that height but for [`FLOOR_SLACK`]. Infinite where they never come.
+    ///
+    /// With `p` the point's distance from the move's line and `v` the way along it from the
+    /// point nearest, a ball's centre is `√(R² - p² - v²)` above its bottom, so the bottom over
+    /// the point is `climb · v - √(R² - p² - v²)` and a constant, least at
+    /// `v = -climb · √(R² - p²) / √(1 + climb²)` or at the end of the move nearest that. Any
+    /// other tool is held to the lowest it stands while in reach plus its bottom at the nearest
+    /// it comes.
+    pub fn floor(&self, (ex, ey): (f64, f64)) -> f64 {
+        let along = ex * self.u.0 + ey * self.u.1;
+        let p = ex * self.u.1 - ey * self.u.0;
+        let q2 = self.reach2 - p * p;
+        if q2 < 0.0 {
+            return f64::INFINITY;
+        }
+        let q = q2.sqrt();
+        let (from, to) = ((-along).max(-q), (self.length - along).min(q));
+        if from > to {
+            return f64::INFINITY;
+        }
+        let z = |v: f64| self.a.z + self.climb * (along + v);
+        let low = if self.bottom.ball {
+            let v = (-self.lean * q).max(from).min(to);
+            z(v) + self.bottom.radius - (q2 - v * v).max(0.0).sqrt()
+        } else {
+            let near = 0.0_f64.max(from).min(to);
+            z(if self.climb < 0.0 { to } else { from }) + self.bottom.least_from(p * p + near * near)
+        };
+        low - FLOOR_SLACK
     }
 }
 

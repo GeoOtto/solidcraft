@@ -1050,8 +1050,8 @@ pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbo
             let u = f.uses.iter().find(|u| u.use_id() == a.fixture)?;
             let (name, by) = (u.def.name.as_str(), crate::manufacture_window::tenths(doc, a.by));
             Some(match a.over {
-                JawsOver::Stock => tr!("ui.cam.fix_jaws_above_stock", name = name, by = by).to_string(),
-                JawsOver::Part => tr!("ui.cam.fix_jaws_above_part", name = name, by = by).to_string(),
+                JawsOver::Stock => tr!("ui.cam.fix_jaws_above_stock", name = name, by = &by).to_string(),
+                JawsOver::Part => tr!("ui.cam.fix_jaws_above_part", name = name, by = &by).to_string(),
             })
         })
         .collect()
