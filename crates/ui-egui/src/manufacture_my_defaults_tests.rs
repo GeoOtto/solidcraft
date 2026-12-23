@@ -462,7 +462,7 @@ fn the_shops_value_is_said_as_the_shop_has_it() {
             assert!(!said.contains("NaN"), "{s:?} {field:?}: {said}");
         }
     }
-    assert!(shop_words(doc, Group::Every, F::Clearance, None).ends_with("over the top"));
+    assert!(shop_words(doc, Group::Every, F::Clearance, None).ends_with("above the highest point"));
 }
 
 /// The person's setup values go over the shop's; the rest of the shop's stay.

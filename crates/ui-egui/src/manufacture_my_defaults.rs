@@ -639,7 +639,7 @@ pub(crate) fn typed(doc: &Document, field: Field, text: &str) -> Result<Amount, 
             Amount::OfDiameter(number.trim().parse::<f64>().map_err(|_| unread())? / 100.0)
         }
         (Measure::Length { .. }, _) => {
-            // The heights are shown with "over the top" after them.
+            // The heights are shown with "above the highest point" after them.
             let shown = tr!("ui.cam_my_over_top", value = "\u{1}").to_string();
             let (before, after) = shown.split_once('\u{1}').unwrap_or_default();
             let bare = text.trim().strip_prefix(before.trim()).unwrap_or(text.trim());
