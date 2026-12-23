@@ -130,21 +130,22 @@ pub(crate) fn from_distance(segs: &[Seg2], d: f64) -> Vec<Seg2> {
     out
 }
 
-/// Cuts the closed loop `segs` at `z` outside `fence`: each kept run entered straight down from
+/// Cuts `segs` (a closed loop when `closed`) at `z` outside `fence`: each kept run entered straight down from
 /// `retract` (the tool lifts straight up at its end, on the keep-out's edge), each dropped run
 /// pushed to `blocked` as (fixture, length, start).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn cut_loop_outside<K: Regions>(
+pub(crate) fn cut_outside<K: Regions>(
     kernel: &K,
     path: &mut crate::build::Path,
     segs: &[Seg2],
+    closed: bool,
     z: f64,
     retract: f64,
     clearance: f64,
     fence: &Fence,
     blocked: &mut Vec<(String, f64, Vec2)>,
 ) -> Result<(), ToolpathError> {
-    for r in runs(kernel, segs, true, fence)? {
+    for r in runs(kernel, segs, closed, fence)? {
         let Some(p) = r.segs.first().map(|s| s.start()) else { continue };
         match &r.dropped {
             Some(name) => blocked.push((name.clone(), r.len(), p)),

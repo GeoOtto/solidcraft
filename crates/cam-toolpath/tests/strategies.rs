@@ -1830,7 +1830,7 @@ fn a_chamfer_too_fine_for_the_step_cap_is_spread_evenly_and_says_the_ridge_left(
     let plate = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
     let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
     t.diameter = 6.35;
-    let (_, found) = chamfer::chamfer_stepped(&K, &plate, &[], &t, EdgeProfile::Chamfer, 2.0, 1e-4, heights, None, &feeds(), Stop::NEVER).unwrap();
+    let (_, found) = chamfer::chamfer_stepped(&K, &plate, &[], &[], &t, EdgeProfile::Chamfer, 2.0, 1e-4, heights, None, &feeds(), Stop::NEVER).unwrap();
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("the most allowed"))), "{found:?}");
 }
 
@@ -1851,6 +1851,7 @@ fn a_bad_cusp_is_refused_and_a_pointed_tool_cannot_round_an_edge() {
         leads: None,
         profile: EdgeProfile::Radius,
         cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
     };
     assert!(not_made(generate(&K, &setup(), &op(s), &t, &geo)).contains("pointed tool"));
 }
@@ -1886,7 +1887,7 @@ fn a_ball_chamfer_round_an_inside_corner_never_cuts_into_the_part() {
     t.corner_radius = 3.0;
     let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
     let (moves, found) =
-        chamfer::chamfer_stepped(&K, &[region(outline, vec![])], &[], &t, EdgeProfile::Chamfer, 1.0, 0.0254, heights, None, &feeds(), Stop::NEVER)
+        chamfer::chamfer_stepped(&K, &[region(outline, vec![])], &[], &[], &t, EdgeProfile::Chamfer, 1.0, 0.0254, heights, None, &feeds(), Stop::NEVER)
             .unwrap();
     assert!(found.is_empty(), "{found:?}");
     let mut at: Option<[f64; 3]> = None;
@@ -1948,6 +1949,7 @@ fn a_ball_chamfer_steps_down_round_the_loop_without_lifting_between_steps() {
         leads: None,
         profile: EdgeProfile::Chamfer,
         cusp: 0.0254,
+        open_chain: false,
     };
     let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
     let (steps, _) = chamfer::edge_steps(EdgeProfile::Chamfer, 1.016, 0.0254, 3.175, 3.175).unwrap();
@@ -3794,6 +3796,7 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
         leads: None,
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
     });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
@@ -4070,6 +4073,7 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
         leads: None,
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
     };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
@@ -4443,6 +4447,7 @@ fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
         leads: None,
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
     };
     let one = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
     let flat = generate(&K, &setup(), &op(s.clone()), &t, &one).unwrap();
@@ -4493,6 +4498,7 @@ fn a_chamfer_on_a_modelled_chamfer_cuts_its_width_past_the_model() {
         leads: None,
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
     };
     let sharp = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
     let modelled = Geometry { regions: vec![plate.clone()], region_chamfers: vec![0.5], top: Some(0.0), ..Default::default() };
@@ -4547,6 +4553,7 @@ fn a_chamfer_saved_before_width_meant_past_the_model_is_cut_as_before_and_shown_
         leads: None,
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
     };
     let sharp = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
     let modelled = Geometry { regions: vec![plate], region_chamfers: vec![0.5], top: Some(0.0), ..Default::default() };
@@ -4589,6 +4596,7 @@ fn a_chamfer_at_two_heights_keeps_clear_of_a_clamp_at_each_levels_own_height() {
         leads: None,
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
+        open_chain: false,
     };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
@@ -4640,6 +4648,7 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
             leads: None,
             profile: EdgeProfile::Chamfer,
             cusp: DEFAULT_CHAMFER_CUSP,
+            open_chain: false,
         }),
         &t,
         &geo,
@@ -5132,7 +5141,7 @@ fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
 
 mod open_chains {
     use super::*;
-    use solidcraft_cam_toolpath::open_chain::{OpenChain, RunOut, open_chain_passes};
+    use solidcraft_cam_toolpath::open_chain::{OpenChain, RunOut, edge_path, open_chain_passes};
     use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
 
     /// The block 100 x 50 (the area), its front edge picked: the area lies left of the chain.
@@ -5247,6 +5256,17 @@ mod open_chains {
         assert!(near(c[0].0, [61.0, -12.0]) && near(c[c.len() - 1].1, [39.0, -12.0]), "{c:?}");
         assert_eq!(c.iter().filter(|s| s.2).count(), 2, "{c:?}");
         assert!(c.iter().all(|s| s.0[1] <= -5.0 + 1e-6 && s.1[1] <= -5.0 + 1e-6), "{c:?}");
+    }
+
+    /// A chamfer tool's centre along one edge, off it or over the part, runs from beside one end of
+    /// the edge to beside the other, climbing.
+    #[test]
+    fn a_chamfer_along_one_edge_runs_from_end_to_end_beside_it() {
+        for d in [1.0, 0.0, -1.0] {
+            let segs = edge_path(&K, &front(true, false), d, Stop::NEVER).unwrap();
+            let (a, b) = (segs[0].start(), segs[segs.len() - 1].end());
+            assert!(near([a.x, a.y], [100.0, -d]) && near([b.x, b.y], [0.0, -d]), "{d}: {segs:?}");
+        }
     }
 
     /// A wall past the start that straight on would hit, with room to curve off before it.
