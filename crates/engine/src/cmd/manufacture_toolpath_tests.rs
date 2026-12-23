@@ -1514,9 +1514,10 @@ fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
     let op = add_op(&mut s, &setup, engrave);
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let stats = &g["generated"][0]["stats"];
-    // An "I" is cut at 0.2 deep below the face at 20, from the retract plane 2 above it.
+    // An "I" is cut at 0.2 deep below the face at 20. The stock left stands 1 over that face, and
+    // the heights are lifted over it: the retract .2 in (26.08), the clearance .2 in more.
     assert!((stats["z_min"].as_f64().unwrap() - 19.8).abs() < 1e-9, "{stats}");
-    assert!((stats["z_max"].as_f64().unwrap() - 22.0).abs() < 1e-9, "{stats}");
+    assert!((stats["z_max"].as_f64().unwrap() - (21.0 + 2.0 * 5.08)).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.2);
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.paths.iter().any(|p| !p.rapid)));
 }
@@ -3121,7 +3122,14 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     // Both notes, and in red that nothing drills the hole here.
     let said = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("how many teeth it has") || text.contains("cutting edge feeds"));
     let closed = |f: &&Finding| matches!(f.kind, FindingKind::HoleNotOpen { .. });
-    assert!(findings.len() == 3 && findings.iter().filter(said).count() == 2 && findings.iter().filter(closed).count() == 1, "{findings:?}");
+    // And the retract lifted .2 in over the stock left, whose top is at 21.
+    let lifted = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, lengths } if text.starts_with("Retract raised to") && (lengths[0] - 26.08).abs() < 1e-9);
+    assert_eq!(
+        [findings.iter().filter(said).count(), findings.iter().filter(closed).count(), findings.iter().filter(lifted).count()],
+        [2, 1, 1],
+        "{findings:?}"
+    );
+    assert_eq!(findings.len(), 4, "{findings:?}");
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
@@ -3416,7 +3424,11 @@ fn weldment() -> (Session, String) {
     block(&mut s, "Left", [0.0, 0.0, 12.0], [12.0, 60.0, 30.0]);
     block(&mut s, "Right", [108.000004, -0.000003, 11.998], [12.0, 60.000006, 30.002]);
     block(&mut s, "Bar", [11.996, 20.0, 30.0], [96.007, 20.0, 12.000002]);
-    run(&mut s, "solid.cylinder", json!({"radius": 6, "height": 40, "base": [60, 10, 36], "axis": [0, 1, 0], "operation": "new", "body_name": "Pin"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 6, "height": 40, "base": [60, 10, 36], "axis": [0, 1, 0], "operation": "new", "body_name": "Pin"}),
+    );
     block(&mut s, "Arm", [120.000002, 20.000004, 12.0], [50.0, 19.99999, 29.999]);
     let all = ["Base", "Left", "Right", "Bar", "Pin", "Arm"];
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
@@ -3429,43 +3441,75 @@ fn weldment() -> (Session, String) {
 #[test]
 fn every_level_edge_of_a_weldment_of_touching_bodies_gives_a_contour() {
     // George's weldment (2026-12-23): six touching bodies in one setup, where one refused join lost
-    // the whole contour: 8 of 62 edges made a path as a whole outline. Every edge that is not
-    // buried must give a path, round its whole outline and as the picked edge alone; what the tool
-    // was not kept off is said in red, and never "could not be worked out".
+    // the whole contour: 8 of 62 edges made a path as a whole outline. Every edge gives a path
+    // round its whole outline, and as the picked edge alone where any of it is free of the others.
     let (mut s, setup) = weldment();
     let mut lost: Vec<String> = Vec::new();
     let mut made = 0;
     for (name, top) in [("Base", 12.0), ("Left", 42.0), ("Right", 42.0), ("Bar", 42.0), ("Arm", 42.0)] {
-        let edges: Vec<String> = {
+        // The bar's two ends stand in the walls and the arm's end against one: another body along
+        // all of those three edges.
+        let covered = |pts: &[solidcraft_kernel_api::Vec3]| {
+            let end = |x: f64| pts.iter().all(|p| (p.x - x).abs() < 0.01);
+            (name == "Bar" && (end(12.0) || end(108.0))) || (name == "Arm" && end(120.0))
+        };
+        let edges: Vec<(String, bool)> = {
             let st = s.world_state().unwrap();
             let b = st.body(name).unwrap();
             let names = solidcraft_doc::naming::edge_names(b);
             let level = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - top).abs() < 0.01);
             let all = b.body.edge_faces_and_points();
-            all.iter().zip(&names).filter(|((_, pts), _)| level(pts)).map(|(_, n)| format_geometry_ref(name, n)).collect()
+            all.iter().zip(&names).filter(|((_, pts), _)| level(pts)).map(|((_, pts), n)| (format_geometry_ref(name, n), covered(pts))).collect()
         };
         assert_eq!(edges.len(), 4, "{name}: {edges:?}");
-        for edge in edges {
+        for (edge, covered) in edges {
             for open in [false, true] {
                 let p = passes(top, top - 4.0);
-                let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside", "open_chain": open});
+                let kind =
+                    json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside", "open_chain": open});
                 let op = add_op(&mut s, &setup, kind);
                 run(&mut s, "cam.operation.generate", json!({"operation": op}));
                 let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
                 let t: Toolpath = serde_json::from_value(t["toolpath"].clone()).unwrap();
-                let blocked = |f: &FindingKind| matches!(f, FindingKind::PartBlocked { .. });
-                match cut_length(&t.moves) > 0.0 {
-                    true => made += 1,
-                    // The whole of it under another body: said, and nothing is there to cut.
-                    false if t.findings.iter().any(|f| blocked(&f.kind)) => {}
-                    false => lost.push(format!("{edge} open {open}: {:?}", t.findings)),
+                let cut = cut_length(&t.moves) > 0.0;
+                // Nothing is there to cut on a covered edge alone, and that is said in red.
+                let said = |f: &Finding| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } if why.contains("metal on both sides"));
+                let right = if covered && open { !cut && t.findings.iter().any(said) } else { cut };
+                made += usize::from(cut);
+                if !right {
+                    lost.push(format!("{edge} open {open}, cut {cut}: {:?}", t.findings));
                 }
                 run(&mut s, "cam.operation.delete", json!({"operation": op}));
             }
         }
     }
-    assert!(lost.is_empty(), "{} made, {} lost:\n{}", made, lost.len(), lost.join("\n"));
-    assert!(made >= 30, "{made} made");
+    assert!(lost.is_empty(), "{} made, {} wrong:\n{}", made, lost.len(), lost.join("\n"));
+    assert_eq!(made, 37);
+
+    // The wall's inner edge, with the bar standing against its middle third (Y 20 to 40): cut on
+    // both sides of the bar and not through it.
+    let edge = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Left").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let inner =
+            |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 42.0).abs() < 0.01 && (p.x - 12.0).abs() < 0.01);
+        let all = b.body.edge_faces_and_points();
+        let at = all.iter().position(|(_, pts)| inner(pts)).unwrap();
+        format_geometry_ref("Left", &names[at])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(42.0, 38.0), "side": "outside", "open_chain": true});
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    // Its own radius (5) off the bar's sides, and lifted over it between the two.
+    let moves = moves_of(&mut s, &op);
+    let low: Vec<[f64; 3]> = moves.iter().map(|m| m.to).filter(|p| p[2] < 41.9).collect();
+    let (before, after) = (|p: &[f64; 3]| p[1] < 15.02, |p: &[f64; 3]| p[1] > 44.98);
+    assert!(low.iter().any(before) && low.iter().any(after), "{low:?}");
+    assert!(low.iter().all(|p| before(p) || after(p)), "in the bar: {low:?}");
+    let through = |w: &[Move]| w.iter().all(|m| m.to[2] < 41.9) && before(&w[0].to) != before(&w[1].to);
+    assert!(!moves.windows(2).any(through), "across the bar without a lift: {low:?}");
 }
 
 #[test]
