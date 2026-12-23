@@ -42,6 +42,8 @@ pub(crate) struct State {
     /// Simulate pressed while its setup's toolpaths were being generated: the setup and the
     /// operation to start at, played once they are made.
     pub(crate) simulate_after: Option<(String, Option<String>)>,
+    /// What the next post is for, and the short part name being typed.
+    pub(crate) post_as: crate::manufacture_post_as::State,
 }
 
 /// A design as a check saw it: the session and its revision.
@@ -419,6 +421,9 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
         Ok(Some(r)) => app.manufacture_actions.running = Some(r),
         Ok(None) => {
             let answer = app.run(command, params);
+            if command == "cam.post" {
+                crate::manufacture_post_as::answered(&mut app.manufacture_actions.post_as, setup, &answer);
+            }
             app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
         }
         Err(e) => app.manufacture_actions.last = Some(failed(setup, e)),
@@ -435,6 +440,9 @@ pub(crate) fn tick(state: &mut State) {
         Err(mpsc::TryRecvError::Disconnected) => Err(tr!("manufacture.output.lost").to_string()),
     };
     if let Some(r) = state.running.take() {
+        if r.command == "cam.post" {
+            crate::manufacture_post_as::answered(&mut state.post_as, &r.setup, &answer);
+        }
         state.last = Some(outcome_of(&r.setup, &r.command, answer));
     }
 }
@@ -730,6 +738,8 @@ fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
     let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation });
     if let Some(path) = &path {
         params["path"] = json!(path);
+    } else {
+        crate::manufacture_post_as::add_to(app, setup, &mut params);
     }
     launch(app, setup, "cam.post", params);
 }
@@ -831,6 +841,8 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     if app.manufacture_actions.simulate_after.as_ref().is_some_and(|(id, _)| id == setup) {
         ui_kit::status_line(ui, tr!("ui.cam.simulate_waits_generate"), ui_kit::StatusTone::Dim);
     }
+    let files_into_job = has_sheet_folder(app);
+    crate::manufacture_post_as::show(app, ui, setup, files_into_job);
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
