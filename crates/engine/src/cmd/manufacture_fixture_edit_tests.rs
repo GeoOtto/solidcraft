@@ -332,7 +332,6 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     let frame = Frame { origin: [0.0, 0.0, 0.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
     let changes: Vec<(&str, FixtureDef)> = vec![
         ("seat", FixtureDef { seat: Some(Seat { jaw_height: 30.0, ..base.seat.unwrap_or_else(|| panic!("a seat")) }), ..base.clone() }),
-        ("station", FixtureDef { stations: vec![frame], ..base.clone() }),
         ("mount", FixtureDef { mounts: vec![frame], ..base.clone() }),
         ("bodies", FixtureDef { parts: base.parts[..2].to_vec(), ..base.clone() }),
         ("slide", FixtureDef { slide: Some(Slide { axis: [0.0, -1.0, 0.0], ..slide }), ..base.clone() }),
@@ -345,6 +344,11 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
         assert!(!crate::cmd::manufacture_fixture_solids::same_fixture(changed, &base), "a changed {what} is another fixture");
     }
     assert!(crate::cmd::manufacture_fixture_solids::same_fixture(&worded, &base));
+    // A joint point added at the end moves nothing that stands already; one moved does.
+    let joints = |x: &[f64]| FixtureDef { stations: x.iter().map(|x| Frame { origin: [*x, 0.0, 0.0], ..frame }).collect(), ..base.clone() };
+    let same = |a: &FixtureDef, b: &FixtureDef| crate::cmd::manufacture_fixture_solids::same_fixture(a, b);
+    assert!(same(&joints(&[0.0]), &base) && same(&joints(&[0.0, 9.0]), &joints(&[0.0])) && same(&joints(&[0.0]), &joints(&[0.0, 9.0])));
+    assert!(!same(&joints(&[1.0]), &joints(&[0.0])) && !same(&joints(&[9.0]), &joints(&[0.0, 9.0])));
     let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
     let mut edited = vise_def();
     edited.seat = Some(Seat { jaw_height: 30.0, ..edited.seat.unwrap() });

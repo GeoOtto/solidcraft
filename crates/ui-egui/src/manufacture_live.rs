@@ -14,7 +14,9 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
-use crate::manufacture_window::Checks;
+use crate::manufacture_warnings::Line;
+use crate::manufacture_window::{Checks, Then};
+use crate::ui_kit;
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
 /// one, not three.
@@ -56,42 +58,51 @@ impl Live {
         self.shown.as_ref().map(|(t, current)| (t, *current))
     }
 
-    /// The line over the form's buttons: how far its toolpath has got while it is made, why it
-    /// could not be, what to check on it, or how long it took. `None` while there is nothing to say.
-    pub(crate) fn checks(&self, doc: &Document) -> Option<Checks> {
+    /// What to check on the form's toolpath, for the pop-up: why the form as it is now could not be
+    /// made, or the warnings of the toolpath last drawn, which stay listed while a new one is made.
+    pub(crate) fn lines(&self, doc: &Document) -> Vec<Line> {
+        if let Some(why) = self.why_not() {
+            return if self.stopped() { Vec::new() } else { vec![Line::words(why, true)] };
+        }
+        let findings = self.shown.as_ref().map_or(&[][..], |(path, _)| &path.findings[..]);
+        crate::manufacture_warnings::finding_lines(findings, crate::length_input::unit(doc))
+    }
+
+    /// Why the form as it is now could not be made.
+    fn why_not(&self) -> Option<&str> {
+        self.failed.as_ref().filter(|(seen, _)| self.seen.as_ref().map(|s| &s.0) == Some(seen)).map(|(_, why)| why.as_str())
+    }
+
+    /// Stop was pressed on the form as it is now.
+    fn stopped(&self) -> bool {
+        self.why_not() == Some(tr!("ui.cam.draft_stopped"))
+    }
+
+    /// The line over the form's buttons, with `lines` as [`Self::lines`] gives them: how far the
+    /// toolpath has got while it is made, why it could not be, how many things to check on it, or
+    /// how long it took. `None` while there is nothing to say.
+    pub(crate) fn checks(&self, lines: &[Line]) -> Option<Checks> {
         if let Some(job) = &self.job {
             let f = job.at.lock().map(|f| *f).unwrap_or(0.0);
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string();
-            return Some(Checks { line, busy: true, ..Checks::default() });
+            return Some(Checks { line, then: Then::Stop, tone: ui_kit::StatusTone::Dim });
         }
-        if let Some((seen, why)) = &self.failed
-            && self.seen.as_ref().map(|s| &s.0) == Some(seen)
-        {
-            if *why == *tr!("ui.cam.draft_stopped") {
-                return Some(Checks { line: why.clone(), ..Checks::default() });
-            }
-            let items = vec![why.clone()];
-            return Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, busy: false });
+        if let Some(why) = self.why_not() {
+            return Some(if self.stopped() {
+                Checks { line: why.to_string(), then: Then::Nothing, tone: ui_kit::StatusTone::Dim }
+            } else {
+                Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), then: Then::Show, tone: ui_kit::StatusTone::Error }
+            });
         }
         let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
-        // The same words at several places are one line, with how many.
-        let mut found: Vec<(String, usize)> = Vec::new();
-        let unit = crate::length_input::unit(doc);
-        let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, unit, 3);
-        for f in path.findings.iter() {
-            let words = crate::manufacture_toolpath_view::finding_text_with(&f.kind, &length);
-            match found.iter_mut().find(|(w, _)| *w == words) {
-                Some((_, n)) => *n += 1,
-                None => found.push((words, 1)),
-            }
-        }
-        let items: Vec<String> = found.into_iter().map(|(w, n)| if n > 1 { format!("{w} (x{n})") } else { w }).collect();
-        let line = match items.len() {
-            0 => tr!("ui.cam.generated_in", time = &crate::manufacture_toolpath_view::time_text(path.generate_time_s)).to_string(),
-            1 => tr!("ui.cam_op_check_one").to_string(),
-            n => tr!("ui.cam_op_check_many", count = &n.to_string()).to_string(),
-        };
-        Some(Checks { line, items, ..Checks::default() })
+        Some(match crate::manufacture_warnings::summary(lines) {
+            Some((line, red)) => Checks { line, then: Then::Show, tone: if red { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning } },
+            None => Checks {
+                line: tr!("ui.cam.generated_in", time = &crate::manufacture_toolpath_view::time_text(path.generate_time_s)).to_string(),
+                then: Then::Nothing,
+                tone: ui_kit::StatusTone::Dim,
+            },
+        })
     }
 
     /// Stops the form's toolpath being made: not started again until a value changes.
@@ -99,6 +110,12 @@ impl Live {
         if let Some(job) = self.job.take() {
             self.failed = Some((job.for_seen.clone(), tr!("ui.cam.draft_stopped").to_string()));
         }
+    }
+
+    /// As while the form's toolpath is being made (or not), without making one.
+    #[cfg(test)]
+    pub(crate) fn pretend_generating(&mut self, on: bool) {
+        self.job = on.then(|| DraftJob { for_seen: String::new(), stop: Arc::default(), at: Arc::default(), done: mpsc::channel().1 });
     }
 
     /// Forgets the form (closed, or live toolpaths switched off), stopping any work on it.

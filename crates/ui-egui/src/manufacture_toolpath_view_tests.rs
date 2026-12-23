@@ -259,7 +259,7 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     assert!(!finding_text(&FindingKind::ManualPassThrough { lines: 2, moves: false }).contains("single block"));
     assert_eq!(
         finding_text(&FindingKind::EditLeftUncut { edit: "e1".into(), length: 12.5 }),
-        tr!("ui.cam.finding.edit_left_uncut", edit = "e1", length = "12.50").to_string()
+        tr!("ui.cam.finding.edit_left_uncut", length = "12.50 mm").to_string()
     );
     assert_eq!(
         finding_text(&FindingKind::FixtureBlocked { fixture: "vise".into(), length: 12.5 }),

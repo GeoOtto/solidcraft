@@ -590,6 +590,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut takes_stock = false;
     let hold_note = f.hold_note.clone();
     let mut hold = None;
+    let mut joints_were = None;
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u);
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
@@ -602,6 +603,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
             let configs = std::mem::take(&mut u.def.configs);
+            joints_were = Some(std::mem::take(&mut u.def.stations));
             u.def = FixtureDef { configs, ..lib.clone() };
         }
     }
@@ -764,6 +766,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         u.config = 0;
     }
     let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
+    if let Some(were) = joints_were {
+        build::keep_on(f, &id, &were);
+    }
     if moving {
         f.build.moving = Some(id.clone());
     } else if f.build.moving.as_ref() == Some(&id) {
@@ -892,14 +897,17 @@ pub fn settle_holder(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
     }
 }
 
-/// Hands the engine the fixture library folder preference before each command, so Generate keeps
-/// the tool clear of the setups' library fixtures (blank: none, and they are named unchecked).
-pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, prefs: &crate::prefs::Prefs) {
-    let folder = prefs.cam_fixture_library.trim();
-    let folder = (!folder.is_empty()).then(|| folder.to_string());
-    if session.cam_fixture_folder != folder {
+/// Hands the engine the fixture library folder the forms read, so Generate keeps the tool clear of
+/// the setups' library fixtures (none: they are named unchecked). Before each command, and each
+/// frame of the Manufacture window, whose workers copy the session without a command. True when
+/// the folder changed.
+pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, prefs: &crate::prefs::Prefs) -> bool {
+    let folder = Some(crate::manufacture_fixture_view::folder_of(prefs, false)).filter(|f| !f.is_empty());
+    let changed = session.cam_fixture_folder != folder;
+    if changed {
         session.cam_fixture_folder = folder;
     }
+    changed
 }
 
 #[cfg(test)]

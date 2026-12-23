@@ -143,3 +143,19 @@ fn the_row_in_the_corner_keeps_clear_of_what_lies_over_the_view() {
     assert_eq!(row_spot(view, &[left, history, to(990.0)], size), r(998.0, 913.0, 1294.0, 941.0));
     assert_eq!(row_spot(view, &[left, history, to(1592.0)], size), r(265.0, 870.0, 561.0, 898.0));
 }
+
+#[test]
+fn only_a_drive_that_never_was_there_says_this_is_not_a_shop_computer() {
+    let now = Instant::now();
+    let mut d = ShopDrive::default();
+    assert!(d.is_shop() && d.ask(), "not asked yet: the first Generate keeps off the vise");
+    // No K: on this computer: none, and asked again later.
+    d.answered(now, false);
+    assert!(!d.is_shop() && !d.ask());
+    // K: mounted late.
+    d.answered(now, true);
+    assert!(d.is_shop() && !d.ask(), "there: never asked again");
+    // Away for a moment (an answer that was on its way): still the shop's folder.
+    d.answered(now, false);
+    assert!(d.is_shop() && !d.ask());
+}

@@ -36,6 +36,34 @@ pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
 }
 
+/// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
+const STEADY_ROWS: &str = "sc_steady_rows";
+
+/// Within `add`, a row's controls are known by the row's label and not by how many widgets were
+/// drawn before them, so a line that comes and goes above a box (a progress line, a note, a
+/// warning) does not take the cursor out of it. For forms whose rows change while someone types.
+/// Two rows with one label are told apart by their order. Tokens: none.
+pub fn with_steady_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let seen = ui.scope_id().with(STEADY_ROWS);
+    ui.data_mut(|data| data.insert_temp(seen, RowsSeen::new()));
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(STEADY_ROWS, seen)), add).inner
+}
+
+/// How many rows of each label have been drawn inside a [`with_steady_rows`] this pass.
+type RowsSeen = std::collections::HashMap<egui::Id, usize>;
+
+/// The id of the controls of the row labelled `text`, inside [`with_steady_rows`].
+fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
+    let seen = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(STEADY_ROWS).copied())?;
+    let row = ui.scope_id().with((STEADY_ROWS, text));
+    let before = ui.data_mut(|data| {
+        let count = data.get_temp_mut_or_default::<RowsSeen>(seen).entry(row).or_default();
+        *count += 1;
+        *count - 1
+    });
+    Some(row.with(before))
+}
+
 /// Whether rows here are inside [`with_label_icons`].
 pub(super) fn has_label_icons(ui: &Ui) -> bool {
     ui.stack().iter().any(|node| node.tags().contains(LABEL_ICONS))
@@ -306,7 +334,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
 }
 
 /// Semantic ink for a form's explanatory message.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusTone {
     Dim,
     Warning,
@@ -420,9 +448,13 @@ fn marked_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
         if let Some(scrub) = scrub {
             super::fields::scrub(ui, scrub, value, positive);
         }
-        let Some(mark) = mark else { return (super::hint_field(ui, value, hint), false) };
         let t = Tokens::get();
         let all = ui.max_rect();
+        // In a child of its own with a mark or without, so a mark that arrives while the box is
+        // being typed in leaves the cursor in it.
+        let Some(mark) = mark else {
+            return (ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| super::hint_field(ui, value, hint)).inner, false);
+        };
         let side = all.height().min(all.width());
         let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
         let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
@@ -594,10 +626,13 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
     let control_min = if above { label_rect.left_bottom() } else { egui::pos2((label_rect.right() + gutter).min(rect.right()), rect.top()) };
     let control_rect = egui::Rect::from_min_max(control_min, rect.max);
+    let known_by = match steady_row_id(ui, text) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(text),
+    };
     let result = ui
         .scope_builder(
-            egui::UiBuilder::new()
-                .id_salt(text)
+            known_by
                 .max_rect(control_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center))
                 .ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, text.to_string())),

@@ -937,3 +937,62 @@ fn labels_above_give_the_control_the_rows_whole_width() {
     assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
     assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
 }
+
+/// A box keeps the cursor and what is typed while lines come and go above it, also when another
+/// row has its label.
+#[test]
+fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
+    let ctx = crate::test_support::context();
+    let mut typed = [String::from("a"), String::from("b"), String::from("c")];
+    let mut frame = |lines: usize, events: Vec<egui::Event>| {
+        let mut ids = Vec::new();
+        crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+            ids.clear();
+            with_steady_rows(ui, |ui| {
+                for _ in 0..lines {
+                    text(ui, "Generating: 38%", Text::Note("steady_line"));
+                }
+                for (label, value) in ["Stepover", "Stock", "Stock"].into_iter().zip(typed.iter_mut()) {
+                    ids.push(row(ui, label, |ui| ui.add(egui::TextEdit::singleline(value)).id));
+                }
+            });
+        });
+        (ids, typed.clone())
+    };
+    let (ids, _) = frame(0, vec![]);
+    assert!(ids[0] != ids[1] && ids[1] != ids[2], "{ids:?}");
+    ctx.memory_mut(|m| m.request_focus(ids[2]));
+    frame(0, vec![]);
+    for lines in [1, 0, 3, 1] {
+        let (now, _) = frame(lines, vec![egui::Event::Text("5".into())]);
+        assert_eq!(now, ids, "with {lines} lines above");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(ids[2]), "with {lines} lines above");
+    }
+    let (_, typed) = frame(0, vec![]);
+    assert_eq!(typed[2].matches('5').count(), 4, "{typed:?}");
+    assert_eq!(&typed[..2], ["a", "b"]);
+}
+
+/// A mark that arrives beside a box while it is typed in leaves the cursor in the box.
+#[test]
+fn a_box_keeps_the_cursor_when_its_mark_arrives() {
+    let ctx = crate::test_support::context();
+    let mut value = String::from("1200");
+    let mut frame = |mark: Option<bool>, events: Vec<egui::Event>| {
+        crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+            let mark = mark.map(|button| RowMark { icon: "library", tip: "From the table", button });
+            marked_expr_row(ui, "Spindle", &mut value, "", mark);
+        });
+        value.clone()
+    };
+    frame(None, vec![]);
+    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(None, vec![tab(true), tab(false)]);
+    frame(None, vec![]);
+    let at = ctx.memory(|m| m.focused()).expect("the box has the cursor");
+    for mark in [Some(false), Some(true), None, Some(true)] {
+        let now = frame(mark, vec![egui::Event::Text("5".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(at), "{now}");
+    }
+    assert_eq!(frame(None, vec![]).matches('5').count(), 4);
+}
