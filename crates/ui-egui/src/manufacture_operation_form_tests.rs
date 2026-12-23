@@ -3075,8 +3075,7 @@ fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
         run(&mut app, "cam.operation.generate", json!({"operation": op}));
         let t = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
         assert!(!t["findings"].to_string().contains("not round"), "{pick} of {named:?}: {}", t["findings"]);
-        let depths: Vec<f64> =
-            t["moves"].as_array().unwrap().iter().filter(|m| m.to_string().contains("\"cycle\"")).map(find_depth).collect();
+        let depths: Vec<f64> = t["moves"].as_array().unwrap().iter().filter(|m| m.to_string().contains("\"cycle\"")).map(find_depth).collect();
         assert_eq!(depths.len(), 1, "{pick}: {}", t["findings"]);
         assert!((depths[0] - 9.0).abs() < 1e-6, "{depths:?}");
     }
@@ -3413,4 +3412,70 @@ fn enter_in_a_box_saves_what_follows_it() {
     let (_, params) = frame(&mut form, vec![press(egui::Key::Enter, true)]).expect("Enter saves");
     let passes = &params["kind"]["passes"];
     assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(19.0)), "{params}");
+}
+
+/// George, 2026-12-23: heights are set by the stock and the fixture, not only the part. A height
+/// nobody typed goes over what stands highest; a typed one stays, and says when it is below it.
+#[test]
+fn clearance_and_retract_go_over_the_stock_and_the_fixture() {
+    use crate::manufacture_clear_heights::{below, hover};
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Half an inch of stock over the part.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 12.7, "bottom": 0.0}}));
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+    let part = 20.0 / 25.4;
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 2e-4, "{a} is not {b}");
+    near(inch(&app, &form.top), part);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+    near(inch(&app, &form.clearance), part + 0.5 + 0.4);
+    // Another pick measures again, and the heights stay over the stock.
+    measure(&mut app, &mut form);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+
+    // A 3 in clamp beside it: over that, and the hover names it.
+    run(&mut app, "solid.box", json!({"length": 10, "width": 30, "height": 76.2, "corner": [60, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    read_clear(&app, None, &mut form);
+    near(inch(&app, &form.retract), 3.2);
+    near(inch(&app, &form.clearance), 3.4);
+    let clear = form.clear.answer().cloned().unwrap();
+    let over = clear.retract.clone().unwrap();
+    assert!(hover("Tip.", Some(&over), Some(&clear)).contains("Clamp"));
+    assert_eq!(below(&app.session.doc, 25.4 * 3.2, &over), None);
+
+    // Typed under the clamp: it stays, and says by how much it is under.
+    form.retract = "2.9".into();
+    form.clear = Default::default();
+    read_clear(&app, None, &mut form);
+    assert_eq!(form.retract, "2.9");
+    near(inch(&app, &form.clearance), 3.4);
+    let line = below(&app.session.doc, 25.4 * 2.9, &over).unwrap();
+    assert!(line.contains("Clamp") && line.contains("0.1"), "{line}");
+}
+
+/// Asked beside the window, once: the box is filled when the answer comes, and nothing is asked
+/// again until what it depends on changes.
+#[test]
+fn what_stands_highest_is_worked_out_beside_the_window() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let ctx = egui::Context::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while form.clear.answer().is_none() {
+        assert!(std::time::Instant::now() < end, "no answer");
+        read_clear(&app, Some(&ctx), &mut form);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(form.retract, "26 mm", "1 mm of stock over the 20 mm part, and 5 over that");
+    // Set by hand to see whether it is asked again: it isn't.
+    let shown = form.clear.answer().cloned().unwrap();
+    form.clear.set_answer(solidcraft_engine::schema::manufacture_toolpath::ClearHeights { retract: None, ..shown });
+    read_clear(&app, Some(&ctx), &mut form);
+    assert!(form.clear.answer().unwrap().retract.is_none());
 }

@@ -338,7 +338,7 @@ impl Reach {
 /// Runs `ask` on a thread of its own and wakes the form with its answer; `None` when
 /// [`MOST_WAITING`] are still out, or no thread starts. A panic answers `T::default()`.
 #[cfg(not(target_arch = "wasm32"))]
-fn beside<T: Default + Send + Sync + 'static>(ctx: &egui::Context, ask: impl FnOnce() -> T + Send + 'static) -> Option<Arc<OnceLock<T>>> {
+pub(crate) fn beside<T: Default + Send + Sync + 'static>(ctx: &egui::Context, ask: impl FnOnce() -> T + Send + 'static) -> Option<Arc<OnceLock<T>>> {
     use std::sync::atomic::Ordering;
     if WAITING.fetch_add(1, Ordering::SeqCst) >= MOST_WAITING {
         WAITING.fetch_sub(1, Ordering::SeqCst);

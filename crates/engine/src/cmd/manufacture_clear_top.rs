@@ -117,6 +117,36 @@ pub fn clear_heights(
     Ok(ClearHeights { clearance, retract, stock, ignored, unread })
 }
 
+/// What [`clear_heights`] is asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClearAsk {
+    pub setup: String,
+    pub before: Option<String>,
+    pub work_plane: Option<WorkPlane>,
+    pub fixtures_ignored: Vec<String>,
+}
+
+/// [`clear_heights`] with its own copy of the design, for a thread beside the window.
+pub struct ClearJob {
+    session: Session,
+    ask: ClearAsk,
+}
+
+/// Starts nothing: [`ClearJob::run`] does the work.
+#[must_use]
+pub fn begin_clear_heights(s: &Session, ask: &ClearAsk) -> ClearJob {
+    ClearJob { session: s.scratch(), ask: ask.clone() }
+}
+
+impl ClearJob {
+    /// # Errors
+    /// As [`clear_heights`].
+    pub fn run(&self, stop: &AtomicBool) -> Result<ClearHeights, String> {
+        let a = &self.ask;
+        clear_heights(&self.session, &a.setup, a.before.as_deref(), a.work_plane, &a.fixtures_ignored, Some(stop))
+    }
+}
+
 /// The highest of `things`, the first of those as high; the least height over the fixtures is kept
 /// from the fixture among them, whichever is highest.
 fn highest<const N: usize>(things: [Option<Highest>; N]) -> Option<Highest> {
