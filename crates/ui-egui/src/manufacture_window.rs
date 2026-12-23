@@ -1972,13 +1972,13 @@ fn stock_size(p: &solidcraft_engine::cmd::manufacture_pick::Preview) -> Option<[
 fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Checks {
     let mut c = Checks { line: tr!("ui.cam.setup_ready").to_string(), items: Vec::new(), bad: false, busy: false };
     c.items = crate::manufacture_workholding::missing(&f.workholding);
-    if !c.items.is_empty() {
-        c.line = tr!("ui.cam.fix_nothing_holds").to_string();
-        if !crate::manufacture_workholding::nothing_holds(&f.workholding) {
-            c.line.clone_from(&c.items[0]);
-        }
-    } else if let Err(why) = setup_params(doc, f) {
+    // What Save would stop on comes first: the rest is only to look at.
+    if let Err(why) = setup_params(doc, f) {
         c.line = why;
+    } else if crate::manufacture_workholding::nothing_holds(&f.workholding) {
+        c.line = tr!("ui.cam.fix_nothing_holds").to_string();
+    } else if let Some(first) = c.items.first() {
+        c.line.clone_from(first);
     }
     c
 }
