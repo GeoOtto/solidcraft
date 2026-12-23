@@ -161,3 +161,157 @@ fn with_measure_open_a_toolpath_gives_its_move_or_the_end_of_one_to_measure() {
     drop_remade_picks(&h.app.session, d);
     assert!(d.inputs[0].items.is_empty());
 }
+
+/// George, 2026-12-23: "i should be able to select points on the toolpath for measuring".
+#[test]
+fn with_measure_open_the_point_under_the_pointer_shows_before_the_click_and_reads_from_setup_zero() {
+    use solidcraft_engine::Sel;
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    let proj = proj();
+    let ctx = h.ctx.clone();
+    crate::manufacture_toolpath_view::set_selected(&ctx, std::slice::from_ref(&op));
+    let tps = shown_toolpaths(&h.app.session);
+    // Every end of a drawn move on screen can be picked: a point there, where the pointer is.
+    let mut seen = 0;
+    for path in tps[0].paths.iter() {
+        for i in (0..path.points.len()).filter(|&i| move_ending_at(path, i).is_some()) {
+            let Some(at) = proj.to_screen(path.points[i]) else { continue };
+            let Some(Sel::ToolpathPoint { point, .. }) = measure_pick(&tps, &proj, at) else { panic!("a point at {at:?}") };
+            let got = proj.to_screen(point).expect("on screen");
+            assert!((got - at).length() <= 2.0 * SAME_SPOT, "{got:?} for {at:?}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 4, "{seen}");
+    // Two levels over one another, seen from straight above: the upper one, in either order.
+    let top = Proj { cam: solidcraft_viewport::Camera { pitch: std::f64::consts::FRAC_PI_2, ..proj.cam }, ..proj };
+    let top = Proj { vp: top.cam.view_proj(4.0 / 3.0, 200.0), ..top };
+    let first = &tps[0].paths[0];
+    let level = |z: f64| DisplayPath { points: vec![Vec3::new(10.0, 15.0, z), Vec3::new(20.0, 15.0, z)], moves: vec![1, 1], ..first.clone() };
+    for zs in [[0.0, 0.001], [0.001, 0.0]] {
+        let stacked = ShownToolpath { paths: std::sync::Arc::new(zs.map(level).to_vec()), ..tps[0].clone() };
+        let at = top.to_screen(Vec3::new(20.0, 15.0, 0.001)).expect("on screen");
+        let Some(Sel::ToolpathPoint { point, .. }) = measure_pick(&[stacked], &top, at) else { panic!("a point") };
+        assert_eq!(point.z, 0.001, "{zs:?}");
+    }
+    // Shown under the pointer only with Measure open, and only while the toolpath is drawn.
+    let path = tps[0].paths.iter().find(|p| !p.rapid).expect("a cut");
+    let at = proj.to_screen(path.points[0]).expect("on screen");
+    assert!(!measure_hover(&h.app, &ctx, &proj, Some(at)), "Measure is closed");
+    h.app.dialog = crate::dialogs::Dialog::for_command(&h.app, "inspect.measure");
+    assert!(measure_hover(&h.app, &ctx, &proj, Some(at)));
+    assert!(ctx.data(|d| d.get_temp::<Sel>(measure_hover_id())).is_some());
+    assert!(!measure_hover(&h.app, &ctx, &proj, None));
+    assert!(ctx.data(|d| d.get_temp::<Sel>(measure_hover_id())).is_none());
+    crate::manufacture_toolpath_view::set_ops_shown(&ctx, &[op.as_str()], false);
+    assert!(!measure_hover(&h.app, &ctx, &proj, Some(at)), "its eye is off");
+    // The measurement reads from the setup's zero: move the zero, and the same point reads so.
+    let sel = Sel::ToolpathPoint { operation: op.clone(), index: 0, point: Vec3::new(5.0, 6.0, 7.0) };
+    std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups[0].wcs.origin = [1.0, 2.0, 3.0];
+    let r = h.app.session.measure_items(std::slice::from_ref(&sel));
+    let p = &r["items"][0]["setup_position"];
+    assert!((p[0].as_f64().unwrap() - 4.0).abs() < 1e-9 && (p[2].as_f64().unwrap() - 4.0).abs() < 1e-9, "{r}");
+    let lines = crate::quick_measure::item_lines(&h.app, &r["items"][0]);
+    let setup = h.app.session.doc.manufacture.setups[0].name.clone();
+    assert!(lines[0].starts_with(&*tr!("ui.cam.pick.from_setup_zero", setup = &setup)), "{lines:?}");
+}
+
+/// In a setup turned from the design, the offsets between toolpath points go along the setup's
+/// axes, and a second pick reads from the first one's setup, by name.
+#[test]
+fn offsets_between_toolpath_points_go_along_the_first_picks_setup() {
+    use solidcraft_engine::Sel;
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    {
+        let m = std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture);
+        // Setup Z is the design's Y, so setup Y is the design's -Z.
+        (m.setups[0].wcs.x_axis, m.setups[0].wcs.z_axis) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let mut other = m.setups[0].clone();
+        (other.id, other.name) = ("other".into(), "Side 2".into());
+        other.operations.truncate(1);
+        other.operations[0].id = "elsewhere".into();
+        (other.wcs.origin, other.wcs.z_axis) = ([50.0, 50.0, 50.0], [0.0, 0.0, 1.0]);
+        m.setups.push(other);
+    }
+    let first = h.app.session.doc.manufacture.setups[0].name.clone();
+    let at = |operation: &str, point: Vec3| Sel::ToolpathPoint { operation: operation.into(), index: 0, point };
+    let (a, b) = (Vec3::new(5.0, 6.0, 7.0), Vec3::new(5.0, 18.7, 7.0));
+    let offsets = |r: &Value| {
+        let (_, _, a, b) = crate::dialogs::shown_distance(r, None).expect("a distance");
+        crate::dialogs::axis_offsets(r, a, b)
+    };
+    let near = |got: [f64; 3], want: [f64; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9);
+    for second in [at(&op, b), at("elsewhere", b)] {
+        let r = h.app.session.measure_items(&[at(&op, a), second]);
+        assert!(near(offsets(&r), [0.0, 0.0, 12.7]), "half an inch apart in setup Z: {r}");
+        assert_eq!((r["setup"]["name"].as_str(), r["setup"]["turned"].as_bool()), (Some(first.as_str()), Some(true)));
+        for it in r["items"].as_array().expect("items") {
+            assert_eq!(it["setup"], first.as_str(), "both read from the first pick's setup");
+        }
+    }
+    // Picked the other way round, the other setup's: its axes are the design's.
+    let r = h.app.session.measure_items(&[at("elsewhere", a), at(&op, b)]);
+    assert!(near(offsets(&r), [0.0, 12.7, 0.0]), "{r}");
+    assert_eq!((r["setup"]["name"].as_str(), r["setup"]["turned"].as_bool()), (Some("Side 2"), Some(false)));
+    // With no toolpath picked nothing says a setup, and the offsets are the design's.
+    let r = json!({"from": [0.0, 0.0, 0.0], "to": [1.0, -2.0, 3.0], "distance_mm": 14f64.sqrt()});
+    assert!(near(offsets(&r), [1.0, 2.0, 3.0]));
+}
+
+/// The search passes over stretches of a long path away from the pointer, and finds the same as
+/// one that reads every point.
+#[test]
+fn a_long_toolpath_is_searched_near_the_pointer_only_and_finds_the_same_point() {
+    use solidcraft_engine::Sel;
+    let mut h = Harness::new();
+    generated(&mut h);
+    let proj = proj();
+    let first = shown_toolpaths(&h.app.session)[0].clone();
+    // A 3D pass of short moves winding over the part.
+    let points: Vec<Vec3> =
+        (0..5000).map(|k| f64::from(k) * 0.02).map(|t| Vec3::new(20.0 + 0.18 * t * t.cos(), 15.0 + 0.14 * t * t.sin(), 20.0 + 0.01 * t)).collect();
+    let path = DisplayPath { moves: (0..points.len()).collect(), points: points.clone(), ..first.paths[0].clone() };
+    let long = ShownToolpath { paths: Arc::new(vec![path]), ..first };
+    let pieces = stretches(&long.paths);
+    assert!(pieces.len() > 30);
+    assert_eq!(pieces.iter().map(|s| s.points.len() - 1).sum::<usize>(), points.len() - 1, "every drawn piece in one stretch");
+    assert!(std::rc::Rc::ptr_eq(&pieces, &stretches(&long.paths)), "worked out once");
+    for k in (0..points.len()).step_by(97) {
+        let at = proj.to_screen(points[k]).expect("on screen") + vec2(1.5, -1.0);
+        assert!(pieces.iter().filter(|s| s.may_be_near(&proj, at, POINT_RADIUS)).count() < pieces.len(), "some passed over");
+        let nearest = points.iter().filter_map(|q| proj.to_screen(*q)).map(|q| (q - at).length()).fold(f32::MAX, f32::min);
+        let Some(Sel::ToolpathPoint { point, .. }) = measure_pick(std::slice::from_ref(&long), &proj, at) else { panic!("a point at {k}") };
+        assert!((proj.to_screen(point).expect("on screen") - at).length() <= nearest + SAME_SPOT + 0.01, "{k}");
+    }
+}
+
+/// The hover is kept while nothing changes, and found again when the pointer, the view or the
+/// toolpath does.
+#[test]
+fn a_kept_hover_follows_the_pointer_the_view_and_the_toolpath() {
+    let mut h = Harness::new();
+    generated(&mut h);
+    let mut proj = proj();
+    let shown = shown_toolpaths(&h.app.session)[0].clone();
+    let points = &shown.paths[0].points;
+    let (a, b) = (proj.to_screen(points[0]).expect("on screen"), proj.to_screen(points[points.len() - 1]).expect("on screen"));
+    let one = std::slice::from_ref(&shown);
+    for at in [a, a, b, b] {
+        let over = hover_pick(one, &proj, at);
+        assert!(over.is_some());
+        assert_eq!(over, measure_pick(one, &proj, at));
+    }
+    // Taken off the view.
+    assert!(hover_pick(&[], &proj, b).is_none());
+    // Made anew somewhere else, under a still pointer.
+    let moved = shown.paths.iter().map(|p| DisplayPath { points: p.points.iter().map(|q| *q + Vec3::new(1e4, 0.0, 0.0)).collect(), ..p.clone() });
+    let moved = ShownToolpath { paths: Arc::new(moved.collect()), ..shown.clone() };
+    assert!(hover_pick(one, &proj, b).is_some());
+    assert!(hover_pick(std::slice::from_ref(&moved), &proj, b).is_none());
+    // The view moved under a still pointer.
+    assert!(hover_pick(one, &proj, b).is_some());
+    proj.rect = proj.rect.translate(vec2(5000.0, 0.0));
+    assert!(hover_pick(one, &proj, b).is_none());
+}
