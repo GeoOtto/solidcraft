@@ -3141,6 +3141,115 @@ fn a_contour_round_one_part_body_keeps_out_of_another_in_the_setup() {
     }
 }
 
+/// A block X 0..4, Y 0..2, Z 0..1 in, cut down to `floors` (each X from, X to and its height), as
+/// the setup's only part, with a 3/8 end mill `T2`: the setup.
+fn stepped(s: &mut Session, setup: &str, floors: &[(f64, f64, f64)]) {
+    const IN: f64 = 25.4;
+    run(s, "solid.box", json!({"length": 4.0 * IN, "width": 2.0 * IN, "height": IN, "corner": [0, 0, 0], "operation": "new", "body_name": "Steps"}));
+    for (from, to, z) in floors {
+        let (length, height) = ((to - from) * IN, (1.0 - z) * IN);
+        run(
+            s,
+            "solid.box",
+            json!({"length": length, "width": 2.0 * IN, "height": height, "corner": [from * IN, 0, z * IN], "operation": "cut", "targets": ["Steps"]}),
+        );
+    }
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["diameter"] = json!(0.375 * IN);
+    run(s, "cam.tools.add", json!({"tools": [mill]}));
+    run(s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Steps"]}));
+}
+
+/// The edge of Steps along Y (X `x`) or, with `x` None, along the front (Y 0), at height `z`, in
+/// inches: the one holding `at` on its own axis.
+fn step_edge(s: &Session, x: Option<f64>, z: f64, at: f64) -> String {
+    const IN: f64 = 25.4;
+    let st = s.world_state().unwrap();
+    let b = st.body("Steps").unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let near = |a: f64, b: f64| (a - b * IN).abs() < 1e-6;
+    let edges = b.body.edge_faces_and_points();
+    let i = edges.iter().position(|(_, pts)| {
+        let along = |p: &solidcraft_doc::Vec3| if x.is_some() { p.y } else { p.x };
+        let (lo, hi) = pts.iter().map(along).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        pts.len() >= 2 && pts.iter().all(|p| near(p.z, z) && x.map_or(near(p.y, 0.0), |x| near(p.x, x))) && lo < at * IN && hi > at * IN
+    });
+    format_geometry_ref("Steps", &names[i.expect("an edge there")])
+}
+
+/// A 2D contour of `edges` down to `bottom` (inches): its findings and its cutting moves.
+fn contour_steps(s: &mut Session, setup: &str, edges: &[String], side: &str, bottom: f64, open_chain: bool) -> (Vec<Finding>, Vec<Move>) {
+    const IN: f64 = 25.4;
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(IN, bottom * IN), "side": side, "open_chain": open_chain});
+    let made = run(
+        s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+    );
+    let op = made["operation"].as_str().unwrap().to_string();
+    let g = run(s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    let cuts = moves_of(s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    (found, cuts)
+}
+
+/// How deep `cuts` run into the steps `solids` (X from, X to, top; all of Y 0..2), inches: 0 clear.
+fn into_steps(cuts: &[Move], solids: &[(f64, f64, f64)]) -> f64 {
+    const IN: f64 = 25.4;
+    let mut deepest = 0.0_f64;
+    for m in cuts {
+        let [x, y, z] = m.to.map(|v| v / IN);
+        for (from, to, top) in solids {
+            if z < top - 1e-3 {
+                let (dx, dy) = ((from - x).max(x - to).max(0.0), (-y).max(y - 2.0).max(0.0));
+                deepest = deepest.max(0.1875 - dx.hypot(dy));
+            }
+        }
+    }
+    deepest
+}
+
+#[test]
+fn a_contour_of_edges_at_two_heights_keeps_out_of_the_step_beside_the_lower_one() {
+    // Iggy, 2026-12-23: steps at .25, .5 and .75 in, the front edges of the lowest and the highest
+    // picked. The lowest step's outline runs along the foot of the middle one, which stands over
+    // it but not over the highest pick, so the contour ran its right side through the middle step.
+    let (mut s, setup) = plate();
+    stepped(&mut s, &setup, &[(0.0, 1.5, 0.25), (1.5, 2.25, 0.5), (2.25, 4.0, 0.75)]);
+    let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
+    let blocked = |found: &[Finding]| found.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Steps") && f.kind.holds_post());
+    let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, false);
+    let into = into_steps(&cuts, &[(1.5, 2.25, 0.5), (2.25, 4.0, 0.75)]);
+    assert!(into < 1e-3, "{into} in into a step");
+    assert!(blocked(&found), "{found:?}");
+    let reaches = |cuts: &[Move], x: f64, z: f64| cuts.iter().any(|m| (m.to[0] / 25.4 - x).abs() < 1e-3 && (m.to[2] / 25.4 - z).abs() < 1e-6);
+    assert!(reaches(&cuts, -0.1875, 0.25), "the lowest step's open side is still cut");
+    assert!(reaches(&cuts, 4.1875, 0.25), "the highest step's open side is still cut");
+    // Down to the highest pick only, nothing stands in the way of either.
+    let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.75, false);
+    assert!(!blocked(&found), "{found:?}");
+    assert!(reaches(&cuts, 1.6875, 0.75) && reaches(&cuts, 2.0625, 0.75), "both are cut all round");
+}
+
+#[test]
+fn an_open_contour_at_two_heights_keeps_out_of_the_far_wall_of_a_slot() {
+    // A slot .3 wide with its floor at .25, its walls .5 tall: a 3/8 end mill along one foot cuts
+    // .075 into the other wall. Picked alone it was kept out; with an edge at .75 picked too it
+    // was not, as neither wall stands over that one.
+    let (mut s, setup) = plate();
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.5), (1.0, 1.3, 0.25), (1.3, 2.25, 0.5), (2.25, 4.0, 0.75)]);
+    let foot = step_edge(&s, Some(1.0), 0.25, 1.0);
+    let high = step_edge(&s, None, 0.75, 3.0);
+    for edges in [vec![foot.clone()], vec![foot, high]] {
+        let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, true);
+        let into = into_steps(&cuts, &[(0.0, 1.0, 0.5), (1.3, 2.25, 0.5), (2.25, 4.0, 0.75)]);
+        assert!(into < 1e-3, "{into} in into the part, {} picked", edges.len());
+        assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Steps")), "{found:?}");
+        assert_eq!(cuts.iter().any(|m| m.to[0] > 2.0 * 25.4), edges.len() == 2, "the higher edge is still cut");
+    }
+}
+
 #[test]
 fn a_contour_round_a_floor_keeps_out_of_the_part_standing_beside_it() {
     // George's comparison part 8 (2026-12-22): a floor with the part standing up beside it. The
