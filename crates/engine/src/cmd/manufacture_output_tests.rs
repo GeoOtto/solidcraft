@@ -92,6 +92,7 @@ fn hand_path(op: &str) -> Toolpath {
             mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
             mv(MoveKind::Linear, [30.0, 0.0, 0.0], 600.0),
         ],
+        control_profile: None,
     }
 }
 

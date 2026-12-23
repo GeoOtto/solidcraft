@@ -325,6 +325,7 @@ pub fn nothing_made(op: &Operation, tool: &Tool, geometry: &Geometry, why: Strin
         work_plane,
         moves: Vec::new(),
         findings: vec![Finding { at, kind: FindingKind::NotMade { why, lengths } }],
+        control_profile: None,
     }
 }
 
@@ -384,6 +385,7 @@ fn made<K: Regions>(
             work_plane,
             moves,
             findings,
+            control_profile: None,
         });
     }
     // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
@@ -870,6 +872,7 @@ fn made<K: Regions>(
         work_plane,
         moves,
         findings: fixture_findings.into_iter().chain(findings).collect(),
+        control_profile: None,
     })
 }
 
