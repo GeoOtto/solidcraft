@@ -146,8 +146,10 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     let mut linked = Linked::default();
     let mut go_to: Option<u32> = None;
     let page = view.page;
+    // Over the model, clear of the docked panels: the list stays in sight beside it.
+    let room = crate::shell::content_rect(app, app.viewport.rect.unwrap_or_else(|| ctx.content_rect()));
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_print_view"), "measure", &title)
-        .placed(egui::Align2::RIGHT_TOP, ctx.content_rect().right_top() + egui::vec2(-16.0, 64.0))
+        .placed(egui::Align2::RIGHT_TOP, room.right_top() + egui::vec2(-16.0, 16.0))
         .actions("", tr!("ui.close"), None)
         .cards(VIEW_WIDTH / 240.0)
         .show(ctx, true, |ui| {
@@ -233,8 +235,10 @@ fn draw_page(ctx: &egui::Context, view: &mut View) {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let (pdf, sha, page) = (view.pdf.clone(), view.sha.clone(), view.page);
+    // Never a picture bigger than the graphics card takes: egui panics on one that is.
+    let side = SIDE_PX.min(u32::try_from(ctx.input(|i| i.max_texture_side)).unwrap_or(SIDE_PX));
     let started = std::thread::Builder::new().name("print-view".to_owned()).spawn(move || {
-        let _ = tx.send(read_and_draw(&pdf, &sha, page));
+        let _ = tx.send(read_and_draw(&pdf, &sha, page, side));
     });
     match started {
         Ok(_) => view.drawing = Some(rx),
@@ -243,7 +247,7 @@ fn draw_page(ctx: &egui::Context, view: &mut View) {
 }
 
 /// The print's bytes, checked against the fingerprint the list was read with, and its page drawn.
-fn read_and_draw(path: &str, sha: &str, page: u32) -> Drawn {
+fn read_and_draw(path: &str, sha: &str, page: u32, side: u32) -> Drawn {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     if sha.is_empty() {
@@ -258,7 +262,7 @@ fn read_and_draw(path: &str, sha: &str, page: u32) -> Drawn {
     if got != sha {
         return Err(Fail::OtherPdf);
     }
-    solidcraft_engine::io::print_render::render_page(&bytes, page, SIDE_PX).map_err(|e| Fail::Draw(e.to_string()))
+    solidcraft_engine::io::print_render::render_page(&bytes, page, side).map_err(|e| Fail::Draw(e.to_string()))
 }
 
 fn said(fail: Fail) -> String {
