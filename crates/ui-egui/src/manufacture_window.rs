@@ -1353,9 +1353,6 @@ fn stock_box(ui: &mut egui::Ui) {
     if tick.changed() {
         crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
     }
-    if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
-        ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
-    }
 }
 
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
@@ -1879,6 +1876,11 @@ fn program_view(
         None => {}
     }
     generate_lines(app, ui, program, w, picked_operation.as_deref());
+    // The stock's own line goes under the tree too: beside its box at the top it pushed every row
+    // down as the stock was worked out, and a click landed on the row above.
+    if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
+        ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
+    }
     // What goes with the buttons at the top ([`pinned`]), for the setup they act on. With several
     // setups and none picked a running Simulate or Post keeps its line and Stop.
     let target = target_setup(w, &setups);
