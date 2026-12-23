@@ -9,8 +9,8 @@ use lopdf::content::Content;
 use lopdf::{Dictionary, Document, LoadOptions, Object};
 
 use crate::print_read::{
-    IDENTITY, MAX_DOCUMENT_BYTES, MAX_FORM_DEPTH, MAX_OPERATIONS, MAX_STREAM_BYTES, Matrix, READ_STACK_BYTES, Sheet, apply, deref, dict_of,
-    get_dict, inherited, matrix_of, number, sheet_length, then,
+    IDENTITY, MAX_DOCUMENT_BYTES, MAX_FORM_DEPTH, MAX_OPERATIONS, MAX_STREAM_BYTES, Matrix, READ_STACK_BYTES, Sheet, apply, deref, dict_of, get_dict,
+    inherited, matrix_of, number, sheet_length, then,
 };
 use crate::{IoError, Result};
 

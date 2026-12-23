@@ -29,11 +29,13 @@ fn near(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3
 }
 
-const CIRCLE: &str = "118 200 m 118 209.94 109.94 218 100 218 c 90.06 218 82 209.94 82 200 c 82 190.06 90.06 182 100 182 c 109.94 182 118 190.06 118 200 c S";
+const CIRCLE: &str =
+    "118 200 m 118 209.94 109.94 218 100 218 c 90.06 218 82 209.94 82 200 c 82 190.06 90.06 182 100 182 c 109.94 182 118 190.06 118 200 c S";
 
 #[test]
 fn drawn_lines_come_out_where_the_sheet_shows_them() {
-    let read = read_page_lines(&sheet("q 2 0 0 2 10 20 cm 0 0 m 72 0 l 72 36 l h S Q 100 100 50 30 re f 5 5 m 9 9 l n", None, None), 1).expect("reads");
+    let read =
+        read_page_lines(&sheet("q 2 0 0 2 10 20 cm 0 0 m 72 0 l 72 36 l h S Q 100 100 50 30 re f 5 5 m 9 9 l n", None, None), 1).expect("reads");
     assert!((read.width_mm - 431.8).abs() < 1e-6 && (read.height_mm - 279.4).abs() < 1e-6 && !read.cut_short);
     // Three sides of the triangle and four of the box; the path that only clips is not drawn.
     assert_eq!(read.lines.len(), 7, "{:?}", read.lines);

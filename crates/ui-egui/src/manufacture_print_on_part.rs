@@ -11,10 +11,12 @@
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use cad_values::{Loop2, Vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::doc::canvas::{Canvas, CanvasCorners};
 use solidcraft_engine::doc::display_units::format_length;
 use solidcraft_engine::doc::manufacture_print::PrintRecord;
+use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
 
 use crate::viewport::Proj;
 use crate::{SolveApp, manufacture_print_rows, ui_kit};
@@ -327,18 +329,19 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     }
 }
 
-/// Whether a box given counter-clockwise as its reader sees it faces the screen (y runs down).
-fn toward_us(q: &[egui::Pos2]) -> bool {
-    let mut turned = 0.0;
-    for (a, b) in q.iter().zip(q.iter().cycle().skip(1)) {
-        turned += a.x * b.y - b.x * a.y;
-    }
-    turned < -1.0
+/// The box on the screen as a loop, y up as the kernel reads one.
+fn outline(q: &[egui::Pos2]) -> Loop2 {
+    Loop2::polygon(&q.iter().map(|p| Vec2::new(f64::from(p.x), -f64::from(p.y))).collect::<Vec<_>>())
 }
 
-/// Whether `p` is in the convex box `q`.
+/// Whether a box given counter-clockwise as its reader sees it faces the screen.
+fn toward_us(q: &[egui::Pos2]) -> bool {
+    loop_signed_area(&outline(q)).is_ok_and(|a| a.value > 1.0)
+}
+
+/// Whether `p` is in the box `q`.
 fn holds(q: &[egui::Pos2], p: egui::Pos2) -> bool {
-    q.iter().zip(q.iter().cycle().skip(1)).all(|(a, b)| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) <= 0.0)
+    loop_holds(&outline(q), Vec2::new(f64::from(p.x), -f64::from(p.y))) == Some(true)
 }
 
 #[cfg(test)]

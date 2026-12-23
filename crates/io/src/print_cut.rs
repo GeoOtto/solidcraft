@@ -52,8 +52,7 @@ pub fn cut_view(picture: &PagePicture, page: &PageLines, spans: &[TextSpan], vie
         return Err(IoError::Invalid("the view is not on the page".to_owned()));
     }
     let (w, h) = (right - left, bottom - top);
-    let rect =
-        [left as f64 / across, page.height_mm - bottom as f64 / across, right as f64 / across, page.height_mm - top as f64 / across];
+    let rect = [left as f64 / across, page.height_mm - bottom as f64 / across, right as f64 / across, page.height_mm - top as f64 / across];
 
     let mut kept = Mask { w, h, off: vec![false; w * h] };
     let to_px = |p: [f64; 2]| [(p[0] - rect[0]) * across, (rect[3] - p[1]) * across];
@@ -112,7 +111,8 @@ pub fn cut_view(picture: &PagePicture, page: &PageLines, spans: &[TextSpan], vie
 /// title block, a note reaching in. A loose dimension inside stays.
 fn left_out(page: &PageLines, spans: &[TextSpan], views: &[FoundView], [x0, y0, x1, y1]: [f64; 4]) -> Owned {
     let inside = |p: &[f64; 2]| p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
-    let owned = |pick: fn(&Owned) -> &Vec<usize>| -> std::collections::BTreeSet<usize> { views.iter().flat_map(|v| pick(&v.owned)).copied().collect() };
+    let owned =
+        |pick: fn(&Owned) -> &Vec<usize>| -> std::collections::BTreeSet<usize> { views.iter().flat_map(|v| pick(&v.owned)).copied().collect() };
     let (lines, curves, texts) = (owned(|o| &o.lines), owned(|o| &o.curves), owned(|o| &o.spans));
     Owned {
         lines: (0..page.lines.len()).filter(|i| !lines.contains(i) && !page.lines[*i].iter().all(inside)).collect(),
@@ -136,7 +136,8 @@ impl Mask {
         }
         let d = [b[0] - a[0], b[1] - a[1]];
         let square = d[0] * d[0] + d[1] * d[1];
-        let span = |lo: f64, hi: f64, most: usize| ((lo - reach).clamp(0.0, most as f64) as usize, (hi + reach + 1.0).clamp(0.0, most as f64) as usize);
+        let span =
+            |lo: f64, hi: f64, most: usize| ((lo - reach).clamp(0.0, most as f64) as usize, (hi + reach + 1.0).clamp(0.0, most as f64) as usize);
         let (top, bottom) = span(a[1].min(b[1]), a[1].max(b[1]), self.h);
         for y in top..bottom {
             // The part of the line near this row, so a long slanted line is not a whole box.

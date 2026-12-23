@@ -1020,6 +1020,9 @@ fn block_print() -> Vec<u8> {
     drawn += &circle([300.0 + 30.0 * PT, 250.0 + 10.0 * PT], 3.0 * PT);
     // The overall length's extension and dimension lines under the top view.
     drawn += &format!("0.5 w 300 445 m 300 410 l S {0} 445 m {0} 410 l S 300 418 m {0} 418 l S ", 300.0 + w);
+    // And the height's, right of the front view.
+    let (right, top) = (300.0 + w, 250.0 + h);
+    drawn += &format!("{0} 250 m {1} 250 l S {0} {top} m {1} {top} l S {2} 250 m {2} {top} l S ", right + 5.0, right + 24.0, right + 18.0);
     drawn_print(&[(370.0, 405.0, "2.362"), (490.0, 272.0, ".787")], &drawn)
 }
 

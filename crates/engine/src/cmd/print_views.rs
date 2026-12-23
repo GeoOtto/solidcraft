@@ -81,11 +81,7 @@ fn print_at(s: &Session, plane: u64, cmd: &str) -> Result<usize> {
 }
 
 fn stand_off(mm: f64, cmd: &str) -> Result<f64> {
-    if (0.0..=MAX_STAND_OFF_MM).contains(&mm) {
-        Ok(mm)
-    } else {
-        Err(bad(cmd, format!("stand_off_mm must be from 0 to {MAX_STAND_OFF_MM}")))
-    }
+    if (0.0..=MAX_STAND_OFF_MM).contains(&mm) { Ok(mm) } else { Err(bad(cmd, format!("stand_off_mm must be from 0 to {MAX_STAND_OFF_MM}"))) }
 }
 
 /// How far off the part a laid view's canvas stands, mm; none when its plane was changed by hand.
@@ -134,7 +130,8 @@ fn edit_views(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(other) = request.canvases.iter().flatten().find(|id| laid.iter().all(|v| v.canvas != **id)) {
         return Err(bad(EDIT, format!("canvas {other} is not a view of this print")));
     }
-    let wanted = |id: Option<u64>| id.is_some_and(|id| laid.iter().any(|v| v.canvas == id) && request.canvases.as_ref().is_none_or(|c| c.contains(&id)));
+    let wanted =
+        |id: Option<u64>| id.is_some_and(|id| laid.iter().any(|v| v.canvas == id) && request.canvases.as_ref().is_none_or(|c| c.contains(&id)));
     let mut views = 0;
     if request.remove == Some(true) {
         let before = s.doc.canvases.len();
@@ -202,9 +199,9 @@ fn lay(_s: &mut Session, _request: &PrintLayViewsParams) -> Result<PrintViewsLai
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use desktop::{LayInput, lay_ahead, lay_input};
-#[cfg(not(target_arch = "wasm32"))]
 use desktop::lay;
+#[cfg(not(target_arch = "wasm32"))]
+pub use desktop::{LayInput, lay_ahead, lay_input};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
@@ -398,8 +395,7 @@ mod desktop {
             }
         }
         let axes = [Vec3::X, Vec3::Y, Vec3::Z];
-        let scene: Vec<hlr::Placement> =
-            (0..defs.len()).map(|body| hlr::Placement { body, rotation: axes, translation: Vec3::ZERO }).collect();
+        let scene: Vec<hlr::Placement> = (0..defs.len()).map(|body| hlr::Placement { body, rotation: axes, translation: Vec3::ZERO }).collect();
         let edges = edge_points(&loose);
         let one = |side: Side| {
             let [right, up] = side.axes();
@@ -494,11 +490,7 @@ mod desktop {
             // A side another page already shows is laid but off, so two pictures don't lie on one face.
             let shown = views.iter().all(|w| w.side != v.side.word().to_lowercase());
             let [x0, y0, x1, y1] = r.cut.rect;
-            let plane = Plane {
-                origin: direction(toward_reader(v.axes)) * r.reach,
-                x: direction(v.axes[0]),
-                y: direction(v.axes[1]),
-            };
+            let plane = Plane { origin: direction(toward_reader(v.axes)) * r.reach, x: direction(v.axes[0]), y: direction(v.axes[1]) };
             let center = Vec2::from([((x0 + x1) / 2.0 - v.origin[0]) / v.scale, ((y0 + y1) / 2.0 - v.origin[1]) / v.scale]);
             let name = name_for(s, v.side, r.page, made.ready.iter().any(|o| o.page != r.page));
             let doc = s.doc_mut();
@@ -526,12 +518,7 @@ mod desktop {
             let [w, h] = r.sheet;
             let share = |a: f64, of: f64| (a / of).clamp(0.0, 1.0);
             let side = v.side.word().to_lowercase();
-            laid.push(LaidView {
-                canvas,
-                side: side.clone(),
-                page: r.page,
-                area: [share(x0, w), share(h - y1, h), share(x1, w), share(h - y0, h)],
-            });
+            laid.push(LaidView { canvas, side: side.clone(), page: r.page, area: [share(x0, w), share(h - y1, h), share(x1, w), share(h - y0, h)] });
             views.push(PrintLaidView { canvas, name, side, page: r.page, scale: v.scale, fit: v.fit, shown });
         }
         super::super::manufacture::manufacture(s).prints[index].laid = laid;
