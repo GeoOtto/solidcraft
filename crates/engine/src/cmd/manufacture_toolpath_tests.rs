@@ -3212,6 +3212,55 @@ fn a_contour_round_a_floor_keeps_out_of_the_part_standing_beside_it() {
 /// Plan "Manual NC finish": a tool break check with no tool of its own checks the tool of the
 /// operation before it; moved to the top of the setup it has none and says so (red), and moved
 /// back it checks that tool again.
+
+#[test]
+fn a_contour_of_edges_at_two_heights_keeps_out_of_the_part_beside_each() {
+    // Verify Vera, 2026-12-23: kept out only of what stood over the highest pick, the pass round
+    // the lower one ran through the part beside it. From the left: a floor at z 10 (x 0..60), a
+    // step up to z 16 (x 60..80), a gap down to z 5, and a block up to z 20 (x 110..140) with a
+    // ledge at z 13 (x 108..110). The floor's front edge and the block's are picked, cut to z 10.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 140, "width": 40, "height": 20, "corner": [0, 100, 0], "operation": "new", "body_name": "Steps"}));
+    for (x, long, z) in [(0, 60, 10), (60, 20, 16), (80, 28, 5), (108, 2, 13)] {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": long, "width": 40, "height": 20 - z, "corner": [x, 100, z], "operation": "cut", "targets": ["Steps"]}),
+        );
+    }
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Steps"]}));
+    let front = |s: &Session, z: f64| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Steps").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.y - 100.0).abs() < 1e-9 && (p.z - z).abs() < 1e-9));
+        format_geometry_ref("Steps", &names[i.expect("the front edge")])
+    };
+    let edges = [front(&s, 10.0), front(&s, 20.0)];
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(20.0, 10.0), "side": "outside"}),
+    );
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Steps")), "{found:?}");
+    assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::PartNotKept { .. })), "{found:?}");
+    let cuts: Vec<Move> =
+        moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 10.1).collect();
+    // Clear of the step by the tool's radius (a touch, .01, allowed).
+    for m in &cuts {
+        let (dx, dy) = ((60.0 - m.to[0]).max(m.to[0] - 80.0).max(0.0), (100.0 - m.to[1]).max(m.to[1] - 140.0).max(0.0));
+        assert!(dx.hypot(dy) >= 5.0 - 0.02, "a cut at {:?}", m.to);
+    }
+    // The floor's other sides are cut, and the block all round, along the edge picked: its
+    // ledge under that edge is cut as it is with the block picked alone.
+    let runs_on =
+        |axis: usize, v: f64| cuts.windows(2).any(|w| w.iter().all(|m| (m.to[axis] - v).abs() < 1e-6) && w[0].to[1 - axis] != w[1].to[1 - axis]);
+    assert!(runs_on(0, -5.0) && runs_on(1, 95.0) && runs_on(1, 145.0), "round the floor");
+    assert!(runs_on(0, 105.0) && runs_on(0, 145.0), "round the block");
+}
 #[test]
 fn a_tool_break_check_checks_the_tool_before_it_and_follows_a_move() {
     let (mut s, setup) = plate();

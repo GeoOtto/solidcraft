@@ -1753,24 +1753,85 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     Ok(out)
 }
 
+/// The picks one contour cuts along.
+struct Along {
+    /// Each pick's area, whether the tool runs outside it, and its height.
+    picks: Vec<(Region2, bool, f64)>,
+    /// How far off a pick its passes cut.
+    reach: f64,
+}
+
+impl Along {
+    fn new(picks: Vec<(Region2, bool, f64)>, strategy: &Strategy, tool: &Tool) -> Along {
+        let reach = match strategy {
+            Strategy::Contour2d { passes, stepovers, finish_passes, finish_stepover, .. } => {
+                tool.diameter
+                    + passes.radial_stock_to_leave.max(0.0)
+                    + f64::from(*finish_passes) * finish_stepover.max(0.0)
+                    + f64::from(stepovers.saturating_sub(1)) * passes.stepover.max(0.0)
+            }
+            _ => tool.diameter,
+        };
+        Along { picks, reach }
+    }
+}
+
+/// `sections` standing over a contour's pick at `level`, up to its next higher one at `next`,
+/// less what a higher pick's own passes cut beside it: its wall may flare out under the edge
+/// picked, and a contour follows the edge (as one with a single pick does).
+fn under_higher_picks(sections: Vec<OwnSection>, level: f64, next: f64, along: &Along) -> std::result::Result<Vec<OwnSection>, String> {
+    use solidcraft_cam_toolpath::offset::{BOOLEAN_TOLERANCE, offset_regions};
+    let cut = |a: &[Region2], b: &[Region2]| match a.is_empty() || b.is_empty() {
+        true => Ok(a.to_vec()),
+        false => Solidcore.region_boolean(a, b, solidcraft_kernel_api::BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(|e| e.to_string()),
+    };
+    let mut beside = Vec::new();
+    for (area, outside, _) in along.picks.iter().filter(|p| p.2 > level + THIN_SLAB) {
+        let area = std::slice::from_ref(area);
+        let off = offset_regions(&Solidcore, area, if *outside { along.reach } else { -along.reach }).map_err(|e| e.to_string())?;
+        beside.push(if *outside { cut(&off, area)? } else { cut(area, &off)? });
+    }
+    let mut out = Vec::new();
+    for s in sections.into_iter().filter(|s| s.bottom < next - THIN_SLAB) {
+        let mut regions = s.regions;
+        for b in &beside {
+            regions = cut(&regions, b)?;
+        }
+        if !regions.is_empty() {
+            out.push(OwnSection { regions, top: s.top.min(next), ..s });
+        }
+    }
+    Ok(out)
+}
+
 /// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
 /// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
 /// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
 /// finding, never a refusal.
 ///
-/// A contour takes every pick to one depth, so it is kept out of what stands over them all; a
-/// chamfer (`each`) cuts each pick at its own height, kept out of what stands over that one.
-fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], levels: &[f64], each: bool) -> (Vec<OwnSection>, Vec<Finding>) {
+/// A chamfer (`along` empty) cuts each pick at its own height, kept out of what stands over that
+/// one. A contour takes every pick to one depth, `along` them, so it is kept out of what stands
+/// over the lowest one, all but what flares out under a higher pick beside that pick's own pass
+/// ([`under_higher_picks`]).
+fn own_part(
+    st: &ModelState,
+    frame: &Frame,
+    tool: &Tool,
+    picked: &[String],
+    levels: &[f64],
+    along: Option<&Along>,
+) -> (Vec<OwnSection>, Vec<Finding>) {
     let (mut own, mut findings) = (Vec::new(), Vec::new());
     let mut levels = levels.to_vec();
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
-    if !each {
-        levels.drain(..levels.len().saturating_sub(1));
-    }
     let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
         let sections = standing_over(frame, b, z, corner)?;
-        Ok(sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect())
+        let Some(along) = along else { return Ok(sections.into_iter().map(|s| OwnSection { over: Some(z), ..s }).collect()) };
+        match levels.iter().find(|l| **l > z) {
+            Some(next) => under_higher_picks(sections, z, *next, along),
+            None => Ok(sections),
+        }
     };
     let ball = tool.kind == solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
     let corner = if ball { tool.diameter / 2.0 } else { tool.corner_radius };
@@ -1939,7 +2000,13 @@ fn geometry(
             }
             // Kept out of the picked bodies where they stand over the chains, as a closed contour is.
             if *side != Side::On {
-                let (own, not_kept) = own_part(st, frame, tool, &read.used, &read.heights, false);
+                // A whole loop's height isn't kept apart: read as the highest, so its own flare is let be.
+                let highest = read.heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let runs = read.chains.iter().zip(&read.at).map(|(c, (z, _))| (c.area.clone(), c.outside_area, *z));
+                let loops = read.closed.iter().map(|r| (r.clone(), *side == Side::Outside, highest));
+                let holes = read.closed_openings.iter().map(|r| (r.clone(), false, highest));
+                let along = Along::new(runs.chain(loops).chain(holes).collect(), strategy, tool);
+                let (own, not_kept) = own_part(st, frame, tool, &read.used, &read.heights, Some(&along));
                 g.own_part = own;
                 read_notes.extend(not_kept);
             }
@@ -1974,7 +2041,8 @@ fn geometry(
                     }
                 }
             }
-            let (own, not_kept) = own_part(st, frame, tool, &found.used, &g.region_tops, false);
+            let along = Along::new(regions.iter().zip(&g.region_tops).map(|(r, z)| (r.clone(), false, *z)).collect(), strategy, tool);
+            let (own, not_kept) = own_part(st, frame, tool, &found.used, &g.region_tops, Some(&along));
             g.own_part = own;
             findings.extend(not_kept);
             g.regions = regions;
@@ -2056,7 +2124,9 @@ fn geometry(
             found.chamfers.extend(chamfers_met);
             if !matches!(strategy, Strategy::Contour2d { side: Side::On, .. }) {
                 let tops: Vec<f64> = found.loops.iter().map(|(_, _, z)| *z).chain(g.chain_levels.iter().map(|l| l.0)).collect();
-                let (own, not_kept) = own_part(st, frame, tool, &found.used, &tops, matches!(strategy, Strategy::Chamfer2d { .. }));
+                let along = matches!(strategy, Strategy::Contour2d { .. })
+                    .then(|| Along::new(found.loops.iter().map(|(r, _, z)| (r.clone(), true, *z)).collect(), strategy, tool));
+                let (own, not_kept) = own_part(st, frame, tool, &found.used, &tops, along.as_ref());
                 g.own_part = own;
                 findings.extend(not_kept);
             }
