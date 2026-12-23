@@ -770,6 +770,8 @@ pub struct OperationForm {
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
     pub saved_passes: Option<Passes>,
+    /// The operation being edited, as it was saved: what [`keep_saved`] goes by.
+    pub as_saved: Option<AsSaved>,
     /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
     /// Y from the start).
     pub drag_grab: Option<[f64; 2]>,
@@ -1196,6 +1198,7 @@ impl OperationForm {
             probe_angle: AngleSettings::default(),
             probe_print: Default::default(),
             saved_passes: None,
+            as_saved: None,
             drag_grab: None,
             drag_spots: None,
             drag_guides: [None, None],
@@ -1386,6 +1389,7 @@ impl OperationForm {
         if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
             form.auto_name = o.name.clone();
         }
+        form.as_saved = serde_json::to_value(o).ok().map(|op| AsSaved { op, speeds: form.speeds_shown() });
         Some(form)
     }
 
@@ -2972,6 +2976,11 @@ impl OperationForm {
         offered.get(self.compensation).copied().unwrap_or_default()
     }
 
+    /// The speed and feed boxes as they read.
+    fn speeds_shown(&self) -> [String; 3] {
+        [self.spindle_rpm.clone(), self.cutting_feed.clone(), self.plunge_feed.clone()]
+    }
+
     /// The command and parameters for the form's values: `cam.operation.create` for a new
     /// operation, else `cam.operation.update`.
     pub(crate) fn command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
@@ -3028,6 +3037,18 @@ impl OperationForm {
         {
             o.insert("name".into(), json!(name));
         }
+        if let Some(saved) = &self.as_saved {
+            keep_saved(&saved.op, &mut p);
+            // Speeds and feeds are shown rounder than they are saved, so these go by the text.
+            for ((key, was), now) in ["spindle_rpm", "cutting_feed", "plunge_feed"].into_iter().zip(&saved.speeds).zip(self.speeds_shown()) {
+                if *was == now
+                    && !self.strategy.is_probe()
+                    && let (Some(v), Some(o)) = (saved.op.get(key), p.as_object_mut())
+                {
+                    o.insert(key.into(), v.clone());
+                }
+            }
+        }
         match &self.editing {
             Some(op) => {
                 if let Some(o) = p.as_object_mut() {
@@ -3042,6 +3063,44 @@ impl OperationForm {
                 Ok(("cam.operation.create", p))
             }
         }
+    }
+}
+
+/// An operation as the form was opened on it, and what its speed and feed boxes read then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsSaved {
+    op: Value,
+    speeds: [String; 3],
+}
+
+/// Half of the last decimal place a length box shows (a millionth of an inch), in mm, and a hair.
+const SHOWN_TO: f64 = 1.3e-5;
+
+/// Puts back each number of `now` that is the saved one but for the box's rounding. Without it,
+/// opening a finished toolpath and changing nothing makes it all over again (ShopPC-01,
+/// 2026-12-23).
+fn keep_saved(saved: &Value, now: &mut Value) {
+    match (saved, now) {
+        (Value::Object(saved), Value::Object(now)) => {
+            for (key, v) in now.iter_mut() {
+                if let Some(was) = saved.get(key) {
+                    keep_saved(was, v);
+                }
+            }
+        }
+        (Value::Array(saved), Value::Array(now)) if saved.len() == now.len() => {
+            for (was, v) in saved.iter().zip(now.iter_mut()) {
+                keep_saved(was, v);
+            }
+        }
+        (Value::Number(was), now) => {
+            if let (Some(a), Some(b)) = (was.as_f64(), now.as_f64())
+                && (a - b).abs() <= SHOWN_TO
+            {
+                *now = Value::Number(was.clone());
+            }
+        }
+        _ => {}
     }
 }
 
