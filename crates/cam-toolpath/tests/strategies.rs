@@ -294,6 +294,53 @@ fn a_lead_arc_enters_and_leaves_tangentially_on_the_free_side() {
     assert!(at_corner, "the lead meets the wall at {q:?}");
 }
 
+/// The moves from the end of one depth's lead-out to the start of the next depth's lead-in,
+/// at the height each ends, for a contour of `r` in inches.
+fn between_depths(r: Region2, side: Side, lead: f64) -> (Vec<Move>, [f64; 3]) {
+    const INCH: f64 = 25.4;
+    let mut p = passes(0.0, -0.5 * INCH, 0.25 * INCH, 0.1 * INCH);
+    p.lead_radius = lead * INCH;
+    let moves = contour::contour(&K, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), Stop::NEVER).unwrap();
+    let cut: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
+    let last = cut.iter().rposition(|m| (m.to[2] + 0.25 * INCH).abs() < 1e-9).unwrap();
+    let next = (last + 1..cut.len()).find(|&i| (cut[i].to[2] + 0.5 * INCH).abs() < 1e-9).unwrap();
+    (cut[last + 1..=next].iter().map(|m| (*m).clone()).collect(), cut[last].to)
+}
+
+#[test]
+fn a_contour_goes_round_and_down_to_its_next_depth_off_the_part() {
+    // Outside a 4 x 2 in block, two depths .25 in apart, a .1 in lead: from the end of the
+    // lead-out the tool goes half way round the lead circle and .25 in down in one arc.
+    const INCH: f64 = 25.4;
+    let block = || region(rect(0.0, 0.0, 4.0 * INCH, 2.0 * INCH), vec![]);
+    let (down, from) = between_depths(block(), Side::Outside, 0.1);
+    assert_eq!(down.len(), 1, "{down:?}");
+    let MoveKind::Arc { center, .. } = down[0].kind else { panic!("{down:?}") };
+    let (to, r) = (down[0].to, 0.1 * INCH);
+    assert!(((from[0] - center[0]).det_hypot(from[1] - center[1]) - r).abs() < 1e-6);
+    assert!((from[0] + to[0] - 2.0 * center[0]).abs() < 1e-6 && (from[1] + to[1] - 2.0 * center[1]).abs() < 1e-6);
+    // The circle is clear of the block by the tool's radius everywhere.
+    let outside = |c: f64, hi: f64| (-c).max(c - hi).max(0.0);
+    assert!(outside(center[0], 4.0 * INCH).det_hypot(outside(center[1], 2.0 * INCH)) >= 0.25 * INCH + r - 1e-6);
+    // Never down faster than the plunge feed, never along faster than the cutting feed.
+    let (f, len) = (feeds(), std::f64::consts::PI * r);
+    let drop = 0.25 * INCH;
+    assert!(down[0].feed <= f.cutting + 1e-9 && down[0].feed * drop / len.det_hypot(drop) <= f.plunge + 1e-9, "{}", down[0].feed);
+}
+
+#[test]
+fn a_contour_lifts_between_depths_where_there_is_no_way_round() {
+    const INCH: f64 = 25.4;
+    // In a slot .7 in wide the .5 in tool has .2 in of room: the way round a .15 in lead circle
+    // would cut the far wall, so the tool lifts and goes straight down as before.
+    let slot = region(rect(0.0, 0.0, 4.0 * INCH, 0.7 * INCH), vec![]);
+    let (down, _) = between_depths(slot, Side::Inside, 0.15);
+    assert!(down.iter().any(|m| m.to[2] > -0.25 * INCH + 1e-6), "{down:?}");
+    // With no lead there is no circle to go round.
+    let (down, _) = between_depths(region(rect(0.0, 0.0, 4.0 * INCH, 2.0 * INCH), vec![]), Side::Outside, 0.0);
+    assert!(down.iter().any(|m| m.to[2] > -0.25 * INCH + 1e-6), "{down:?}");
+}
+
 #[test]
 fn an_inside_contour_with_a_lead_starts_at_a_corner_and_without_one_mid_side() {
     // A 60 x 40 pocket wall with the 10 mm tool. With a 2 mm lead the path starts by a corner of
@@ -4152,6 +4199,62 @@ fn a_contour_in_a_vise_leaves_out_the_stretches_by_the_jaws_and_names_each() {
     // The sides between the jaws are cut at full depth.
     assert!(tp.moves.iter().any(|m| m.to[2] <= -5.0 + 1e-9 && (m.to[0] + 5.0).abs() < 1e-6 && m.to[1] > 4.0 && m.to[1] < 36.0));
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
+}
+
+/// Stock seen from above, from `z` -10 to 0.
+struct Slab(Vec<Region2>);
+
+impl solidcraft_cam_toolpath::remaining::Remaining for Slab {
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        Ok(if low <= 0.0 && high >= -10.0 { self.0.clone() } else { Vec::new() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(0.0)
+    }
+}
+
+#[test]
+fn a_contour_trimmed_to_its_stock_among_jaws_and_tabs_leaves_only_what_full_laps_leave() {
+    // The 40 mm square in the vise, its stock 1 mm out on three sides and 9 mm on +X: the outer
+    // passes meet stock only there. Two 6 mm tabs hold the part.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let tabs = Tabs { placement: TabPlacement::Even { count: 2 }, width: 6.0, height: 1.0, ramp: false };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -5.0, 2.5, 2.0),
+        side: Side::Outside,
+        stepovers: 5,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: Some(tabs),
+        entry: None,
+        open_chain: false,
+    };
+    let stock = Slab(vec![region(rect(-1.0, -1.0, 49.0, 41.0), vec![])]);
+    let made = |rem: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining>| {
+        generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, rem, Some(&vise_jaws()), Stop::NEVER).unwrap()
+    };
+    let (full, trimmed) = (made(None), made(Some(&stock)));
+    assert_clear_of_jaws(&trimmed);
+    // Each jaw is named once, as full laps name it.
+    let blocked = |t: &Toolpath| t.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. })).count();
+    assert_eq!((blocked(&trimmed), blocked(&full)), (2, 2), "{:?}", trimmed.findings);
+    let r = tool().diameter / 2.0;
+    let (whole, kept) = (cut_points_at(&full.moves, -5.0, 0.5), cut_points_at(&trimmed.moves, -5.0, 0.5));
+    assert!(kept.len() < whole.len() * 3 / 4, "{} of {}", kept.len(), whole.len());
+    let clears = |cuts: &[Vec2], p: Vec2, r: f64| cuts.iter().any(|c| c.dist(p) <= r);
+    let (mut cleared, mut missed) = (0, 0);
+    for i in 0..=100 {
+        for j in 0..=84 {
+            let p = Vec2::new(-1.0 + 0.5 * f64::from(i), -1.0 + 0.5 * f64::from(j));
+            if clears(&whole, p, r - 0.01) {
+                cleared += 1;
+                missed += usize::from(!clears(&kept, p, r + 0.02));
+            }
+        }
+    }
+    assert!(cleared > 500, "{cleared}");
+    assert_eq!(missed, 0, "of {cleared}");
 }
 
 #[test]

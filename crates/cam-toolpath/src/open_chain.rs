@@ -468,7 +468,7 @@ pub fn open_chain_passes<K: Regions>(
         let segs = &cp.segs[..];
         let runs: Vec<clip::Run> = match fence {
             Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f)?,
-            _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None }],
+            _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None, air: false, blocked_from: None }],
         };
         for r in runs {
             match &r.dropped {
