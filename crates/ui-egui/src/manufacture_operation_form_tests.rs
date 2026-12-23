@@ -3268,6 +3268,24 @@ fn a_new_roughing_operation_leaves_stock_by_its_tool() {
     assert_eq!(saved.radial_stock, shown(0.0));
 }
 
+/// A face group set to Cut starts with what the rest of the toolpath leaves; the same number never
+/// becomes the clearance of a group set back to Avoid.
+#[test]
+fn a_group_set_to_cut_leaves_what_the_toolpath_leaves() {
+    let stock = ["0.02 in", "0.01 in"];
+    let mut g = GroupForm { role: 1, faces: Vec::new(), first: "0 in".into(), second: String::new() };
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.02 in", "0.01 in"));
+    g.role = 0;
+    g.role_changed(1, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0 in", "0 in"));
+    // A typed amount stays.
+    g.first = "0.1 in".into();
+    g.role = 1;
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.1 in", "0.01 in"));
+}
+
 #[test]
 fn a_roughing_operation_leaves_four_percent_of_its_tool_within_limits() {
     // Diameter and what is left, both in inches.

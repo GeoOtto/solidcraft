@@ -282,6 +282,21 @@ pub struct GroupForm {
     pub second: String,
 }
 
+impl GroupForm {
+    /// Go from the role `old` to the one now chosen. A box nobody typed in takes what the new role
+    /// starts with: `cut_stock` (walls, floors) for `Cut`, else `zero`, so a roughing toolpath's
+    /// stock never turns into a clearance, nor the other way round.
+    fn role_changed(&mut self, old: usize, cut_stock: [&str; 2], zero: &str) {
+        let starts = |role: usize| if ROLES.get(role) == Some(&"cut") { cut_stock } else { [zero; 2] };
+        let (was, now) = (starts(old), starts(self.role));
+        for (i, text) in [&mut self.first, &mut self.second].into_iter().enumerate() {
+            if text.trim().is_empty() || text.as_str() == was[i] {
+                *text = now[i].to_string();
+            }
+        }
+    }
+}
+
 /// The probe types, in the Type list's order: the shop's, most used first (the model's order).
 const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::SurfaceZ,
@@ -755,8 +770,8 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: b
 }
 
 /// The stock a new roughing operation leaves on walls and floors, as a share of its tool's
-/// diameter: what the shop's Fusion jobs leave (.020 in with a .500 cutter, .010 with a .250,
-/// .008 with a .200).
+/// diameter. The shop's jobs leave .010, .020 and .008 in most often (survey, 2026-12-05); tying
+/// that to the tool's size is our rule: .020 with a .500 cutter, .010 with a .250.
 pub(crate) const ROUGH_LEAVES_OF_DIAMETER: f64 = 0.04;
 /// The most a new roughing operation leaves by itself (mm, .020 in), however big its tool.
 pub(crate) const ROUGH_LEAVES_MOST: f64 = 0.508;
@@ -1740,6 +1755,7 @@ impl OperationForm {
     /// 2026-12-17): a contour's stepdown is the full depth (one pass) unless the tool gives one, a
     /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
     /// person typed in stays; one still holding the driven value follows its source.
+    #[cfg(test)]
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
     }
@@ -5843,15 +5859,22 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off
     }
 
     let roles = [tr!("ui.cam_op_group_avoid"), tr!("ui.cam_op_group_cut"), tr!("ui.cam_op_group_ride")];
+    let zero = length_input::shown(doc, 0.0);
+    // Faces cut on a roughing toolpath leave what the rest of it leaves (Verify Vera, 2026-12-23).
+    let cut_stock = if form.strategy.roughs() { [form.radial_stock.clone(), form.axial_stock.clone()] } else { [zero.clone(), zero.clone()] };
     for (i, g) in form.groups.iter_mut().enumerate() {
         let number = (i + 1).to_string();
         let title = tr!("ui.cam_op_group", group = &number, count = &g.faces.len().to_string());
         if ui_kit::row(ui, &title, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_group_remove"))).clicked() {
             press = Press::RemoveGroup(i);
         }
+        let old = g.role;
         tip(ui, tr!("ui.cam_op_tip_group_role"), |ui| {
             ui_kit::choice_row(ui, tr!("ui.cam_op_group_role"), &format!("cam_op_group_role_{i}"), &mut g.role, &roles)
         });
+        if g.role != old {
+            g.role_changed(old, [&cut_stock[0], &cut_stock[1]], &zero);
+        }
         match ROLES.get(g.role).copied() {
             Some("cut") => {
                 tip(ui, tr!("ui.cam_op_tip_group_stock"), |ui| {
