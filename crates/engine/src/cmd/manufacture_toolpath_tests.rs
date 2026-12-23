@@ -154,6 +154,48 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
 }
 
 #[test]
+fn a_picked_floor_left_uncut_is_named_in_red() {
+    // George's SurfCAM bar (2026-12-22): a floor open on two sides, picked for a 2D Adaptive from
+    // outside. It cleared round the part and left the floor, said nothing, and the drills after
+    // it came down through the stock at rapid. A slot 20 wide, 5 deep, right across the plate.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let up = |z: f64| move |f: &FaceSurface| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - z).abs() < 1e-9);
+    let (floor, top) = (face_named(&s, up(15.0)), face_named(&s, up(20.0)));
+    let left = |s: &mut Session, strategy: &str, face: &str, bottom: f64, outside: bool| -> Vec<String> {
+        let mut kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [face], "passes": passes(20.0, bottom)});
+        if strategy == "adaptive2d" {
+            kind["optimal_load"] = json!(1.0);
+            kind["from_outside"] = json!(outside);
+        }
+        let op = add_op(s, &setup, kind);
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found
+            .into_iter()
+            .filter(|f| f.kind.holds_post())
+            .filter_map(|f| if let FindingKind::PickLeftOut { why, .. } = f.kind { Some(why) } else { None })
+            .collect()
+    };
+    let outside = left(&mut s, "adaptive2d", &floor, 15.0, true);
+    assert!(outside.len() == 1 && outside[0].contains("turn From outside off"), "{outside:?}");
+    // A little below the floor too: the pick is still a floor.
+    assert_eq!(left(&mut s, "adaptive2d", &floor, 14.0, true).len(), 1);
+    // Cut, it says nothing; nor does a top the stock is cleared round.
+    assert_eq!(left(&mut s, "adaptive2d", &floor, 15.0, false), Vec::<String>::new());
+    assert_eq!(left(&mut s, "pocket2d", &floor, 15.0, false), Vec::<String>::new());
+    assert_eq!(left(&mut s, "adaptive2d", &top, 2.0, true), Vec::<String>::new());
+}
+
+#[test]
 fn a_contour_inside_a_slot_across_the_part_reads_its_open_ends_and_runs_off_them() {
     // Paul's 2-10865 look-alike (2026-12-19): a slot 20 wide, 5 deep, right across the plate,
     // contoured inside by its walls' floor edges. The floor's two ends are the part's open edge:

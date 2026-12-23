@@ -56,6 +56,7 @@ mod tabs;
 pub mod thread;
 pub mod trace;
 mod trim;
+pub mod uncut;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
@@ -995,10 +996,15 @@ fn made<K: Regions>(
                 let keep = fixtures::KeepOut::new(fx, tool, passes);
                 let mut kept = Vec::new();
                 use solidcraft_math::prelude::*;
-                // The tool stays inside the walls (and the open slot's run-out): the loop is kept
-                // when no fixture's keep-out reaches inside them at the bottom.
+                // The tool's centre stays its radius and the stock left inside the walls (and the
+                // open slot's run-out): the loop is kept when no keep-out reaches the centres at
+                // the bottom. The walls themselves would leave out a loop whose neighbour only
+                // stands behind the wall (Verify Vera, 2026-12-22). No room for a centre at all is
+                // the strategy's to name.
+                let inset = r + passes.radial_stock_to_leave;
                 for (w, out) in walls {
-                    match keep.blocking(kernel, std::slice::from_ref(&w), passes.bottom)? {
+                    let centres = offset::offset_regions(kernel, std::slice::from_ref(&w), -inset)?;
+                    match keep.blocking(kernel, &centres, passes.bottom)? {
                         Some(fixture) => {
                             let at = w.outer.segs.first().map(|s| s.start()).unwrap_or_default();
                             findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
