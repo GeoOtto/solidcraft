@@ -13472,7 +13472,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::shell::covered(app, a)
             && !axes.contains(a)
         {
-            let _ = crate::feature_dims::drag_start(app, &proj, a);
+            // So does an engraving's text.
+            let _ = crate::feature_dims::drag_start(app, &proj, a) || crate::manufacture_engrave_view::start_drag(app, &proj, a);
         }
         // In Assemble mode Alt + left drag on a free part turns it (Shift too: about the grabbed
         // face's axis); a part that can't turn says why, as a plain drag does. Either way a drag
@@ -13631,6 +13632,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         && !crate::sketch_text_handles::dragging(app)
         && !crate::plane_resize::dragging()
         && !crate::feature_dims::dragging()
+        && !crate::manufacture_window::dragging_in_view(app)
     {
         // The release frame (#26394) moves a running box to where the button went up, from the
         // press kept beside it; it never starts one, so a box dropped earlier stays dropped.

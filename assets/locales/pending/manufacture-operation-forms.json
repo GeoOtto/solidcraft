@@ -362,7 +362,7 @@
     "ui.cam_op_tip_slope": "Walls steeper than this angle (from flat) get contour passes stepping down; flatter areas get passes stepping over.",
     "ui.cam_op_tip_spindle": "Spindle speed, in revolutions per minute.",
     "ui.cam_op_tip_spring_pass": "Run the last pass again at full depth to take out tool push-off, so the gauge goes in.",
-    "ui.cam_op_tip_start": "Where the text starts, in the setup's X and Y. Drag the box in the view to move it.",
+    "ui.cam_op_tip_start": "Where the text starts, in the setup's X and Y. Picking a face puts the text on its middle. Drag the box in the view to move it: it snaps to the face's middle, holes, edges and corners. Hold Ctrl to move it freely.",
     "ui.cam_op_tip_starts": "How many thread starts. Almost always 1; the lead is starts times pitch.",
     "ui.cam_op_tip_stepdown": "How deep each pass cuts.",
     "ui.cam_op_tip_stepdown_contour": "How deep each pass cuts. Blank or 0 cuts the whole depth in one pass.",
