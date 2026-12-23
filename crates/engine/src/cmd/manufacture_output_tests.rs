@@ -903,6 +903,14 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     // finds are the test's Face pass at Z-1 across the part's top).
     assert!(lines.iter().any(|w| w.contains("is not fully checked: fixture vise could not be read") && w.contains("no fixture library folder")), "{r}");
     assert!(!lines.iter().any(|w| w.contains("not checked against the part")), "{r}");
+    // A folder chosen since, with no edit to the design: toolpaths made without the fixture are
+    // out of date at once.
+    let stale = crate::cmd::manufacture_toolpath::out_of_date_operations;
+    assert!(stale(&s).is_empty());
+    s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
+    assert!(!stale(&s).is_empty());
+    s.cam_fixture_folder = None;
+    assert!(stale(&s).is_empty(), "the folder they were made with");
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));

@@ -257,7 +257,7 @@ fn solids_where(
             continue;
         }
         let Some(folder) = folder else {
-            skip(&mut out, "no fixture library folder is set".into());
+            skip(&mut out, "no fixture library folder is set, choose it in Preferences".into());
             continue;
         };
         if let Some(lib) = &library {

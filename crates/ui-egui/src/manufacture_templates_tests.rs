@@ -192,4 +192,11 @@ fn with_no_folder_set_everything_reads_the_shops_own_library() {
     TEST_SHOP.with(|s| *s.borrow_mut() = None);
     h.app.run("cam.program", json!({})).unwrap();
     assert_eq!(h.app.session.cam_fixture_folder, None);
+    // Live toolpaths copy the session with no command run: a frame of the window hands it over too.
+    // Spaces alone are no folder.
+    h.app.preferences.cam_fixture_library = "  ".into();
+    TEST_SHOP.with(|s| *s.borrow_mut() = Some(shop.clone()));
+    h.frames(1);
+    assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some(shop.as_str()));
+    TEST_SHOP.with(|s| *s.borrow_mut() = None);
 }

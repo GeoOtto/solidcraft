@@ -855,13 +855,17 @@ pub fn settle_holder(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
     }
 }
 
-/// Hands the engine the fixture library folder the forms read before each command, so Generate
-/// keeps the tool clear of the setups' library fixtures (none: they are named unchecked).
-pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, prefs: &crate::prefs::Prefs) {
+/// Hands the engine the fixture library folder the forms read, so Generate keeps the tool clear of
+/// the setups' library fixtures (none: they are named unchecked). Before each command, and each
+/// frame of the Manufacture window, whose workers copy the session without a command. True when
+/// the folder changed.
+pub(crate) fn sync_fixture_folder(session: &mut solidcraft_engine::Session, prefs: &crate::prefs::Prefs) -> bool {
     let folder = Some(crate::manufacture_fixture_view::folder_of(prefs, false)).filter(|f| !f.is_empty());
-    if session.cam_fixture_folder != folder {
+    let changed = session.cam_fixture_folder != folder;
+    if changed {
         session.cam_fixture_folder = folder;
     }
+    changed
 }
 
 #[cfg(test)]
