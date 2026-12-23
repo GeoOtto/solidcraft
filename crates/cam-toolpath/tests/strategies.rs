@@ -6934,6 +6934,47 @@ fn a_contour_keeps_a_face_mill_and_a_tools_shank_off_the_picked_part_over_its_ed
     }
 }
 
+/// Verify Vera (2026-12-23): each cutter is kept off the picked part by its own outline, up its
+/// flutes and body. One pass 5 deep round a 100 x 50 floor, its middle 5 off the end at X 100, and
+/// the part standing from a height over the tip up, beyond a gap.
+#[test]
+fn a_contour_keeps_each_cutter_off_the_picked_part_by_its_own_outline() {
+    let floor = region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
+    let of = |kind: ToolKind, more: &dyn Fn(&mut Tool)| {
+        let mut t = Tool { kind, ..tool() };
+        more(&mut t);
+        t
+    };
+    let made = |tool: &Tool, own: Vec<OwnSection>| {
+        let g = Geometry { regions: vec![floor.clone()], own_part: own, ..Default::default() };
+        generate(&K, &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), tool, &g).unwrap()
+    };
+    let blocked = |tp: &Toolpath| tp.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. } | FindingKind::PartNotKept { .. }));
+    let lollipop = of(ToolKind::LollipopMill, &|t| (t.flute_length, t.shaft_diameter) = (10.0, 4.0));
+    let thread = of(ToolKind::ThreadMill, &|t| (t.flute_length, t.shaft_diameter) = (6.0, 6.0));
+    let arbor = of(ToolKind::FaceMill, &|t| (t.flute_length, t.shoulder_length, t.shaft_diameter) = (4.0, 10.0, 4.0));
+    let no_shoulder = Tool { shoulder_length: 0.0, ..arbor.clone() };
+    let neck = of(ToolKind::FlatEndMill, &|t| (t.flute_length, t.neck_diameter, t.shaft_diameter) = (6.0, Some(9.0), 6.0));
+    // From this far over the tip, the part begins this far from the tool's middle.
+    for (what, tool, up, gap, hit) in [
+        ("a straight mill with room beside it", &tool(), 4.0, 5.5, false),
+        ("a lollipop's ball", &lollipop, 2.0, 4.8, true),
+        ("a lollipop's neck", &lollipop, 9.5, 3.5, false),
+        ("a thread mill's teeth", &thread, 4.0, 4.5, true),
+        ("a thread mill's shank", &thread, 7.0, 3.5, false),
+        ("a face mill's body under its shoulder", &arbor, 6.0, 4.5, true),
+        ("a face mill's arbor over its shoulder", &arbor, 11.0, 3.0, false),
+        ("a face mill of no given shoulder", &no_shoulder, 11.0, 3.0, true),
+        ("a neck wider than the shank", &neck, 7.0, 4.0, true),
+    ] {
+        let x = 105.0 + gap;
+        let regions = vec![region(rect(x, 0.0, 150.0, 50.0), vec![])];
+        let wall = OwnSection { name: "Part".into(), regions, bottom: up - 5.0, top: up - 5.0 + 20.0, over: None };
+        let tp = made(tool, vec![wall]);
+        assert_eq!(blocked(&tp), hit, "{what}: {:?}", tp.findings);
+    }
+}
+
 /// Fixtures the operation ignores: cuts are not kept off them.
 struct Ignoring(Boxes);
 
