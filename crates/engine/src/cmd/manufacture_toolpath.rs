@@ -49,6 +49,7 @@ use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 
+use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
 use super::manufacture_fixture_files::{Stamps, stamps_now};
 use crate::params::bad;
@@ -81,7 +82,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MeasureResult>)
         .noundo()
         .read_only()
-        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS)"),
+        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS); clear?: bool (also what its clearance and retract must stand over; before?: operation id, fixtures_ignored?: [name]) → clear {clearance, retract: {top, by: part|stock|fixture, fixture?}, stock: left|raw|raw_for_now|unread, ignored?, unread: [{name, why}]}"),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -251,7 +252,7 @@ impl Frame {
 
     /// A design point as read from this frame's zero: [`Frame::point_in`] with what is only
     /// rounding taken as 0, so a point at zero never reads "-0.000".
-    pub(crate) fn from_zero(&self, p: Vec3) -> [f64; 3] {
+    pub(crate) fn seen_from_zero(&self, p: Vec3) -> [f64; 3] {
         self.point_in([p.x, p.y, p.z]).map(|v| if v.abs() < 1e-9 { 0.0 } else { v })
     }
 
@@ -301,7 +302,7 @@ fn span(heights: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
 
 /// A planar face whose outward normal is along `frame`'s +Z: a pocket floor. Its regions.
 pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
-    let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face) else {
+    let Some(FaceSurface::Plane { normal, point }) = true_shape::face_surface(&b.body, face) else {
         return Err(format!("`{reference}` is not a flat face"));
     };
     if dot(arr(normal.vec()), frame.z) < 1.0 - 1e-9 {
@@ -331,7 +332,7 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
     if regions.iter().all(|r| r.holes.is_empty() && bites(r).is_empty()) {
         return Ok(regions);
     }
-    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return Ok(regions) };
+    let Some(FaceSurface::Plane { point, .. }) = true_shape::face_surface(&b.body, face) else { return Ok(regions) };
     let at = frame.height(point);
     let up = CLOSED_IN_ABOVE.max(section_clearance(b));
     // Nothing of the part above the floor at all reads as an empty section.
@@ -500,24 +501,31 @@ fn lies_in(region: &Region2, other: &Region2) -> bool {
 /// or a closed pocket's floor), never out where the part ends.
 fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
     use solidcraft_math::prelude::*;
-    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
+    let Some(FaceSurface::Plane { point, .. }) = true_shape::face_surface(&b.body, face) else { return false };
     let floor = frame.height(point);
     let up = CLOSED_IN_ABOVE.max(section_clearance(b));
     let heights = [floor + up, floor + 3.0 * up, floor + 10.0 * up];
     let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
+    // A free-form wall's outline is read as an arc by itself at the floor and above it.
+    let around = b.body.topology().face_edge_loops(face).unwrap_or_default();
+    let free = around.into_iter().flatten().any(|(e, _)| true_shape::is_free_form_edge(&b.body, e as usize));
+    let loose = if free { resolve::TRUE_SHAPE } else { resolve::ON_PLANE };
     !points.is_empty()
         && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
             let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else { return false };
             let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
-            points.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+            points.iter().all(|p| {
+                matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary))
+                    || resolve::near_loop(&inside.outer, *p, loose)
+            })
         })
 }
 
 /// Whether the part stands up beside the picked face `region` (of `face` of `b`), whatever sides
 /// are open: a floor to cut, not a top or an outline the stock round it is cleared from.
 fn walls_beside(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
-    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
+    let Some(FaceSurface::Plane { point, .. }) = true_shape::face_surface(&b.body, face) else { return false };
     let floor = frame.height(point);
     let up = CLOSED_IN_ABOVE.max(section_clearance(b));
     let Ok(section) = section_clear(frame, b, &[floor + up, floor + 3.0 * up, floor + 10.0 * up]) else { return false };
@@ -713,7 +721,7 @@ fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usiz
     let mut chamfer = None;
     let mut wall = false;
     for f in faces.iter().map(|f| *f as usize) {
-        match solidcraft_kernel::face_surface(&b.body, f) {
+        match true_shape::face_surface(&b.body, f) {
             // A flat face tilted toward the spindle: its angle from the axis is asin(n . z).
             Some(FaceSurface::Plane { normal, .. }) => {
                 let c = along(normal.vec());
@@ -759,7 +767,7 @@ fn chamfer_edge(st: &ModelState, bodies: &[String], frame: &Frame, reference: &s
     let all = b.body.edge_faces_and_points();
     let Some((faces, pts)) = all.get(index) else { return Ok(ChamferEdge::Other) };
     let flat = faces.iter().any(|f| {
-        matches!(solidcraft_kernel::face_surface(&b.body, *f as usize), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
+        matches!(true_shape::face_surface(&b.body, *f as usize), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
     });
     if flat {
         return Ok(ChamferEdge::Flat);
@@ -805,8 +813,9 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 Vec2::new(q[0], q[1])
             })
             .collect();
+        let tol = if true_shape::is_free_form_edge(&b.body, index) { resolve::TRUE_SHAPE } else { resolve::ON_PLANE };
         let level = faces.iter().map(|f| *f as usize).find(|f| {
-            matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
+            matches!(true_shape::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
         });
         // The loops to look in: the flat face's own outline, or for an edge under a modelled
         // chamfer, the part's section at the edge's height (the wall's outline there), then a
@@ -815,7 +824,8 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
             Some(face) => {
                 let plane = frame.plane_at(z)?;
                 let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
-                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z, 0.0)
+                let regions = on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect();
+                (Some(face), resolve::lines_and_arcs(regions, resolve::TRUE_SHAPE), z, 0.0)
             }
             None => {
                 if !any_level && modelled_chamfer(b, frame, faces).is_none() {
@@ -831,7 +841,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                     if regions.iter().any(|r| {
                         std::iter::once(&r.outer)
                             .chain(r.holes.iter())
-                            .any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local))
+                            .any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local, tol))
                     }) {
                         break;
                     }
@@ -863,7 +873,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 };
                 let alone = Region2 { outer, holes: Vec::new() };
                 // Each of the edge's points lies on this loop.
-                if !edge_on_loop(&alone, &local) {
+                if !edge_on_loop(&alone, &local, tol) {
                     continue;
                 }
                 hit = true;
@@ -911,10 +921,12 @@ fn included_degrees(angle: f64) -> String {
 /// Whether every point of an edge (in the loop's plane) lies on `alone`'s outline: exactly, as the
 /// kernel decides, or within the plane tolerance, since points read back from a body carry
 /// rounding noise (about 1e-13 mm on George's plate) that can read as just inside or outside.
-fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
+/// `tol` is [`resolve::ON_PLANE`], or [`resolve::TRUE_SHAPE`] for the points of a free-form edge,
+/// which run that close to the arc or line the outline has for it.
+fn edge_on_loop(alone: &Region2, points: &[Vec2], tol: f64) -> bool {
     points
         .iter()
-        .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, resolve::ON_PLANE))
+        .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, tol))
 }
 
 /// The picked `edges` of a 2D contour with `open_chain` set, read as open chains (Verify Vera,
@@ -1087,7 +1099,7 @@ fn edge_chains_read(
             // level edge will do, whatever faces meet there (a circle
             // between a straight cylinder and a radius).
             let flat = faces.iter().map(|f| *f as usize).find(|f| {
-                matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
+                matches!(true_shape::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
             });
             let step = CHAIN_PROBE.max(section_clearance(b));
             for attempt in 0..4 {
@@ -1522,7 +1534,7 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
 
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.
 fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<(Hole, f64), String> {
-    let Some(FaceSurface::Cylinder { origin, axis, radius }) = solidcraft_kernel::face_surface(&b.body, face) else {
+    let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, face) else {
         return Err(format!("`{reference}` is not a cylindrical hole wall"));
     };
     if dot(arr(axis.vec()), frame.z).abs() < 1.0 - 1e-9 {
@@ -1538,9 +1550,11 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
 }
 
 /// Whether two round walls, each by its centre and its sizes (diameter, top, depth: mm), are one:
-/// each half of a wall says its own axis and radius, and a file's differ in the last digits.
+/// each half of a wall says its own axis and radius, and a file's differ in the last digits, or
+/// drawn free-form by as much as [`resolve::TRUE_SHAPE`] lets them stray.
 fn same_round<const N: usize>(a: (Vec2, [f64; N]), b: (Vec2, [f64; N])) -> bool {
-    (a.0.x - b.0.x).abs() <= 1e-6 && (a.0.y - b.0.y).abs() <= 1e-6 && a.1.iter().zip(b.1).all(|(x, y)| (x - y).abs() <= 1e-6)
+    let one = |x: f64, y: f64| (x - y).abs() <= resolve::TRUE_SHAPE;
+    one(a.0.x, b.0.x) && one(a.0.y, b.0.y) && a.1.iter().zip(b.1).all(|(x, y)| one(*x, y))
 }
 
 /// Whether two bores open up the same cone, or neither does: a countersink over a hole of its
@@ -1648,16 +1662,18 @@ fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hol
     solidcraft_cam_toolpath::drill::OPEN_ALL
 }
 
-/// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
+/// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`: within
+/// [`resolve::TRUE_SHAPE`], since a free-form hole's centre is fitted.
 fn round_about(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> Option<bool> {
-    let (origin, axis, cylinder) = match solidcraft_kernel::face_surface(&b.body, face)? {
+    let (origin, axis, cylinder) = match true_shape::face_surface(&b.body, face)? {
         FaceSurface::Cylinder { origin, axis, .. } => (origin, axis, true),
         FaceSurface::Cone { apex, axis, .. } => (apex, axis, false),
         _ => return None,
     };
     let o = frame.point_in(arr(origin));
     let along = dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9;
-    (along && ((o[0] - at.x).powi(2) + (o[1] - at.y).powi(2)).sqrt() < 1e-6).then_some(cylinder)
+    let (dx, dy) = (o[0] - at.x, o[1] - at.y);
+    (along && (dx * dx + dy * dy).sqrt() < resolve::TRUE_SHAPE).then_some(cylinder)
 }
 
 /// The faces of `b` that share an edge with `face`, with that edge's points.
@@ -1743,7 +1759,7 @@ fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str
 pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<(Vec2, f64, f64), String> {
     use solidcraft_kernel::api::record::brep::Curve;
     let exact =
-        b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
+        true_shape::edge_exact(&b.body, index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
     let Curve::Circle { frame: c, radius } = &exact.curve else {
         return Err(format!("`{reference}` is not round: pick a hole's round top edge"));
     };
@@ -1764,7 +1780,7 @@ pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &s
 pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
     let points = face_edge_points(&b.body, face);
     let (bottom, top) = span(points.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
-    match solidcraft_kernel::face_surface(&b.body, face) {
+    match true_shape::face_surface(&b.body, face) {
         Some(FaceSurface::Plane { normal, point }) => {
             let n = arr(normal.vec());
             if dot(n, frame.z) > 1.0 - 1e-9 {
@@ -1881,7 +1897,9 @@ const THIN_SLAB: f64 = 1e-4;
 /// end, a flat face (only at a slab's ends), an upright face (a plane or a cylinder along the
 /// tool axis, whose trace lies on the end sections' edges) or a sloped face (inside its box).
 /// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
-/// is taken at its box, larger than it is, never smaller.
+/// is taken at its box, larger than it is, never smaller. A free-form wall that is an upright
+/// plane or cylinder within .0001 in (`resolve::TRUE_SHAPE`) counts as upright, so between the
+/// sections it may reach that much past the prism; at its box it would fill its own hole.
 ///
 /// A slab the kernel can't section at any height (an edge a hair off level runs through it, where
 /// a fillet dies out in a wall: George's bar, 2026-12-23) is taken as all that stands over it: the
@@ -1919,7 +1937,7 @@ fn prisms_read(
     let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
     let mut flat: Vec<(f64, usize)> = Vec::new();
     for face in 0..b.body.face_count() {
-        match solidcraft_kernel::face_surface(&b.body, face) {
+        match true_shape::face_surface(&b.body, face) {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
                 if dot(arr(normal.vec()), frame.z) > 0.0 {
@@ -2110,7 +2128,7 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     let mut levels: Vec<f64> = edges.map(|(lo, hi)| vec![lo, hi]).unwrap_or_default();
     let mut sloped: Vec<(f64, f64)> = Vec::new();
     for face in 0..b.body.face_count() {
-        match solidcraft_kernel::face_surface(&b.body, face) {
+        match true_shape::face_surface(&b.body, face) {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
                 continue;
@@ -2744,7 +2762,14 @@ fn geometry(
                     match bore_hole(frame, b, i, reference, *internal, bottom) {
                         Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
                         Ok(h) if h.cone.is_some() => Err(format!("`{reference}`: the cone does not go all the way round, so it can't be bored")),
-                        Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), b.name.clone())),
+                        Ok(h) => {
+                            let w = wall_loop(frame, b, i, reference)?;
+                            // A hole whose wall is in free-form halves is one whole hole.
+                            Ok(match round_loop(&w) {
+                                Some((at, diameter)) => (Some(BoreHole { at, diameter, full: true, ..h }), None, b.name.clone()),
+                                None => (None, Some(w), b.name.clone()),
+                            })
+                        }
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
@@ -2869,7 +2894,7 @@ fn geometry(
 
 /// Whether `face` of `b` is a flat or round wall along `frame`'s tool axis.
 fn is_plain_wall(frame: &Frame, b: &ModelBody, face: usize) -> bool {
-    match solidcraft_kernel::face_surface(&b.body, face) {
+    match true_shape::face_surface(&b.body, face) {
         Some(FaceSurface::Cylinder { axis, .. }) => dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9,
         _ => super::manufacture_plane::flat_wall(&b.body, face, frame.z),
     }
@@ -2890,8 +2915,18 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
     if !is_plain_wall(frame, b, face) {
         return Err(format!("`{reference}` is not a wall along the tool axis: pick the slot's walls"));
     }
-    let edges: Vec<Vec<Vec3>> =
-        b.body.edge_faces_and_points().into_iter().filter(|(fs, _)| fs.iter().any(|f| *f as usize == face)).map(|(_, pts)| pts).collect();
+    let mut free = false;
+    let edges: Vec<Vec<Vec3>> = b
+        .body
+        .edge_faces_and_points()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (fs, _))| fs.iter().any(|f| *f as usize == face))
+        .map(|(i, (_, pts))| {
+            free |= true_shape::is_free_form_edge(&b.body, i);
+            pts
+        })
+        .collect();
     let (lo, hi) =
         span(edges.iter().flatten().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
     if hi - lo <= 1e-6 {
@@ -2914,22 +2949,39 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
     // half way down the slot) the kernel refuses it, so at a quarter and three quarters then.
     let at = |share: f64| lo + (hi - lo) * share;
     let section = section_clear(frame, b, &[at(0.5), at(0.25), at(0.75)]).map_err(|e| format!("`{reference}`: {e}"))?;
+    let tol = if free { resolve::TRUE_SHAPE } else { resolve::ON_PLANE };
     for region in &section {
-        if on
-            .iter()
-            .all(|p| matches!(Solidcore.region_place(&Region2 { outer: region.outer.clone(), holes: Vec::new() }, *p), Ok(RegionPlace::Boundary)))
-        {
+        if edge_on_loop(&Region2 { outer: region.outer.clone(), holes: Vec::new() }, &on, tol) {
             return Ok(Walls::Outside(region.outer.clone(), on));
         }
         for lp in &region.holes {
             let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else { continue };
             let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
-            if on.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Boundary))) {
+            if edge_on_loop(&inside, &on, tol) {
                 return Ok(Walls::Closed(inside));
             }
         }
     }
     Err(format!("`{reference}`: no closed loop of walls runs through it"))
+}
+
+/// The centre and diameter of the whole round hole the loop `w` of walls is: arcs about one
+/// centre, of one radius, all the way round. `None` for any other loop.
+fn round_loop(w: &Walls) -> Option<(Vec2, f64)> {
+    use solidcraft_math::prelude::*;
+    let Walls::Closed(w) = w else { return None };
+    let Some(Seg2::Arc { center, radius, .. }) = w.outer.segs.first().copied() else { return None };
+    let mut turn = 0.0;
+    for s in &w.outer.segs {
+        match *s {
+            Seg2::Arc { center: c, radius: r, sweep, .. } if c.dist(center) <= resolve::ON_PLANE && (r - radius).abs() <= resolve::ON_PLANE => {
+                turn += sweep;
+            }
+            _ => return None,
+        }
+    }
+    let whole = w.holes.is_empty() && (f64::abs(turn) - std::f64::consts::TAU).abs() < 1e-6;
+    whole.then_some((center, 2.0 * radius))
 }
 
 /// Whether two wall loops are the same loop (the same sides, from wherever each starts).
@@ -3093,7 +3145,7 @@ fn round_wall(frame: &Frame, b: &ModelBody, face: usize, reference: &str, at: Ve
 /// The cone `face` is, opening up the tool axis: its axis in `frame`'s XY plane, and its sizes and
 /// heights there. `None` for any other surface.
 fn cone_of(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Option<(Vec2, Cone)>, String> {
-    let Some(FaceSurface::Cone { apex, axis, half_angle }) = solidcraft_kernel::face_surface(&b.body, face) else {
+    let Some(FaceSurface::Cone { apex, axis, half_angle }) = true_shape::face_surface(&b.body, face) else {
         return Ok(None);
     };
     let up = dot(arr(axis.vec()), frame.z);
@@ -3273,11 +3325,14 @@ fn pieces_go_round(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> bool 
 /// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,
 /// in design coordinates; `None` when the edge can't be read exactly.
 fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> {
-    let e = b.body.edge_exact(index)?;
+    let e = true_shape::edge_exact(&b.body, index)?;
     let c = solidcraft_kernel::record_curve(e.parameters()).ok()?;
     let [t0, t1] = e.interval;
     (0..=n).map(|k| c.point(t0 + (t1 - t0) * k as f64 / n as f64).map(|p| [p.x, p.y, p.z])).collect()
 }
+
+/// Steps along a free-form edge read for the line or arc it is.
+const FREE_FORM_POINTS: usize = 96;
 
 /// Whether operation `oi` of `setup` reads what earlier operations left: an inside thread mill
 /// asks whether they opened its holes ([`opened_before`]), and an inside bore starts
@@ -3623,8 +3678,22 @@ fn strategy_of(op: &Operation) -> Option<&Strategy> {
 /// A level edge (a line or a circular arc) at right angles to the tool axis, as one segment in
 /// `frame`'s XY plane, for a trace. A free-form edge is refused by name.
 fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> std::result::Result<Seg2, String> {
-    let exact = b.body.edge_exact(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+    let exact = true_shape::edge_exact(&b.body, index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
     use solidcraft_kernel::api::record::brep::Curve;
+    let read = |n: usize| -> std::result::Result<Vec<[f64; 3]>, String> {
+        let pts = exact_points(b, index, n).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+        Ok(pts.into_iter().map(|q| frame.point_in(q)).collect())
+    };
+    // A free-form edge that is a level line or arc within .0001 in: that, between its own ends.
+    if true_shape::is_free_form_edge(&b.body, index) && !matches!(exact.curve, Curve::Spline { .. } | Curve::RationalSpline { .. }) {
+        let pts = read(FREE_FORM_POINTS)?;
+        let level = span(pts.iter().map(|p| p[2])).is_some_and(|(lo, hi)| hi - lo <= resolve::ON_PLANE);
+        let flat: Vec<Vec2> = pts.iter().map(|p| Vec2::new(p[0], p[1])).collect();
+        return level
+            .then(|| resolve::line_or_arc(&flat, resolve::TRUE_SHAPE))
+            .flatten()
+            .ok_or_else(|| format!("`{reference}` is not level: a trace follows edges at right angles to the tool axis"));
+    }
     let circle = match &exact.curve {
         Curve::Line { .. } => None,
         Curve::Circle { frame: c, radius } => {
@@ -3639,11 +3708,7 @@ fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> st
     };
     // Its ends and the way round it goes, off its own exact curve: start, quarter, middle,
     // three quarters, end.
-    let pts: Vec<[f64; 3]> = exact_points(b, index, 4)
-        .ok_or_else(|| format!("`{reference}`: the edge could not be read"))?
-        .into_iter()
-        .map(|q| frame.point_in(q))
-        .collect();
+    let pts = read(4)?;
     solidcraft_cam_toolpath::resolve::level_edge(&pts, circle).map_err(|e| format!("`{reference}`: {e}"))
 }
 
@@ -4005,8 +4070,6 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if !rest && !finish {
         return None;
     }
-    let mut chain = vec![si];
-    let mut k = si;
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
@@ -4014,6 +4077,14 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
         return None;
     }
+    Some(stock_chain(mfg, si))
+}
+
+/// The setups whose operations make setup `si`'s stock, first to run first: itself, and before it
+/// each setup whose leftover stock that one starts from.
+fn stock_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize) -> Vec<usize> {
+    let mut chain = vec![si];
+    let mut k = si;
     while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
         // Only a setup that runs earlier, each once: a loop of setups is a broken design.
         match mfg.setups.iter().position(|su| su.id == *earlier) {
@@ -4025,7 +4096,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
         }
     }
     chain.reverse();
-    Some(chain)
+    chain
 }
 
 /// The setup whose own stock the setups of `chain` (first to run first) cut, or `None` when a face
@@ -4155,6 +4226,21 @@ fn stock_before(
         }
         made.push((k, runs));
     }
+    stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped))
+}
+
+/// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`
+/// ([`kept_process`]).
+fn stock_of(
+    s: &Session,
+    st: &ModelState,
+    chain: &[usize],
+    asked: &str,
+    made: &[(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)],
+    skipped: &[(String, String)],
+    stop: Stop<'_>,
+) -> std::result::Result<Arc<ProcessEnds>, String> {
+    let mfg = &s.doc.manufacture;
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for &k in chain {
@@ -4168,14 +4254,57 @@ fn stock_before(
     }
     let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
         solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
-    let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
+    let stock = kept_process(s, asked, made, skipped, &shapes, &bodies, &|| stopped(stop))?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }
-    if stock.after_setup(&asked).is_none() {
+    if stock.after_setup(asked).is_none() {
         return Err("the simulation did not reach this setup".into());
     }
-    Ok((stock, skipped))
+    Ok(stock)
+}
+
+/// The highest point of the stock the operations before `oi` of setup `si` left, along the Z of
+/// `work_plane` (or the WCS). Makes no toolpath: `Ok(None)` while one of them has no current one,
+/// to be asked again when [`toolpaths_made`] moves. Else the stock's top and how much of it can be
+/// the conservative copy's own skin over a floor that was cut; `None` inside when nothing is left.
+///
+/// # Errors
+/// The simulation's refusal, or that it was stopped.
+pub(crate) fn stock_left_top(
+    s: &Session,
+    st: &ModelState,
+    si: usize,
+    oi: usize,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> std::result::Result<Option<Option<(f64, f64)>>, String> {
+    let mfg = &s.doc.manufacture;
+    let setup = mfg.setups.get(si).ok_or("the setup is not in the program")?;
+    let chain = stock_chain(mfg, si);
+    let mut skipped = Vec::new();
+    let mut made = Vec::new();
+    for &k in &chain {
+        let Some(su) = mfg.setups.get(k) else { continue };
+        let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
+        let mut runs = Vec::new();
+        for o in ops.iter().filter(|o| !o.suppressed && !matches!(strategy_of(o), Some(Strategy::ManualNc(_)))) {
+            let Some(tool) = mfg.tool(&o.tool) else {
+                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                continue;
+            };
+            let Some(t) = current_toolpath_in(s, st, &o.id) else { return Ok(None) };
+            match t.findings.iter().find_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why.clone()) } else { None }) {
+                Some(why) => skipped.push((o.name.clone(), why)),
+                None => runs.push((t, tool, o.id.as_str())),
+            }
+        }
+        made.push((k, runs));
+    }
+    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, stop.map_or(Stop::NEVER, Stop::on))?;
+    let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
+    let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
+    Ok(Some(Remaining::top(&left).map(|top| (top, left.floor_skin()))))
 }
 
 /// The conservative in-process stock (each setup's end and every operation's report) of the
@@ -5603,7 +5732,7 @@ const LIBRARY_HITS: usize = 200;
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
-pub(super) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+pub(crate) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
     match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
@@ -6050,7 +6179,7 @@ pub(crate) fn operation_setup_frame(s: &Session, operation: &str) -> Option<(Str
 /// Z. `None` as [`operation_setup_frame`] gives it.
 pub fn design_to_operation_setup(s: &Session, operation: &str, p: Vec3) -> Option<(String, [f64; 3])> {
     let (name, frame) = operation_setup_frame(s, operation)?;
-    Some((name, frame.from_zero(p)))
+    Some((name, frame.seen_from_zero(p)))
 }
 
 /// Where a design ray (`origin`, `direction`, as the viewport's pick ray gives it) meets the plane
@@ -6674,7 +6803,7 @@ pub(crate) fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, referen
     match locate(st, &setup.part_bodies, reference, RefKind::Face) {
         Ok((b, face)) => {
             let zs = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)));
-            match solidcraft_kernel::face_surface(&b.body, face) {
+            match true_shape::face_surface(&b.body, face) {
                 Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                     let z = frame.height(point);
                     Ok(item(MeasuredKind::Plane, (z, z), None))
@@ -6735,7 +6864,12 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
-    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
+    let clear = r.clear.then(|| {
+        let plane = r.work_plane.map(|w| (w.origin, w.x_axis, w.z_axis));
+        super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, None)
+    });
+    let clear = clear.transpose().map_err(|e| bad(CMD, e))?;
+    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom, clear }))
 }
 
 /// Runs `job(0..n)` on the kernel's own threads, one for each core CAM work may take (adaptive clearing's separate

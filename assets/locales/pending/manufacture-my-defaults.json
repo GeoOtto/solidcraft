@@ -25,7 +25,7 @@
     "ui.cam_my_make": "Make this my default: {value}",
     "ui.cam_my_make_this": "Make this my default",
     "ui.cam_my_of_diameter": "{value} of tool diameter",
-    "ui.cam_my_over_top": "{value} over the top",
+    "ui.cam_my_over_top": "{value} above the highest point",
     "ui.cam_my_unread": "This doesn't read as a value."
   },
   "ar": {
@@ -54,7 +54,7 @@
     "ui.cam_my_make": "اجعل هذه قيمتي الافتراضية: {value}",
     "ui.cam_my_make_this": "اجعل هذه قيمتي الافتراضية",
     "ui.cam_my_of_diameter": "{value} من قطر الأداة",
-    "ui.cam_my_over_top": "{value} فوق السطح العلوي",
+    "ui.cam_my_over_top": "{value} فوق أعلى نقطة",
     "ui.cam_my_unread": "لا يمكن قراءة هذا كقيمة."
   },
   "de": {
@@ -83,7 +83,7 @@
     "ui.cam_my_make": "Als meinen Standard festlegen: {value}",
     "ui.cam_my_make_this": "Als meinen Standard festlegen",
     "ui.cam_my_of_diameter": "{value} des Werkzeugdurchmessers",
-    "ui.cam_my_over_top": "{value} über der Oberkante",
+    "ui.cam_my_over_top": "{value} über dem höchsten Punkt",
     "ui.cam_my_unread": "Das lässt sich nicht als Wert lesen."
   },
   "he": {
@@ -112,7 +112,7 @@
     "ui.cam_my_make": "קביעה כברירת המחדל שלי: {value}",
     "ui.cam_my_make_this": "קביעה כברירת המחדל שלי",
     "ui.cam_my_of_diameter": "{value} מקוטר הכלי",
-    "ui.cam_my_over_top": "{value} מעל החלק העליון",
+    "ui.cam_my_over_top": "{value} מעל הנקודה הגבוהה ביותר",
     "ui.cam_my_unread": "לא ניתן לקרוא זאת כערך."
   },
   "ja": {
@@ -141,7 +141,7 @@
     "ui.cam_my_make": "自分の既定値にする: {value}",
     "ui.cam_my_make_this": "自分の既定値にする",
     "ui.cam_my_of_diameter": "工具径の {value}",
-    "ui.cam_my_over_top": "上面から {value} 上",
+    "ui.cam_my_over_top": "最も高い点から {value} 上",
     "ui.cam_my_unread": "値として読み取れません。"
   },
   "ko": {
@@ -170,7 +170,7 @@
     "ui.cam_my_make": "내 기본값으로 설정: {value}",
     "ui.cam_my_make_this": "내 기본값으로 설정",
     "ui.cam_my_of_diameter": "공구 지름의 {value}",
-    "ui.cam_my_over_top": "윗면에서 {value} 위",
+    "ui.cam_my_over_top": "가장 높은 점에서 {value} 위",
     "ui.cam_my_unread": "값으로 읽을 수 없습니다."
   },
   "vi": {
@@ -199,7 +199,7 @@
     "ui.cam_my_make": "Đặt làm mặc định của tôi: {value}",
     "ui.cam_my_make_this": "Đặt làm mặc định của tôi",
     "ui.cam_my_of_diameter": "{value} đường kính dao",
-    "ui.cam_my_over_top": "{value} phía trên mặt trên",
+    "ui.cam_my_over_top": "{value} phía trên điểm cao nhất",
     "ui.cam_my_unread": "Không đọc được giá trị này."
   },
   "zh": {
@@ -228,7 +228,7 @@
     "ui.cam_my_make": "设为我的默认值：{value}",
     "ui.cam_my_make_this": "设为我的默认值",
     "ui.cam_my_of_diameter": "刀具直径的 {value}",
-    "ui.cam_my_over_top": "顶面以上 {value}",
+    "ui.cam_my_over_top": "最高点以上 {value}",
     "ui.cam_my_unread": "无法识别为数值。"
   }
 }

@@ -559,6 +559,62 @@ fn comp_at_the_control_on_a_strategy_without_leads_is_cut_as_computer_and_named(
     assert!(tp.control_profile.is_none());
 }
 
+/// The heights the tool rises to between one compensated span and the next (mm).
+fn lifts_between_spans(moves: &[Move]) -> Vec<f64> {
+    let spans = solidcraft_cam_model::compensation_spans(moves).unwrap();
+    spans.windows(2).map(|w| moves[w[0].lead_out..w[1].lead_in].iter().map(|m| m.to[2]).fold(f64::NEG_INFINITY, f64::max)).collect()
+}
+
+#[test]
+fn a_chamfer_with_comp_at_two_heights_or_on_a_modelled_chamfer_leads_each_loop() {
+    // Verify Vera (2026-12-23), in inches: a 2 x 2 plate at Z 0 with a boss 1 in across standing
+    // .400 over it, and a 2 x 2 plate whose edge has a .020 chamfer in the model. A .250 90
+    // degree chamfer mill, .010 wide, .040 tip offset, Wear.
+    const INCH: f64 = 25.4;
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 0.25 * INCH;
+    let chamfer = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 0.01 * INCH,
+        tip_offset: 0.04 * INCH,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        open_chain: false,
+    };
+    let plate = region(rect(-INCH, -INCH, INCH, INCH), vec![]);
+    let boss = region(circle(v(0.0, 0.0), 0.5 * INCH), vec![]);
+    let two = Geometry { regions: vec![plate.clone(), boss], region_tops: vec![0.0, 0.4 * INCH], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate], region_chamfers: vec![0.02 * INCH], top: Some(0.0), ..Default::default() };
+    // Each loop's depth: its own top, less the whole width and the tip offset.
+    for (what, geo, depths) in [("two heights", two, vec![0.35, -0.05]), ("modelled chamfer", modelled, vec![-0.07])] {
+        let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Wear), &t, &geo).unwrap();
+        assert!(!solidcraft_cam_model::comp_left_off(&tp.findings), "{what}: {:?}", tp.findings);
+        let spans = solidcraft_cam_model::compensation_spans(&tp.moves).unwrap();
+        let at: Vec<f64> = spans.iter().map(|s| tp.moves[s.lead_in].to[2] / INCH).collect();
+        assert!(at.len() == depths.len() && at.iter().zip(&depths).all(|(a, d)| (a - d).abs() < 1e-9), "{what}: {at:?}");
+        for ((a, b), (c, d), _, _) in span_leads(&tp.moves) {
+            assert!((a.dist(b) - 0.1 * INCH).abs() < 1e-9 && (c.dist(d) - 0.1 * INCH).abs() < 1e-9, "{what}: {a:?} {b:?} {c:?} {d:?}");
+        }
+        for s in &spans {
+            let z = tp.moves[s.lead_in].to[2];
+            assert!(tp.moves[s.lead_in..=s.lead_out].iter().all(|m| m.kind.is_marker() || (m.to[2] - z).abs() < 1e-12), "{what}");
+        }
+        // Every cut is compensated: feeds outside the spans only go straight down.
+        for (i, m) in tp.moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })) {
+            let from = tp.moves[..i].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
+            let down = (m.to[0] - from[0]).abs() < 1e-9 && (m.to[1] - from[1]).abs() < 1e-9;
+            assert!(down || spans.iter().any(|s| (s.lead_in..=s.lead_out).contains(&i)), "{what}: move {i} {m:?}");
+        }
+        // Between loops the tool is up at the retract height over the higher loop, the boss's top.
+        let lifts = lifts_between_spans(&tp.moves);
+        assert!(lifts.len() + 1 == spans.len() && lifts.iter().all(|z| (z - (0.4 * INCH + 15.0)).abs() < 1e-9), "{what}: {lifts:?}");
+    }
+}
+
 #[test]
 fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     // The plate outside and a 19 mm hole picked as an opening, with a .25 90° chamfer mill (d =
@@ -1800,6 +1856,68 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
         }
     }
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
+}
+
+/// At a load over the tool's radius the last pass along a wall leaves the tool some of its width:
+/// the thin wall it would leave goes with it only up to half of what the load leaves of the tool
+/// (George's 1.5 in on a 2 in tool, 2026-12-23: it took up to 2.25). A wall thicker than that gets a
+/// pass of its own: come down beside, not on it, and none of it left standing.
+#[test]
+fn adaptive_last_pass_at_a_heavy_load_is_never_as_wide_as_the_tool() {
+    let (r, ae, w) = (5.0, 7.5, 100.0);
+    // What the strip along the wall is over the load: past the cap (1.25), up to half the load.
+    for over in [1.5, 2.0, 3.0] {
+        let h = ae + over;
+        let tc = vec![region(rect(-3.0 * r, r, w + 3.0 * r, h + 3.0 * r), vec![])];
+        let beside = [region(rect(-r - 0.01, 0.0, w + r + 0.01, h + r + 0.01), vec![])];
+        let air = K.region_boolean(&tc, &beside, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+        let material = vec![region(rect(0.0, 0.0, w, h), vec![])];
+        let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+        let moves = adaptive::clear_level_air(
+            &K,
+            adaptive::Area::ToolCentre(&tc),
+            Some(&material),
+            Cutter { radius: r, centre_cutting: None },
+            -2.0,
+            ae,
+            &feeds(),
+            &entry,
+            adaptive::FrontStyle::default(),
+            Stop::NEVER,
+            &|_| {},
+            None,
+            Some(&air),
+        )
+        .unwrap()
+        .0;
+        // The stock as cells, and what each step takes that none before it took.
+        const CELL: f64 = 0.25;
+        let mut left: std::collections::HashSet<(i64, i64)> =
+            (0..(w / CELL) as i64).flat_map(|i| (0..(h / CELL) as i64).map(move |j| (i, j))).collect();
+        let reach = (r / CELL) as i64 + 1;
+        let mut widest = 0.0f64;
+        for m in moves.windows(2).filter(|m| m[1].to[2] <= -2.0 + 1e-9) {
+            let (a, b) = (v(m[0].to[0], m[0].to[1]), v(m[1].to[0], m[1].to[1]));
+            let n = (a.dist(b) / 0.5).ceil().max(1.0) as usize;
+            for k in 1..=n {
+                let p = a + (b - a) * (k as f64 / n as f64);
+                let (i, j) = ((p.x / CELL) as i64, (p.y / CELL) as i64);
+                let mut took = 0;
+                for (i, j) in (i - reach..=i + reach).flat_map(|i| (j - reach..=j + reach).map(move |j| (i, j))) {
+                    let at = v((i as f64 + 0.5) * CELL, (j as f64 + 0.5) * CELL);
+                    took += usize::from(at.dist(p) < r && left.remove(&(i, j)));
+                }
+                let took = took as f64 * CELL * CELL;
+                if a.dist(b) < 1e-9 {
+                    assert!(took < 0.5, "{over}: {took} mm2 under a landing at {b:?}");
+                } else if p.x > 2.0 * r && p.x < w - 2.0 * r {
+                    widest = widest.max(took / (a.dist(b) / n as f64));
+                }
+            }
+        }
+        assert!(left.is_empty(), "{over}: {} cells left standing", left.len());
+        assert!(widest < ae + (2.0 * r - ae) / 2.0 + 0.1, "{over}: a pass {widest} wide");
+    }
 }
 
 /// Levels with the same area, stock and air share the passes worked out for the first of them, and

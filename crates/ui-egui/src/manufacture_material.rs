@@ -4,10 +4,14 @@
 //! matches a material's name or alias picks it. The typed words are kept as the job's own
 //! (`material_text`), so a material the file lacks is still recorded.
 
+use std::sync::{Arc, OnceLock};
+
 use serde_json::{Value, json};
+use solidcraft_engine::Session;
 
 use crate::SolveApp;
 use crate::manufacture_page as page;
+use crate::manufacture_shop_feeds as shop_feeds;
 use crate::ui_kit;
 
 /// How a name is compared: the tool library's own rule (`cam_library::materials::normalise`,
@@ -26,6 +30,9 @@ pub struct Entry {
     pub missing: bool,
 }
 
+/// What `cam.materials` answered, or why it didn't; `None` when nothing came back.
+type Read = Option<Result<Value, String>>;
+
 /// The Material rows, as typed.
 #[derive(Clone, Debug, Default)]
 pub struct MaterialFields {
@@ -34,8 +41,10 @@ pub struct MaterialFields {
     /// 0: not in the list; `i`: `list[i - 1]`.
     pub pick: usize,
     pub list: Vec<Entry>,
-    /// The folder the list was read from; `None` until read.
+    /// The folder the list was asked of; `None` until asked.
     read_from: Option<String>,
+    /// The answer on its way, and since when.
+    waiting: Option<(Arc<OnceLock<Read>>, web_time::Instant)>,
     /// Why the list is empty or short.
     pub note: Option<String>,
     /// The text the pick last followed, so a hand pick stands until the text changes.
@@ -84,6 +93,17 @@ impl MaterialFields {
         // The text picks again against the new list.
         self.matched.clear();
         self.follow_text();
+    }
+
+    /// Puts an answer in as the list, with a note when it is short or didn't come.
+    fn take(&mut self, answer: Read) {
+        let (list, note) = match answer {
+            Some(Ok(answer)) => read_answer(&answer),
+            Some(Err(why)) => (Vec::new(), Some(tr!("ui.cam.material_not_read", reason = &why).to_string())),
+            None => (Vec::new(), Some(tr!("ui.cam_shop_feeds_unreachable").to_string())),
+        };
+        self.set_list(list);
+        self.note = note;
     }
 
     /// A changed text that names a material (by name or alias) picks it.
@@ -137,34 +157,57 @@ pub fn read_answer(answer: &Value) -> (Vec<Entry>, Option<String>) {
     (list, note)
 }
 
-/// Reads the list again when the library folder changed since it was read.
-pub fn refresh(app: &mut SolveApp, f: &mut MaterialFields) {
-    let folder = app.preferences.cam_tool_library.trim().to_string();
-    if f.read_from.as_deref() == Some(folder.as_str()) {
+/// Reads the list again when the library folder changed since it was asked. The folder is on a
+/// shared drive, so with `ctx` it is read beside the window and the rows are typed in meanwhile;
+/// without it (and in the browser) the answer is there at once.
+pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFields) {
+    let folder = app.preferences.cam_tool_library.trim();
+    if f.read_from.as_deref() == Some(folder) {
+        let Some((slot, since)) = &f.waiting else { return };
+        if let Some(answer) = slot.get().cloned() {
+            f.waiting = None;
+            f.take(answer);
+        } else if f.note.is_none() {
+            let left = shop_feeds::GIVE_UP.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                // The list still comes in if the drive answers later.
+                f.note = Some(tr!("ui.cam_shop_feeds_unreachable").to_string());
+            } else if let Some(ctx) = ctx {
+                ctx.request_repaint_after(left);
+            }
+        }
         return;
     }
-    f.read_from = Some(folder.clone());
+    f.read_from = Some(folder.to_owned());
+    (f.waiting, f.note) = (None, None);
     if folder.is_empty() {
         f.set_list(Vec::new());
-        f.note = None;
         return;
     }
-    match app.session.execute("cam.materials", &json!({ "folder": folder })) {
-        Ok(answer) => {
-            let (list, note) = read_answer(&answer);
-            f.set_list(list);
-            f.note = note;
+    let p = json!({ "folder": folder });
+    // Only the folder is read, so the question needs no design.
+    let ask = move || Some(Session::default().execute("cam.materials", &p).map_err(|e| e.to_string()));
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ctx) = ctx {
+        match shop_feeds::beside(ctx, ask) {
+            Some(slot) => f.waiting = Some((slot, web_time::Instant::now())),
+            // Too many reads are stuck on the drive already: asked again on a later frame.
+            None => {
+                f.read_from = None;
+                f.note = Some(tr!("ui.cam_shop_feeds_unreachable").to_string());
+                ctx.request_repaint_after(shop_feeds::GIVE_UP);
+            }
         }
-        Err(e) => {
-            f.set_list(Vec::new());
-            f.note = Some(tr!("ui.cam.material_not_read", reason = &e.to_string()).to_string());
-        }
+        return;
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = ctx;
+    f.take(ask());
 }
 
 /// Draw the Material rows.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
-    refresh(app, f);
+    refresh(app, Some(ui.ctx()), f);
     let names: Vec<String> = std::iter::once(tr!("ui.cam.material_not_listed").to_string())
         .chain(f.list.iter().map(|e| if e.missing { tr!("ui.cam.material_missing", id = &e.id).to_string() } else { e.name.clone() }))
         .collect();
@@ -189,6 +232,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
     }
     // Once its list is there, the folder is changed in Preferences.
     if f.list.is_empty()
+        && f.waiting.is_none()
         && app.services.pick_folder.is_some()
         && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false)
             .on_hover_text(tr!("ui.cam.material_no_folder"))

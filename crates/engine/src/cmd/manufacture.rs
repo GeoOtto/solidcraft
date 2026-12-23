@@ -12,6 +12,7 @@ use model::{Compensation, Coolant, DEFAULT_SIZE_TOLERANCE, Operation, OperationK
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -40,7 +41,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_setup")
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupUpdated>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears; the work offset follows a change of the fixture holding the stock) → setup: id, offset_changed?: text; followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds → feeds_filled?: [operation id])"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears; the work offset follows a change of the fixture holding the stock) → setup: id, offset_changed?: text; followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds → feeds_filled?: [operation id]); feeds_folder_away? (it can't be reached: don't look in it); feeds_folder_as_read? (fill from it as last read, without looking again)"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .icon("cam_stock")
         .contract(&SETUP_REFIT)
@@ -356,7 +357,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
         }
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
-        match solidcraft_kernel::face_surface(&b.body, i) {
+        match true_shape::direction_surface(&b.body, i).map_err(|e| bad(cmd, format!("{field}: face {name:?}: {e}")))? {
             Some(solidcraft_kernel::FaceSurface::Plane { normal, point })
                 if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 =>
             {
@@ -856,6 +857,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
     let holds = r.workholding.is_some();
     let feeds_folder = r.feeds_folder.clone();
+    let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
     let (i, mut setup, was) = updated_setup(CMD, s, r)?;
     if holds {
         super::manufacture_soft_jaws::remember(&mut setup, s);
@@ -870,9 +872,10 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         super::manufacture_machines::ensure(CMD, s, m)?;
     }
     let old = &s.doc.manufacture.setups[i];
-    let reads = (&setup.material, &setup.material_text, &setup.machine) != (&old.material, &old.material_text, &old.machine);
+    let new_material = (&setup.material, &setup.material_text) != (&old.material, &old.material_text);
+    let reads = new_material || setup.machine != old.machine;
     let (feeds_filled, feeds_kept) = match feeds_folder.filter(|_| reads) {
-        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, &s.doc.manufacture),
+        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, look, new_material, &s.doc.manufacture),
         None => Default::default(),
     };
     let id = setup.id.clone();

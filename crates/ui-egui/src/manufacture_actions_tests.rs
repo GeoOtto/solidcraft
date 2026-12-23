@@ -599,8 +599,25 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     }
     assert_eq!(operation_problems(&h.app, "op1"), 1);
     assert_eq!(operation_problems(&h.app, "op2"), 0);
+    assert_eq!(problems_before(&h.app, "op1"), 0, "it is the count of now");
     h.app.manufacture_actions.check.now = vec![("op1".into(), path())];
     assert_eq!(operation_problems(&h.app, "op1"), 0, "made again: not counted");
+    // Its last count keeps the line's place until a new check is in: not with the check off, not
+    // in another design, and not once the new check found nothing.
+    assert_eq!((problems_before(&h.app, "op1"), problems_before(&h.app, "op2")), (1, 0));
+    h.app.manufacture_actions.check.off = true;
+    assert_eq!(problems_before(&h.app, "op1"), 0);
+    h.app.manufacture_actions.check.off = false;
+    let kept = h.app.manufacture_actions.check.done.clone();
+    if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
+        d.revision.0 = d.revision.0.wrapping_add(1);
+    }
+    assert_eq!(problems_before(&h.app, "op1"), 0, "another design's");
+    h.app.manufacture_actions.check.done = kept;
+    if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
+        (d.toolpaths, d.problems) = (h.app.manufacture_actions.check.now.clone(), Vec::new());
+    }
+    assert_eq!(problems_before(&h.app, "op1"), 0, "checked again and clear");
     // Stop: it ends and is not started again on the same design.
     let (run, _tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check { all_made: true, ..Check::default() };

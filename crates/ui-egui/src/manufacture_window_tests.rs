@@ -461,6 +461,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         drag: None,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
@@ -938,6 +939,54 @@ fn simulate_post_and_the_stock_box_stay_in_sight_above_a_long_list() {
     let last = h.app.session.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
     let row = crate::scenario::handle_at(&format!("cam:{last}")).unwrap();
     assert!(row.y > still[1].y, "the toolpaths are under them");
+}
+
+/// A toolpath's red problem line keeps its place, faded, from a change until the new check is in:
+/// it went away for a second on every Save and the rows under it jumped up and back down (Bill's
+/// check of the Preview, 2026-12-23).
+#[test]
+fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again() {
+    use crate::manufacture_actions as actions;
+    let mut h = two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].clone();
+    let (first, second) = (setup.operations[0].id.clone(), setup.operations[1].id.clone());
+    let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
+    wait_for(&mut h, "the toolpaths", &|h| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()));
+    let place = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        let at = |id: &str| crate::scenario::handle_at(id).map(|p| p.y);
+        (at(&format!("cam:problems:{first}")), at(&format!("cam:{second}")))
+    };
+    // A check that found one problem in the first toolpath as it is now.
+    let done = actions::Checked {
+        setup: setup.id.clone(),
+        revision: (h.app.session.uid, h.app.session.doc_revision()),
+        toolpaths: h.app.manufacture_actions.check.now.clone(),
+        outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true})),
+        problems: vec![(first.clone(), 1)],
+        marks: Vec::new(),
+        marked_on: 0,
+        left: Default::default(),
+        every: true,
+        finished: true,
+    };
+    let check = &mut h.app.manufacture_actions.check;
+    (check.running, check.done) = (None, Some(done));
+    let still = place(&mut h);
+    assert!(still.0.is_some() && still.1.is_some(), "{still:?}");
+    h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
+    let mut seen = 0;
+    for _ in 0..1200 {
+        let now = place(&mut h);
+        if !matches!(actions::operation_check(&h.app, &first), actions::OpCheck::Checking | actions::OpCheck::NotChecked) {
+            break;
+        }
+        assert_eq!(now, still, "after {seen} frames");
+        seen += 1;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(seen > 3, "the change was made and checked again: {seen}");
 }
 
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.

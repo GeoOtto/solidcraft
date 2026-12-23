@@ -82,7 +82,7 @@ pub(super) fn nearest(body: &Body, o: Vec3, d: Vec3) -> Option<(f64, usize, Vec3
 
 /// Whether `face` is round (a bore, a boss, a pin).
 fn is_round(body: &Body, face: usize) -> bool {
-    matches!(solidcraft_kernel::face_surface(body, face), Some(FaceSurface::Cylinder { .. }))
+    matches!(super::manufacture_true_shape::face_surface(body, face), Some(FaceSurface::Cylinder { .. }))
 }
 
 fn by_name(body: &Body, face: usize, name: String) -> ZeroGeometry {

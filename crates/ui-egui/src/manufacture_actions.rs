@@ -909,6 +909,22 @@ pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
         .map_or(0, |(_, n)| *n)
 }
 
+/// How many problems the check before the last change found in `operation`, until a check tells how
+/// it is now: its line keeps its place, faded, so the rows under it don't jump up and back down on
+/// every Save. Never the count of now ([`operation_problems`]); 0 with the check off, as no new
+/// answer is coming.
+pub(crate) fn problems_before(app: &SolveApp, operation: &str) -> usize {
+    if !matches!(operation_check(app, operation), OpCheck::Checking | OpCheck::NotChecked) {
+        return 0;
+    }
+    let c = &app.manufacture_actions.check;
+    c.done
+        .as_ref()
+        .filter(|d| !c.off && d.revision.0 == app.session.uid)
+        .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
+        .map_or(0, |(_, n)| *n)
+}
+
 /// Whether the design was opened for a job with a folder to file into.
 fn has_sheet_folder(app: &SolveApp) -> bool {
     app.session.cam_job.sheet_folder.is_some()
