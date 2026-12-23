@@ -317,15 +317,15 @@ fn a_contour_goes_round_and_down_to_its_next_depth_off_the_part() {
     assert_eq!(down.len(), 1, "{down:?}");
     let MoveKind::Arc { center, .. } = down[0].kind else { panic!("{down:?}") };
     let (to, r) = (down[0].to, 0.1 * INCH);
-    assert!(((from[0] - center[0]).hypot(from[1] - center[1]) - r).abs() < 1e-6);
+    assert!(((from[0] - center[0]).det_hypot(from[1] - center[1]) - r).abs() < 1e-6);
     assert!((from[0] + to[0] - 2.0 * center[0]).abs() < 1e-6 && (from[1] + to[1] - 2.0 * center[1]).abs() < 1e-6);
     // The circle is clear of the block by the tool's radius everywhere.
     let outside = |c: f64, hi: f64| (-c).max(c - hi).max(0.0);
-    assert!(outside(center[0], 4.0 * INCH).hypot(outside(center[1], 2.0 * INCH)) >= 0.25 * INCH + r - 1e-6);
+    assert!(outside(center[0], 4.0 * INCH).det_hypot(outside(center[1], 2.0 * INCH)) >= 0.25 * INCH + r - 1e-6);
     // Never down faster than the plunge feed, never along faster than the cutting feed.
     let (f, len) = (feeds(), std::f64::consts::PI * r);
     let drop = 0.25 * INCH;
-    assert!(down[0].feed <= f.cutting + 1e-9 && down[0].feed * drop / len.hypot(drop) <= f.plunge + 1e-9, "{}", down[0].feed);
+    assert!(down[0].feed <= f.cutting + 1e-9 && down[0].feed * drop / len.det_hypot(drop) <= f.plunge + 1e-9, "{}", down[0].feed);
 }
 
 #[test]

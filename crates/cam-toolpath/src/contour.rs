@@ -664,7 +664,7 @@ fn round_and_down(path: &mut Path, paths: &CentreLoops, lead_in: &Seg2, lead_out
         return false;
     }
     let feeds = path.feeds();
-    let feed = feeds.cutting.min(feeds.plunge * half.length().hypot(drop) / drop);
+    let feed = feeds.cutting.min(feeds.plunge * half.length().det_hypot(drop) / drop);
     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.seg(&half, from, z, feed));
     true
 }
