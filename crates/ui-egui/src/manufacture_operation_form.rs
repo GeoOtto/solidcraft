@@ -25,9 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
-    Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side,
-    Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    AngleSettings, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave,
+    EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy,
+    SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -162,7 +162,9 @@ impl StrategyChoice {
             StrategyChoice::Bore => &[K::FlatEndMill, K::BullNoseEndMill],
             StrategyChoice::Trace => &[K::FlatEndMill, K::BallEndMill, K::BullNoseEndMill, K::ChamferMill, K::SpotDrill],
             StrategyChoice::Engrave => &[K::SpotDrill, K::ChamferMill, K::BallEndMill],
-            StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow | StrategyChoice::Contour3d => &[K::BallEndMill, K::BullNoseEndMill],
+            StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
+                &[K::BallEndMill, K::BullNoseEndMill]
+            }
         };
         kinds.contains(&tool.kind)
     }
@@ -171,7 +173,12 @@ impl StrategyChoice {
     pub(crate) fn is_3d(self) -> bool {
         matches!(
             self,
-            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow | StrategyChoice::Contour3d
+            StrategyChoice::Adaptive3d
+                | StrategyChoice::Parallel
+                | StrategyChoice::Flow
+                | StrategyChoice::Blend
+                | StrategyChoice::SteepShallow
+                | StrategyChoice::Contour3d
         )
     }
 
@@ -1521,7 +1528,7 @@ impl OperationForm {
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
             return Err(match self.strategy.geometry() {
                 Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
-                Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+                Geometry::Floors => tr!("ui.cam_op_need_floors_or_edges").to_string(),
                 _ => tr!("ui.cam_op_need_holes").to_string(),
             });
         }
@@ -1651,7 +1658,17 @@ impl OperationForm {
                 } else {
                     None
                 };
-                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: true, fine_stepdown, flats: self.flats }
+                Strategy::Adaptive3d {
+                    faces: geometry,
+                    passes,
+                    optimal_load,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    rest: true,
+                    fine_stepdown,
+                    flats: self.flats,
+                }
             }
             StrategyChoice::Parallel => {
                 let angle = self
@@ -1671,7 +1688,8 @@ impl OperationForm {
                 let along = FLOW_LINES.get(self.flow_along).copied().unwrap_or_default();
                 // A scallop height that was typed is kept: on a curved face it spaces the passes
                 // closer (or wider) than the same height on a flat.
-                let cusp = if self.cusp_typed && !self.cusp.trim().is_empty() { Some(len(&self.cusp, tr!("ui.cam_op_cusp").to_string())?) } else { None };
+                let cusp =
+                    if self.cusp_typed && !self.cusp.trim().is_empty() { Some(len(&self.cusp, tr!("ui.cam_op_cusp").to_string())?) } else { None };
                 Strategy::Flow3d { faces: geometry, passes: passes()?, along, cusp, tolerance, surfaces, direction }
             }
             StrategyChoice::Blend => {
@@ -1682,7 +1700,8 @@ impl OperationForm {
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
                 let order = BLEND_ORDERS.get(self.blend_order).copied().unwrap_or_default();
                 let extension = len(&self.blend_extension, tr!("ui.cam_op_blend_extension").to_string())?;
-                let cusp = if self.cusp_typed && !self.cusp.trim().is_empty() { Some(len(&self.cusp, tr!("ui.cam_op_cusp").to_string())?) } else { None };
+                let cusp =
+                    if self.cusp_typed && !self.cusp.trim().is_empty() { Some(len(&self.cusp, tr!("ui.cam_op_cusp").to_string())?) } else { None };
                 Strategy::Blend3d { faces: geometry, passes: passes()?, extension, order, cusp, tolerance, surfaces, direction }
             }
             StrategyChoice::SteepShallow => {
@@ -2216,6 +2235,19 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                 }
                 None
             }
+            // An edge of an opening stands for its whole closed loop: everything inside it is
+            // cleared (George's comparison parts, 2026-12-22: no floor to pick).
+            (Sel::Edge { body, index, .. }, Geometry::Floors) => {
+                let round = opening_loop(at, body, *index);
+                if round.is_none() && out.why.is_none() {
+                    let level = edge_is_level(st, at.session, at.setup, at.plane, body, *index);
+                    out.why = Some(if level { tr!("ui.cam_op_why_edge_no_loop") } else { tr!("ui.cam_op_why_edge_not_level") }.to_string());
+                }
+                st.body(body)
+                    .filter(|_| round.is_some())
+                    .and_then(|b| naming::edge_names(b).get(*index).cloned())
+                    .map(|n| format_geometry_ref(body, &n))
+            }
             (Sel::Face { body, index, .. }, Geometry::Surfaces) => {
                 st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
             }
@@ -2241,6 +2273,23 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
         }
     }
     out
+}
+
+/// The closed loop at one height edge `edge` lies in, the edges of an opening (or a boss) cleared
+/// inside; `None` for an edge that is not level or whose loop does not close.
+fn opening_loop(at: &Level, body: &str, edge: usize) -> Option<Vec<usize>> {
+    if !edge_is_level(at.state, at.session, at.setup, at.plane, body, edge) {
+        return None;
+    }
+    let round = edge_loop(at.state, at.session, at.setup, at.plane, body, edge);
+    if round.len() > 1 {
+        return Some(round);
+    }
+    // One edge all the way round: a round opening.
+    let all = at.state.body(body)?.body.edge_faces_and_points();
+    let (_, points) = all.get(edge)?;
+    let (a, b) = (points.first()?, points.last()?);
+    (points.len() > 2 && (a.x - b.x).abs().max((a.y - b.y).abs()).max((a.z - b.z).abs()) < 1e-6).then_some(round)
 }
 
 /// Why a clicked face is not a floor the tool looks straight down on: not flat, underneath, or
@@ -2919,7 +2968,7 @@ fn pick_height(app: &mut SolveApp, form: &mut OperationForm, which: HeightPick) 
 fn need_note(want: Geometry) -> String {
     match want {
         Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
-        Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+        Geometry::Floors => tr!("ui.cam_op_need_floors_or_edges").to_string(),
         Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
         Geometry::Surfaces => tr!("ui.cam_op_need_any_face").to_string(),
         _ => tr!("ui.cam_op_need_holes").to_string(),
@@ -3038,6 +3087,15 @@ fn expand_click(
             // A trace may climb; every other edge operation cuts at one height.
             let level = form.strategy != StrategyChoice::Trace;
             (edges_of(body, edge_chain(st, session, setup, plane, body, *index, level).edges, *point), None, None)
+        }
+        // Another edge of a loop picked already stands for the one that was picked, so a second
+        // click takes the loop out.
+        Sel::Edge { body, index, point } if want == Geometry::Floors => {
+            let at = Level { session, state: st, setup, plane, walls: false };
+            let names = st.body(body).map(solidcraft_engine::doc::naming::edge_names).unwrap_or_default();
+            let picked = |e: &usize| names.get(*e).is_some_and(|n| form.geometry.contains(&format_geometry_ref(body, n)));
+            let edge = opening_loop(&at, body, *index).and_then(|round| round.into_iter().find(picked)).unwrap_or(*index);
+            (vec![Sel::Edge { body: body.clone(), index: edge, point: *point }], None, None)
         }
         Sel::Face { body, index, point } if walls => match wall_click(st, session, setup, plane, body, *index, chamfering) {
             Ok(edges) => (edges_of(body, edges, *point), None, None),
@@ -3292,7 +3350,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                         .map(|body| {
                             if edges {
                                 (naming::edge_names(body), Vec::new())
-                            } else if holes {
+                            } else if holes || floors {
                                 (naming::face_names(body).to_vec(), naming::edge_names(body))
                             } else {
                                 (naming::face_names(body).to_vec(), Vec::new())
@@ -3375,6 +3433,8 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 }
                 _ => None,
             }
+        } else if floors && *is_edge {
+            edge_height(st, &app.session, &form.setup, form.plane(), body, *index).map(|[lo, _]| length_input::shown(doc, lo))
         } else if floors {
             face_height(st, &app.session, &form.setup, form.plane(), body, *index).map(|h| length_input::shown(doc, h))
         } else {
@@ -3397,6 +3457,14 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 None => tr!("ui.cam_op_row_loop", n = &n, count = &count).to_string(),
             };
             (label, RowKind::Loop)
+        } else if floors && *is_edge {
+            loops += 1;
+            let n = loops.to_string();
+            let label = match &z {
+                Some(z) => tr!("ui.cam_op_row_inside_loop_z", n = &n, z = z).to_string(),
+                None => tr!("ui.cam_op_row_inside_loop", n = &n).to_string(),
+            };
+            (label, RowKind::Loop)
         } else {
             singles += 1;
             let n = singles.to_string();
@@ -3413,7 +3481,15 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             }
         };
         let label = if several { format!("{body}: {label}") } else { label };
-        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
+        let round = if floors && *is_edge {
+            opening_loop(&Level { session: &app.session, state: st, setup: &form.setup, plane: form.plane(), walls: false }, body, *index)
+        } else {
+            None
+        };
+        let sels = match round {
+            Some(round) => round.into_iter().map(|e| sel(body, e, true)).collect(),
+            None => members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect(),
+        };
         rows.push(PickRow { label, refs: members, sels, kind });
     }
     rows
@@ -3471,6 +3547,15 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
             _ => Some(&form.geometry),
         };
         let out = want != Geometry::Surface && !refs.is_empty() && list.is_some_and(|l| refs.iter().all(|r| l.contains(r)));
+        // An opening's edge lights its whole loop.
+        let items = match &item {
+            Sel::Edge { body, index, point } if want == Geometry::Floors => opening_loop(&at, body, *index)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| Sel::Edge { body: body.clone(), index: e, point: *point })
+                .collect(),
+            _ => items,
+        };
         if refs.is_empty() { (Vec::new(), false) } else { (items, out) }
     };
     form.hover_pick = (key, sels);
@@ -3943,7 +4028,15 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         let what = match geometry {
             Geometry::Edges if !form.shown.rows.is_empty() => edge_counts(&form.shown.rows),
             Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
-            Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
+            Geometry::Floors => {
+                let loops = form.shown.rows.iter().filter(|r| r.kind == RowKind::Loop).count();
+                if loops == 0 {
+                    tr!("ui.cam_op_floors_picked", count = &count).to_string()
+                } else {
+                    let floors = form.geometry.len().saturating_sub(loops).to_string();
+                    tr!("ui.cam_op_floors_loops_picked", floors = &floors, loops = &loops.to_string()).to_string()
+                }
+            }
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
             Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => {
@@ -3955,7 +4048,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
         };
-        tip(ui, tr!("ui.cam_op_tip_geometry"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
+        let help = if geometry == Geometry::Floors { tr!("ui.cam_op_tip_floors_or_edges") } else { tr!("ui.cam_op_tip_geometry") };
+        tip(ui, help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
         let how = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             tr!("ui.cam_op_pick_geometry_back")
         } else if form.pick_into != PickInto::Geometry {
@@ -4133,9 +4227,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         // George, 2026-12-22: the extension stays in sight, not in the fold.
         StrategyChoice::Blend => {
-            tip(ui, tr!("ui.cam_op_tip_blend_extension"), |ui| {
-                ui_kit::expr_row(ui, tr!("ui.cam_op_blend_extension"), &mut form.blend_extension)
-            });
+            tip(ui, tr!("ui.cam_op_tip_blend_extension"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_blend_extension"), &mut form.blend_extension));
             let orders = [tr!("ui.cam_op_blend_outside_in"), tr!("ui.cam_op_blend_inside_out")];
             tip(ui, tr!("ui.cam_op_tip_blend_order"), |ui| {
                 ui_kit::choice_row(ui, tr!("ui.cam_op_blend_order"), "cam_op_blend_order", &mut form.blend_order, &orders)
@@ -4199,7 +4291,11 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 }
             }
             StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::SteepShallow => {
-                let help = if matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend) { tr!("ui.cam_op_tip_flow_stepover") } else { tr!("ui.cam_op_tip_stepover") };
+                let help = if matches!(form.strategy, StrategyChoice::Flow | StrategyChoice::Blend) {
+                    tr!("ui.cam_op_tip_flow_stepover")
+                } else {
+                    tr!("ui.cam_op_tip_stepover")
+                };
                 if tip(ui, help, |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
                     form.cusp_typed = false;
                 }

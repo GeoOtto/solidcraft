@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam_op_floors_loops_picked": "Floors: {floors}, edge loops: {loops}",
+    "ui.cam_op_need_floors_or_edges": "Click a pocket floor, or an edge of an opening, in the view.",
+    "ui.cam_op_row_inside_loop": "Inside edge loop {n}",
+    "ui.cam_op_row_inside_loop_z": "Inside edge loop {n} at Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "Pick a floor, or an edge of an opening to clear everything inside it.",
+    "ui.cam_op_why_edge_no_loop": "That edge is not on a closed loop at one height, so there is nothing to clear inside it."
+  },
+  "ar": {
+    "ui.cam_op_floors_loops_picked": "الأرضيات: {floors}، حلقات الحواف: {loops}",
+    "ui.cam_op_need_floors_or_edges": "انقر أرضية جيب أو حافة فتحة في العرض.",
+    "ui.cam_op_row_inside_loop": "داخل حلقة الحواف {n}",
+    "ui.cam_op_row_inside_loop_z": "داخل حلقة الحواف {n} عند Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "اختر أرضية، أو حافة فتحة لإزالة كل ما بداخلها.",
+    "ui.cam_op_why_edge_no_loop": "هذه الحافة ليست على حلقة مغلقة بارتفاع واحد، فلا شيء يُزال بداخلها."
+  },
+  "de": {
+    "ui.cam_op_floors_loops_picked": "Böden: {floors}, Kantenschleifen: {loops}",
+    "ui.cam_op_need_floors_or_edges": "Klicken Sie in der Ansicht auf einen Taschenboden oder eine Kante einer Öffnung.",
+    "ui.cam_op_row_inside_loop": "Innerhalb Kantenschleife {n}",
+    "ui.cam_op_row_inside_loop_z": "Innerhalb Kantenschleife {n} bei Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "Wählen Sie einen Boden oder eine Kante einer Öffnung, um alles darin auszuräumen.",
+    "ui.cam_op_why_edge_no_loop": "Diese Kante liegt nicht auf einer geschlossenen Schleife in einer Höhe, darin gibt es also nichts auszuräumen."
+  },
+  "he": {
+    "ui.cam_op_floors_loops_picked": "רצפות: {floors}, לולאות קצוות: {loops}",
+    "ui.cam_op_need_floors_or_edges": "לחצו בתצוגה על רצפת כיס או על קצה של פתח.",
+    "ui.cam_op_row_inside_loop": "בתוך לולאת קצוות {n}",
+    "ui.cam_op_row_inside_loop_z": "בתוך לולאת קצוות {n} ב-Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "בחרו רצפה, או קצה של פתח כדי לפנות את כל מה שבתוכו.",
+    "ui.cam_op_why_edge_no_loop": "הקצה הזה אינו על לולאה סגורה בגובה אחד, ולכן אין מה לפנות בתוכה."
+  },
+  "ja": {
+    "ui.cam_op_floors_loops_picked": "底面: {floors}、エッジのループ: {loops}",
+    "ui.cam_op_need_floors_or_edges": "ビューでポケットの底面、または開口部のエッジをクリックしてください。",
+    "ui.cam_op_row_inside_loop": "エッジのループ {n} の内側",
+    "ui.cam_op_row_inside_loop_z": "エッジのループ {n} の内側、Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "底面を選ぶか、開口部のエッジを選んで内側をすべて削ります。",
+    "ui.cam_op_why_edge_no_loop": "このエッジは同じ高さの閉じたループ上にないため、内側に削る所がありません。"
+  },
+  "ko": {
+    "ui.cam_op_floors_loops_picked": "바닥: {floors}, 모서리 루프: {loops}",
+    "ui.cam_op_need_floors_or_edges": "보기에서 포켓 바닥이나 개구부의 모서리를 클릭하세요.",
+    "ui.cam_op_row_inside_loop": "모서리 루프 {n} 안쪽",
+    "ui.cam_op_row_inside_loop_z": "모서리 루프 {n} 안쪽, Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "바닥을 선택하거나, 개구부의 모서리를 선택해 그 안을 모두 가공합니다.",
+    "ui.cam_op_why_edge_no_loop": "이 모서리는 같은 높이의 닫힌 루프에 있지 않아 안쪽에 가공할 것이 없습니다."
+  },
+  "vi": {
+    "ui.cam_op_floors_loops_picked": "Đáy: {floors}, vòng cạnh: {loops}",
+    "ui.cam_op_need_floors_or_edges": "Nhấp vào đáy hốc hoặc một cạnh của lỗ mở trong khung nhìn.",
+    "ui.cam_op_row_inside_loop": "Bên trong vòng cạnh {n}",
+    "ui.cam_op_row_inside_loop_z": "Bên trong vòng cạnh {n} tại Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "Chọn một đáy, hoặc một cạnh của lỗ mở để cắt hết bên trong.",
+    "ui.cam_op_why_edge_no_loop": "Cạnh này không nằm trên một vòng kín ở cùng độ cao, nên không có gì để cắt bên trong."
+  },
+  "zh": {
+    "ui.cam_op_floors_loops_picked": "底面：{floors}，边环：{loops}",
+    "ui.cam_op_need_floors_or_edges": "在视图中点击型腔底面，或开口的一条边。",
+    "ui.cam_op_row_inside_loop": "边环 {n} 内部",
+    "ui.cam_op_row_inside_loop_z": "边环 {n} 内部，Z {z}",
+    "ui.cam_op_tip_floors_or_edges": "选择底面，或选择开口的一条边以清除其内部的全部材料。",
+    "ui.cam_op_why_edge_no_loop": "这条边不在同一高度的闭合环上，因此内部没有可清除的材料。"
+  }
+}
