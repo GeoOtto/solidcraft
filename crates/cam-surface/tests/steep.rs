@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, Tool, ToolKind};
 use solidcraft_cam_surface::band::EdgeBand;
-use solidcraft_cam_surface::steep::{SteepShallow, steep_shallow};
+use solidcraft_cam_surface::steep::{SteepShallow, contours, steep_shallow};
 use solidcraft_cam_surface::verify::verify;
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, SurfaceError};
 use solidcraft_kernel_api::record::Vec3;
+use solidcraft_math::prelude::*;
 
 const TOL: f64 = 0.01;
 /// The finest resolution steep passes are proved at (the tool widened by half the tolerance,
@@ -84,6 +85,7 @@ fn settings() -> SteepShallow {
         smoothing: None,
         edge_band: None,
         spiral: false,
+        wall_left: 0.0,
     }
 }
 
@@ -345,6 +347,47 @@ fn george_plate() -> solidcraft_kernel::Body {
     ok(solidcraft_kernel::fillet_radii(&b, &[(Vec3::new(55.0, 40.0, -9.5), 4.0), (Vec3::new(55.0, 55.0, -9.5), 4.0)]))
 }
 
+/// A holder that keeps the contours off a picked wall is named though every one of them is dropped
+/// for not touching it: the walls of a slot 25 deep under a holder 12 above the tip that goes in
+/// with 1 mm to spare a side and stands wider than the flutes. The slot's own floor picked says
+/// nothing of the walls (Vera, 2026-12-23).
+#[test]
+fn a_holder_that_keeps_every_contour_off_the_picked_walls_is_named() {
+    use solidcraft_cam_surface::picked::Picked;
+    use solidcraft_kernel::ops::BoolOp;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -30.0), Vec3::new(40.0, 40.0, 0.0)));
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -13.0, -25.0), Vec3::new(30.0, 13.0, 5.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&block, &slot, BoolOp::Cut)).expect("a slot");
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    // The part as facets, as the app reads it.
+    let faceted = facets_of(&body, 0.001);
+    let mut t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    t.flute_length = 8.0;
+    t.shoulder_length = 10.0;
+    t.body_length = 12.0;
+    t.holder = Some(solidcraft_cam_model::Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 24.0, upper_diameter: 24.0 }],
+    });
+    let stack = Stack::of(&t, 0.0).unwrap();
+    // Only heights where the holder is down inside the slot.
+    let s = SteepShallow { stepdown: 2.0, top: -14.0, floor: -20.0, link_z: 10.0, ..settings() };
+    let region = vec![vec![[-34.0, -17.0], [34.0, -17.0], [34.0, 17.0], [-34.0, 17.0]]];
+    let run = |keep: &dyn Fn(&[f64; 3], &[f64; 3]) -> bool| {
+        let mut some = whole.clone();
+        some.patches.retain(|p| keep(&p.bounds.min, &p.bounds.max));
+        assert!(!some.patches.is_empty());
+        steep_shallow(&Picked { whole: &faceted, picked: &some }, &stack, &region, &s, Stop::NEVER).unwrap()
+    };
+    let says = |got: &solidcraft_cam_surface::parallel::Planned| got.findings.iter().any(|f| matches!(f.kind, FindingKind::HolderLimited { .. }));
+    let walls = run(&|lo, hi| (hi[1] - lo[1]).abs() < 1e-6 && lo[1].abs() < 14.0);
+    assert!(!walls.moves.iter().any(|m| m.kind == MoveKind::Linear && m.to[2] < -13.0), "the holder keeps every contour off: {:?}", walls.moves);
+    assert!(says(&walls), "{:?}", walls.findings);
+    let floor = run(&|lo, hi| (lo[2] + 25.0).abs() < 1e-6 && (hi[2] + 25.0).abs() < 1e-6);
+    assert!(!says(&floor), "{:?}", floor.findings);
+}
+
 #[test]
 #[ignore = "timing: George's plate, 1/8 in ball, coarse (2026-12-08)"]
 fn george_plate_timing() {
@@ -422,7 +465,11 @@ fn george_plate_timing() {
         if feed && let Some(a) = at {
             let d = ((m.to[0] - a[0]).powi(2) + (m.to[1] - a[1]).powi(2) + (m.to[2] - a[2]).powi(2)).sqrt();
             len += d;
-            if matches!(m.kind, MoveKind::Arc { .. }) { arcs += 1 } else { lines += 1 }
+            if matches!(m.kind, MoveKind::Arc { .. }) {
+                arcs += 1
+            } else {
+                lines += 1
+            }
             let n = (d / 0.5).ceil().max(1.0) as usize;
             for k in 0..=n {
                 let u = k as f64 / n as f64;
@@ -496,10 +543,13 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64) -> solidcraft_cam_surfa
     let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
     solidcraft_cam_surface::facets::Facets::new(
         m.triangles.iter().map(|t| {
-            (t.map(|i| {
-                let p = m.positions[i as usize];
-                [p.x, p.y, p.z]
-            }), 0)
+            (
+                t.map(|i| {
+                    let p = m.positions[i as usize];
+                    [p.x, p.y, p.z]
+                }),
+                0,
+            )
         }),
         chord,
     )
@@ -512,7 +562,11 @@ fn facets_bench() {
     use solidcraft_cam_surface::search::{MoveCheck, check_move, drop, fits};
     let body = george_plate();
     let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
-    for (name, stack) in [("ball 3.175", ball(3.175)), ("flat 6.35", Stack::of(&tool(ToolKind::FlatEndMill, 6.35, 0.0), 0.0).unwrap()), ("bull 6.35 r0.8", Stack::of(&tool(ToolKind::BullNoseEndMill, 6.35, 0.8), 0.0).unwrap())] {
+    for (name, stack) in [
+        ("ball 3.175", ball(3.175)),
+        ("flat 6.35", Stack::of(&tool(ToolKind::FlatEndMill, 6.35, 0.0), 0.0).unwrap()),
+        ("bull 6.35 r0.8", Stack::of(&tool(ToolKind::BullNoseEndMill, 6.35, 0.8), 0.0).unwrap()),
+    ] {
         let chord = 0.0025;
         let t = std::time::Instant::now();
         let f = facets_of(&body, chord);
@@ -544,7 +598,13 @@ fn facets_bench() {
         eprintln!("  facets - exact: {lo:.5} .. {hi:.5} mm, one-sided {miss}");
         // The two-sided claim: the facets' height is no higher than the exact height of the tool
         // grown by twice the bound (the tool stands within 2 bounds of touching).
-        let kind = if name.starts_with("ball") { (ToolKind::BallEndMill, 3.175, 3.175 / 2.0) } else if name.starts_with("flat") { (ToolKind::FlatEndMill, 6.35, 0.0) } else { (ToolKind::BullNoseEndMill, 6.35, 0.8) };
+        let kind = if name.starts_with("ball") {
+            (ToolKind::BallEndMill, 3.175, 3.175 / 2.0)
+        } else if name.starts_with("flat") {
+            (ToolKind::FlatEndMill, 6.35, 0.0)
+        } else {
+            (ToolKind::BullNoseEndMill, 6.35, 0.8)
+        };
         let fat = Stack::of(&tool(kind.0, kind.1, kind.2), 2.0 * chord + 1e-6).unwrap();
         let mut over = f64::MIN;
         for (&(x, y), a) in pts.iter().zip(&zs).step_by(3) {
@@ -616,7 +676,8 @@ fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
     let bound = 0.0025;
     let facets = facets_of(&body, bound);
     let exact_tol = 0.0005;
-    for (kind, d, corner) in [(ToolKind::BallEndMill, 3.175, 3.175 / 2.0), (ToolKind::FlatEndMill, 6.35, 0.0), (ToolKind::BullNoseEndMill, 6.35, 0.8)] {
+    for (kind, d, corner) in [(ToolKind::BallEndMill, 3.175, 3.175 / 2.0), (ToolKind::FlatEndMill, 6.35, 0.0), (ToolKind::BullNoseEndMill, 6.35, 0.8)]
+    {
         let stack = Stack::of(&tool(kind, d, corner), 0.0).unwrap();
         let fat = Stack::of(&tool(kind, d, corner), 2.0 * bound + 1e-6).unwrap();
         for i in 0..20 {
@@ -676,13 +737,27 @@ impl solidcraft_cam_surface::search::Surface for Counted<'_> {
     fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Fit, SurfaceError> {
         self.tick(1, || self.inner.fits(stack, x, y, z, tolerance, stop))
     }
-    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::MoveCheck, SurfaceError> {
+    fn check_move(
+        &self,
+        stack: &Stack,
+        a: [f64; 3],
+        b: [f64; 3],
+        resolve: f64,
+        stop: Stop,
+    ) -> Result<solidcraft_cam_surface::search::MoveCheck, SurfaceError> {
         self.tick(2, || self.inner.check_move(stack, a, b, resolve, stop))
     }
     fn bounds(&self) -> Option<solidcraft_cam_surface::Box3> {
         self.inner.bounds()
     }
-    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Touching, SurfaceError> {
+    fn drop_touching(
+        &self,
+        stack: &Stack,
+        x: f64,
+        y: f64,
+        tolerance: f64,
+        stop: Stop,
+    ) -> Result<solidcraft_cam_surface::search::Touching, SurfaceError> {
         self.tick(0, || self.inner.drop_touching(stack, x, y, tolerance, stop))
     }
 }
@@ -946,22 +1021,55 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
 /// the link height every time (George, 2026-12-09: "it lifts every time when going both ways
 /// instead of doing a small arc").
 #[test]
-fn both_ways_passes_link_low_instead_of_at_the_link_height() {
+fn passes_link_low_instead_of_at_the_link_height() {
     let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
     let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
     let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
     let stack = ball(6.0);
     let region = square(20.0);
-    let ups = |direction: CutDirection| {
-        let set = SteepShallow { stepdown: 4.0, stepover: 2.0, direction, ..settings() };
+    let ups = |direction: CutDirection, link_z: f64| {
+        let set = SteepShallow { stepdown: 4.0, stepover: 2.0, direction, link_z, ..settings() };
         let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
         plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count()
     };
-    // One way must go back across for every pass (42 times up here, measured); both ways stays
-    // down or hops low over the boss for nearly all of them (12, measured).
-    let (one, both) = (ups(CutDirection::Climb), ups(CutDirection::Both));
-    assert!(both * 3 < one, "both ways went up to the link height {both} times, one way {one}");
+    // Both ways stays down or hops low over the boss. One way goes back the length of the part for
+    // its next pass: low too where that is quicker (a link height far up, as out of a deep
+    // pocket); else it goes up, the low way being a feed and not a rapid.
+    let both = ups(CutDirection::Both, 30.0);
+    let one = ups(CutDirection::Climb, 400.0);
+    assert!(one <= 8 && both <= 8, "to the link height: both ways {both} times, one way {one}");
+}
+
+/// Contours down several holes finish one hole before the next, staying down from one height to
+/// the next, not jumping between them at every height (SurfCAM row 236, 2026-12-23: 426 lifts
+/// over a few countersinks, 10 with one operation each).
+#[test]
+fn contours_down_several_holes_finish_one_before_the_next() {
+    use solidcraft_kernel::BoolOp;
+    let mut body = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -20.0, -15.0), Vec3::new(30.0, 20.0, 0.0)));
+    let holes = [-18.0, 0.0, 18.0];
+    for x in holes {
+        let hole = ok(solidcraft_kernel::cylinder(Vec3::new(x, 0.0, -10.0), Vec3::new(0.0, 0.0, 1.0), 6.0, 20.0));
+        body = ok(solidcraft_kernel::ops::boolean(&body, &hole, BoolOp::Cut)).expect("a hole");
+    }
+    let part = facets_of(&body, 0.001);
+    let stack = ball(6.0);
+    let region = square(25.0);
+    let set = SteepShallow { stepdown: 1.5, floor: -10.0, ..settings() };
+    let plan = contours(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    // The hole each cutting move well down is in, each run of one hole once.
+    let mut order: Vec<usize> = Vec::new();
+    for m in plan.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -2.0) {
+        let k = holes.iter().position(|x| (m.to[0] - x).det_hypot(m.to[1]) < 6.0).expect("in a hole");
+        if order.last() != Some(&k) {
+            order.push(k);
+        }
+    }
+    assert_eq!(order.len(), 3, "the holes are cut in the order {order:?}");
+    let ups = plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count();
+    assert!(ups <= 2 * holes.len() + 2, "{ups} rapids at the link height for {} holes", holes.len());
 }
 
 /// Spiral (George, 2026-12-09: a spiral option for steep walls, for steel): round an upright

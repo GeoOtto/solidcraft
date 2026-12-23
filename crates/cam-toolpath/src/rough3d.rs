@@ -30,6 +30,11 @@ use crate::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, ToolpathError};
 /// and straightened inside them ([`waterline::level`]), so it steps in and out by up to a cell's
 /// diagonal. The fit may leave out that much more.
 const STEPS: f64 = 1.5;
+/// Cells more than this many tolerances wide are said.
+const COARSE_CELL: f64 = 1.5;
+/// Said where a very big area is read in cells that coarse.
+pub const COARSE_NOTE: &str =
+    "This area is very big, so its walls may keep up to {} more stock than asked, and slots less than {} wider than the tool are left";
 
 /// Most levels one operation may make.
 pub const MAX_LEVELS: usize = 2000;
@@ -56,7 +61,7 @@ pub const MAX_WALL_SKIN_WITH_SECTION: f64 = 0.6;
 /// The wall skin allowed for: the stock's `own` and the section's `spread` together, or none
 /// when the stock names none, its own is above [`MAX_WALL_SKIN`], or the two together are above
 /// [`MAX_WALL_SKIN_WITH_SECTION`].
-fn wall_skin_allowed(own: f64, spread: f64) -> f64 {
+pub(crate) fn wall_skin_allowed(own: f64, spread: f64) -> f64 {
     if own > 0.0 && own <= MAX_WALL_SKIN && own + spread <= MAX_WALL_SKIN_WITH_SECTION { own + spread } else { 0.0 }
 }
 /// The skin allowed for, of the reader's bound: all of it, or none above [`MAX_SKIN`].
@@ -214,6 +219,12 @@ fn off_floors(zs: Vec<f64>, floors: &[[f64; 2]], s: &Rough3d) -> Vec<f64> {
         .collect()
 }
 
+/// The note where the deepest levels could not be cleared, beside the red finding there.
+pub const BOTTOM_LEFT_NOTE: &str = "Up to {} of stock is left above the lowest level, at height {}: the tool could not clear it";
+
+/// The note beside the red finding where a flat floor is left high.
+pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor at height {}";
+
 /// The note where flats are off and the levels leave stock standing on a flat face.
 pub const FLOOR_LEFT_NOTE: &str =
     "Find flats is off: up to {} of stock stays on the flat face at height {}, between two levels. Turn Find flats on, or set a level there";
@@ -234,6 +245,24 @@ fn left_on_floors(zs: &[f64], s: &Rough3d) -> Option<(f64, f64)> {
         }
     }
     worst
+}
+
+/// What stands between the passes on a flat floor `moves` cut, where the side load is wider than
+/// the flat of the tool's end (its corner radius `corner`, the radius for a ball): 2D Adaptive's
+/// own note ([`crate::adaptive::FLOOR_RIDGE_NOTE`]). Not said for a floor asked to keep stock: a
+/// finishing pass takes the ridges with it.
+#[must_use]
+pub fn floor_ridges(moves: &[Move], s: &Rough3d, radius: f64, corner: f64) -> Option<Finding> {
+    use crate::adaptive::{FLOOR_RIDGE_LEAST, FLOOR_RIDGE_NOTE, floor_ridge};
+    let ridge = floor_ridge(radius, corner, s.ae);
+    if ridge <= FLOOR_RIDGE_LEAST {
+        return None;
+    }
+    // A level over a floor stands just off it.
+    let off = (FLAT_ABOVE + 0.5) * s.tolerance;
+    let on_floor = |z: f64| s.floors.iter().any(|[floor, left]| left - floor < FLOOR_RIDGE_LEAST && z >= floor - 1e-6 && z <= left + off);
+    let cut = moves.iter().find(|m| !m.kind.is_marker() && !matches!(m.kind, MoveKind::Rapid) && on_floor(m.to[2]))?;
+    Some(Finding { at: cut.to, kind: FindingKind::note(FLOOR_RIDGE_NOTE, &[ridge]) })
 }
 
 /// The step-up heights between a level at `low` and the one above at `high`, from the bottom up:
@@ -389,6 +418,13 @@ pub fn rough_outside<K: Regions + Sync>(
     outside: Option<Outside<'_>>,
 ) -> Result<Roughed, Rough3dError> {
     let mut got = rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, surface_stop, spread, pieces, outside)?;
+    // Down through what the levels above really cut, at the link feed.
+    let stop = match surface_stop.flag() {
+        Some(f) => Stop::on(f),
+        None => Stop::NEVER,
+    };
+    let corner = stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius - p.flat).fold(0.0, f64::max);
+    crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, crate::adaptive::link_feed(feeds.cutting), stop)?;
     // One warning per toolpath, not one a level.
     let mut seen = std::collections::BTreeSet::new();
     got.findings.retain(|f| match &f.kind {
@@ -703,6 +739,13 @@ fn rough_with<K: Regions + Sync>(
     {
         out.findings.push(Finding { at: [0.0, 0.0, s.bottom], kind: FindingKind::note(nothing_cut(&quiet, zs.len()), &[s.top, s.bottom]) });
     }
+    // The deepest levels could not be cleared: the red finding there says so, this how much is left.
+    if let Some(&lowest) = zs.last() {
+        let cleared = done_at.unwrap_or(s.top);
+        if cleared > lowest + s.tolerance && out.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)) {
+            out.findings.push(Finding { at: [0.0, 0.0, lowest], kind: FindingKind::note(BOTTOM_LEFT_NOTE, &[cleared - lowest, lowest]) });
+        }
+    }
     if s.flats.is_empty()
         && let Some((floor, left)) = left_on_floors(&zs, s)
     {
@@ -712,6 +755,9 @@ fn rough_with<K: Regions + Sync>(
     out.findings = crate::adaptive::across_levels(std::mem::take(&mut out.findings));
     Ok(out)
 }
+
+/// A stage of one level that took this long (seconds) gets a line of its own.
+pub(crate) const SLOW_STAGE: f64 = 1.0;
 
 /// Time summed by stage over every level of one roughing, on whichever thread worked it out, for
 /// the stage-time lines (`MILLMOLD_STAGE_TIMES`); nothing is timed when they are off.
@@ -728,6 +774,11 @@ impl Sums {
         let Some(at) = t else { return };
         let secs = at.elapsed().as_secs_f64();
         *t = Some(std::time::Instant::now());
+        // Said at once when it was slow, with the thread's name or number, so a run that is
+        // stopped still shows which level (the thread's last "begins" line) held it up.
+        if secs >= SLOW_STAGE {
+            solidcraft_cam_surface::stage_times::print(&format!("3D adaptive: slow: {what}"), secs);
+        }
         if let Ok(mut v) = self.0.lock() {
             match v.iter_mut().find(|(w, _, _)| *w == what) {
                 Some(e) => {
@@ -927,6 +978,30 @@ impl<K: Regions + Sync> Job<'_, K> {
         progress: &(dyn Fn(f64) + Sync),
         seed: Option<&[Region2]>,
     ) -> Result<LevelOut, Rough3dError> {
+        let what = || format!("3D adaptive: {} at {z:.3} mm", if seed.is_some() { "step-up level" } else { "level" });
+        let t = Sums::start();
+        if t.is_some() {
+            solidcraft_cam_surface::stage_times::begin(&what());
+        }
+        let out = self.level_made(z, from, band_top, start, surface_stop, progress, seed);
+        if let Some(t) = t {
+            let moves = out.as_ref().map_or(0, |o| o.moves.len());
+            solidcraft_cam_surface::stage_times::print(&format!("{}, {moves} moves", what()), t.elapsed().as_secs_f64());
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn level_made(
+        &self,
+        z: f64,
+        from: f64,
+        band_top: Option<f64>,
+        start: Option<Option<[f64; 3]>>,
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+        progress: &(dyn Fn(f64) + Sync),
+        seed: Option<&[Region2]>,
+    ) -> Result<LevelOut, Rough3dError> {
         let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi), pieces, outside, outlines, sums, .. } = *self;
         let mut t = Sums::start();
         let stop = match surface_stop.flag() {
@@ -983,6 +1058,12 @@ impl<K: Regions + Sync> Job<'_, K> {
         let reach = if outside.is_some() { 2.0 * cutter.radius + 2.0 * TOL_LINK } else { 0.0 };
         let (at_lo, at_hi) = extent_of(bounds).unwrap_or((lo, hi));
         let (at_lo, at_hi) = ([at_lo[0] - reach, at_lo[1] - reach], [at_hi[0] + reach, at_hi[1] + reach]);
+        let cell = waterline::cell_for(at_lo, at_hi, cell);
+        if cell > COARSE_CELL * s.tolerance {
+            // The outline stands in from the exact one by up to a cell and its diagonal.
+            let more = cell * (1.0 + std::f64::consts::SQRT_2);
+            out.findings.push(Finding { at: [at_lo[0], at_lo[1], z], kind: FindingKind::note(COARSE_NOTE, &[more, 2.0 * more]) });
+        }
         let entry = Entry {
             from,
             ramp_angle: s.ramp_angle,
@@ -993,6 +1074,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         };
         let mut left_at = None;
         let mut unsafe_at = None;
+        // Where a piece was too tight to get into.
+        let mut tight: Option<[f64; 2]> = None;
         // The same for every outline tried: worked out once, when first wanted.
         let mut beside: Option<Option<Beside>> = None;
         for (k, &slack) in slacks.iter().enumerate() {
@@ -1055,8 +1138,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                     Ok(Some((zone, air, left))) => (zone, Some(air), Some(left)),
                     // Nothing, or only slivers, to cut: done, but the seed stays the level below's
                     // (a sliver left here is still there for the next step-up level to see).
+                    // One a finer outline found too tight to get into is still named: this outline
+                    // only shrank it to a sliver.
                     Ok(None) => {
                         out.done = true;
+                        out.missed = tight.map(|p| [p[0], p[1], z]);
                         break;
                     }
                     // A refused boolean: the coarser outline.
@@ -1117,6 +1203,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
                 Err(e @ ToolpathError::Parameter { .. }) => return Err(e.into()),
+                // Too tight to get into: named there, not where the level's outline happens to start.
+                Err(ToolpathError::NoEntry { x, y, .. }) => {
+                    tight = Some([x, y]);
+                    sums.lap(&mut t, "no room for the entry: coarser outline tried");
+                }
                 // A kernel refusal or a piece too small: try a coarser outline.
                 Err(_) => sums.lap(&mut t, "clearing refused: coarser outline tried"),
             }
@@ -1127,11 +1218,11 @@ impl<K: Regions + Sync> Job<'_, K> {
         // one up starts from the same cleared area.
         if !out.done && seed.is_some() {
             out.done = true;
-            out.missed = unsafe_at.or(left_at.map(|p| [p[0], p[1], z]));
+            out.missed = unsafe_at.or(tight.or(left_at).map(|p| [p[0], p[1], z]));
         } else if !out.done {
             if let Some(p) = unsafe_at {
                 out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
-            } else if let Some(p) = left_at {
+            } else if let Some(p) = tight.or(left_at) {
                 out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
             }
         }
@@ -1587,7 +1678,15 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
             _ => false,
         };
-        let near = if o.past_boundary { self.past(o, bounds, z, top, reach)? } else { bounds.to_vec() };
+        let near = if o.past_boundary {
+            self.past(o, bounds, z, top, reach)?
+        } else if self.remaining.is_some() {
+            // `bounds` is what is left to cut: a drilled hole in it is not in it, though the tool
+            // may come down there. Not past the drawn boundary.
+            crate::remaining::meet(kernel, &crate::remaining::grown(kernel, bounds, reach)?, self.boundary)?
+        } else {
+            bounds.to_vec()
+        };
         Ok(Some(Beside { cover, fixture_cover, near, checked }))
     }
 }

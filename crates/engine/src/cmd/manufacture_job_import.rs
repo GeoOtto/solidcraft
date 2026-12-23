@@ -357,6 +357,7 @@ fn rebuilt_op(
     let mut live = model::Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        speed_up_light_cuts: true,
         id,
         name: locked.name.clone(),
         tool: locked.tool.clone(),

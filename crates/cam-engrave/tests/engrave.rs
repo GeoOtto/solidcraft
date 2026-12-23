@@ -2,7 +2,9 @@
 //! the font's own grid (capitals 6 units tall, 1.5 units between letters).
 
 use solidcraft_cam_engrave::{self as engrave, EngraveError, font};
-use solidcraft_cam_model::{Compensation, Coolant, Engrave, EngraveContent, FindingKind, LeftOutChar, MoveKind, Operation, OperationKind, Passes, Strategy};
+use solidcraft_cam_model::{
+    Compensation, Coolant, Engrave, EngraveContent, FindingKind, LeftOutChar, MoveKind, Operation, OperationKind, Passes, Strategy,
+};
 
 const EPS: f64 = 1e-9;
 
@@ -243,12 +245,13 @@ fn operation(kind: OperationKind) -> Operation {
         compensation: Compensation::Computer,
         kind,
         suppressed: false,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         edits: Vec::new(),
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
         imported: None,
-        fixture_avoid: None,
-        fixtures_ignored: Vec::new(),
+        speed_up_light_cuts: true,
     }
 }
 
@@ -283,6 +286,7 @@ fn an_operation_becomes_a_toolpath() {
             height_refs: None,
             leads: None,
         },
+        ends: None,
     };
     assert_eq!(engrave::toolpath(&operation(OperationKind::ThreeAxis(face))), Err(EngraveError::NotEngraving("op-engrave".to_string())));
 }
@@ -306,10 +310,7 @@ fn a_character_the_cycle_cannot_cut_is_left_out_the_rest_is_cut_and_post_holds()
     let MoveKind::TextEngrave { strokes: clean_strokes, .. } = &clean[1].kind else { panic!("{clean:?}") };
     assert_eq!(strokes, clean_strokes);
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
-    assert_eq!(
-        tp.findings[0].kind,
-        FindingKind::EngraveCharsLeftOut { cut: "AB".into(), left_out: vec![LeftOutChar { place: 2, character: '\\' }] }
-    );
+    assert_eq!(tp.findings[0].kind, FindingKind::EngraveCharsLeftOut { cut: "AB".into(), left_out: vec![LeftOutChar { place: 2, character: '\\' }] });
     assert_eq!(left_out_words(&tp.findings[0].kind), "Engraving \"AB\" (left out: \\ (character 2); the engraving cycle can't cut it).");
     // At the face, where the backslash would have started: after "A" along the baseline.
     let after_a = engrave::text_length("A", 6.0);
@@ -329,7 +330,8 @@ fn a_character_the_cycle_cannot_cut_is_left_out_the_rest_is_cut_and_post_holds()
     assert!(close(tp.findings[0].at, [10.0, 20.0, 5.0]));
 
     // A long run is counted past ten.
-    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text(&format!("A{}", "°".repeat(12)))))))).unwrap_or_else(|e| panic!("{e}"));
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text(&format!("A{}", "°".repeat(12))))))))
+        .unwrap_or_else(|e| panic!("{e}"));
     let words = left_out_words(&tp.findings[0].kind);
     assert!(words.contains("° (character 11), and 2 more;"), "{words}");
 
@@ -376,4 +378,15 @@ fn engraving_saves_as_plain_json() {
     let json = serde_json::to_string(&tp).unwrap_or_default();
     let back: Option<solidcraft_cam_model::Toolpath> = serde_json::from_str(&json).ok().flatten();
     assert_eq!(back, tp);
+}
+
+#[test]
+fn every_dash_becomes_the_one_the_machine_has() {
+    use solidcraft_cam_engrave::{layout, plain_dashes, text_length};
+    for dash in ['-', '\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}', '\u{2212}', '\u{ff0d}'] {
+        assert_eq!(plain_dashes(&format!("7312{dash}07")), "7312-07");
+    }
+    // The dash is a letter of its own: it is drawn and it makes the text longer.
+    assert!(text_length("7312-07", 6.0) > text_length("731207", 6.0));
+    assert_eq!(layout("7312-07", 6.0).len(), layout("731207", 6.0).len() + 1);
 }

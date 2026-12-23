@@ -42,6 +42,23 @@ pub struct Manufacture {
     /// Customer prints whose callouts were put on the model (`print.to_model`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prints: Vec<crate::manufacture_print::PrintRecord>,
+    /// The short part name typed for a control that can't take the shop's whole program name (the
+    /// Mazak: `11D6` in `11D6_OP50-1B`). `None`: the end of the part number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_part: Option<String>,
+}
+
+/// The longest short part name, in characters: the Mazak's 16 less the shortest ending.
+pub const MAX_SHORT_PART: usize = 8;
+
+/// Checks a short part name: letters, digits, `+ - _ .`, not starting with a period or a zero,
+/// which is what the Mazak's control takes (operating manual CD55SG0011E, 3-4).
+pub fn check_short_part(name: &str) -> Result<(), Refusal> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "+-_.".contains(c);
+    if name.is_empty() || name.len() > MAX_SHORT_PART || !name.chars().all(allowed) || name.starts_with(['0', '.']) {
+        return Err(format!("a short part name is 1 to {MAX_SHORT_PART} letters, digits or + - _ . and does not start with 0 or a period"));
+    }
+    Ok(())
 }
 
 fn model_version() -> u32 {
@@ -50,7 +67,11 @@ fn model_version() -> u32 {
 
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.prints.is_empty()
+        self.tools.is_empty()
+            && self.machines.is_empty()
+            && self.setups.is_empty()
+            && self.prints.is_empty()
+            && self.short_part.is_none()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {
@@ -555,7 +576,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         OperationKind::MultiAxis(_) => return None,
     };
     match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
@@ -636,9 +657,20 @@ fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
     }
 }
 
+/// The most a facing pass may run past the stock, and the largest arc at its ends (mm).
+const MAX_FACE_END: f64 = 1000.0;
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
-        Strategy::Face { passes } => check_passes(passes),
+        Strategy::Face { passes, ends } => {
+            check_passes(passes)?;
+            if let Some(e) = ends
+                && ![e.extension, e.arc_radius].iter().all(|v| v.is_finite() && (0.0..=MAX_FACE_END).contains(v))
+            {
+                return Err(format!("`ends` must be 0 to {MAX_FACE_END} mm"));
+            }
+            Ok(())
+        }
         Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
             refs("edges", edges)?;
             check_passes(passes)?;
@@ -2042,6 +2074,7 @@ mod tests {
             turn: Default::default(),
             on: None,
             parallels: None,
+            cut: None,
         };
         let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
@@ -2139,6 +2172,7 @@ mod tests {
             shallow_angle: None,
             edge_band: 0.0,
             cap_openings: None,
+            cover_undrilled: false,
             spiral: false,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
@@ -2167,6 +2201,7 @@ mod tests {
                 shallow_angle,
                 edge_band: 0.0,
                 cap_openings: None,
+                cover_undrilled: false,
                 spiral: false,
             },
             other => other,
@@ -2190,6 +2225,7 @@ mod tests {
                 shallow_angle: None,
                 edge_band: band,
                 cap_openings: None,
+                cover_undrilled: false,
                 spiral: false,
             },
             other => other,

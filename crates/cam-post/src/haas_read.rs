@@ -37,7 +37,7 @@
 //! `G20`/`G21` (read as inch, said once, since the control's Setting 9 may not be).
 
 use solidcraft_cam_model::manual::{Word, words};
-use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, WorkOffset};
+use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
 
 use crate::format::comment_text;
 use crate::haas::MM_PER_INCH;
@@ -66,6 +66,12 @@ const MAX_PECKS: f64 = 10_000.0;
 /// it) starts that operation's moves.
 pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBack {
     read_back_probed(text, machine, operations, &[])
+}
+
+/// An operation's name as its comment in the program, and as [`NcMotion::section`] gives it.
+#[must_use]
+pub fn operation_comment(name: &str) -> String {
+    comment_text(name)
 }
 
 /// [`read_back`], with the values the program's probed variables are taken to hold at the
@@ -286,6 +292,7 @@ impl Reader {
             let text = rest[open + 1..open + close].trim().to_string();
             rest = &rest[open + close + 1..];
             if self.sections.contains(&text) {
+                self.out.sections.push(NcSection { line: self.line, name: text.clone() });
                 self.section = Some(text);
             } else if let Some(n) = by_hand(&text) {
                 self.tool = Some(n);
@@ -362,10 +369,20 @@ impl Reader {
         }
     }
 
+    /// Names `what` when it runs outside the XY plane: the post always writes `G17` before it, and
+    /// it is read as if it had.
+    fn needs_g17(&mut self, what: &str) {
+        if self.plane != 17 {
+            let what = format!("{what} with G{} in force: it needs G17, and is read as if it had it", self.plane);
+            self.out.findings.push(NcFinding::NotFollowed { line: self.line, what });
+        }
+    }
+
     /// One block: its modal codes, then its motion. An error leaves the modal state as the codes
     /// before the error set it.
     fn block(&mut self, b: &Block) -> Result<(), String> {
         if b.g.contains(&65) {
+            self.needs_g17("a macro call");
             return self.macro_call(b);
         }
         let mut machine = false;
@@ -459,6 +476,9 @@ impl Reader {
             }
         }
         // Stops and the spindle stop come after the block's motion; checked below.
+        if engrave || matches!(motion, Some(Motion::Cycle(_))) {
+            self.needs_g17(if engrave { "G47" } else { "a canned cycle" });
+        }
         if engrave {
             self.engrave(b)?;
         } else if dwell {

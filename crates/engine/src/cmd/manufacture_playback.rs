@@ -113,8 +113,7 @@ impl PlaybackJob {
     /// # Errors
     /// As [`PlaybackJob::build`].
     pub fn open(self, stop: &AtomicBool) -> Result<Player, String> {
-        let cancel = || stop.load(Ordering::Relaxed);
-        let (playback, mut notes, tenon) = self.plan(None, &cancel)?;
+        let (playback, mut notes, tenon) = self.plan(None, stop)?;
         let s = &self.session;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
@@ -130,18 +129,23 @@ impl PlaybackJob {
             })
             .collect();
         let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
-        let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
+        let machine = mfg.setups.get(si).and_then(|setup| {
+            let (placed, dropped) = super::manufacture_on_machine::as_it_stands(s, setup);
+            notes.extend(dropped.map(|why| format!("Where the work offset sits on the machine was not used: {why}")));
+            played_machine(mfg, &placed, &ops, &mut notes)
+        });
         Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine })
     }
 
     /// The setup's playback on a grid of `cell` (`None`: cam-sim's own pick), not yet cut, with
     /// the notes of reading the setup and its blank's tenon.
-    fn plan(&self, cell: Option<f64>, cancel: &dyn Fn() -> bool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>), String> {
+    fn plan(&self, cell: Option<f64>, stop: &AtomicBool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>), String> {
+        let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
-        let gathered = gather(s, &st, si, None, Toolpaths::Made, &cancel)?;
+        let gathered = gather(s, &st, si, None, Toolpaths::Made(stop), &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
@@ -233,6 +237,7 @@ fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[Play
 fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String {
     let Some((id, rest)) = note.split_once(": ") else { return note.to_string() };
     match mfg.find_operation(id).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b)) {
+        Some(op) if super::manufacture_toolpath::is_probing(op) => format!("'{}': the probe's moves are not shown, and they cut nothing", op.name),
         Some(op) => format!("'{}': {rest}", op.name),
         None => note.to_string(),
     }
@@ -281,7 +286,7 @@ impl Player {
                     let (nx, ny) = end.dexels.dims();
                     let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
                     let cell = (used * 2.0).max(fits);
-                    let (coarser, _, _) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), &cancel)?;
+                    let (coarser, _, _) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), stop)?;
                     *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(coarser);
                 }
                 Err(e) => return Err(e.to_string()),
@@ -381,7 +386,7 @@ impl Player {
         Some(machine_at(&m.machine, &m.wcs, m.offset, length, pose.pose.tip, pose.pose.axis, previous))
     }
 
-    /// The stock as cut up to `t`, as a mesh with its crease lines; `stop` is asked while
+    /// The stock as cut up to `t`, ready to draw; `stop` is asked while
     /// cutting. Slow: for a thread of its own.
     ///
     /// # Errors
@@ -391,9 +396,9 @@ impl Player {
         let playback = self.playback();
         let Some(stock) = playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let mesh = drawn(self.tenon, &stock).solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let picture = drawn(self.tenon, &stock).picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, &mesh, playback.cell(), Vec::new()))
+        Ok(shown(&operation, picture, playback.cell(), Vec::new()))
     }
 }
 

@@ -1,0 +1,90 @@
+{
+  "en": {
+    "cmd.cam.fixtures.built.numbers": "ProShop Numbers Of Saved Fixtures",
+    "ui.cam.fix_number_ask": "Give it a ProShop fixture number",
+    "ui.cam.fix_number_ask_tip": "ProShop gets a fixture record for it. The number shows here once ProShop has given it.",
+    "ui.cam.fix_number_is": "ProShop fixture {number}",
+    "ui.cam.fix_number_not_asked": "The fixture is saved, but ProShop was not asked for its number: {why}",
+    "ui.cam.fix_number_problem": "ProShop gave no number: {why}",
+    "ui.cam.fix_number_typed": "Number it has",
+    "ui.cam.fix_number_typed_hint": "Next free number",
+    "ui.cam.fix_number_waits": "Waiting for ProShop to give it a number."
+  },
+  "ar": {
+    "cmd.cam.fixtures.built.numbers": "أرقام ProShop للمثبتات المحفوظة",
+    "ui.cam.fix_number_ask": "إعطاؤه رقم مثبت في ProShop",
+    "ui.cam.fix_number_ask_tip": "يحصل ProShop على سجل مثبت له. يظهر الرقم هنا بعد أن يعطيه ProShop.",
+    "ui.cam.fix_number_is": "مثبت ProShop رقم {number}",
+    "ui.cam.fix_number_not_asked": "تم حفظ المثبت، لكن لم يُطلب رقمه من ProShop: {why}",
+    "ui.cam.fix_number_problem": "لم يعطِ ProShop رقمًا: {why}",
+    "ui.cam.fix_number_typed": "الرقم الذي لديه",
+    "ui.cam.fix_number_typed_hint": "الرقم التالي المتاح",
+    "ui.cam.fix_number_waits": "بانتظار أن يعطيه ProShop رقمًا."
+  },
+  "de": {
+    "cmd.cam.fixtures.built.numbers": "ProShop-Nummern gespeicherter Vorrichtungen",
+    "ui.cam.fix_number_ask": "ProShop-Vorrichtungsnummer geben",
+    "ui.cam.fix_number_ask_tip": "ProShop erhält einen Vorrichtungsdatensatz dafür. Die Nummer steht hier, sobald ProShop sie vergeben hat.",
+    "ui.cam.fix_number_is": "ProShop-Vorrichtung {number}",
+    "ui.cam.fix_number_not_asked": "Die Vorrichtung ist gespeichert, aber ProShop wurde nicht nach ihrer Nummer gefragt: {why}",
+    "ui.cam.fix_number_problem": "ProShop hat keine Nummer vergeben: {why}",
+    "ui.cam.fix_number_typed": "Vorhandene Nummer",
+    "ui.cam.fix_number_typed_hint": "Nächste freie Nummer",
+    "ui.cam.fix_number_waits": "Wartet auf eine Nummer von ProShop."
+  },
+  "he": {
+    "cmd.cam.fixtures.built.numbers": "מספרי ProShop של מתקנים שמורים",
+    "ui.cam.fix_number_ask": "לתת לו מספר מתקן ב-ProShop",
+    "ui.cam.fix_number_ask_tip": "ב-ProShop נוצרת לו רשומת מתקן. המספר מופיע כאן אחרי ש-ProShop נותן אותו.",
+    "ui.cam.fix_number_is": "מתקן ProShop {number}",
+    "ui.cam.fix_number_not_asked": "המתקן נשמר, אבל לא התבקש מספר מ-ProShop: {why}",
+    "ui.cam.fix_number_problem": "ProShop לא נתן מספר: {why}",
+    "ui.cam.fix_number_typed": "המספר שיש לו",
+    "ui.cam.fix_number_typed_hint": "המספר הפנוי הבא",
+    "ui.cam.fix_number_waits": "ממתין למספר מ-ProShop."
+  },
+  "ja": {
+    "cmd.cam.fixtures.built.numbers": "保存した治具の ProShop 番号",
+    "ui.cam.fix_number_ask": "ProShop の治具番号を付ける",
+    "ui.cam.fix_number_ask_tip": "ProShop に治具の記録が作られます。番号は ProShop が付けた後ここに表示されます。",
+    "ui.cam.fix_number_is": "ProShop 治具 {number}",
+    "ui.cam.fix_number_not_asked": "治具は保存しましたが、ProShop に番号を求めていません: {why}",
+    "ui.cam.fix_number_problem": "ProShop は番号を付けませんでした: {why}",
+    "ui.cam.fix_number_typed": "既存の番号",
+    "ui.cam.fix_number_typed_hint": "次の空き番号",
+    "ui.cam.fix_number_waits": "ProShop が番号を付けるのを待っています。"
+  },
+  "ko": {
+    "cmd.cam.fixtures.built.numbers": "저장된 고정구의 ProShop 번호",
+    "ui.cam.fix_number_ask": "ProShop 고정구 번호 부여",
+    "ui.cam.fix_number_ask_tip": "ProShop에 고정구 기록이 만들어집니다. ProShop이 번호를 주면 여기에 표시됩니다.",
+    "ui.cam.fix_number_is": "ProShop 고정구 {number}",
+    "ui.cam.fix_number_not_asked": "고정구는 저장했지만 ProShop에 번호를 요청하지 못했습니다: {why}",
+    "ui.cam.fix_number_problem": "ProShop이 번호를 주지 않았습니다: {why}",
+    "ui.cam.fix_number_typed": "이미 있는 번호",
+    "ui.cam.fix_number_typed_hint": "다음 빈 번호",
+    "ui.cam.fix_number_waits": "ProShop이 번호를 주기를 기다리는 중입니다."
+  },
+  "vi": {
+    "cmd.cam.fixtures.built.numbers": "Số ProShop của đồ gá đã lưu",
+    "ui.cam.fix_number_ask": "Cấp số đồ gá ProShop",
+    "ui.cam.fix_number_ask_tip": "ProShop sẽ có một bản ghi đồ gá cho nó. Số hiện ở đây sau khi ProShop cấp.",
+    "ui.cam.fix_number_is": "Đồ gá ProShop {number}",
+    "ui.cam.fix_number_not_asked": "Đồ gá đã lưu, nhưng chưa xin số từ ProShop: {why}",
+    "ui.cam.fix_number_problem": "ProShop không cấp số: {why}",
+    "ui.cam.fix_number_typed": "Số đã có",
+    "ui.cam.fix_number_typed_hint": "Số trống tiếp theo",
+    "ui.cam.fix_number_waits": "Đang chờ ProShop cấp số."
+  },
+  "zh": {
+    "cmd.cam.fixtures.built.numbers": "已保存夹具的 ProShop 编号",
+    "ui.cam.fix_number_ask": "分配 ProShop 夹具编号",
+    "ui.cam.fix_number_ask_tip": "ProShop 会为它建立夹具记录。ProShop 给出编号后会显示在这里。",
+    "ui.cam.fix_number_is": "ProShop 夹具 {number}",
+    "ui.cam.fix_number_not_asked": "夹具已保存，但未向 ProShop 请求编号：{why}",
+    "ui.cam.fix_number_problem": "ProShop 没有给出编号：{why}",
+    "ui.cam.fix_number_typed": "已有编号",
+    "ui.cam.fix_number_typed_hint": "下一个可用编号",
+    "ui.cam.fix_number_waits": "正在等待 ProShop 给出编号。"
+  }
+}

@@ -13,6 +13,7 @@ use solidcraft_cam_surface::trim::TrimPiece;
 use solidcraft_cam_surface::{Box3, Frame, Part, Part3d, Stack, Stop, SurfaceError, path, waterline};
 use solidcraft_kernel::BoolOp;
 use solidcraft_kernel_api::record::Vec3;
+use solidcraft_math::prelude::*;
 
 const TOL: f64 = 0.01;
 
@@ -484,6 +485,43 @@ fn a_level_in_a_square_pocket_follows_its_walls() {
     }
 }
 
+/// Cells so fine that the tool is more than 65,532 of them across the radius are worked out the
+/// slower way (no real tool is), and stand off a wall by the same as cells a little coarser.
+#[test]
+fn a_tool_many_cells_wide_keeps_off_a_wall_the_same() {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(0.0, 50.0, 10.0)));
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let cell = waterline::MIN_SEGMENT;
+    for across in [60_000.0, 70_000.0] {
+        let r = across * cell;
+        let (min, max) = ([r - 30.0 * cell, 0.0], [r + 30.0 * cell, 40.0 * cell]);
+        let level = waterline::level_quick(&part, &flat(2.0 * r), 5.0, min, max, cell, 0.001, Stop::NEVER).unwrap();
+        let nearest = level.loops.iter().flatten().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        assert!((r - 1e-9..r + 4.0 * cell).contains(&nearest), "{across} cells: {nearest}");
+    }
+}
+
+/// An area too long or too big for the cell asked is read in a coarser one, never refused, and a
+/// small one keeps the cell asked (George, 2026-12-23: a 2 in face mill on a part some 30 in long).
+#[test]
+fn a_big_area_is_read_in_a_coarser_cell() {
+    let inches = |w: f64, h: f64| [w * 25.4, h * 25.4];
+    assert_eq!(waterline::cell_for([0.0; 2], inches(10.0, 8.0), 0.1016), 0.1016);
+    assert_eq!(waterline::cell_for([0.0; 2], inches(60.0, 1.0), 0.1016), 0.1016, "long and narrow");
+    let part = sphere_part(20.0);
+    for (w, h) in [(40.0, 12.0), (120.0, 40.0), (400.0, 1.0), (1.0, 400.0)] {
+        let max = inches(w, h);
+        let cell = waterline::cell_for([0.0; 2], max, 0.1016);
+        assert!((0.1016..1.0).contains(&cell), "{w} x {h}: {cell}");
+        let level = waterline::level_quick(&part, &ball(10.0), 10.0, [0.0; 2], max, cell, 0.1, Stop::NEVER).unwrap();
+        assert!(!level.loops.is_empty(), "{w} x {h}");
+    }
+    for bad in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+        waterline::cell_for([0.0; 2], [bad, 10.0], 0.1);
+        waterline::cell_for([0.0; 2], [10.0, 10.0], bad);
+    }
+}
+
 #[test]
 fn a_level_refuses_cells_finer_than_the_kernel_takes_and_hostile_values() {
     let part = sphere_part(20.0);
@@ -549,14 +587,23 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
         let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
         assert!(plan.findings.is_empty(), "{:?}", plan.findings);
         let mut at: Option<[f64; 3]> = None;
-        let (mut stayed_down, mut cuts) = (0, 0);
+        let (mut stayed_down, mut cuts, mut crossed) = (0, 0, 0);
         for m in &plan.moves {
             let q = m.to;
             if let Some(p) = at {
                 if m.kind == MoveKind::Rapid {
-                    // Rapids are straight lifts, straight drops, or cross above the whole sphere.
+                    // Rapids are straight lifts, straight drops, or cross level: above the whole
+                    // sphere, or just over what lies between, never closer than half a millimetre.
                     let flat = (q[0] - p[0]).hypot(q[1] - p[1]);
-                    assert!(flat < 1e-9 || (p[2] >= s - 1e-9 && q[2] >= s - 1e-9), "rapid {p:?} -> {q:?} crosses low");
+                    assert!(flat < 1e-9 || p[2] == q[2], "rapid {p:?} -> {q:?} slants");
+                    if flat >= 1e-9 && p[2] < s - 1e-9 {
+                        crossed += 1;
+                        for i in 0..=2000 {
+                            let t = f64::from(i) / 2000.0;
+                            let (x, y) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t);
+                            assert!(p[2] >= truth(x, y) + 0.5, "rapid {p:?} -> {q:?} passes {} over the part at ({x}, {y})", p[2] - truth(x, y));
+                        }
+                    }
                 } else {
                     cuts += 1;
                     let n = ((q[0] - p[0]).hypot(q[1] - p[1]) / 0.002).ceil().max(1.0) as usize;
@@ -575,6 +622,7 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
             at = Some(q);
         }
         assert!(cuts > 100, "{direction:?}: only {cuts} feed moves");
+        assert!(crossed > 0, "{direction:?}: every rapid crosses above the whole sphere");
         match direction {
             CutDirection::Both => assert!(stayed_down > 0, "both ways never stayed down"),
             _ => assert_eq!(stayed_down, 0, "one way stayed down across passes"),
@@ -587,6 +635,133 @@ fn block_with_hole() -> solidcraft_kernel::Body {
     let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -20.0), Vec3::new(20.0, 20.0, 0.0)));
     let hole = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, -10.0), Vec3::new(0.0, 0.0, 1.0), 5.0, 11.0));
     ok(solidcraft_kernel::boolean(&block, &hole, BoolOp::Cut)).unwrap()
+}
+
+/// Parallel on one flat floor picked, its walls round it: the passes stay on the floor, not up the
+/// walls beside it (Fusion comparison part 10, 2026-12-22: 206 in and 101 lifts against 76 and 1).
+#[test]
+fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
+    use solidcraft_cam_model::{CutDirection, Move, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -20.0), Vec3::new(20.0, 20.0, 0.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -8.0, -5.0), Vec3::new(10.0, 8.0, 5.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &pocket, BoolOp::Cut)).unwrap();
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let mut floor = whole.clone();
+    floor.patches.retain(|p| (p.bounds.min[2] + 5.0).abs() < 1e-6 && (p.bounds.max[2] + 5.0).abs() < 1e-6);
+    assert!(!floor.patches.is_empty(), "the pocket has a floor");
+    let t = tool(ToolKind::BallEndMill, 4.0, 2.0);
+    let stack = Stack::of(&t, 0.0).unwrap();
+    let region = solidcraft_cam_surface::silhouette::outline(&floor, 2.0 + 0.02, Stop::NEVER).unwrap();
+    let set = Parallel {
+        stepover: 1.0,
+        angle: 0.0,
+        floor: -20.0,
+        tolerance: TOL,
+        link_z: 10.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+    };
+    // The part as facets, as the app reads it, the picked floor exact.
+    let faceted = facets_of(&body, 0.001, 0);
+    let run = |p: &dyn solidcraft_cam_surface::search::Surface| parallel(p, &stack, &region, &set, Stop::NEVER).unwrap().moves;
+    let high = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] > -4.9 && m.feed == set.feed).count();
+    assert!(high(&run(&faceted)) > 0, "without the pick the passes climb the walls: the test needs that");
+    let moves = run(&Picked { whole: &faceted, picked: &floor });
+    assert_eq!(high(&moves), 0, "{moves:?}");
+    let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] > 0.0).count();
+    assert!(lifts <= 3, "{lifts} rapids up top");
+    // The whole floor the tool reaches is still passed over.
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for m in moves.iter().filter(|m| m.kind == MoveKind::Linear) {
+        for k in 0..2 {
+            lo[k] = lo[k].min(m.to[k]);
+            hi[k] = hi[k].max(m.to[k]);
+        }
+    }
+    assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
+}
+
+/// A holder that keeps the tool off every picked face is named though no pass is left to say it
+/// with: a deep slot's floor under Parallel. A pass held off a face that was not picked says
+/// nothing (Vera, 2026-12-23).
+#[test]
+fn a_holder_that_keeps_every_pass_off_the_picked_faces_is_named() {
+    use solidcraft_cam_model::{CutDirection, FindingKind, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -30.0), Vec3::new(40.0, 40.0, 0.0)));
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -8.0, -25.0), Vec3::new(30.0, 8.0, 5.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &slot, BoolOp::Cut)).unwrap();
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let only = |keep: &dyn Fn(&[f64; 3], &[f64; 3]) -> bool| {
+        let mut some = whole.clone();
+        some.patches.retain(|p| keep(&p.bounds.min, &p.bounds.max));
+        assert!(!some.patches.is_empty());
+        some
+    };
+    let floor = only(&|lo, hi| (lo[2] + 25.0).abs() < 1e-6 && (hi[2] + 25.0).abs() < 1e-6);
+    let faceted = facets_of(&body, 0.001, 0);
+    // The holder, 24 across and 12 above the tip, does not go into the slot, 16 wide.
+    let mut t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    t.holder = Some(Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 24.0, upper_diameter: 24.0 }],
+    });
+    t.body_length = 12.0;
+    let stack = Stack::of(&t, 0.0).unwrap();
+    let set = Parallel {
+        stepover: 2.0,
+        angle: 0.0,
+        floor: -30.0,
+        tolerance: TOL,
+        link_z: 10.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+    };
+    let region = solidcraft_cam_surface::silhouette::outline(&floor, 3.0 + 0.02, Stop::NEVER).unwrap();
+    let says = |got: &solidcraft_cam_surface::parallel::Planned| got.findings.iter().any(|f| matches!(f.kind, FindingKind::HolderLimited { .. }));
+    let got = parallel(&Picked { whole: &faceted, picked: &floor }, &stack, &region, &set, Stop::NEVER).unwrap();
+    assert!(!got.moves.iter().any(|m| m.kind == MoveKind::Linear), "the holder keeps every pass off the floor: {:?}", got.moves);
+    assert!(says(&got), "{:?}", got.findings);
+    // The top picked instead: over the slot the same tool is held up, and that is not the top's.
+    let top = only(&|lo, hi| lo[2].abs() < 1e-6 && hi[2].abs() < 1e-6);
+    // (The passes keep clear of the slot's rim, which is the top's own edge.)
+    let middle = vec![vec![[-20.0, -4.0], [20.0, -4.0], [20.0, 4.0], [-20.0, 4.0]]];
+    let got = parallel(&Picked { whole: &faceted, picked: &top }, &stack, &middle, &set, Stop::NEVER).unwrap();
+    assert!(!says(&got), "{:?}", got.findings);
+}
+
+/// The steepest place of each face of a block, seen straight and from a frame tipped 10 degrees.
+#[test]
+fn the_steepest_place_of_faces_is_their_angle_from_level() {
+    let body = block_with_hole();
+    let steepest = |frame: &Frame| -> Vec<f64> {
+        let part = Part3d::read(&[body.record()], frame).unwrap();
+        let mut out: Vec<f64> = (0..body.record().faces.len())
+            .map(|f| {
+                let mut one = part.clone();
+                one.patches.retain(|p| p.face == f);
+                one.steepest().unwrap().to_degrees().round()
+            })
+            .collect();
+        out.sort_by(f64::total_cmp);
+        out
+    };
+    // The block's top and bottom and the hole's floor lie flat; four sides and the bore stand up.
+    assert_eq!(steepest(&Frame::IDENTITY), [0.0, 0.0, 0.0, 90.0, 90.0, 90.0, 90.0, 90.0]);
+    let (s, c) = 10f64.to_radians().det_sin_cos();
+    let tipped = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c]).unwrap();
+    let tipped = steepest(&tipped);
+    assert_eq!(tipped[..5], [10.0, 10.0, 10.0, 80.0, 80.0], "{tipped:?}");
 }
 
 #[test]
@@ -1209,28 +1384,46 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64, group: usize) -> solidc
 /// The area inside `loops` (holes run the other way and take theirs off) and their length.
 fn area_and_length(loops: &[Vec<[f64; 2]>]) -> (f64, f64) {
     let area = loops.iter().map(|lp| signed_area2(lp)).sum::<f64>() / 2.0;
-    let length = loops.iter().map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>()).sum();
+    let length = loops
+        .iter()
+        .map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).det_hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>())
+        .sum();
     (area, length)
 }
 
 /// Roughing's quick level (every cell at once from the facets) beside the place-by-place one on
 /// the same facets: it never allows more, and at most about two cells less along the outline.
-fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface, stack: &Stack, z: f64, half: f64, cell: f64, what: &str) -> waterline::Level {
+fn assert_quick_level_within(
+    part: &dyn solidcraft_cam_surface::search::Surface,
+    stack: &Stack,
+    z: f64,
+    half: f64,
+    cell: f64,
+    what: &str,
+) -> waterline::Level {
     let by_place = waterline::level(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
     let quick = waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
     assert!(quick.unsettled.is_empty(), "{what}: the quick way leaves no cell unsettled");
     assert_eq!(quick.drops, 0, "{what}: the quick way was not taken");
     let ((a_place, len), (a_quick, _)) = (area_and_length(&by_place.loops), area_and_length(&quick.loops));
     assert!(a_quick <= a_place + 1e-6, "{what}: the quick way allows {a_quick} mm2, more than {a_place}");
-    assert!(a_quick >= a_place - 2.0 * cell * len - 1e-6, "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm");
+    assert!(
+        a_quick >= a_place - 2.0 * cell * len - 1e-6,
+        "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm"
+    );
     assert_eq!(quick.loops.len(), by_place.loops.len(), "{what}: as many loops");
     // No corner of the quick outline is more than one cell (across, along, or both: its diagonal)
     // from the place-by-place one.
     let far = farthest_from(&quick.loops, &by_place.loops);
-    assert!(far <= cell * 2f64.sqrt() + 1e-9, "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)");
+    assert!(
+        far <= cell * 2f64.sqrt() + 1e-9,
+        "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)"
+    );
     // The same on one core and on many.
     for cores in [1, 5] {
-        let again = solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER)).unwrap();
+        let again =
+            solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER))
+                .unwrap();
         assert_eq!(again.loops, quick.loops, "{what}: {cores} cores");
     }
     quick
@@ -1487,7 +1680,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
     // SurfCAM rows 188, 236 and 260 (2026-12-23): 3D Contour on the -X end of a bar cut two corner
     // arcs at each height and never the wall between them, and said nothing. +X was cut.
     use solidcraft_cam_model::MoveKind;
-    use solidcraft_cam_surface::steep::{contours, SteepShallow};
+    use solidcraft_cam_surface::steep::{SteepShallow, contours};
     let (lx, ly, h, r) = (152.4, 38.1, 12.7, 6.35);
     let bar = ok(solidcraft_kernel::box_solid(Vec3::new(-0.5 * lx, -0.5 * ly, 0.0), Vec3::new(0.5 * lx, 0.5 * ly, h)));
     let whole = Part3d::read(&[bar.record()], &Frame::IDENTITY).unwrap();
@@ -1509,6 +1702,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
         smoothing: Some(0.005),
         edge_band: None,
         spiral: false,
+        wall_left: 0.0,
     };
     for (axis, value) in [(0, -0.5 * lx), (0, 0.5 * lx), (1, -0.5 * ly), (1, 0.5 * ly)] {
         let mut face = whole.clone();

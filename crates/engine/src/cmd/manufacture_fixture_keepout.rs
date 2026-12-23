@@ -19,11 +19,14 @@ use std::path::Path;
 
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, Setup};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, Setup, SetupFinding};
 use solidcraft_kernel::Body;
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex};
+
+/// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
+pub(crate) const PLACE_GUESSED: &str = "nothing on it holds the stock yet, so where it stands is a guess";
 
 /// One fixture body's box in the operation's frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,11 +49,13 @@ pub struct FixtureKeepout {
     /// How far the tool stays off every fixture: the operation's avoid distances, else its
     /// setup's, else .100" each way ([`FixtureAvoid::of`]).
     pub avoid: FixtureAvoid,
+    /// The fixtures the operation ignores ([`FixtureKeepout::ignoring`]), for its links alone.
+    pub ignored: Option<Box<FixtureKeepout>>,
 }
 
 impl Default for FixtureKeepout {
     fn default() -> Self {
-        Self { boxes: Vec::new(), unchecked: Vec::new(), modelled: false, avoid: FixtureAvoid::DEFAULT }
+        Self { boxes: Vec::new(), unchecked: Vec::new(), modelled: false, avoid: FixtureAvoid::DEFAULT, ignored: None }
     }
 }
 
@@ -115,6 +120,10 @@ pub fn fixture_keepout(
     match fixture_solids(setup, folder, stock_box, cancel) {
         Ok(solids) => {
             out.unchecked.extend(solids.unchecked.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
+            out.unchecked.extend(solids.findings.iter().filter_map(|f| match f {
+                SetupFinding::PlaceGuessed { fixture } => Some((fixture.clone(), PLACE_GUESSED.to_string())),
+                _ => None,
+            }));
             let mut failed: Vec<String> = Vec::new();
             for s in &solids.solids {
                 if failed.contains(&s.fixture) {
@@ -205,8 +214,9 @@ impl FixtureKeepout {
                     lengths: Vec::new(),
                 },
             });
-            self.boxes.retain(|b| &b.fixture != name);
-            self.unchecked.retain(|(n, _)| n != name);
+            let out = self.ignored.get_or_insert_with(|| Box::new(FixtureKeepout { modelled: true, avoid, ..FixtureKeepout::default() }));
+            out.boxes.extend(self.boxes.extract_if(.., |b| &b.fixture == name));
+            out.unchecked.extend(self.unchecked.extract_if(.., |(n, _)| n == name));
         }
         (self, notes)
     }
@@ -265,6 +275,10 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 
     fn avoid(&self) -> FixtureAvoid {
         self.avoid
+    }
+
+    fn ignored(&self) -> Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures> {
+        self.ignored.as_deref().map(|f| f as _)
     }
 }
 

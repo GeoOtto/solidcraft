@@ -66,6 +66,17 @@ pub struct InProcessStock {
 }
 
 impl InProcessStock {
+    /// Its material and frame, exactly, as one number: two stocks that differ in any column give
+    /// different numbers (but for a 64-bit hash's chance).
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.dexels.fingerprint().hash(&mut h);
+        format!("{:?}", self.frame).hash(&mut h);
+        h.finish()
+    }
+
     /// A display mesh in the design's coordinates.
     #[must_use]
     pub fn mesh(&self) -> StockMesh {
@@ -100,6 +111,14 @@ impl InProcessStock {
     /// As [`DexelStock::solid_mesh`].
     pub fn solid_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
         Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
+    }
+
+    /// The material as a picture in the design's coordinates ([`DexelStock::picture`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn picture(&self, max_triangles: usize) -> Result<crate::StockPicture, SimError> {
+        Ok(self.dexels.picture(max_triangles)?.moved(&self.frame))
     }
 
     /// The stock read in another frame, given as a motion from it to the design's (a
@@ -889,8 +908,7 @@ impl StockView<'_> {
     /// that point. Too high is the safe side: a retract over it clears the stock.
     ///
     /// # Errors
-    /// [`SimError::Option`] when the view's Z lies flat in the stock's XY: a tilted view is read
-    /// along its own Z, generously (see `top_near_tilted`).
+    /// None: a tilted view is read along its own Z, generously (see `top_near_tilted`).
     pub fn top_at(&self, x: f64, y: f64) -> Result<Option<f64>, SimError> {
         self.top_near(x, y, 0.0)
     }
@@ -900,8 +918,7 @@ impl StockView<'_> {
     /// disc, never less.
     ///
     /// # Errors
-    /// As [`StockView::top_at`], and [`SimError::Option`] for an `r` that is not a finite number
-    /// zero or above.
+    /// [`SimError::Option`] for an `r` that is not a finite number zero or above.
     pub fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, SimError> {
         if !(r.is_finite() && r >= 0.0) {
             return Err(SimError::Option { name: "radius", why: "it must be a finite number, zero or above".into() });
@@ -960,9 +977,9 @@ impl StockView<'_> {
     /// columns are first narrowed by distance across (`near / cos tilt`: a point within `near` of
     /// the line is never further across than that).
     fn top_near_tilted(&self, x: f64, y: f64, r: f64, zs: Vec3) -> Result<Option<f64>, SimError> {
-        // Close to level the line runs along the columns' ends: no column's heights bound it.
+        // Close to level the line runs across the columns, not along them.
         if zs.z.abs() < 1e-6 {
-            return Err(SimError::Option { name: "view", why: "its Z lies flat in the stock's: read sections in this view".into() });
+            return Ok(self.top_near_flat(x, y, r, zs));
         }
         let s = self.stock;
         let (nx, ny) = s.dims();
@@ -1044,6 +1061,57 @@ impl StockView<'_> {
             }
         }
         Ok(best)
+    }
+
+    /// [`StockView::top_near`] in a view turned a quarter over (`zs`, the view's Z, lies flat in the
+    /// stock's XY: the side of a part cut on a trunnion at 90 degrees): the farthest point, along
+    /// the view's Z, of the columns whose square and heights come within `r` of the line through
+    /// `(x, y)` along that Z. The square's nearest edge is taken across the line and its farthest
+    /// corner along it.
+    fn top_near_flat(&self, x: f64, y: f64, r: f64, zs: Vec3) -> Option<f64> {
+        let s = self.stock;
+        let (nx, ny) = s.dims();
+        if nx == 0 || ny == 0 {
+            return None;
+        }
+        let cell = s.cell();
+        let gs = 0.5 * cell * (1.0 + 1e-9);
+        let p = self.to_stock.point(Vec3::new(x, y, 0.0));
+        let ((c0, d0), (c1, d1)) = (s.center(0, 0), s.center(nx - 1, ny - 1));
+        // How far a line this close to level strays up or down, and off its place across, over the
+        // farthest any column lies from `p`.
+        let far = (c0 - p.x).abs().max((c1 - p.x).abs()) + (d0 - p.y).abs().max((d1 - p.y).abs()) + r + cell;
+        let reach = r + 2.0 * far * zs.z.abs() + 1e-9;
+        // Across the line, in the stock's XY.
+        let (ax, ay) = (-zs.y, zs.x);
+        let corner = gs * (zs.x.abs() + zs.y.abs());
+        // The columns of row `j` whose centres are within `wide` across the line.
+        let wide = reach + corner;
+        let mut best: Option<f64> = None;
+        for j in 0..ny {
+            let cy = s.center(0, j).1;
+            let (i0, i1) = if ax.abs() > 1e-9 {
+                let mid = p.x - (cy - p.y) * ay / ax;
+                let half = wide / ax.abs() + cell;
+                let index = |v: f64| ((v - c0) / cell).clamp(0.0, nx as f64) as usize;
+                (index(mid - half), (index(mid + half) + 1).min(nx))
+            } else {
+                (0, nx)
+            };
+            for i in i0..i1 {
+                let (cx, cy) = s.center(i, j);
+                let across = (((cx - p.x) * ax + (cy - p.y) * ay).abs() - corner).max(0.0);
+                if across > reach {
+                    continue;
+                }
+                let half = (reach * reach - across * across).max(0.0).sqrt();
+                if s.column(i, j).iter().any(|&(a, b)| a <= p.z + half && b >= p.z - half) {
+                    let v = (cx - p.x) * zs.x + (cy - p.y) * zs.y + corner + zs.z.abs() * (s.top() - p.z).abs();
+                    best = Some(best.map_or(v, |t: f64| t.max(v)));
+                }
+            }
+        }
+        best
     }
 
     /// The material at height `z` of the view, as regions in the view's XY: a superset of the

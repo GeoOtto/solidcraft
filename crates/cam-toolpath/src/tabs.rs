@@ -221,8 +221,9 @@ pub(crate) fn point_in_op_frame(p: Vec3, wcs: &Wcs, work_plane: Option<&(Vec3, V
 
 /// Follows the closed chain `segs` from its start for `prof`'s length (round again when longer
 /// than the chain) at `prof`'s heights: climbing and level stretches at the cutting feed,
-/// falling ones at the ramp feed, straight drops at the plunge feed.
-pub(crate) fn follow(path: &mut Path, segs: &[Seg2], prof: &Profile) {
+/// falling ones at the ramp feed (up to `helix`'s distance at its feed instead), straight drops at
+/// the plunge feed.
+pub(crate) fn follow(path: &mut Path, segs: &[Seg2], prof: &Profile, helix: Option<(f64, f64)>) {
     let lap = length(segs);
     let feeds = path.feeds();
     let Some(&(t_end, _, _)) = prof.knots.last() else { return };
@@ -238,7 +239,8 @@ pub(crate) fn follow(path: &mut Path, segs: &[Seg2], prof: &Profile) {
             for (piece, a, b) in chain_between(segs, lap, t0, t) {
                 let za = z0 + (zl - z0) * (a - t0) / (t - t0);
                 let zb = z0 + (zl - z0) * (b - t0) / (t - t0);
-                let feed = if zb < za - TOL { feeds.ramp } else { feeds.cutting };
+                let down = helix.filter(|(to, _)| b <= to + KNOT_TOL).map_or(feeds.ramp, |(_, feed)| feed);
+                let feed = if zb < za - TOL { down } else { feeds.cutting };
                 path.seg(&piece, za, zb, feed);
             }
         } else if prev.is_none() {

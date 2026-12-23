@@ -137,8 +137,17 @@ pub(crate) const MEASURE_DUAL_UNITS: bool = SHOP_BUILD;
 /// The units every opened or imported design is shown in. George (2026-12-06): "I'd like all files
 /// to automatically open in inches"; the shop works in inches only. The geometry never changes:
 /// `document.units` keeps every length, writing old bare numbers out in their own unit. The design
-/// is not marked changed by it, and it is saved in inches the next time it is saved.
+/// is not marked changed by it, and it is saved in inches the next time it is saved. New designs
+/// start in them too until Preferences says otherwise (`default_units`), which is also the unit the
+/// Manufacture panels read and show.
 pub(crate) const OPEN_IN_UNITS: Option<&str> = if SHOP_BUILD { Some("in") } else { None };
+
+/// Whether the selection's size shows in the view's bottom right corner without being turned on
+/// first (Preferences > Graphics > Quick measurement). George, 2026-12-23: "something that fusion
+/// has that solidcraft does not is showing the measurement of the slelected geometry in the bottom
+/// right. i would like that in millmold". Preferences saved before this get it on once
+/// (`prefs::migrate`); turned off from then on, it stays off.
+pub(crate) const QUICK_MEASURE: bool = SHOP_BUILD;
 
 /// Show a design just opened in `units`, as if it had been saved so: nothing to undo, and still
 /// saved when it was. A design that can't take them is left as it is.

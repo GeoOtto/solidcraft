@@ -436,10 +436,141 @@ fn the_tools_dock_in_a_panel_that_resizes() {
     assert!(read(&h));
     open(&mut h.app);
     assert!(!read(&h), "the libraries are read again when the panel comes back");
-    h.frames(3);
+    for _ in 0..500 {
+        h.frames(1);
+        if read(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     open(&mut h.app);
     assert!(read(&h), "and not again while it stays open");
     assert_eq!(h.app.manufacture_tools.as_ref().map(|w| w.filter), Some(list::Filter::Holes));
+}
+
+/// The job's tools are compared with their libraries on a thread: a frame goes on without the
+/// answer (a shared drive may not give one), only one check runs, and one asked for again while
+/// it runs is not taken from the old answer.
+#[test]
+fn the_panel_never_waits_for_the_library_check() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let ctx = egui::Context::default();
+    let mut w = ToolsWindow::new(&h.app);
+    // A drive that doesn't answer: the check started and nothing came back.
+    let stuck = std::sync::Arc::new(std::sync::OnceLock::new());
+    let folder = h.app.preferences.cam_tool_library.trim().to_string();
+    w.drift_wait = Some(DriftWait { key: 1, folder: folder.clone(), slot: std::sync::Arc::clone(&stuck), again: false });
+    for _ in 0..5 {
+        read_drift(&h.app, &ctx, &mut w);
+    }
+    assert!(w.drift.is_none());
+    assert!(w.drift_wait.as_ref().is_some_and(|d| std::sync::Arc::ptr_eq(&d.slot, &stuck)), "no second check behind a stuck one");
+    // It answers for tools that have changed since: the answer is dropped and a new check starts.
+    stuck.set(DriftRead { libraries: vec!["old".into()], ..Default::default() }).unwrap();
+    let settle = |app: &crate::SolveApp, w: &mut ToolsWindow| {
+        for _ in 0..500 {
+            read_drift(app, &ctx, w);
+            if w.drift.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        w.drift.as_ref().map(|(key, _)| *key)
+    };
+    let key = settle(&h.app, &mut w).expect("a new check answered");
+    assert!(w.libraries.is_empty() && w.drift_wait.is_none());
+    // The right tools, but a library was written meanwhile: read again.
+    let slot = std::sync::Arc::new(std::sync::OnceLock::new());
+    slot.set(DriftRead { libraries: vec!["old".into()], ..Default::default() }).unwrap();
+    w.drift_wait = Some(DriftWait { key, folder: folder.clone(), slot, again: false });
+    w.check_libraries();
+    assert_eq!(settle(&h.app, &mut w), Some(key));
+    assert!(w.libraries.is_empty(), "not the answer from before the write");
+    // Another folder is picked while a check is stuck on the first one's drive: its own check runs.
+    w.drift = None;
+    w.drift_wait = Some(DriftWait { key, folder: folder + "-gone", slot: std::sync::Arc::default(), again: false });
+    assert_eq!(settle(&h.app, &mut w), Some(key));
+}
+
+/// The ribbon's Tools button lands on the library, with the job's own tools above it, and doesn't
+/// take away a tool being typed or the ticks already made.
+#[test]
+fn the_tools_button_opens_on_the_library_with_the_jobs_tools_above() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-tools-button-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tool = |id: &str, n: u32| {
+        json!({
+            "id": id, "number": n, "length_offset": n, "diameter_offset": n, "kind": "flat_end_mill", "description": id,
+            "diameter": 12.7, "corner_radius": 0.0, "flute_length": 25.4, "shoulder_length": 25.4, "body_length": 38.1,
+            "overall_length": 0.0, "shaft_diameter": 12.7, "flutes": 3, "coolant": "flood"
+        })
+    };
+    let file =
+        json!({"format": "solidcraft-tool-library/1", "name": "500", "source": null, "tools": [tool("five", 5), tool("other", 5), tool("zero", 0)]});
+    std::fs::write(dir.join("500.json"), file.to_string()).unwrap();
+    std::fs::write(dir.join("manifest.json"), r#"{"format": "solidcraft-tool-library/1", "libraries": []}"#).unwrap();
+    std::fs::write(dir.join("shop-feeds.json"), "{}").unwrap();
+
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_tool_library = dir.to_string_lossy().to_string();
+    h.app.run("cam.tools.add", json!({"tools": [tool("job", 3)]})).unwrap();
+    let picker =
+        |h: &crate::scenario::Harness| h.app.manufacture_tools.as_ref().and_then(|w| w.picker.as_ref()).map(|p| (p.tools.len(), p.ticked.len()));
+    let settle = |h: &mut crate::scenario::Harness| {
+        for _ in 0..500 {
+            h.frames(1);
+            if h.app.manufacture_tools.as_ref().and_then(|w| w.picker.as_ref()).is_none_or(|p| !p.reading()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.frames(20);
+    };
+    h.app.start("cam.tools.library");
+    settle(&mut h);
+    assert_eq!(picker(&h), Some((3, 0)), "the library's tools, with no other button pressed");
+    // Tools that share a T number, or have T0, are read: nothing says they are missing, and the
+    // shop's other files in the folder are not named as unreadable.
+    let p = h.app.manufacture_tools.as_ref().and_then(|w| w.picker.as_ref()).unwrap();
+    assert_eq!((p.problems, p.error.clone(), p.libraries.clone()), (0, None, vec!["500".to_string()]));
+
+    // A press on the job's own tool goes to it in the full list; the ticks wait for the way back.
+    if let Some(p) = h.app.manufacture_tools.as_mut().and_then(|w| w.picker.as_mut()) {
+        p.tick(&[], 0, true);
+    }
+    h.frames(3);
+    let at = solidcraft_ui_registry::rect_of("dialog:table:cam_tools_strip:job").expect("the job's tool is above the library");
+    h.step(&json!({"click": [at.center().x, at.center().y]})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.manufacture_tools.as_ref().and_then(|w| w.pick.clone()).as_deref(), Some("job"));
+    assert_eq!(picker(&h), None);
+    h.app.start("cam.tools.library");
+    h.frames(1);
+    assert_eq!(picker(&h), Some((3, 1)), "what was read and ticked shows at once");
+    settle(&mut h);
+    assert_eq!(picker(&h), Some((3, 1)), "and stays when the libraries are read again");
+
+    // A tool form with nothing typed gives way; one being typed stays and says why.
+    let program = h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone();
+    let form = ToolForm::new(&h.app.session.doc, &program);
+    let put = |h: &mut crate::scenario::Harness, f: ToolForm| {
+        if let Some(w) = h.app.manufacture_tools.as_mut() {
+            (w.picker, w.form) = (None, Some(Box::new(f)));
+        }
+    };
+    put(&mut h, form.clone());
+    open_library(&mut h.app);
+    assert!(h.app.manufacture_tools.as_ref().is_some_and(|w| w.form.is_none() && w.error.is_none()));
+    settle(&mut h);
+    let mut typed = form;
+    typed.diameter = "0.4".into();
+    put(&mut h, typed);
+    open_library(&mut h.app);
+    h.frames(3);
+    assert!(h.app.manufacture_tools.as_ref().is_some_and(|w| w.form.is_some() && w.picker.is_none() && w.error.is_some()));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The list, an open line, the form and the picker all draw at every width without a panic, and a

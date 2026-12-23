@@ -32,15 +32,15 @@ pub(crate) const MM_PER_PT: f64 = 25.4 / 72.0;
 /// The most bytes one stream may inflate to.
 pub(crate) const MAX_STREAM_BYTES: usize = 64 << 20;
 /// The most page and form content a whole print may inflate to; pages past it are not read.
-const MAX_DOCUMENT_BYTES: usize = 512 << 20;
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 512 << 20;
 /// The reading thread's stack: deep nesting in a broken file must not overflow it.
 pub(crate) const READ_STACK_BYTES: usize = 64 << 20;
 /// The most pages read.
 const MAX_PAGES: usize = 200;
 /// The most operators read on one page, forms included.
-const MAX_OPERATIONS: usize = 4_000_000;
+pub(crate) const MAX_OPERATIONS: usize = 4_000_000;
 /// The deepest nesting of forms followed.
-const MAX_FORM_DEPTH: usize = 8;
+pub(crate) const MAX_FORM_DEPTH: usize = 8;
 /// The most pictures one page's placements are kept for.
 const MAX_PICTURES: usize = 1_000;
 /// The most glyphs kept on one page.
@@ -155,10 +155,10 @@ fn read_unguarded(bytes: &[u8]) -> Result<PrintText> {
 
 /// A 2D affine matrix `[a b c d e f]`, PDF's row-vector convention.
 pub(crate) type Matrix = [f64; 6];
-const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub(crate) const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// `m` then `n`: a point is taken through `m` first.
-fn then(m: &Matrix, n: &Matrix) -> Matrix {
+pub(crate) fn then(m: &Matrix, n: &Matrix) -> Matrix {
     [
         m[0] * n[0] + m[1] * n[2],
         m[0] * n[1] + m[1] * n[3],
@@ -182,7 +182,7 @@ pub(crate) fn number(o: &Object) -> Option<f64> {
     .filter(|v| v.is_finite())
 }
 
-fn matrix_of(operands: &[Object]) -> Option<Matrix> {
+pub(crate) fn matrix_of(operands: &[Object]) -> Option<Matrix> {
     if operands.len() != 6 {
         return None;
     }
@@ -208,7 +208,7 @@ pub(crate) fn dict_of<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictio
     }
 }
 
-fn get_dict<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
+pub(crate) fn get_dict<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
     dict_of(doc, d.get(key).ok()?)
 }
 
@@ -612,7 +612,7 @@ impl Sheet {
     }
 
     /// A point before rotation to millimetres as viewed.
-    fn view(&self, p: [f64; 2]) -> [f64; 2] {
+    pub(crate) fn view(&self, p: [f64; 2]) -> [f64; 2] {
         let (x, y) = (p[0] - self.x0, p[1] - self.y0);
         let v = match self.rotate {
             90 => [y, self.w - x],
@@ -641,7 +641,7 @@ impl Sheet {
     }
 
     /// The sheet's size as viewed, millimetres.
-    fn size_mm(&self) -> (f64, f64) {
+    pub(crate) fn size_mm(&self) -> (f64, f64) {
         if self.rotate % 180 == 90 { (self.h * MM_PER_PT, self.w * MM_PER_PT) } else { (self.w * MM_PER_PT, self.h * MM_PER_PT) }
     }
 }

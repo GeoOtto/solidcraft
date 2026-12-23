@@ -608,6 +608,13 @@ fn describe_as(s: &Session, st: &solidcraft_doc::ModelState, sel: &Sel, measure:
             };
             add_round(&mut json, &shape);
             super::measure_shape::add_curved(&mut json, surface);
+            // A hole's or a boss's length along its axis, beside its diameter.
+            if let Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. }) = surface
+                && measure
+                && let Some(length) = super::measure_exact::cylinder_length(&b.body, &m, &patch, origin, axis)
+            {
+                json["length_mm"] = json!(length);
+            }
             let slot = if measure && matches!(shape, Shape::Round { .. }) && !shape.full() { face_slot(b, &m, &shape, &verts) } else { None };
             if let Some(sl) = &slot {
                 json["slot"] = sl.json();

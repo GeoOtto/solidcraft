@@ -923,6 +923,8 @@ fn three_axis_machine() -> Machine {
         proshop_resources: Vec::new(),
         tool_library: None,
         tool_setter: None,
+        timing: Default::default(),
+        table: None,
     }
 }
 
@@ -1717,9 +1719,6 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
             }
         }
     }
-    // A view lying flat in the stock's XY is told to read sections.
-    let level = Rigid3::frame(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
-    assert!(stock.view(&level).top_at(0.0, 0.0).is_err());
 }
 
 #[test]
@@ -1728,21 +1727,25 @@ fn a_tilted_view_reads_the_highest_material_near_its_line() {
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
     let cell = stock.dexels.cell();
-    // Tilted 22° and 37° about X (a 3+2 setup), its origin over the block.
-    for (sin, cos) in [(0.375f64, 0.927f64), (0.6, 0.8)] {
+    // Tilted 22° and 37° about X (a 3+2 setup), its origin over the block; then 90°, onto the
+    // front and the back (P-4142's side cuts, 2026-12-23: not read at all, so every plunge fed from
+    // the raw stock's top), a hair off 90°, and 90° onto a corner.
+    let turned = [(0.375f64, 0.927f64, 0.0f64), (0.6, 0.8, 0.0), (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (1.0, 1e-7, 0.0), (1.0, 0.0, 0.6)];
+    for (sin, cos, round) in turned {
         let n = (sin * sin + cos * cos).sqrt();
         let (sin, cos) = (sin / n, cos / n);
-        let frame = Rigid3::frame(Vec3::new(50.0, 20.0, 30.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, cos, sin)).unwrap();
+        let along = Vec3::new((1.0 - round * round).sqrt(), round, 0.0);
+        let frame = Rigid3::frame(Vec3::new(50.0, 20.0, 30.0), along, Vec3::new(-round * cos, along.x * cos, sin)).unwrap();
         let v = stock.view(&frame);
         let zs = frame.vector(Vec3::Z);
         let (xs, ys) = (frame.vector(Vec3::X), frame.vector(Vec3::Y));
-        for (x, y, r) in [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (10.0, -5.0, 5.0), (-30.0, 8.0, 2.0), (0.0, 40.0, 3.0), (200.0, 0.0, 3.0)] {
+        for (x, y, r) in [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (10.0, -5.0, 5.0), (-30.0, 8.0, 2.0), (0.0, 40.0, 3.0), (200.0, 0.0, 3.0), (5.0, -12.0, 3.0), (-20.0, -17.0, 2.0), (12.0, 13.0, 4.0)] {
             let got = v.top_near(x, y, r).unwrap();
             // The highest material point found by sampling within `rr` of the line.
             let o = frame.point(Vec3::new(x, y, 0.0));
             let sampled = |rr: f64| {
                 let mut seen: Option<f64> = None;
-                for k in 0..=1200 {
+                for k in 0..=2400 {
                     let t = -60.0 + 0.05 * k as f64;
                     for a in 0..48 {
                         let ang = a as f64 * std::f64::consts::PI / 24.0;
@@ -4264,6 +4267,174 @@ fn a_cut_from_below_is_the_cut_from_above_upside_down() {
     }
 }
 
+/// How far the point `q` is outside the nearest flute piece of `c`, at its best place on the move
+/// from `a` to `b` along `axis` (0 or less: the tool passes through it). For each piece the
+/// distance is convex along the move, so halving finds its least.
+fn outside_on_the_way(c: &Cutter, a: Vec3, b: Vec3, axis: Vec3, q: Vec3) -> f64 {
+    use crate::cutter::Piece;
+    let mut least = f64::INFINITY;
+    for (_, piece) in c.pieces().iter().filter(|(k, _)| *k == ToolPart::Flutes) {
+        let off = |s: f64| {
+            let w = q - a.lerp(b, s);
+            let h = w.dot(axis);
+            let across = (w.dot(w) - h * h).max(0.0).sqrt();
+            let (h0, h1) = piece.h_range();
+            let side = match *piece {
+                Piece::Frustum { h0, h1, r0, r1 } => across - (r0 + (r1 - r0) * (h - h0) / (h1 - h0)),
+                Piece::Sphere { hc, radius, .. } => (across * across + (h - hc) * (h - hc)).sqrt() - radius,
+            };
+            side.max(h0 - h).max(h - h1)
+        };
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..90 {
+            let (s, t) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if off(s) <= off(t) { hi = t } else { lo = s }
+        }
+        least = least.min(off(0.5 * (lo + hi))).min(off(0.0)).min(off(1.0));
+    }
+    least
+}
+
+/// What a tool standing along `axis` takes on the move from `a` to `b`, looked at in `lines`
+/// random lines: each end is on the tool somewhere on the move, a hair past it is not, and the
+/// tool stood anywhere on the move reaches nothing more. The number of ends looked at.
+fn whole_move_is_exact(c: &Cutter, a: Vec3, b: Vec3, axis: Vec3, lines: usize, rng: &mut Lcg, what: &str) -> usize {
+    let flutes = |p: ToolPart| p == ToolPart::Flutes;
+    let sweep = crate::cutter::Sweep::new(c, a, b, axis, flutes);
+    let (lo, hi) = (c.bounds(a, axis, flutes).unwrap(), c.bounds(b, axis, flutes).unwrap());
+    let (lo, hi) = (lo.0.min(hi.0), lo.1.max(hi.1));
+    let (mut cut, mut ends) = (Vec::new(), 0);
+    for _ in 0..lines {
+        let (x, y) = (rng.range(lo.x - 1.0, hi.x + 1.0), rng.range(lo.y - 1.0, hi.y + 1.0));
+        sweep.column(x, y, &mut cut);
+        let off = |z: f64| outside_on_the_way(c, a, b, axis, Vec3::new(x, y, z));
+        for &(z0, z1) in &cut {
+            ends += 2;
+            assert!(off(z0) < 1e-6 && off(z1) < 1e-6, "{what}: {z0}..{z1} is off the tool by {} and {}", off(z0), off(z1));
+            assert!(off(z0 - 1e-3) > 0.0 && off(z1 + 1e-3) > 0.0, "{what}: {z0}..{z1} stops short");
+        }
+        let mut stood = Vec::new();
+        for i in 0..=40 {
+            c.line_intervals(a.lerp(b, i as f64 / 40.0), axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut stood);
+            for &(z0, z1) in &stood {
+                // A line only grazing the tool may be missed: never more than a hair.
+                let held = cut.iter().any(|&(c0, c1)| c0 <= z0 + 1e-6 && z1 <= c1 + 1e-6);
+                assert!(held || z1 - z0 < 1e-3, "{what}: standing at {i} takes {z0}..{z1}, not in {cut:?}");
+            }
+        }
+    }
+    ends
+}
+
+/// A tool at any tilt cuts a whole straight move at once, exactly (3+2 stock was cut half a cell
+/// at a time: Iggy, 2026-12-23). Level tools, flat moves, plunges along the axis and standing
+/// still among them.
+#[test]
+fn a_tilted_tools_whole_move_is_cut_exactly() {
+    let mut undercut = tool(ToolKind::DovetailMill, 12.7, 0.3, 6.0, 40.0, 6.35);
+    undercut.taper_angle = Some(0.4);
+    undercut.neck_diameter = Some(6.0);
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 50.8, 0.0, 12.0, 40.0, 25.4),
+        tool(ToolKind::Drill, 8.0, 0.0, 30.0, 40.0, 8.0),
+        undercut,
+    ];
+    let mut rng = Lcg(23);
+    let mut ends = 0;
+    for t in &tools {
+        let c = Cutter::from_tool(t).unwrap();
+        for k in 0..160 {
+            let axis = match k % 8 {
+                0 => Vec3::X,
+                1 => Vec3::new(0.0, -1.0, 0.0),
+                2 => Vec3::new(0.0, 0.0, -1.0),
+                3 => Vec3::Z,
+                4 => Vec3::new(1.0, 0.0, 1.0).normalized().unwrap(),
+                _ => Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)).normalized().unwrap(),
+            };
+            let a = Vec3::new(rng.range(-10.0, 10.0), rng.range(-10.0, 10.0), rng.range(-10.0, 10.0));
+            let any = Vec3::new(rng.range(-30.0, 30.0), rng.range(-30.0, 30.0), rng.range(-30.0, 30.0));
+            let b = match k % 5 {
+                0 => a,
+                1 => a + axis * rng.range(-20.0, 20.0),
+                2 => a + (any - axis * any.dot(axis)),
+                3 => Vec3::new(any.x, any.y, a.z),
+                _ => any,
+            };
+            ends += whole_move_is_exact(&c, a, b, axis, 60, &mut rng, &format!("{:?} {k}", t.kind));
+        }
+    }
+    assert!(ends > 10_000, "{ends} ends looked at");
+}
+
+/// A side setup taken from an imported face stands the tool a hair off level: the cut still never
+/// leaves the tool. With the end faces worked out by height alone it left by 0.7 mm at 1e-7 off
+/// and by 43 mm at 1e-8, taking stock that is still there (Verify Vera, 2026-12-23).
+#[test]
+fn a_tool_a_hair_off_level_or_off_vertical_cuts_only_what_it_reaches() {
+    let c = Cutter::from_tool(&tool(ToolKind::FlatEndMill, 12.7, 0.0, 25.0, 40.0, 12.7)).unwrap();
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 12.7, 6.35, 25.0, 40.0, 12.7)).unwrap();
+    let mut rng = Lcg(711);
+    let mut ends = 0;
+    let stands = [(Vec3::X, Vec3::Z), (Vec3::new(0.0, -1.0, 0.0), Vec3::Z), (Vec3::new(0.6, 0.8, 0.0), Vec3::Z), (Vec3::Z, Vec3::X)];
+    for (stand, lean) in stands {
+        let mut hair = 3.2e-5;
+        while hair > 1e-13 {
+            hair *= 0.316;
+            for side in [1.0, -1.0] {
+                let tip = side * hair;
+                let axis = (stand + lean * tip).normalized().unwrap();
+                let a = Vec3::new(rng.range(-10.0, 10.0), rng.range(-10.0, 10.0), rng.range(-10.0, 10.0));
+                let any = Vec3::new(rng.range(-30.0, 30.0), rng.range(-30.0, 30.0), rng.range(-30.0, 30.0));
+                let across = any - axis * any.dot(axis);
+                let along = axis * rng.range(-25.0, 25.0);
+                for (way, b) in
+                    [("along", a + along), ("across", a + across), ("between", a + any), ("a hair along", a + across + axis * (3.0 * tip))]
+                {
+                    for c in [&c, &ball] {
+                        ends += whole_move_is_exact(c, a, b, axis, 40, &mut rng, &format!("{tip:e} off {stand:?}, {way}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(ends > 10_000, "{ends} ends looked at");
+}
+
+/// A 90° spot or chamfer mill at 45° stands one side of its cone straight up. Moving across the
+/// tilt it left stock behind: 275 of 838 ends stopped short (Verify Vera, 2026-12-23).
+#[test]
+fn a_45_degree_cone_tilted_45_degrees_leaves_nothing_behind() {
+    let mut spot = tool(ToolKind::ChamferMill, 12.7, 0.0, 6.35, 40.0, 12.7);
+    spot.tip_angle = Some(PI / 2.0);
+    let mut dove = tool(ToolKind::DovetailMill, 12.7, 0.0, 3.0, 40.0, 6.35);
+    dove.taper_angle = Some(PI / 4.0);
+    dove.neck_diameter = Some(6.0);
+    let mut rng = Lcg(45);
+    let mut ends = 0;
+    for t in [&spot, &dove] {
+        let c = Cutter::from_tool(t).unwrap();
+        for (axis, square) in [
+            (Vec3::new(1.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)),
+            (Vec3::new(0.0, -1.0, 1.0), Vec3::X),
+            (Vec3::new(-1.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0)),
+            (Vec3::new(0.6, 0.8, 1.0), Vec3::new(0.8, -0.6, 0.0)),
+            (Vec3::new(1.0, 0.0, 1.0 + 1e-9), Vec3::new(0.0, 1.0, 0.0)),
+            (Vec3::new(1.0, 1e-7, 1.0 - 1e-7), Vec3::new(0.0, 1.0, 0.0)),
+        ] {
+            let axis = axis.normalized().unwrap();
+            for _ in 0..12 {
+                let a = Vec3::new(rng.range(-10.0, 10.0), rng.range(-10.0, 10.0), rng.range(-10.0, 10.0));
+                let b = a + square * rng.range(-30.0, 30.0);
+                ends += whole_move_is_exact(&c, a, b, axis, 60, &mut rng, &format!("{:?} at 45°", t.kind));
+            }
+        }
+    }
+    assert!(ends > 1_000, "{ends} ends looked at");
+}
+
 // ---- A 2D chamfer checked against the part less the chamfer asked for ----
 
 /// A 1/4 in 90° chamfer mill.
@@ -4580,6 +4751,27 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
 }
 
 #[test]
+fn a_shallow_rapid_is_listed_however_many_deeper_rubs_there_are() {
+    // The shank rubs a slot's wall 1200 times at feed, then a rapid clips a corner by .5.
+    let mut moves = vec![rapid([-20.0, 10.0, 30.0]), rapid([-20.0, 10.0, 2.0])];
+    moves.extend((0..1200).map(|k| line([if k % 2 == 0 { 40.0 } else { 41.0 }, 10.0, 2.0])));
+    moves.push(rapid([-20.0, 10.0, 2.0]));
+    moves.push(rapid([-20.0, 30.0, 30.0]));
+    moves.push(rapid([50.0, 30.0, 30.0]));
+    let last = moves.len();
+    moves.push(rapid([50.0, 30.0, 19.5]));
+    let t = path(moves);
+    // Flutes 3 long under a shank as wide: 18 deep, the shank is in the stock on every move.
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 3.0, 30.0, 14.0);
+    let mut stock = DexelStock::boxed([0.0; 3], [100.0, 40.0, 20.0], 1.0).unwrap();
+    let options = SimOptions { max_events: 3, ..SimOptions::default() };
+    let r = simulate(&t, &short, &mut stock, &options).unwrap();
+    assert!(r.truncated && r.events.len() == 3, "{:?}", r.events);
+    let clip = r.events.iter().find(|e| e.move_index == last);
+    assert!(clip.is_some_and(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }) && e.depth < 1.0), "{:?}", r.events);
+}
+
+#[test]
 fn the_deepest_gouge_is_listed_however_many_came_before_it() {
     // Twenty cuts 0.5 into the part's top, then one 6 deep, with room for five.
     let mut moves = vec![rapid([5.0, 15.0, 30.0]), line([5.0, 15.0, 19.5])];
@@ -4806,4 +4998,155 @@ fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
             assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
         }
     }
+}
+
+/// The length of `picture`'s lines, and of the ones that stand upright.
+fn drawn_length(picture: &StockPicture) -> (f64, f64) {
+    let len = |l: &[[f64; 3]; 2]| (0..3).map(|k| (l[1][k] - l[0][k]) * (l[1][k] - l[0][k])).sum::<f64>().sqrt();
+    let upright = |l: &&[[f64; 3]; 2]| near(l[0][0], l[1][0], 1e-9) && near(l[0][1], l[1][1], 1e-9);
+    (picture.lines.iter().map(len).sum(), picture.lines.iter().filter(upright).map(len).sum())
+}
+
+/// George, 2026-12-23: "when lines for the in process stock boxes get too small, they all draw
+/// and make it hard to see what is underneath". Only the material's own edges are lines.
+#[test]
+fn a_stock_is_outlined_at_its_real_edges_and_never_at_its_columns() {
+    let mut s = block();
+    let whole = s.picture(1_000_000).unwrap();
+    assert_eq!(whole.lines.len(), 12, "a block has twelve edges");
+    assert_eq!(drawn_length(&whole), (4.0 * 160.0, 4.0 * 20.0));
+    // A round pocket 20 across, 8 deep: two round rims, and no line down its stepped wall.
+    s.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(30.0, 20.0, 12.0), Vec3::Z);
+    let p = s.picture(1_000_000).unwrap();
+    let (all, upright) = drawn_length(&p);
+    let rims = 2.0 * std::f64::consts::PI * 20.0;
+    assert!(near(all - 640.0, rims, 0.08 * rims), "{} of rim, not {rims}", all - 640.0);
+    assert!(near(upright, 80.0, 1e-9), "{upright}");
+    let mut wall = 0;
+    for (t, normals) in p.triangles.iter().zip(&p.normals) {
+        for (&k, n) in t.iter().zip(normals) {
+            let q = p.positions[k as usize];
+            let (x, y) = (q[0] - 30.0, q[1] - 20.0);
+            let r = (x * x + y * y).sqrt();
+            if n[2].abs() < 0.5 && r < 12.0 {
+                // The wall is shaded as the round wall it is, facing the middle.
+                let into = -(f64::from(n[0]) * x + f64::from(n[1]) * y) / r;
+                assert!(near(r, 10.0, s.cell()) && into > 0.9, "at {q:?} shaded by {n:?}");
+                wall += 1;
+            }
+        }
+    }
+    assert!(wall > 100, "{wall}");
+}
+
+#[test]
+fn a_sloping_stock_is_shaded_as_its_slope_without_lines_on_it() {
+    // One end cut off on a 45° slope from the middle of the top down to Z0, the way a saw does,
+    // and the other with a shallow one, 1 in 4.
+    let mut s = block();
+    s.saw_cut(Vec3::new(80.0, 0.0, 20.0), Vec3::new(1.0, 0.0, 1.0)).unwrap();
+    s.saw_cut(Vec3::new(40.0, 0.0, 20.0), Vec3::new(-1.0, 0.0, 4.0)).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    for (t, normals) in p.triangles.iter().zip(&p.normals) {
+        for (&k, n) in t.iter().zip(normals) {
+            let q = p.positions[k as usize];
+            let inside = q[1] > 3.0 && q[1] < 37.0 && q[2] > 3.0 && n[1].abs() < 0.5 && n[2] > -0.5;
+            if inside && q[0] > 83.0 {
+                assert!(n[0] > 0.6 && n[2] > 0.6, "the 45 degree slope at {q:?} is shaded by {n:?}");
+                assert!(near(q[0] + q[2], 100.0, s.cell()), "{q:?} is off the slope");
+            }
+            if inside && q[0] > 5.0 && q[0] < 35.0 && q[2] < 19.0 {
+                assert!(n[2] > 0.93 && n[0] < -0.1, "the shallow slope at {q:?} is shaded by {n:?}");
+            }
+        }
+    }
+    for l in &p.lines {
+        let on_a_slope = |q: &[f64; 3]| q[1] > 1.0 && q[1] < 39.0 && q[2] > 1.0 && q[2] < 19.0 && (q[0] > 1.0);
+        let mid = [0, 1, 2].map(|k| (l[0][k] + l[1][k]) / 2.0);
+        assert!(!on_a_slope(&mid), "a line on a slope: {l:?}");
+    }
+    assert!(p.lines.len() < 60, "{}", p.lines.len());
+    // The steep slope starts at a real edge, so that one is a line across the whole top.
+    assert!(p.lines.iter().any(|l| near((l[1][1] - l[0][1]).abs(), 40.0, 1e-6) && near(l[0][0], 80.0, 1.0) && near(l[0][2], 20.0, 1.0)), "{:?}", p.lines);
+}
+
+/// Vera, 2026-12-23: the material George looks for in this view is often .010 high.
+#[test]
+fn small_steps_and_engraving_in_a_flat_are_drawn_as_lines() {
+    let ten_thou = 0.254;
+    let between = |p: &StockPicture, x0: f64, x1: f64| p.lines.iter().filter(|l| l.iter().all(|q| q[0] > x0 && q[0] < x1)).count();
+    // Half the top faced .010 lower than the other half: one line across, where they meet.
+    let mut s = block();
+    let mill = flat(30.0);
+    simulate(&path(vec![rapid([80.0, -20.0, 20.0 - ten_thou]), line([80.0, 60.0, 20.0 - ten_thou])]), &mill, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    assert_eq!((between(&p, 64.0, 66.0), between(&p, 1.0, 64.0)), (1, 0), "{:?}", p.lines);
+    // A V groove .010 deep, a column wide, along Y: a line all round it.
+    let mut s = block();
+    let point = tool(ToolKind::ChamferMill, 6.0, 0.0, 10.0, 30.0, 6.0);
+    s.cut_span(&Cutter::from_tool(&point).unwrap(), &motion::spans(&path(vec![rapid([30.25, 10.1, 20.0 - ten_thou]), line([30.25, 30.1, 20.0 - ten_thou])]), None, 0.01).unwrap()[0]);
+    let p = s.picture(1_000_000).unwrap();
+    let (all, _) = drawn_length(&p);
+    assert!(near(all - 640.0, 41.0, 2.0) && between(&p, 29.0, 32.0) >= 4, "down both sides and across both ends: {:?}", p.lines);
+    // A floor cut by a ball in passes 1 mm apart has no flat, so no line on it.
+    let mut s = block();
+    let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
+    let mut moves = Vec::new();
+    for k in 0..=44 {
+        let (y, x) = (f64::from(k) - 2.0, [40.0, 110.0]);
+        moves.extend([rapid([x[0], y, 25.0]), line([x[0], y, 19.0]), line([x[1], y, 19.0]), rapid([x[1], y, 25.0])]);
+    }
+    simulate(&path(moves), &ball, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let on_the_floor = |l: &&[[f64; 3]; 2]| l.iter().all(|q| q[0] > 41.0 && q[0] < 99.0 && q[1] > 1.0 && q[1] < 39.0);
+    assert_eq!(p.lines.iter().filter(on_the_floor).count(), 0, "{:?}", p.lines);
+}
+
+#[test]
+fn a_stock_s_picture_is_the_same_on_any_core_count_and_moves_with_its_frame() {
+    use solidcraft_cam_par::with_threads;
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0)).unwrap();
+    let mut s = block();
+    s.cut_pose(&ball, Vec3::new(20.0, 20.0, 14.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&flat(6.0)).unwrap(), Vec3::new(60.0, 0.0, 5.0), Vec3::Z);
+    let one = with_threads(1, || s.picture(1_000_000).unwrap());
+    assert_eq!(one, with_threads(4, || s.picture(1_000_000).unwrap()));
+    let mesh = s.solid_mesh(1_000_000).unwrap();
+    assert_eq!((one.triangles.len(), one.normals.len()), (mesh.triangles.len(), mesh.triangles.len()));
+    assert!(one.positions.iter().zip(&mesh.positions).all(|(a, b)| a.iter().zip(b).all(|(a, b)| near(*a, *b, s.cell() + 1e-9))));
+    assert!(one.normals.iter().flatten().all(|n| near(f64::from(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1.0, 1e-5)));
+    // Nothing is drawn outside the material's own box, not even beside a shallow scratch along the
+    // edge of the top (Priya, 2026-12-23: a blank read .003 in taller than it is).
+    let scratch = Cutter::from_tool(&tool(ToolKind::BallEndMill, 3.0, 1.5, 20.0, 30.0, 3.0)).unwrap();
+    for k in 0..40 {
+        s.cut_pose(&scratch, Vec3::new(f64::from(k) * 0.7, f64::from(k) * 0.3, 19.6), Vec3::Z);
+        s.cut_pose(&scratch, Vec3::new(100.6, f64::from(k), 8.0), Vec3::Z);
+    }
+    let (lo, hi) = s.bounds().unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+    for q in p.positions.iter().chain(p.lines.iter().flatten()) {
+        assert!((0..3).all(|k| q[k] >= lo[k] - 1e-9 && q[k] <= hi[k] + 1e-9), "{q:?} is outside {lo:?} {hi:?}");
+    }
+    // Stood on its side, corners, lines and shading go with it.
+    let side = Rigid3::frame(Vec3::new(5.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let moved = one.clone().moved(&side);
+    let to = side.point(Vec3::new(one.lines[0][0][0], one.lines[0][0][1], one.lines[0][0][2]));
+    assert!(near(moved.lines[0][0][0], to.x, 1e-9) && near(moved.lines[0][0][1], to.y, 1e-9) && near(moved.lines[0][0][2], to.z, 1e-9));
+    let up = one.normals.iter().position(|n| n[0] == [0.0, 0.0, 1.0]).unwrap();
+    let z = side.vector(Vec3::Z);
+    assert!(moved.normals[up][0].iter().zip([z.x, z.y, z.z]).all(|(a, b)| near(f64::from(*a), b, 1e-6)));
+}
+
+#[test]
+fn a_stock_too_small_or_too_fine_for_a_picture_is_no_crash() {
+    // Fewer columns than a flat is wide, and a rib one column thick.
+    let small = DexelStock::boxed([0.0; 3], [2.0, 1.0, 1.0], 1.0).unwrap();
+    assert_eq!(small.picture(1000).unwrap().triangles.len(), small.solid_mesh(1000).unwrap().triangles.len());
+    let rib = DexelStock::boxed([0.0; 3], [30.0, 1.0, 10.0], 1.0).unwrap().picture(1000).unwrap();
+    assert!(rib.normals.iter().flatten().flatten().all(|v| v.is_finite()));
+    assert!(matches!(block().picture(4), Err(SimError::TooMuchWork(_))));
+    let mut gone = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    gone.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(1.0, 1.0, -1.0), Vec3::Z);
+    assert!(gone.picture(1000).is_err());
 }

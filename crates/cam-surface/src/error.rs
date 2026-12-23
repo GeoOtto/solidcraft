@@ -4,7 +4,7 @@
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum SurfaceError {
     /// A value that is not finite or is out of its range.
-    #[error("the {name} {value} is not usable")]
+    #[error("{}", unusable(name, *value))]
     Parameter { name: &'static str, value: f64 },
     /// A boundary region that can't be used, and where: a point of the loop at fault (mm, in the
     /// work plane's XY).
@@ -25,7 +25,20 @@ pub enum SurfaceError {
     /// Blend's start or end curve runs along no edge of the picked faces.
     #[error("Blend's {which} curve is not on the picked faces: pick edges of those faces")]
     Curve { which: &'static str },
+    /// An edge is picked for both of Blend's curves, so there is nothing between them there.
+    #[error("the same edge is picked for Blend's start and end curves: pick a different edge for one of them")]
+    SameCurve,
     /// Stopped on request ([`crate::Stop`]).
     #[error("stopped")]
     Cancelled,
+}
+
+/// A value that can't be used, in words: a length in inches (George reads these in the panel).
+fn unusable(name: &str, value: f64) -> String {
+    let length = !["slope", "frame axes", "facet count", "region"].iter().any(|n| name.starts_with(n));
+    if length && value.is_finite() {
+        format!("the {name} of {:.4} in can't be used", value / 25.4)
+    } else {
+        format!("the {name} can't be used ({value})")
+    }
 }

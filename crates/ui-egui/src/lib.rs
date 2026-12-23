@@ -222,32 +222,45 @@ pub mod manufacture_feeds;
 mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
+mod manufacture_fixture_number;
 mod manufacture_fixture_view;
 mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
+mod manufacture_joint_make;
 mod manufacture_label_icons;
 mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
+mod manufacture_on_machine;
 pub mod manufacture_operation_form;
+mod manufacture_page;
+mod manufacture_part_stock;
 mod manufacture_playback_view;
+mod manufacture_post_as;
+#[cfg(not(target_arch = "wasm32"))]
+mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
+mod manufacture_setup_art;
+mod manufacture_setup_figure;
 pub mod manufacture_stock;
 mod manufacture_shop_feeds;
 mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;
+mod manufacture_tool_choice;
 mod manufacture_tool_figure;
 mod manufacture_tool_offsets;
 mod manufacture_tool_picker;
+mod manufacture_tool_shelf;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
+mod manufacture_warnings;
 pub mod manufacture_window;
 pub mod manufacture_workholding;
 mod material_card_review;
@@ -6707,8 +6720,11 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_warnings::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        manufacture_print_on_part::show(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
@@ -7477,8 +7493,8 @@ mod picker_test_support;
 mod test_support;
 
 /// Commands that `SolveApp::start` runs with values it works out itself (a toggle's new state,
-/// the selected component or body), or offers a menu of (the selection filter's mode), although
-/// their schema requires them. Command search lists
+/// the selected component or body), offers a menu of (the selection filter's mode) or opens a form
+/// for (a new toolpath), although their schema requires them. Command search lists
 /// them (#9734); `start_special_cases_stay_in_command_search` keeps this list in step with
 /// `start`.
 const STARTED_WITH_VALUES: &[&str] = &[
@@ -7486,6 +7502,7 @@ const STARTED_WITH_VALUES: &[&str] = &[
     "browser.opacity",
     "browser.show_hidden_at",
     "browser.visibility",
+    "cam.operation.create",
     "component.move_features",
     "component.relink",
     "drawing.sketch.create",

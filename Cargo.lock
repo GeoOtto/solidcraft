@@ -7314,6 +7314,7 @@ name = "solidcraft-cam-toolpath"
 version = "0.67.1"
 dependencies = [
  "cad-values",
+ "log",
  "solidcraft-cam-model",
  "solidcraft-cam-surface",
  "solidcraft-kernel",

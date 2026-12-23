@@ -31,6 +31,12 @@ pub struct Operation {
     /// note, never silent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixtures_ignored: Vec<String>,
+    /// 2D and 3D Adaptive: a cut lighter than the side load asked runs faster than the typed
+    /// feed, up to 1.5 times it, so the chip keeps its thickness (George, 2026-12-16: vary the
+    /// feed with the load). Off: nothing cuts faster than the typed feed. A heavier cut slows
+    /// down either way.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub speed_up_light_cuts: bool,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -116,6 +122,37 @@ pub struct ImportCompare {
     /// The same for `leaves`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
+    /// Where the two cuts differ only in air: above the Conservative in-process stock the
+    /// operations before it leave, grown by the larger tool's radius and
+    /// [`ImportedFrom::COMPARE_TOLERANCE`] (leads and links that differ, Verify Vera on #570).
+    /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
+    /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_air: Option<ImportInAir>,
+    /// Why air could not be told apart (the stock before the operation could not be made): every
+    /// difference was then counted in `deeper` and `leaves`, air or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_not_known: Option<String>,
+    /// SHA-256 hex of the stock air was read from: each setup its stock comes from (id, stock,
+    /// zero) and each operation before it (id, tool, moves). The compare reads "not yet compared"
+    /// once that stock is made differently. `None` when air was not told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_key: Option<String>,
+}
+
+/// The differences of an [`ImportCompare`] that lie only in air, in the operation's frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportInAir {
+    /// Most the two cuts' heights differ there, mm, and where.
+    pub most: f64,
+    pub at: crate::Vec3,
+    /// The XY box holding every such difference, mm.
+    pub lo: [f64; 2],
+    pub hi: [f64; 2],
+}
+
+fn is_yes(v: &bool) -> bool {
+    *v
 }
 
 /// One value the shop's speeds-and-feeds table filled in on an operation.
@@ -188,8 +225,12 @@ pub enum OperationKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum Strategy {
+    /// `ends`: how far each pass runs past the stock and the arcs down onto it and up off it.
+    /// `None` (older files, or not chosen) is [`FaceEnds::for_tool`].
     Face {
         passes: Passes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<FaceEnds>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
@@ -473,6 +514,11 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+        /// Pass over a hole the stock before this toolpath still fills, and cut it as the part shows
+        /// once it is drilled (part 7312-07, 2026-12-23). Saved files read off; new toolpaths and
+        /// commands that leave it out are on.
+        #[serde(default)]
+        cover_undrilled: bool,
     },
     /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
     /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
@@ -616,6 +662,11 @@ pub enum Strategy {
         /// want", "stitch weird holes and go over those"). `None` drops into them.
         #[serde(default)]
         cap_openings: Option<f64>,
+        /// Pass over a hole the stock before this toolpath still fills, and cut it as the part shows
+        /// once it is drilled (part 7312-07, 2026-12-23). Saved files read off; new toolpaths and
+        /// commands that leave it out are on.
+        #[serde(default)]
+        cover_undrilled: bool,
         /// Spiral the steep contours (George, 2026-12-09: a spiral option for steep walls, for
         /// steel): where one closed contour has one below it, the tool goes down to it over one
         /// lap instead of stepping down; one way round. Saved files read off.
@@ -1074,6 +1125,68 @@ impl Leads {
     pub fn for_tool(diameter: f64) -> Self {
         let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
         Self { radius: 0.25 * d, sweep: std::f64::consts::FRAC_PI_2, straight: 0.1 * d, lead_out: true }
+    }
+}
+
+/// The ends of a facing pass, in mm: how far it runs past the stock and the upright arcs it comes
+/// down and goes up on, out in the air past that.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceEnds {
+    /// How far the tool's centre runs past the stock (or the picked face) at both ends. Half the
+    /// tool's diameter is the edge of the cutter just leaving it.
+    pub extension: f64,
+    /// Radius of the arc down onto each depth and up off it; 0 goes straight down and up.
+    pub arc_radius: f64,
+}
+
+/// How far past the stock a facing cutter's edge runs, as a share of the tool's diameter.
+pub const FACE_RUN_OUT_OF_DIAMETER: f64 = 0.1;
+
+/// The least a facing cutter's edge runs past the stock (mm, .040 in): saw-cut stock is often off
+/// by more than a tenth of a small cutter, which feeds down right there (Verify Vera).
+pub const FACE_LEAST_RUN_OUT: f64 = 1.016;
+
+/// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
+pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
+
+impl FaceEnds {
+    /// A facing pass's ends for a tool of this diameter, all of them set by it (George
+    /// 2026-12-23: "that should be set by the diameter of the cutter", "Not manually"): the
+    /// cutter runs clear of the stock by [`FACE_RUN_OUT_OF_DIAMETER`] of it, never less than
+    /// [`FACE_LEAST_RUN_OUT`], on arcs [`FACE_ARC_OF_DIAMETER`] of it. A diameter that isn't
+    /// finite or above 0 counts as 0.
+    #[must_use]
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { extension: 0.5 * d + (FACE_RUN_OUT_OF_DIAMETER * d).max(FACE_LEAST_RUN_OUT), arc_radius: FACE_ARC_OF_DIAMETER * d }
+    }
+
+    /// The same shares of the diameter with a tool of diameter `new` in place of `old`: kept as
+    /// lengths, a bigger cutter would come down with its edge over the stock. The ends
+    /// [`Self::for_tool`] gives `old` become the ones it gives `new`, so its least run-out is not
+    /// scaled. Unchanged unless both diameters are finite and above 0.
+    #[must_use]
+    pub fn for_another_tool(self, old: f64, new: f64) -> Self {
+        let sized = |d: f64| d.is_finite() && d > 0.0;
+        if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
+            return self;
+        }
+        let own = Self::for_tool(old);
+        if (self.extension - own.extension).abs() < 1e-6 && (self.arc_radius - own.arc_radius).abs() < 1e-6 {
+            return Self::for_tool(new);
+        }
+        Self { extension: self.extension / old * new, arc_radius: self.arc_radius / old * new }
+    }
+}
+
+impl OperationKind {
+    /// What is saved as lengths worked out from the tool follows a tool of diameter `new` in
+    /// place of `old`: a facing's [`FaceEnds::for_another_tool`].
+    pub fn tool_diameter_changed(&mut self, old: f64, new: f64) {
+        let (Self::ThreeAxis(strategy) | Self::Positional { strategy, .. }) = self else { return };
+        if let Strategy::Face { ends: Some(ends), .. } = strategy {
+            *ends = ends.for_another_tool(old, new);
+        }
     }
 }
 

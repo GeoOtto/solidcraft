@@ -1,7 +1,7 @@
 //! Building a fixture in the setup: pieces go on the joint point clicked or the next free one,
 //! one vise holds the stock, what it stands on follows the stock, and the rest stand beside it.
 
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureGroup, FixturePart, Frame, ModelRef, Mount, PartRole, QuarterTurn, Seat};
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureGroup, FixturePart, Frame, ModelRef, Mount, PartRole, QuarterTurn, Seat, Slide};
 
 use super::*;
 
@@ -31,10 +31,14 @@ fn def(id: &str, kind: FixtureKind, seat: bool, joints: u32) -> FixtureDef {
 }
 
 fn vise() -> FixtureDef {
-    def("vise", FixtureKind::Vise, true, 0)
+    let mut d = def("vise", FixtureKind::Vise, true, 0);
+    // A setup refuses a vise with no moving jaw.
+    d.parts.push(FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw });
+    d.slide = Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false });
+    d
 }
 
-fn riser() -> FixtureDef {
+pub(crate) fn riser() -> FixtureDef {
     def("riser", FixtureKind::Plate, false, 3)
 }
 
@@ -96,6 +100,20 @@ fn the_stocks_vise_moved_to_another_riser_takes_that_riser_under_the_stock() {
     assert_eq!(f.uses[0].place_beside.as_deref(), Some("riser-2"));
 }
 
+/// Two of the same riser, then a vise put on the first: it is listed under that one, not under the
+/// second (Felix, 2026-12-23).
+#[test]
+fn pieces_are_listed_under_what_they_stand_on() {
+    let mut f = built(&[riser(), riser(), vise(), vise()]);
+    stand_on(&mut f, "vise", "riser", 1);
+    stand_on(&mut f, "vise-2", "riser-2", 1);
+    assert_eq!(tree(&f), [(0, 0), (2, 1), (1, 0), (3, 1)]);
+    // Two standing on each other (a damaged file) are still both listed.
+    f.uses[0].on = Some("riser-2".into());
+    f.uses[1].on = Some("riser".into());
+    assert_eq!(tree(&f).len(), 4);
+}
+
 #[test]
 fn a_piece_never_stands_on_what_stands_on_it() {
     let mut f = built(&[riser(), riser()]);
@@ -131,6 +149,33 @@ fn with_nothing_holding_the_stock_the_bottom_piece_stands_at_zero() {
     assert_eq!((r.table, r.table_x.as_str(), r.table_y.as_str(), r.table_z.as_str()), (true, "0", "0", "0"));
 }
 
+#[test]
+fn a_riser_alone_is_said_to_be_a_guess_until_a_vise_is_on_it_or_its_place_is_typed() {
+    assert_eq!(guessed(&WorkholdingFields::default()), None);
+    let mut f = built(&[riser()]);
+    assert_eq!(guessed(&f), Some("RISER"));
+    stand_on_table(&mut f, "riser");
+    f.uses[0].table = true;
+    assert_eq!(guessed(&f), None);
+    assert_eq!(guessed(&built(&[riser(), vise()])), None);
+    assert_eq!(guessed(&built(&[vise()])), None);
+    // A clamp on it holds no stock, nor does a vise standing idle.
+    assert_eq!(guessed(&built(&[riser(), def("clamp", FixtureKind::Custom, false, 0)])), Some("RISER"));
+    let mut f = built(&[riser(), vise()]);
+    f.uses[1].idle = true;
+    assert_eq!(guessed(&f), Some("RISER"));
+}
+
+#[test]
+fn what_stands_on_a_joint_point_the_library_no_longer_has_stays_where_it_was() {
+    let mut f = built(&[riser(), vise(), vise()]);
+    let were = f.uses[0].def.stations.clone();
+    f.uses[0].def.stations.truncate(1);
+    keep_on(&mut f, "riser", &were);
+    assert_eq!((f.uses[1].station, f.uses[1].on_at), (1, None), "its joint point is still there");
+    assert_eq!(f.uses[2].on_at, Some(were[1]));
+}
+
 /// The pieces of a saved "two vises on a riser", as the engine hands them over.
 fn saved_pieces(group: &str) -> Vec<FixtureUse> {
     let of = |d: FixtureDef, name: &str, idle: bool, at: Option<u32>| FixtureUse {
@@ -163,4 +208,92 @@ fn a_saved_fixture_comes_in_with_its_first_vise_holding_the_stock_and_a_second_s
     assert_eq!(state(&f)[3], ("two-2/riser", None, false, true));
     assert_eq!(f.uses[3].place_beside.as_deref(), Some("two/riser"));
     assert_eq!(f.uses.iter().filter(|u| u.holds()).count(), 1);
+}
+
+#[test]
+fn a_plate_left_without_a_name_is_named_by_its_sizes() {
+    let (doc, mut library) = (Document::default(), vec![riser()]);
+    let plate = NewPlate::new(&doc);
+    let first = plate.auto_name(&doc, &library).unwrap();
+    assert!(first.contains(&plate.length) && first.contains(&plate.thickness), "{first}");
+    library.push(FixtureDef { name: first.clone(), ..riser() });
+    assert_eq!(plate.auto_name(&doc, &library), Some(format!("{first} (2)")));
+    assert_eq!(NewPlate { length: "eight".into(), ..plate }.auto_name(&doc, &library), None);
+}
+
+/// The setup form open on a 40 x 30 x 20 block: a new setup, or one already saved.
+fn setup_open(saved: bool) -> crate::scenario::Harness {
+    use crate::manufacture_window as window;
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    if saved {
+        h.app.run("cam.setup.create", json!({"stock_around": {"shape": "box", "side": 2, "top": 1, "bottom": 1}})).unwrap();
+    }
+    window::open(&mut h.app);
+    let program = window::program(&mut h.app);
+    let form = if saved { window::edit_setup_form(&h.app, &program, &program["setups"][0]) } else { window::new_setup_form(&h.app, &program, 0) };
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = Some(Form::Setup(Box::new(form)));
+    }
+    h
+}
+
+/// Changes the open form's rows as `change` does, then draws the setup again.
+fn typed(h: &mut crate::scenario::Harness, change: impl FnOnce(&Document, &mut crate::manufacture_window::SetupForm)) {
+    let Some(Form::Setup(mut f)) = h.app.manufacture.as_mut().and_then(|w| w.form.take()) else { panic!("the setup form") };
+    change(&h.app.session.doc, &mut f);
+    crate::manufacture_window::refresh_preview(&h.app, &mut f, None);
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = Some(Form::Setup(f));
+    }
+}
+
+/// The fixtures the view draws.
+fn drawn(h: &crate::scenario::Harness) -> Vec<String> {
+    let shown = crate::manufacture_fixture_view::shown_setup(&h.app);
+    shown.map(|(s, _)| s.workholding.iter().map(|u| u.use_id().to_string()).collect()).unwrap_or_default()
+}
+
+/// George, 2026-12-23: the fixture shows before the setup is saved. Also while a size is left
+/// blank: what is added shows, what is taken out goes with its joint points.
+#[test]
+fn a_fixture_shows_and_goes_while_a_size_is_left_blank() {
+    for saved in [false, true] {
+        let mut h = setup_open(saved);
+        typed(&mut h, |_, _| ());
+        assert!(drawn(&h).is_empty());
+        typed(&mut h, |_, f| {
+            f.stock.kind = crate::manufacture_stock::index_of(crate::manufacture_stock::StockType::RelativeBox);
+            f.stock.side = "1 +".into();
+        });
+        typed(&mut h, |doc, f| add(doc, &mut f.workholding, &vise()));
+        assert_eq!(drawn(&h), ["vise"], "added, saved: {saved}");
+        // A good size again, with a riser under the vise: its joint points are there to click.
+        typed(&mut h, |doc, f| {
+            f.stock.side = "2 mm".into();
+            f.workholding.uses.clear();
+            add(doc, &mut f.workholding, &riser());
+            add(doc, &mut f.workholding, &vise());
+        });
+        assert_eq!(drawn(&h), ["riser", "vise"]);
+        assert_eq!(form(&h.app).unwrap().1.len(), 3);
+        typed(&mut h, |_, f| f.stock.side = "1 +".into());
+        assert_eq!(form(&h.app).unwrap().1.len(), 3, "they stay while a number is typed");
+        typed(&mut h, |_, f| remove(&mut f.workholding, 0));
+        assert_eq!(drawn(&h), ["vise"], "taken out, saved: {saved}");
+        assert!(form(&h.app).unwrap().1.is_empty(), "no joint point of a piece that is gone");
+    }
+}
+
+/// Parallels ticked while the stock's size does not read never take the height it had before.
+#[test]
+fn parallels_ticked_on_a_blank_size_take_no_old_height() {
+    let mut h = setup_open(false);
+    let height = |h: &crate::scenario::Harness| form(&h.app).unwrap().0.stock_height;
+    h.frames(3);
+    assert!(height(&h).is_some(), "the stock's height is known");
+    typed(&mut h, |_, f| f.stock.side = "1 +".into());
+    h.frames(2);
+    assert_eq!(height(&h), None);
 }

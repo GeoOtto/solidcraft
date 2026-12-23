@@ -18,8 +18,10 @@ use std::time::Duration;
 use web_time::Instant;
 
 use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
-use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_fixtures};
-use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup};
+use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_with_part};
+use solidcraft_engine::cmd::manufacture_soft_jaws;
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup, Stock};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
@@ -64,39 +66,80 @@ const SHOP_LIBRARY_RECHECK: Duration = Duration::from_secs(30);
 /// answer is old (the setup form, once when it opens); without it the drawing, every frame, takes
 /// the last answer and has the drive asked again on a thread of its own.
 pub(crate) fn library_folder(app: &SolveApp, wait: bool) -> String {
-    let set = app.preferences.cam_fixture_library.trim();
+    folder_of(&app.preferences, wait)
+}
+
+/// [`library_folder`] from the preferences alone: the one reader of the preference, so the form,
+/// the view, Generate and the templates never look in different places.
+pub(crate) fn folder_of(prefs: &crate::prefs::Prefs, wait: bool) -> String {
+    let set = prefs.cam_fixture_library.trim();
     if !set.is_empty() {
         return set.to_string();
+    }
+    #[cfg(test)]
+    if let Some(shop) = TEST_SHOP.with(|s| s.borrow().clone()) {
+        return shop;
     }
     if cfg!(all(windows, feature = "shop-build")) && shop_library_there(wait) { SHOP_LIBRARY.to_string() } else { String::new() }
 }
 
-/// The drive's last answer to "is the shop folder there?" and when it was given.
-static SHOP_SEEN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    /// The shop's own library folder in a test, as K: is on the shop's computers.
+    pub(crate) static TEST_SHOP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the drive has answered to "is the shop folder there?" since the app opened.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShopDrive {
+    /// The last answer and when it was given; `None`: not asked yet.
+    last: Option<(Instant, bool)>,
+    /// Whether it was ever there.
+    seen: bool,
+}
+
+impl ShopDrive {
+    fn answered(&mut self, at: Instant, there: bool) {
+        self.last = Some((at, there));
+        self.seen |= there;
+    }
+
+    /// Whether a blank preference means the shop's folder. Only a drive that has answered "not
+    /// there", and never was there, says this is not a shop computer. Before the first answer, and
+    /// while K: is away for a moment, it is still the shop's folder: a fixture that can't be read
+    /// from it is named in red, never left out unsaid.
+    fn is_shop(&self) -> bool {
+        self.seen || self.last.is_none_or(|(_, there)| there)
+    }
+
+    /// Whether the drive is worth asking (again): never once it was there.
+    fn ask(&self) -> bool {
+        !self.seen && self.last.is_none_or(|(at, _)| at.elapsed() >= SHOP_LIBRARY_RECHECK)
+    }
+}
+
+static SHOP_DRIVE: Mutex<ShopDrive> = Mutex::new(ShopDrive { last: None, seen: false });
 
 /// Whether the drive is being asked on a thread now.
 static SHOP_ASKING: AtomicBool = AtomicBool::new(false);
 
-/// Whether the shop library folder is there. K: is a network drive, slow or away at times, so it
-/// is asked at most every [`SHOP_LIBRARY_RECHECK`]; see [`library_folder`] for `wait`.
+/// Whether a blank preference means the shop library folder ([`ShopDrive::is_shop`]). K: is a
+/// network drive, slow or away at times, so until it was there once it is asked at most every
+/// [`SHOP_LIBRARY_RECHECK`]; see [`library_folder`] for `wait`.
 fn shop_library_there(wait: bool) -> bool {
-    let last = SHOP_SEEN.lock().ok().and_then(|s| *s);
-    if let Some((at, there)) = last
-        && at.elapsed() < SHOP_LIBRARY_RECHECK
-    {
-        return there;
-    }
+    let known = || SHOP_DRIVE.lock().map(|d| *d).unwrap_or_default();
     let ask = || {
         let there = Path::new(SHOP_LIBRARY).is_dir();
-        if let Ok(mut s) = SHOP_SEEN.lock() {
-            *s = Some((Instant::now(), there));
+        if let Ok(mut d) = SHOP_DRIVE.lock() {
+            d.answered(Instant::now(), there);
         }
-        there
     };
-    if wait {
-        return ask();
+    if !known().ask() {
+        return known().is_shop();
     }
-    if !SHOP_ASKING.swap(true, Ordering::AcqRel) {
+    if wait {
+        ask();
+    } else if !SHOP_ASKING.swap(true, Ordering::AcqRel) {
         let spawned = std::thread::Builder::new().name("fixture library folder".into()).spawn(move || {
             ask();
             SHOP_ASKING.store(false, Ordering::Release);
@@ -105,7 +148,7 @@ fn shop_library_there(wait: bool) -> bool {
             SHOP_ASKING.store(false, Ordering::Release);
         }
     }
-    last.is_some_and(|(_, there)| there)
+    known().is_shop()
 }
 
 /// What is drawn for one setup, by what it was worked out from.
@@ -119,17 +162,33 @@ static LAST: Mutex<Option<(String, Answer)>> = Mutex::new(None);
 
 /// The setup whose workholding is drawn: the one in the open setup form (its fixtures as picked
 /// there, once it has been made), else the picked setup, else the picked operation's.
-fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
+pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
     let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
     let mfg = &app.session.doc.manufacture;
     if let Some(Form::Setup(f)) = &w.form {
-        // As the form's rows make it, a new setup too; while a row is half typed, the saved one.
-        if let Some(made) = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(|p| p.made.as_ref()) {
-            return Some(made.as_ref().clone());
+        let uses = || {
+            let list = crate::manufacture_workholding::list_param(&app.session.doc, &f.workholding).ok()?;
+            serde_json::from_value::<Vec<FixtureUse>>(list).ok()
+        };
+        // As the form's rows make it, a new setup too.
+        if let Some((params, Some(p))) = &f.preview
+            && let Some(made) = &p.made
+        {
+            let (mut setup, stock_box) = made.as_ref().clone();
+            // A row that does not read, a size left blank say, keeps the stock and zero as they
+            // were; a fixture added or taken out shows all the same. One that needs the stock's
+            // box waits when there is none.
+            let boxed = stock_box.is_some() || !matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
+            if params.is_null()
+                && boxed
+                && let Some(now) = uses()
+            {
+                setup.workholding = now;
+            }
+            return Some((setup, stock_box));
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
-        let list = crate::manufacture_workholding::list_param(&app.session.doc, &f.workholding).ok()?;
-        setup.workholding = serde_json::from_value::<Vec<FixtureUse>>(list).ok()?;
+        setup.workholding = uses()?;
         return Some((setup, None));
     }
     let setup = match w.pick.as_ref()? {
@@ -146,10 +205,25 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// The last drawing worked out, kept on screen while the next one is worked out.
 static SHOWN: Mutex<Option<Arc<Result<ShownFixtures, String>>>> = Mutex::new(None);
 
+/// The part as it is now, for a setup with soft jaws cut to it: the design and its revision, which
+/// change the drawing's key, and the model. `None` for every other setup, whose fixtures don't
+/// depend on the part.
+type CutTo = Option<(String, u64)>;
+
+fn cut_to(app: &SolveApp, setup: &Setup) -> CutTo {
+    manufacture_soft_jaws::wanted(&setup.workholding).then(|| (app.session.document_id.to_string(), app.session.doc_revision()))
+}
+
+/// What a drawing is worked out from, as its key.
+fn key_of(app: &SolveApp, setup: &Setup, stock_box: Option<&StockBox>, folder: &str) -> Option<String> {
+    let cut = cut_to(app, setup);
+    serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, folder, cut.as_ref().map(|c| (c, &setup.part_bodies)))).ok()
+}
+
 /// The answer for `setup`, started on a thread when it is not known yet. While it is worked out,
 /// the last drawing (of this or an earlier setup), else `None`.
-fn answer(ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
-    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, &folder)).ok()?;
+fn answer(app: &SolveApp, ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
+    let key = key_of(app, &setup, stock_box.as_ref(), &folder)?;
     let shown = || SHOWN.lock().ok().and_then(|s| s.clone());
     let mut last = LAST.lock().ok()?;
     if let Some((k, a)) = last.as_ref()
@@ -166,9 +240,11 @@ fn answer(ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), fo
     }
     *last = Some((key.clone(), Answer::Working));
     drop(last);
+    let world = cut_to(app, &setup).and_then(|_| app.session.world_state().ok());
     let work = move || {
+        let held = world.map(|st| manufacture_soft_jaws::held(&setup, &st)).unwrap_or_default();
         let dir = (!folder.is_empty()).then(|| PathBuf::from(&folder));
-        shown_fixtures(&setup, dir.as_deref(), stock_box, &|| false)
+        shown_with_part(&setup, &held, dir.as_deref(), stock_box, &|| false)
     };
     let store = move |r: Result<ShownFixtures, String>| {
         let r = Arc::new(r);
@@ -212,7 +288,7 @@ static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// last one while that is worked out; `None` with no setup or no workholding shown.
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
     let (setup, stock_box) = shown_setup(app).filter(|(s, _)| !s.workholding.is_empty())?;
-    let key = serde_json::to_string(&(&setup.workholding, &setup.stock, &setup.wcs, &stock_box, &library_folder(app, false))).ok()?;
+    let key = key_of(app, &setup, stock_box.as_ref(), &library_folder(app, false))?;
     if let Some((k, Answer::Done(r))) = LAST.lock().ok()?.as_ref()
         && *k == key
     {
@@ -298,6 +374,21 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     }
 }
 
+/// Where a row of `size` goes in `area`: as low, then as far left, as `covers` (what lies over the
+/// view) leave free. In the corner when they leave no room.
+fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::Rect {
+    const GAP: f32 = 8.0;
+    let mut bottoms = vec![area.bottom()];
+    bottoms.extend(covers.iter().map(|c| c.top()).filter(|y| *y < area.bottom()));
+    bottoms.sort_by(|a, b| b.total_cmp(a));
+    let mut lefts = vec![area.left()];
+    lefts.extend(covers.iter().map(|c| c.right()).filter(|x| *x > area.left()));
+    lefts.sort_by(f32::total_cmp);
+    let at = |left: f32, bottom: f32| egui::Rect::from_min_size(egui::pos2(left + GAP, bottom - GAP - size.y), size);
+    let free = |r: &egui::Rect| area.contains_rect(*r) && !covers.iter().any(|c| c.intersects(*r));
+    bottoms.iter().flat_map(|b| lefts.iter().map(move |l| (*l, *b))).map(|(l, b)| at(l, b)).find(free).unwrap_or_else(|| at(area.left(), area.bottom()))
+}
+
 /// Keep the shown setup's fixtures worked out (on a thread), and draw in the view's corner the eye
 /// that shows or hides them and, in words, what of them is not drawn: a fixture whose model
 /// couldn't be read, a part drawing, or a placement that failed. An empty view never reads as
@@ -310,18 +401,21 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     if setup.0.workholding.is_empty() {
         return;
     }
-    let shown = answer(painter.ctx(), setup, library_folder(app, false));
+    let shown = answer(app, painter.ctx(), setup, library_folder(app, false));
     let tokens = Tokens::get();
-    let area = painter.clip_rect();
     let hidden = HIDDEN.load(Ordering::Acquire);
-    let eye = egui::Rect::from_min_size(area.left_bottom() + egui::vec2(8.0, -32.0), egui::vec2(24.0, 24.0));
+    // Clear of the panels, the History bar and the navigation bar that lie over the view: what is
+    // not drawn is said here, so it must be where it can be read.
+    let mut covers = crate::shell::covered_rects(app);
+    covers.extend(app.viewport.layout.as_ref().map(|l| l.navigation));
+    let row = row_spot(painter.clip_rect(), &covers, egui::vec2(296.0, tokens.control_height));
+    let eye = egui::Rect::from_center_size(row.left_center() + egui::vec2(12.0, 0.0), egui::vec2(24.0, 24.0));
     let label = if hidden { tr!("ui.cam.fix_view_show") } else { tr!("ui.cam.fix_view_hide") };
     let ink = hidden.then_some(tokens.text_dim);
     if crate::ui_kit::icon_button_colored(ui, eye, "eye", label, ink).clicked() {
         HIDDEN.store(!hidden, Ordering::Release);
         ui.ctx().request_repaint();
     }
-    let mut notes_at = eye.right_bottom() + egui::vec2(8.0, 0.0);
     if !hidden {
         let mut opacity = opacity(app);
         // As high as the kit draws a control, on one middle line with the eye.
@@ -344,16 +438,18 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         let solid = opacity >= 100;
         let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, tokens.control_height));
         let label = if solid { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
-        if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal).on_hover_text(tr!("ui.cam.fix_view_solid_tip")).clicked() {
+        if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal)
+            .on_hover_text(tr!("ui.cam.fix_view_solid_tip"))
+            .clicked()
+        {
             let back = app.preferences.cam_fixture_see_through.clamp(LEAST_OPACITY, 99);
             app.preferences.cam_fixture_opacity = if solid { back } else { 100 };
             ui.ctx().request_repaint();
         }
-        notes_at = egui::pos2(button.right() + 8.0, eye.bottom());
     }
     let notes = match shown.as_deref() {
         _ if hidden => Vec::new(),
-        Some(Ok(shown)) => notes(shown),
+        Some(Ok(shown)) => notes(shown, &app.session.doc),
         Some(Err(e)) => vec![format!("{} {e}", tr!("ui.cam.fix_view_failed"))],
         None => Vec::new(),
     };
@@ -361,12 +457,13 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         return;
     }
     let font = egui::TextStyle::Small.resolve(&painter.ctx().global_style());
-    painter.text(notes_at, egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
+    painter.text(row.left_top() - egui::vec2(0.0, 4.0), egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
 }
 
 /// The lines that say what of `shown` is missing from the drawing, in words.
-fn notes(shown: &ShownFixtures) -> Vec<String> {
+fn notes(shown: &ShownFixtures, doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = shown.unchecked.iter().map(|u| format!("{} {}: {}", tr!("ui.cam.fix_view_not_drawn"), u.fixture, u.reason)).collect();
+    out.extend(manufacture_soft_jaws::lines(&shown.soft_jaws, doc));
     if shown.cut_short {
         out.push(tr!("ui.cam.fix_view_part").to_string());
     }
