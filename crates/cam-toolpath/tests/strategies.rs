@@ -5635,6 +5635,30 @@ fn a_floor_left_uncut_is_seen_whole_or_in_part_and_a_cut_one_is_not() {
     assert!(seen(&floor, &raised(&|_| false)).is_some_and(|u| u.most));
     let part = seen(&floor, &raised(&|m| m.to[0] < 45.0)).expect("the right end is left");
     assert!(!part.most && part.at.x > 40.0, "{part:?}");
+    // A small patch on a big floor is seen too (Verify Vera, 2026-12-23): 762 x 508 (30 x 20 in)
+    // cut in rows but for one 50 x 50 patch, well under 1% of it.
+    let big = region(rect(0.0, 0.0, 762.0, 508.0), vec![]);
+    let row = |x: f64, y: f64, rapid: bool| Move {
+        to: [x, y, if rapid { 5.0 } else { -5.0 }],
+        kind: if rapid { MoveKind::Rapid } else { MoveKind::Linear },
+        feed: 1000.0,
+        ..whole[0].clone()
+    };
+    let rows = |patch: bool| -> Vec<Move> {
+        let ys = (0..=125).map(|k| 4.0 + 4.0 * f64::from(k));
+        ys.flat_map(|y| {
+            match patch && (300.0..350.0).contains(&y) {
+                true => vec![(0.0, false), (400.0, false), (400.0, true), (450.0, true), (450.0, false), (762.0, false), (762.0, true), (0.0, true)],
+                false => vec![(0.0, false), (762.0, false), (762.0, true), (0.0, true)],
+            }
+            .into_iter()
+            .map(move |(x, rapid)| row(x, y, rapid))
+        })
+        .collect()
+    };
+    assert_eq!(seen(&big, &rows(false)), None);
+    let patch = seen(&big, &rows(true)).expect("the patch is left");
+    assert!(!patch.most && (400.0..450.0).contains(&patch.at.x) && (290.0..360.0).contains(&patch.at.y), "{patch:?}");
     let tight = region(rect(0.0, 0.0, 2.0 * r + 0.1, 2.0 * r + 0.1), vec![]);
     assert_eq!(seen(&tight, &pocket(&tight)), None);
 }
