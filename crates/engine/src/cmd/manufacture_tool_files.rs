@@ -24,6 +24,17 @@ struct KeptFile {
     text: String,
 }
 
+impl KeptFile {
+    fn reads(&self) -> bool {
+        library::read(self.text.as_bytes()).is_ok()
+    }
+}
+
+/// Whether a library's text can't be read as one.
+fn damaged(text: &str) -> bool {
+    names_a_library(text.as_bytes()) && library::read(text.as_bytes()).is_err()
+}
+
 /// The library folder's files, by library name.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ToolFiles {
@@ -110,6 +121,8 @@ impl ToolFiles {
             changed = true;
             let text = crate::slicer_icon::read_capped(&entry.path(), library::MAX_FILE_BYTES as u64).and_then(|b| String::from_utf8(b).ok());
             match text {
+                // Cut off partway, or damaged: as one that can't be read, while there is a good copy.
+                Some(text) if last.as_ref().is_some_and(KeptFile::reads) && damaged(&text) => self.not_read(name, last),
                 // Changed again while it was read: its text goes with no date, and it is read next time.
                 Some(text) => {
                     let modified = at.filter(|_| text.len() as u64 == meta.len());
