@@ -25,6 +25,9 @@ pub enum SurfaceError {
     /// Blend's start or end curve runs along no edge of the picked faces.
     #[error("Blend's {which} curve is not on the picked faces: pick edges of those faces")]
     Curve { which: &'static str },
+    /// An edge is picked for both of Blend's curves, so there is nothing between them there.
+    #[error("the same edge is picked for Blend's start and end curves: pick a different edge for one of them")]
+    SameCurve,
     /// Stopped on request ([`crate::Stop`]).
     #[error("stopped")]
     Cancelled,
