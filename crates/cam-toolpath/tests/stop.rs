@@ -213,8 +213,12 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
         }
         match made {
             Err(ToolpathError::Cancelled) if flag.load(Ordering::Relaxed) => {}
-            // Made to its end after the stop: how long that took counts.
-            Ok(_) if !waited.is_zero() => {}
+            // Made to its end after the stop: how long that took counts. Empty, it is a stopped run
+            // that says it finished.
+            Ok(t) if !waited.is_zero() => {
+                println!("{name} clamps {clamped}: stop at {after} s answered with {} moves after {waited:.2?}", t.moves.len());
+                assert!(!t.moves.is_empty(), "{name}, clamps {clamped}: a stopped run kept as an empty toolpath");
+            }
             Ok(t) => {
                 println!(
                     "{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}",
@@ -225,6 +229,9 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
                 break;
             }
             Err(e) => panic!("{name}: {e}"),
+        }
+        if tries > 1 || waited >= SOON {
+            println!("{name} clamps {clamped}: try {tries} of the stop at {after} s took {waited:.2?}");
         }
         let waited = best.map_or(waited, |b| b.min(waited));
         if waited >= SOON && tries < 3 {

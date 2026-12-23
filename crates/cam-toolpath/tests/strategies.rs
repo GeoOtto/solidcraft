@@ -6447,6 +6447,50 @@ fn a_contour_keeps_out_of_the_picked_part_standing_over_its_edges() {
     assert!(!note(&make(&Geometry { lowest_pick: Some(-5.0), ..plain })), "nothing left out, nothing said");
 }
 
+/// Fixtures the operation ignores: cuts are not kept off them.
+struct Ignoring(Boxes);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Ignoring {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(Vec::new())
+    }
+    fn top(&self) -> Option<f64> {
+        None
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn ignored(&self) -> Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures> {
+        Some(&self.0)
+    }
+}
+
+#[test]
+fn a_contour_round_the_part_links_over_a_clamp_it_ignores() {
+    // Two blocks contoured in turn, with the part itself to keep off (Verify Vera, 2026-12-23: the
+    // fixtures and the part are handed on together there) and a clamp 40 high between them that the
+    // operation ignores: no rapid across is lower than the clamp's top and the axial avoid.
+    let block = |x: f64| region(rect(x, 0.0, x + 30.0, 30.0), vec![]);
+    let own = OwnSection { name: "Part".into(), regions: vec![region(rect(-40.0, 0.0, -20.0, 30.0), vec![])], bottom: -5.0, top: 0.0, over: None };
+    let clamp = Ignoring(Boxes(vec![("clamp", [40.0, 0.0, -5.0], [60.0, 30.0, 40.0])], vec![]));
+    let over = 40.0 + solidcraft_cam_model::FixtureAvoid::DEFAULT.axial;
+    for own_part in [vec![], vec![own]] {
+        let geo = Geometry { regions: vec![block(0.0), block(80.0)], own_part, ..Default::default() };
+        let contour = op(contour_outside(passes(0.0, -5.0, 5.0, 4.0)));
+        let lowest = |fx: Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures>| {
+            let tp = generate_with(&K, &setup(), &contour, &tool(), &geo, None, fx, Stop::NEVER).unwrap();
+            let across = |w: &&[Move]| w[1].kind == MoveKind::Rapid && (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]) > 1.0;
+            tp.moves.windows(2).filter(across).map(|w| w[0].to[2].min(w[1].to[2])).fold(f64::INFINITY, f64::min)
+        };
+        let (without, with) = (lowest(None), lowest(Some(&clamp)));
+        assert!(without < 40.0, "the clamp is in the way to begin with, or there is no rapid across: {without}");
+        assert!(with.is_finite() && with >= over - 1e-9, "a rapid across at {with}, {over} asked for");
+    }
+}
+
 #[test]
 fn a_contour_with_negative_stock_cuts_that_far_into_its_wall_and_no_further() {
     // Verify Vera, 2026-12-23: -.01 in typed on the foot edge of a boss. The pass goes .01 into
