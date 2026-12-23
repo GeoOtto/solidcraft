@@ -4709,7 +4709,7 @@ fn strategy_toolpath(
                 {
                     let through = super::manufacture_surface::feed_down_into_stock(&mut raw.moves, tops, 0.5 * tool.diameter.max(0.0), feeds.plunge);
                     let mut closed = holes_not_open(strategy, tops, &raw.moves, tool, &geometry.threads);
-                    closed.retain(|h| h.sure || !opened_before(s, st, setup, oi, frame, h.ends, stop));
+                    closed.retain(|h| h.sure || !opened_before(s, st, setup, oi, frame, h.ends, 0.5 * tool.diameter.max(0.0), stop));
                     if stopped(stop) {
                         return Err(STOPPED.into());
                     }
@@ -4835,8 +4835,9 @@ struct Closed {
     stands: f64,
     /// The hole's middle at its own top and as low as the tool goes in it.
     ends: [[f64; 3]; 2],
-    /// Whether the stock shows a hole this wide when it is open: one narrower than the stock's own
-    /// skin reads as closed either way ([`opened_before`] tells them apart).
+    /// Whether the stock shows room beside the tool when the hole is open: where the room is less
+    /// than the stock's own skin the hole reads as closed either way ([`opened_before`] tells
+    /// them apart).
     sure: bool,
 }
 
@@ -4851,41 +4852,53 @@ fn holes_not_open(
     tool: &Tool,
     threads: &[ThreadHole],
 ) -> Vec<Closed> {
-    let (Strategy::ThreadMill { internal: true, .. }, super::manufacture_surface::StockTops::Left(left)) = (strategy, tops) else { return Vec::new() };
+    let (Strategy::ThreadMill { internal: true, .. }, super::manufacture_surface::StockTops::Left(left)) = (strategy, tops) else {
+        return Vec::new();
+    };
     let mut out: Vec<Option<Closed>> = threads.iter().map(|_| None).collect();
-    for (at, stands) in super::manufacture_surface::comes_down_through(moves, tops, 0.5 * tool.diameter.max(0.0)) {
+    let radius = 0.5 * tool.diameter.max(0.0);
+    for (at, stands) in super::manufacture_surface::comes_down_through(moves, tops, radius) {
         let off = |t: &ThreadHole| (t.at.x - at[0]).hypot(t.at.y - at[1]);
         let Some((k, t)) = threads.iter().enumerate().min_by(|a, b| off(a.1).total_cmp(&off(b.1))) else { continue };
         if stands <= left.floor_skin() || out[k].as_ref().is_some_and(|c| c.stands >= stands) {
             continue;
         }
-        let sure = 0.5 * t.diameter > 2.0 * left.wall_skin();
+        let sure = 0.5 * t.diameter - radius > 2.0 * left.wall_skin();
         out[k] = Some(Closed { at, stands, ends: [[t.at.x, t.at.y, t.top], [t.at.x, t.at.y, at[2] - stands]], sure });
     }
     out.into_iter().flatten().collect()
 }
 
 /// Whether the operations before operation `oi` of `setup`, in it and in those its stock comes
-/// from, cut to both `ends` of a hole (in `frame`), or may have: from one side the lower one is
-/// reached through the upper, and two sides may each open their half. `true` too when `stop`
-/// stopped it.
-fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, ends: [[f64; 3]; 2], stop: Stop<'_>) -> bool {
+/// from, opened a hole (its `ends` in `frame`) wide enough for a tool of `radius`, or may have:
+/// they cut all round at that radius at both ends, not only down the middle (a pilot the tool
+/// won't go in). From one side the lower end is reached through the upper, two sides may each open
+/// their half, and different operations may each cut some of the way round. A cutter counts by its
+/// cutting diameter: a small drill's thicker shank opens nothing. Stock that comes with the hole
+/// in it (a casting) has no operation that opened it, so a narrow one reads as not opened. `true`
+/// too when `stop` stopped it.
+#[allow(clippy::too_many_arguments)]
+fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, ends: [[f64; 3]; 2], radius: f64, stop: Stop<'_>) -> bool {
+    const ROUND: usize = 8;
     let program = &s.doc.manufacture;
     let before = setups_before(program, setup);
     let here = setup.operations.iter().take(oi).map(|o| (setup, o));
-    let mut open = [false; 2];
+    let mut open = [[false; ROUND]; 2];
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
         let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_with(s, st, &earlier.id, only_flag(stop)).ok());
         if stopped(stop) {
             return true;
         }
         let Some((f, (toolpath, _, _))) = read else { continue };
-        let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
+        let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter / 2.0);
         for (end, open) in ends.iter().zip(&mut open) {
-            let p = f.point_in(frame.point_out(*end));
-            *open |= solidcraft_cam_toolpath::bore::reaches(&toolpath.moves, cutter, [p[0], p[1], p[2] + UNDER_FLOOR], UNDER_FLOOR);
+            for (k, open) in open.iter_mut().enumerate().filter(|(_, open)| !**open) {
+                let (y, x) = (std::f64::consts::TAU * k as f64 / ROUND as f64).sin_cos();
+                let p = f.point_in(frame.point_out([end[0] + radius * x, end[1] + radius * y, end[2]]));
+                *open = solidcraft_cam_toolpath::bore::reaches(&toolpath.moves, cutter, [p[0], p[1], p[2] + UNDER_FLOOR], UNDER_FLOOR);
+            }
         }
-        if open == [true; 2] {
+        if open == [[true; ROUND]; 2] {
             return true;
         }
     }

@@ -2563,8 +2563,10 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["findings"].to_string().contains("under this cone"), "{made}");
     let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    // On it or a hair over: up by all the measure may have missed, never into it.
-    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 6e-3, "{low}");
+    // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
+    // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
+    // the floor, then backs off by it.
+    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 0.011, "{low}");
 }
 
 #[test]
@@ -4299,40 +4301,57 @@ fn a_thread_mill_over_a_hole_not_open_yet_is_red_at_it() {
 #[test]
 fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
     const IN: f64 = 25.4;
-    let mut s = Session::default();
-    run(&mut s, "document.units", json!({"units": "in"}));
-    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
-    run(
-        &mut s,
-        "solid.cylinder",
-        json!({"radius": 0.0795, "height": 0.5, "base": [10.013 * IN, 10.021 * IN, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
-    );
-    let mut threader = tool_of("threader", 2, "thread_mill", 0.12 * IN);
-    threader["thread_pitch"] = json!(IN / 32.0);
-    threader["profile_angle"] = json!(60.0_f64.to_radians());
-    let mut drill = tool_of("drill", 1, "drill", 0.159 * IN);
-    drill["tip_angle"] = json!(118.0_f64.to_radians());
-    run(&mut s, "cam.tools.add", json!({"tools": [drill, threader]}));
-    let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
-    let setup =
-        run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"].as_str().unwrap().to_string();
-    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
-    let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": 0.19 * IN});
-    let op = add_op_with(&mut s, &setup, "threader", thread);
-    let red = |s: &mut Session| -> Vec<f64> {
-        let g = run(s, "cam.operation.generate", json!({"operation": op}));
-        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
-        found.iter().filter_map(|f| if let FindingKind::HoleNotOpen { stands } = f.kind { Some(stands / IN) } else { None }).collect()
-    };
-    let found = red(&mut s);
-    assert!(matches!(found.as_slice(), [stands] if (0.3..0.51).contains(stands)), "{found:?}");
-    run(
-        &mut s,
-        "cam.operation.create",
-        json!({"setup": setup, "tool": "drill", "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0,
-               "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true}}),
-    );
-    assert_eq!(red(&mut s), Vec::<f64>::new(), "drilled right through");
+    // A .12 thread mill in a .159 hole, and one that fits closely: .37 in .42, .025 of room.
+    for (hole_dia, tool_dia, major) in [(0.159, 0.12, 0.19), (0.42, 0.37, 0.5)] {
+        let mut s = Session::default();
+        run(&mut s, "document.units", json!({"units": "in"}));
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": hole_dia / 2.0, "height": 0.5, "base": [10.013 * IN, 10.021 * IN, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+        );
+        let mut threader = tool_of("threader", 2, "thread_mill", tool_dia * IN);
+        threader["thread_pitch"] = json!(IN / 32.0);
+        threader["profile_angle"] = json!(60.0_f64.to_radians());
+        // The pilot on a shank as thick as the hole: only what cuts opens it.
+        let drill = |id: &str, number: u32, dia: f64| {
+            let mut d = tool_of(id, number, "drill", dia * IN);
+            d["tip_angle"] = json!(118.0_f64.to_radians());
+            d["shaft_diameter"] = json!(hole_dia * IN);
+            d
+        };
+        run(&mut s, "cam.tools.add", json!({"tools": [drill("pilot", 1, 0.8 * tool_dia), drill("drill", 3, hole_dia), threader]}));
+        let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+        let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": major * IN});
+        let op = add_op_with(&mut s, &setup, "threader", thread);
+        let red = |s: &mut Session| -> Vec<f64> {
+            let g = run(s, "cam.operation.generate", json!({"operation": op}));
+            let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            found.iter().filter_map(|f| if let FindingKind::HoleNotOpen { stands } = f.kind { Some(stands / IN) } else { None }).collect()
+        };
+        let not_open = |found: &[f64]| matches!(found, [stands] if (0.3..0.51).contains(stands));
+        let found = red(&mut s);
+        assert!(not_open(&found), "{hole_dia} not drilled: {found:?}");
+        let drilled = |s: &mut Session, with: &str| {
+            run(
+                s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": with, "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0,
+                   "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true}}),
+            );
+        };
+        drilled(&mut s, "pilot");
+        let found = red(&mut s);
+        assert!(not_open(&found), "{hole_dia}: the thread mill won't go in a pilot: {found:?}");
+        drilled(&mut s, "drill");
+        assert_eq!(red(&mut s), Vec::<f64>::new(), "{hole_dia} drilled right through");
+    }
 }
 
 /// Material an earlier operation left standing (Bill, 2026-12-22, rows 18 and 215: R under posts
