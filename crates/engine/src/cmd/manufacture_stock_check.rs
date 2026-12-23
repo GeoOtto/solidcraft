@@ -326,9 +326,10 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 length_words(deepest, units)
             ));
         }
+        // Red, not a plain note: the ones not listed may be real hits (Verify Vera, 2026-12-23).
         if report.truncated {
-            out.notes.push(format!(
-                "{name}: past {} problems, the rest are not listed (the check went on to the end of the operation)",
+            out.unchecked.push(format!(
+                "{name}: more than {} places where the tool may meet the stock, and the rest are not listed",
                 report.events.len()
             ));
         }
