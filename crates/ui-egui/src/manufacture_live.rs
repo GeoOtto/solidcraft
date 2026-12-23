@@ -32,9 +32,9 @@ pub(crate) struct Live {
     /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
     /// until the form or the design changes.
     failed: Option<(String, String)>,
-    /// Whether this form stopped a Generate's work on its operation: closed without saving, that
-    /// toolpath is due again.
-    pub(crate) took_over: bool,
+    /// The operation this form stopped a Generate's work on: closed without saving, or with live
+    /// updates switched off, that toolpath is due again.
+    pub(crate) took_over: Option<String>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -182,7 +182,7 @@ pub(crate) fn tick(
             return;
         }
         job.drop_operation(&op.id);
-        live.took_over = true;
+        live.took_over = Some(op.id.clone());
     }
     live.failed = None;
     live.job = start(app, ctx, &setup, &op, seen, generating.is_some());

@@ -681,6 +681,30 @@ mod tests {
         assert!(making_setup(&h.app, &setup) && !making_setup(&h.app, "other"));
     }
 
+    /// An open form stopped a Generate's work on its operation, then live updates were switched
+    /// off: the toolpath the Generate was asked for is made all the same.
+    #[test]
+    fn a_toolpath_an_open_form_took_over_is_still_made_with_live_updates_off() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.live_on = false;
+            w.queued_generate = None;
+            w.live.took_over = Some(op.clone());
+        }
+        let mut made = false;
+        for _ in 0..3000 {
+            h.frame();
+            made = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == op);
+            if made {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(made, "asked again");
+    }
+
     /// The row says it is generating, with the seconds counting, from the moment the work starts:
     /// before the strategy has reported anything, never "Waiting to generate" (George, 2026-12-23).
     #[test]

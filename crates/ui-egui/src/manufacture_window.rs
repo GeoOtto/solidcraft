@@ -898,8 +898,14 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         }
         None => {
             // The form stopped a Generate's work on its operation and is closed: looked at again.
-            if w.live.took_over {
+            // With live updates off nothing would, so that Generate's share of it is asked again
+            // (Verify Vera): one a person asked for is never left out with nothing said.
+            if let Some(op) = w.live.took_over.take() {
                 w.live_saved = crate::manufacture_live::Saved::default();
+                if !w.live_on && w.queued_generate.is_none() && app.session.doc.manufacture.find_operation(&op).is_some() {
+                    w.queued_generate = Some(json!({"operation": op}));
+                    ctx.request_repaint();
+                }
             }
             w.live.clear();
         }
