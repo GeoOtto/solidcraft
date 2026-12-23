@@ -2560,7 +2560,7 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     assert!(made["generated"][0]["findings"].to_string().contains("under this cone"), "{made}");
     let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     // On it or a hair over: up by all the measure may have missed, never into it.
-    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 6e-3, "{low}");
+    assert!((17.8 - 1e-6..17.8 + 6e-3).contains(&low), "{low}");
 }
 
 #[test]
