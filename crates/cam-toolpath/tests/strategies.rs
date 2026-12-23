@@ -6681,6 +6681,27 @@ mod open_chains {
         }
     }
 
+    /// The foot of a slot narrower than the tool picked with the front edge: the slot's edge is left
+    /// out in red and the front is cut as it was alone.
+    #[test]
+    fn an_open_edge_the_tool_does_not_fit_beside_is_left_out_and_the_rest_cut() {
+        let slot = OpenChain {
+            area: region(rect(40.0, 0.0, 47.0, 50.0), vec![]),
+            chain: vec![Seg2::Line { a: v(40.0, 50.0), b: v(40.0, 0.0) }],
+            outside_area: false,
+            on: false,
+        };
+        let (alone, _) = run(&[front(true, false)], 0.0, &[]);
+        let left_out = |f: &solidcraft_cam_model::Finding| matches!(f.kind, FindingKind::PickLeftOut { .. });
+        for oc in [[slot.clone(), front(true, false)], [front(true, false), slot.clone()]] {
+            let (moves, findings) = run_passes(&oc, 0.0, &[], 1);
+            assert_eq!(moves, alone);
+            let at: Vec<[f64; 3]> = findings.iter().filter(|f| left_out(f)).map(|f| f.at).collect();
+            assert_eq!(at, [[40.0, 50.0, -10.0]], "{findings:?}");
+        }
+        assert!(run(&[slot], 0.0, &[]).0.is_empty());
+    }
+
     #[test]
     fn an_open_chain_is_cut_one_radius_off_on_the_air_side_climbing_and_runs_out_past_the_stock() {
         let (moves, findings) = run(&[front(true, false)], 0.0, &[]);
