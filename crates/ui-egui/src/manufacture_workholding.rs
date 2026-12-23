@@ -958,7 +958,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| o.def.name.clone());
     let stock_height = f.stock_height;
     let main = holder_of(f).map(|(id, _)| id);
-    let mut back = false;
+    let was_joined = joint::holds(f);
+    let (mut back, mut role) = (false, false);
     let taken = f.uses.get(i).map(|u| offsets_taken(f, u.use_id())).unwrap_or_default();
     let mut hidden = f.uses.get(i).is_some_and(|u| f.hidden.iter().any(|h| h == u.use_id()));
     let was_hidden = hidden;
@@ -1054,6 +1055,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         let mut empty = was;
         ui_kit::choice_row(ui, tr!("ui.cam.fix_role"), "cam_fix_role", &mut empty, &kinds);
         if empty != was {
+            role = true;
             if empty == 0 && holder.is_some() && u.place_beside.is_none() {
                 // Another vise holds the stock: the stock moves into this one and the vises
                 // all stay where they stand (worked out with the rest of the setup).
@@ -1077,7 +1079,10 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             }
         }
         if u.def.seat.is_some() {
+            let was = f.build.joining.is_some();
             back = joint::show_rows(ui, u, &mut f.build.joining);
+            // The points to click are on its jaws: it has to be seen.
+            hidden &= was || f.build.joining.is_none();
         }
         if let Some((_, why)) = hold_note.as_ref().filter(|(id, _)| id == u.use_id()) {
             ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
@@ -1181,6 +1186,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if takes_stock {
         build::take_stock(f, &id);
+    }
+    if role && (was_joined || joint::holds(f)) {
+        joint::keep_offset(f, main);
     }
     if back {
         joint::back_to_automatic(f, &id);

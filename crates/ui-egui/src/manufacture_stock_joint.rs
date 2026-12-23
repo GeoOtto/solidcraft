@@ -102,6 +102,11 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Opti
     back
 }
 
+/// Whether a joined vise holds the stock: every vise holding it then runs in one offset.
+pub(crate) fn holds(f: &WorkholdingFields) -> bool {
+    f.uses.iter().any(|u| u.holds() && u.joined.is_some())
+}
+
 /// Joins vise `id` by `point` of its jaws to `to`. One already holding the stock keeps holding it,
 /// and the setup's work offset stays the one it was.
 pub(crate) fn join(doc: &Document, f: &mut WorkholdingFields, id: &str, point: JawPoint, to: JointTarget) {
@@ -141,7 +146,7 @@ pub(crate) fn back_to_automatic(f: &mut WorkholdingFields, id: &str) {
 
 /// Joining moved the setup's work offset onto another vise than `before`: that one takes it, and
 /// `before` what it had, so the program runs in the offset it did.
-fn keep_offset(f: &mut WorkholdingFields, before: Option<String>) {
+pub(crate) fn keep_offset(f: &mut WorkholdingFields, before: Option<String>) {
     let (Some(was), Some((now, _))) = (before, holder_of(f)) else { return };
     if was == now {
         return;

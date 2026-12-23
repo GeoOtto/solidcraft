@@ -81,6 +81,33 @@ fn joining_never_changes_the_setups_offset() {
     assert_eq!(holder_of(&f), Some(("vise".into(), "G54".into())));
 }
 
+/// "This fixture" changed on the card itself, in the window: the first vise put aside while the
+/// joined one still holds the part, then taken back.
+#[test]
+fn a_vise_put_aside_or_taken_back_beside_a_joined_one_keeps_the_offset() {
+    let mut h = setup_open(false);
+    typed(&mut h, |doc, f| {
+        let w = &mut f.workholding;
+        add(doc, w, &vise());
+        add(doc, w, &vise());
+        (w.uses[0].offset, w.uses[1].offset) = ("G54".into(), "G55".into());
+        join(doc, w, "vise-2", JawPoint::default(), corner("+x+y+z"));
+        // As the row does, both ways.
+        for aside in [true, false] {
+            let before = holder_of(w).map(|(id, _)| id);
+            if aside {
+                w.uses[0].table = true;
+            } else {
+                crate::manufacture_fixture_build::take_stock(w, "vise");
+            }
+            keep_offset(w, before);
+            let now = holder_of(w).unwrap();
+            assert_eq!(now, (if aside { "vise-2" } else { "vise" }.into(), "G54".into()));
+        }
+        assert_eq!(w.uses[1].offset, "G55");
+    });
+}
+
 #[test]
 fn the_typed_distances_are_kept_in_the_setup_and_read_back() {
     let doc = inches();
