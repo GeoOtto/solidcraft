@@ -34,6 +34,10 @@ const TOUCH: f64 = 1e-9;
 /// are the same to the last bit are worked out once. Rounding up only ever keeps the tool out.
 const REACH_STEPS: f64 = 1_048_576.0;
 
+/// How far past a cell's edge (in cells) a point still counts as on it: what working out the
+/// edge's place twice can differ by, and far more.
+const EDGE: f64 = 1e-6;
+
 /// How far from its axis `piece`, its tip `under` below a point, is still below that point: the
 /// radius of the circle the point keeps the axis out of, or `None` when the piece is above it
 /// everywhere.
@@ -91,7 +95,8 @@ fn tops_along(poly: &[P3], start: f64, cell: f64, first: usize, tops: &mut [f64]
         let rise = (hi[2] - lo[2]) / (hi[1] - lo[1]);
         for j in of(lo[1])..=of(hi[1]) {
             let (y0, y1) = (start + j as f64 * cell, start + j as f64 * cell + cell);
-            if hi[1] < y0 || lo[1] > y1 {
+            // (Not skipped where it stands on the cell's edge and rounding puts the edge past it.)
+            if hi[1] < y0 - EDGE * cell || lo[1] > y1 + EDGE * cell {
                 continue;
             }
             // A side cut at the cell's edge is no higher there than its higher end.
@@ -241,6 +246,10 @@ pub(crate) fn allowed<'a>(
                 let x0 = start[0] + i as f64 * cell;
                 clip(p, 0, x0, x0 + cell, &mut slab, &mut tmp);
                 if slab.is_empty() {
+                    // It stands on the column's edge, and rounding puts the edge just past it.
+                    clip(p, 0, x0 - EDGE * cell, x0 + (1.0 + EDGE) * cell, &mut slab, &mut tmp);
+                }
+                if slab.is_empty() {
                     continue;
                 }
                 let ys = slab.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, q| (a.0.min(q[1]), a.1.max(q[1])));
@@ -389,6 +398,36 @@ mod tests {
             }
         }
         assert!(met > 10_000, "{met}");
+    }
+
+    /// A lone wall standing straight up on an edge between two cells is in one of them, however
+    /// the edge's place rounds.
+    #[test]
+    fn a_wall_on_a_cell_s_edge_is_not_lost_between_two_cells() {
+        let (n, cell) = (60, 0.1);
+        let pin = Piece { lift: 0.0, flat: 0.01, corner: 0.0, slope: 0.0, radius: 0.01, part: crate::stack::Part::Flutes };
+        // (A corner, so that the wall's reach is not the same all over it and it is walked.)
+        let ball = Piece { lift: 0.0, flat: 0.0, corner: 0.3, slope: 0.0, radius: 0.3, part: crate::stack::Part::Flutes };
+        for origin in [0.0, -0.7, 1.3, 25.4 / 3.0] {
+            for k in 1..n - 1 {
+                // The same place worked out two ways, a hair apart where they round differently.
+                for at in [origin + k as f64 * cell, (origin / cell + k as f64) * cell] {
+                    for axis in 0..2 {
+                        let mut wall = [[at, at, 1.0]; 3];
+                        for (corner, (along, z)) in wall.iter_mut().zip([(1.0, 0.05), (4.0, 0.05), (4.0, 0.25)]) {
+                            corner[1 - axis] = origin + along;
+                            corner[2] = z;
+                        }
+                        for piece in [pin, ball] {
+                            let stack = Stack { pieces: vec![piece], groups: Vec::new() };
+                            let got = allowed([(&wall, 0.25, 0)].into_iter(), 0.0, &stack, 0.0, [origin; 2], cell, n, n).unwrap();
+                            let free = |across: usize, along: usize| got[if axis == 0 { across * n + along } else { along * n + across }];
+                            assert!((12..38).all(|j| !free(k, j) && !free(k - 1, j)), "axis {axis}, edge {k} from {origin}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Small triangles, each inside one cell: a cell is free exactly where none of them stands
