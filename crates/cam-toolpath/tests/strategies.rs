@@ -1584,10 +1584,10 @@ fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
     };
     let (circles, along, across, minutes) = cut(120.0, 30.0, false);
     // A circle every stepover up the 120. Then the 24 the tool's centre has across, less the 4.5
-    // the circles took, in passes 1.2 apart, and one along each wall: 18.25 passes, each 126 long
-    // with the tool's radius at each end.
+    // the circles took, in passes 1.2 apart: 16.25 passes, each 126 long with the tool's radius at
+    // each end. The last of them runs along the walls, so no finish lap goes round again.
     assert!(circles as f64 >= 0.9 * 120.0 / ae, "{circles} circles up the lane");
-    assert!((along - 18.25 * 126.0).abs() < 126.0 && across < 0.1 * along, "{along} along, {across} across");
+    assert!((along - 16.25 * 126.0).abs() < 126.0 && across < 0.1 * along, "{along} along, {across} across");
     // It took 5.49 min in passes across; a fifth less at least.
     assert!(minutes < 0.8 * 5.49, "{minutes} min");
     assert_eq!(cut(50.0, 40.0, false).0, 0, "an open floor cut from a lane");
@@ -6787,11 +6787,13 @@ fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
                 assert!(near >= r - 0.02, "{name}: {near} from {w:?}");
             }
             let mut at = [0.0, 0.0, 50.0];
-            for m in &tp.moves {
+            for (i, m) in tp.moves.iter().enumerate() {
                 let down = at[2] > m.to[2] + 1e-6 && m.to[2] < -0.01;
                 if is_adaptive && down {
                     let beside = m.to[0] < -3.0 - r || m.to[0] > 103.0 + r || m.to[1] < -3.0 - r || m.to[1] > 53.0 + r;
-                    assert!(beside, "{name}: comes down in the stock, {m:?}");
+                    // Or where a pass ran, to finish a stretch of wall no pass did.
+                    let ran = || level_cuts(&tp.moves[..i], -5.0).iter().any(|s| s.distance_to(v(m.to[0], m.to[1])) < 0.05);
+                    assert!(beside || ran(), "{name}: comes down in the stock, {m:?}");
                 }
                 at = m.to;
             }
