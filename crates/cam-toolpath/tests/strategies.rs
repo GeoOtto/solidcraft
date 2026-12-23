@@ -15,6 +15,7 @@ use solidcraft_cam_toolpath::{
     depth_levels, drill, engagement, face, generate, generate_until, generate_with, link, pocket, slot,
 };
 use solidcraft_kernel::backend::Solidcore;
+use solidcraft_kernel_api::Backend;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -7361,6 +7362,27 @@ fn poly(p: &[(f64, f64)]) -> Loop2 {
     Loop2 { segs: (0..q.len()).map(|i| Seg2::Line { a: q[i], b: q[(i + 1) % q.len()] }).collect() }
 }
 
+/// A point of stock 3 deep a tool of radius `r` could reach and `tp` leaves, looked for every
+/// .4 mm: inside `picked`, or in the stock round it when `outside`.
+fn left_standing(tp: &solidcraft_cam_model::Toolpath, picked: &Region2, outside: bool, r: f64) -> Option<Vec2> {
+    let cuts = level_cuts(&tp.moves, -3.0);
+    let edge: Vec<Seg2> = picked.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    // Where the tool's centre may go: on the floor and its radius off every wall.
+    let free = |c: Vec2| picked.contains(c) != outside && edge.iter().all(|s| s.distance_to(c) >= r - 1e-6);
+    // Stock no centre reaches (an inside corner) stays.
+    let reached = |p: Vec2| {
+        (0..72).any(|a| {
+            let a = f64::from(a) * 5f64.to_radians();
+            (0..=5).any(|d| free(p + v(a.cos(), a.sin()) * (r * f64::from(d) / 5.0)))
+        })
+    };
+    let step = 0.4;
+    let (w, h) = if outside { (100.0, 50.0) } else { (100.0, 90.0) };
+    (0..(w / step) as usize)
+        .flat_map(|i| (0..(h / step) as usize).map(move |j| v((i as f64 + 0.5) * step, (j as f64 + 0.5) * step)))
+        .find(|&p| picked.contains(p) != outside && !cuts.iter().any(|s| s.distance_to(p) <= r + 1e-6) && reached(p))
+}
+
 #[test]
 fn a_heavy_adaptive_load_leaves_no_stock_standing() {
     // George's side load of .600 in on a .75 in tool is 1.6 of the tool's radius. Past the radius,
@@ -7389,30 +7411,132 @@ fn a_heavy_adaptive_load_leaves_no_stock_standing() {
                 }
                 let picked = region(outline, vec![]);
                 let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
-                let cuts = level_cuts(&tp.moves, -3.0);
-                let edge: Vec<Seg2> = picked.loops().flat_map(|l| l.segs.iter().copied()).collect();
-                // Where the tool's centre may go: on the floor and its radius off every wall.
-                let free = |c: Vec2| picked.contains(c) != outside && edge.iter().all(|s| s.distance_to(c) >= r - 1e-6);
-                let (w, h) = if outside { (100.0, 50.0) } else { (100.0, 90.0) };
-                let step = 0.4;
-                for i in 0..(w / step) as usize {
-                    for j in 0..(h / step) as usize {
-                        let p = v((i as f64 + 0.5) * step, (j as f64 + 0.5) * step);
-                        if picked.contains(p) == outside || cuts.iter().any(|s| s.distance_to(p) <= r + 1e-6) {
-                            continue;
-                        }
-                        // Stock no centre reaches (an inside corner) stays.
-                        let reached = (0..72).any(|a| {
-                            let a = f64::from(a) * 5f64.to_radians();
-                            (0..=5).any(|d| free(p + v(a.cos(), a.sin()) * (r * f64::from(d) / 5.0)))
-                        });
-                        assert!(!reached, "{name} at {load} of the radius: stock left standing at {p:?}");
-                    }
-                }
+                let left = left_standing(&tp, &picked, outside, r);
+                assert!(left.is_none(), "{name} at {load} of the radius: stock left standing at {left:?}");
             })
         })
         .collect();
     for job in jobs {
         job.join().unwrap();
     }
+}
+
+/// The kernel, refusing every region boolean from the `after`th on for `of` of them.
+struct Refusing {
+    asked: std::sync::atomic::AtomicUsize,
+    after: usize,
+    of: usize,
+}
+
+impl Backend for Refusing {
+    type Form = <Solidcore as Backend>::Form;
+    type Error = <Solidcore as Backend>::Error;
+    const ID: solidcraft_kernel_api::BackendId = <Solidcore as Backend>::ID;
+    fn version(&self) -> &'static str {
+        K.version()
+    }
+    fn supports(&self, op: solidcraft_kernel_api::OpKind) -> solidcraft_kernel_api::Support {
+        K.supports(op)
+    }
+    fn import(&self, record: &solidcraft_kernel_api::record::brep::Brep) -> Result<Self::Form, Self::Error> {
+        K.import(record)
+    }
+    fn export(&self, form: &Self::Form) -> Result<solidcraft_kernel_api::Exported, Self::Error> {
+        K.export(form)
+    }
+}
+
+type Refused = <Refusing as Backend>::Error;
+type RefusingForm = <Refusing as Backend>::Form;
+
+impl Regions for Refusing {
+    fn region_boolean(&self, a: &[Region2], b: &[Region2], op: solidcraft_kernel_api::BoolOp, tolerance: f64) -> Result<Vec<Region2>, Refused> {
+        let n = self.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // No tolerance at all is refused.
+        K.region_boolean(a, b, op, if n >= self.after && n < self.after + self.of { f64::NAN } else { tolerance })
+    }
+    fn offset_loop(&self, lp: &Loop2, distance: f64) -> Result<Vec<Option<Seg2>>, Refused> {
+        K.offset_loop(lp, distance)
+    }
+    fn region_place(&self, region: &Region2, p: Vec2) -> Result<RegionPlace, Refused> {
+        K.region_place(region, p)
+    }
+    fn region_reach_lower(&self, region: &Region2, from: Vec2, along: solidcraft_kernel_api::PlaneDirection) -> Option<f64> {
+        K.region_reach_lower(region, from, along)
+    }
+    fn planar_faces_on(
+        &self,
+        body: &RefusingForm,
+        plane: &solidcraft_kernel_api::Plane,
+        tolerance: f64,
+    ) -> Result<Vec<solidcraft_kernel_api::PlanarFaceOn>, Refused> {
+        K.planar_faces_on(body, plane, tolerance)
+    }
+    fn plane_section_regions(&self, body: &RefusingForm, plane: &solidcraft_kernel_api::Plane, tolerance: f64) -> Result<Vec<Region2>, Refused> {
+        K.plane_section_regions(body, plane, tolerance)
+    }
+    fn parallel_faces(&self, body: &RefusingForm, plane: &solidcraft_kernel_api::Plane) -> Result<solidcraft_kernel_api::ParallelFaces, Refused> {
+        K.parallel_faces(body, plane)
+    }
+    fn regions_overlap(&self, a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
+        K.regions_overlap(a, b, eps)
+    }
+}
+
+#[test]
+fn a_heavy_adaptive_load_the_kernel_refuses_partway_names_what_it_leaves() {
+    // When the kernel refuses a front, the fronts go back to an earlier one and on from there
+    // (Verify Vera, 2026-12-23): that front too must leave no post, or the spot is named. Refused
+    // here at places all through the plan, outside the step at George's 1.6 of the radius.
+    let r = tool().diameter / 2.0;
+    let step = poly(&[(25.0, 5.0), (75.0, 5.0), (75.0, 20.0), (50.0, 20.0), (50.0, 45.0), (25.0, 45.0)]);
+    let jobs: Vec<_> = (0..4)
+        .map(|job| {
+            let picked = region(step.clone(), vec![]);
+            std::thread::spawn(move || {
+                let mut refused = 0;
+                for at in 0..6 {
+                    let mut o = outside_op(passes(0.0, -3.0, 3.0, 4.0));
+                    if let solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Adaptive2d { optimal_load, .. }) = &mut o.kind {
+                        *optimal_load = 1.6 * r;
+                    }
+                    let kernel = Refusing { asked: 0.into(), after: 1 + 4 * at + job, of: 12 };
+                    let geo = Geometry { regions: vec![picked.clone()], ..Default::default() };
+                    let Ok(tp) = generate(&kernel, &setup(), &o, &tool(), &geo) else {
+                        continue;
+                    };
+                    refused += usize::from(kernel.asked.load(std::sync::atomic::Ordering::Relaxed) > kernel.after);
+                    let named = tp.findings.iter().any(|f| match &f.kind {
+                        FindingKind::Unreached | FindingKind::NotMade { .. } => true,
+                        FindingKind::Note { text, .. } => text == adaptive::POST_UNMEASURED_NOTE,
+                        _ => false,
+                    });
+                    assert!(
+                        named || left_standing(&tp, &picked, true, r).is_none(),
+                        "refused after {}: stock left and not named: {:?}",
+                        kernel.after,
+                        tp.findings
+                    );
+                }
+                refused
+            })
+        })
+        .collect();
+    let refused: usize = jobs.into_iter().map(|j| j.join().unwrap()).sum();
+    assert!(refused > 6, "the kernel was only made to refuse {refused} times");
+}
+
+#[test]
+fn a_post_left_standing_is_named_at_its_spot() {
+    // A post no narrower front got rid of is a red spot, one that could not be measured is said.
+    let floor = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
+    let cutter = Cutter { radius: 5.0, centre_cutting: None };
+    let mut plan = adaptive::plan_with(&K, &floor, cutter, 0.0, 8.0, None, adaptive::FrontStyle::Sharp, Stop::NEVER).unwrap();
+    let before = adaptive::findings(&K, &floor, &plan, 5.0, 8.0, -3.0, Stop::NEVER).unwrap();
+    assert!(!before.iter().any(|f| f.kind == FindingKind::Unreached));
+    plan.pieces[0].fronts[0].post = Some(adaptive::Post::Standing(v(20.0, 10.0)));
+    plan.pieces[0].fronts[1].post = Some(adaptive::Post::Unmeasured(v(30.0, 12.0)));
+    let after = adaptive::findings(&K, &floor, &plan, 5.0, 8.0, -3.0, Stop::NEVER).unwrap();
+    assert!(after.iter().any(|f| f.kind == FindingKind::Unreached && f.at == [20.0, 10.0, -3.0]), "{after:?}");
+    assert!(after.iter().any(|f| f.at == [30.0, 12.0, -3.0] && f.kind == FindingKind::note(adaptive::POST_UNMEASURED_NOTE, &[])), "{after:?}");
 }
