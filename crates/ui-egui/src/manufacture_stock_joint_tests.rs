@@ -207,4 +207,14 @@ fn a_drag_slides_the_vise_along_the_part() {
     drag(&mut h, [80.0, 0.0]);
     let second = along(&h).unwrap();
     assert!((second - 2.0 * first).abs() < 0.5 * first.abs(), "goes on from where it was: {first} then {second}");
+    // Esc in the middle of a drag puts it back, and the form stays open.
+    if let Some(Form::Setup(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        let along = &mut f.workholding.uses[0].joined.as_mut().unwrap().along;
+        let typed = std::mem::replace(along, "3 in".into());
+        let line = ([0.0; 3], [1.0, 0.0, 0.0]);
+        f.workholding.build.sliding =
+            Some(crate::manufacture_vise_slide::Sliding { id: "vise".into(), line, grab: 0.0, start: second, typed, first: None });
+    }
+    h.step(&json!({"key": "Escape"})).unwrap();
+    assert_eq!(along(&h), Some(second));
 }

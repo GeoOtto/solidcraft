@@ -192,9 +192,13 @@ pub(crate) fn joining(app: &SolveApp) -> Option<&Joining> {
     }
 }
 
-/// Esc puts down a vise being joined, or a joint point being made, and nothing else: called before
-/// a panel reads the key, so the open form is not lost with it.
+/// Esc puts down a vise being joined, or a joint point being made, or puts back one being slid,
+/// and nothing else: called before a panel reads the key, so the open form is not lost with it.
 pub(crate) fn escape(app: &mut SolveApp, ctx: &egui::Context) {
+    if crate::manufacture_vise_slide::sliding(app) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        crate::manufacture_vise_slide::put_back(app);
+        return;
+    }
     if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut())
         && (f.workholding.build.joining.is_some() || f.workholding.build.joint.is_some())
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

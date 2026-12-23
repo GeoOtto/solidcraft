@@ -11,7 +11,7 @@ use solidcraft_theme::Tokens;
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_joint_make::round_start;
-use crate::manufacture_stock_joint::{join, joining, made};
+use crate::manufacture_stock_joint::{back_to_automatic, join, joining, made};
 use crate::manufacture_window::{Form, in_shop_unit};
 use crate::manufacture_workholding::WorkholdingFields;
 use crate::viewport::Proj;
@@ -22,15 +22,17 @@ const GRAB_RADIUS: f32 = 10.0;
 /// A vise being dragged along its jaws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sliding {
-    id: String,
+    pub id: String,
     /// The line it slides on, as it was when grabbed: the preview moves the vise meanwhile.
-    line: JawLine,
+    pub line: JawLine,
     /// How far along that line it was grabbed, mm.
-    grab: f64,
+    pub grab: f64,
     /// Its distance along the jaws when grabbed, mm.
-    start: f64,
+    pub start: f64,
+    /// The same as it was typed.
+    pub typed: String,
     /// What joins it where it stands, for one placed by itself.
-    first: Option<JointTarget>,
+    pub first: Option<JointTarget>,
 }
 
 fn fields(app: &SolveApp) -> Option<&WorkholdingFields> {
@@ -91,11 +93,11 @@ fn grab(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<Sliding> {
     let (id, line) = grabbed(app, proj, p)?;
     let grab = along(proj, line, p)?;
     let u = fields(app)?.uses.iter().find(|u| u.use_id() == id)?;
-    let (start, first) = match &u.joined {
-        Some(j) => (length_input::eval(&app.session.doc, &j.along, Kind::Length).ok()?, None),
-        None => (0.0, Some(joint_where_it_stands(&made(app)?.0, &id)?)),
+    let (start, typed, first) = match &u.joined {
+        Some(j) => (length_input::eval(&app.session.doc, &j.along, Kind::Length).ok()?, j.along.clone(), None),
+        None => (0.0, String::new(), Some(joint_where_it_stands(&made(app)?.0, &id)?)),
     };
-    Some(Sliding { id, line, grab, start, first })
+    Some(Sliding { id, line, grab, start, typed, first })
 }
 
 /// Puts the vise being slid where the pointer, `at` along its line, has it.
@@ -115,6 +117,22 @@ fn slide(app: &mut SolveApp, s: &Sliding, at: f64) {
     }
     if let Some(j) = f.uses.iter_mut().find(|u| u.use_id() == s.id).and_then(|u| u.joined.as_mut()) {
         j.along = to;
+    }
+}
+
+/// Whether a vise is being slid.
+pub(crate) fn sliding(app: &SolveApp) -> bool {
+    fields(app).is_some_and(|f| f.build.sliding.is_some())
+}
+
+/// Ends the drag with the vise back where it was grabbed.
+pub(crate) fn put_back(app: &mut SolveApp) {
+    let Some(f) = fields_mut(app) else { return };
+    let Some(s) = f.build.sliding.take() else { return };
+    let Some(j) = f.uses.iter_mut().find(|u| u.use_id() == s.id).and_then(|u| u.joined.as_mut()) else { return };
+    j.along = s.typed;
+    if s.first.is_some() {
+        back_to_automatic(f, &s.id);
     }
 }
 
