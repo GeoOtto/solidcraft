@@ -501,7 +501,6 @@ fn made<K: Regions>(
             moves
         }
         Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
-        // Not built yet (cam-plan MD995101S gap 5): refused when set, never ignored.
         Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height, .. } => {
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;

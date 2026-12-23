@@ -1121,7 +1121,9 @@ fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
     run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 5, "corner": [40, 20, 0], "operation": "new", "body_name": "Foot"}));
     // A sheet 0.1 thick, 29.77 under the fourth hole's floor.
     run(&mut s, "solid.box", json!({"length": 6.3, "width": 7, "height": 0.1, "corner": [40.5, 1.5, 20.13], "operation": "new", "body_name": "Sheet"}));
-    for (x, y) in [(20, 10), (50, 10), (50, 30), (44, 5)] {
+    // A block flush under the fifth hole's floor, down to the stock's bottom.
+    run(&mut s, "solid.box", json!({"length": 7, "width": 7, "height": 50, "corner": [52.5, 1.5, 0], "operation": "new", "body_name": "Flush"}));
+    for (x, y) in [(20, 10), (50, 10), (50, 30), (44, 5), (56, 5)] {
         run(
             &mut s,
             "solid.cylinder",
@@ -1132,13 +1134,13 @@ fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
     run(
         &mut s,
         "cam.setup.create",
-        json!({"op_number": 10, "part_bodies": ["Part", "Foot", "Sheet"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+        json!({"op_number": 10, "part_bodies": ["Part", "Foot", "Sheet", "Flush"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
     );
     let st = s.world_state().unwrap();
     let wall_at = |x: f64, y: f64| {
         face_named(&s, move |f| matches!(f, FaceSurface::Cylinder { origin, .. } if (origin.x - x).abs() < 1e-6 && (origin.y - y).abs() < 1e-6))
     };
-    let holes = vec![wall_at(20.0, 10.0), wall_at(50.0, 10.0), wall_at(50.0, 30.0), wall_at(44.0, 5.0)];
+    let holes = vec![wall_at(20.0, 10.0), wall_at(50.0, 10.0), wall_at(50.0, 30.0), wall_at(44.0, 5.0), wall_at(56.0, 5.0)];
     let su = &s.doc.manufacture.setups[0];
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let strategy = Strategy::Drill {
@@ -1156,7 +1158,7 @@ fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
     let floor = g.holes[0].top - g.holes[0].depth;
     let depths: Vec<f64> =
         g.holes.iter().map(|h| (solidcraft_cam_toolpath::drill::to_stock_bottom(h, floor - 50.0).depth * 1e6).round() / 1e6).collect();
-    assert_eq!(depths, [10.0, 60.0, 10.0, 10.0], "{:?}", g.holes);
+    assert_eq!(depths, [10.0, 60.0, 10.0, 10.0, 10.0], "{:?}", g.holes);
 }
 
 /// Each hole a drill operation on `holes` reads: (top, depth).
