@@ -942,6 +942,10 @@ const MAX_COLUMN_STEPS: usize = 100_000;
 
 /// The solid's material up one column at `at`, between the heights `span` of the stock's frame:
 /// the signed distance stepped, never by less than `eps`. `None` once `stop` is set.
+///
+/// Where a boss stands on a plate the walk can land on the face they share (distance 0, not
+/// inside) and leave the material for one step: runs no more than two steps apart are one, so
+/// the column is not split there. It only ever adds material.
 fn solid_column(
     solid: &dyn Obstacle,
     to_solid: &Rigid3,
@@ -952,7 +956,11 @@ fn solid_column(
 ) -> Result<Option<Vec<(f64, f64)>>, SimError> {
     let sd = |z: f64| solid.signed_distance(to_solid.point(Vec3::new(at[0], at[1], z)));
     let (mut z, end) = span;
-    let mut col = Vec::new();
+    let mut col: Vec<(f64, f64)> = Vec::new();
+    let add = |col: &mut Vec<(f64, f64)>, a: f64, b: f64| match col.last_mut() {
+        Some(last) if a - last.1 <= 2.0 * eps => last.1 = b,
+        _ => col.push((a, b)),
+    };
     let mut d = sd(z)?;
     let mut start = (d < 0.0).then_some(z);
     let mut steps = 0usize;
@@ -972,7 +980,7 @@ fn solid_column(
         match (start, d < 0.0) {
             (None, true) => start = Some(z),
             (Some(a), false) => {
-                col.push((a, z));
+                add(&mut col, a, z);
                 start = None;
             }
             _ => {}
@@ -981,7 +989,7 @@ fn solid_column(
     if let Some(a) = start
         && end > a
     {
-        col.push((a, end));
+        add(&mut col, a, end);
     }
     Ok(Some(col))
 }

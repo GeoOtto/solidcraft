@@ -91,6 +91,15 @@ fn a_plates_rounded_corner_is_not_taken_for_a_hole() {
     s.execute("solid.fillet", &json!({"edges": [[40, 30, 5]], "radius": 6})).unwrap();
     s.execute("solid.cylinder", &json!({"radius": 5, "height": 10, "base": [100, 0, 0], "operation": "new", "body_name": "Pin"})).unwrap();
     s.execute("solid.cylinder", &json!({"radius": 4, "height": 30, "base": [15, 15, -10], "operation": "cut"})).unwrap();
+    // A hole another hole runs into is still a hole; one a slot opens along its side is not.
+    s.execute("solid.box", &json!({"length": 80, "width": 40, "height": 20, "corner": [0, 100, 0], "operation": "new", "body_name": "Crossed"}))
+        .unwrap();
+    s.execute("solid.cylinder", &json!({"radius": 6, "height": 40, "base": [20, 120, -10], "operation": "cut"})).unwrap();
+    s.execute("solid.cylinder", &json!({"radius": 3, "height": 25, "base": [20, 95, 10], "axis": [0, 1, 0], "operation": "cut"})).unwrap();
+    s.execute("solid.box", &json!({"length": 80, "width": 40, "height": 20, "corner": [0, 200, 0], "operation": "new", "body_name": "Slotted"}))
+        .unwrap();
+    s.execute("solid.cylinder", &json!({"radius": 6, "height": 40, "base": [20, 220, -10], "operation": "cut"})).unwrap();
+    s.execute("solid.box", &json!({"length": 4, "width": 30, "height": 40, "corner": [18, 195, -10], "operation": "cut"})).unwrap();
     let state = s.world_state().unwrap();
     let round = |name: &str| -> Vec<(bool, f64)> {
         let body = &state.bodies.iter().find(|b| b.name == name).unwrap().body;
@@ -104,5 +113,8 @@ fn a_plates_rounded_corner_is_not_taken_for_a_hole() {
     let plate = round("Plate");
     assert!(plate.iter().any(|(_, r)| *r > 5.0) && plate.iter().any(|(_, r)| *r < 5.0), "{plate:?}");
     assert!(plate.iter().all(|(hole, r)| *hole == (*r < 5.0)), "{plate:?}");
+    let crossed = round("Crossed");
+    assert!(crossed.iter().any(|(hole, r)| *hole && *r > 5.0) && crossed.iter().all(|(hole, r)| *hole || *r < 5.0), "{crossed:?}");
+    assert!(!round("Slotted").is_empty() && round("Slotted").iter().all(|(hole, _)| !hole), "{:?}", round("Slotted"));
     assert!(!round("Pin").is_empty() && round("Pin").iter().all(|(hole, _)| *hole));
 }

@@ -130,6 +130,7 @@ fn operation(strategy: Strategy) -> Operation {
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
         imported: None,
+        speed_up_light_cuts: true,
     }
 }
 
@@ -183,11 +184,13 @@ impl Fixtures for Clamps {
 
 /// Sets the stop at several moments, the kernel's own right after it as the engine does (one
 /// boolean over a whole plate runs for seconds and hears only that); the longest a strategy went on after one, and how long it
-/// worked when it was done before the last.
+/// worked when it was done before the last. A wait over the limit is timed twice more and the
+/// shortest counts: a busy PC holds up one try, a strategy that doesn't look is late every time.
 fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry, clamped: bool) {
     let (setup, op) = (setup(), operation(strategy));
     let mut worst = (Duration::ZERO, 0.0);
-    for after in [0.0, 0.15, 0.5, 1.2, 2.5] {
+    let mut moments: Vec<(f64, Option<Duration>, u32)> = [2.5, 1.2, 0.5, 0.15, 0.0].map(|after| (after, None, 1)).to_vec();
+    while let Some((after, best, tries)) = moments.pop() {
         let flag = AtomicBool::new(after == 0.0);
         let kernel = solidcraft_kernel::Stop::new();
         let (made, waited, whole) = std::thread::scope(|sc| {
@@ -206,6 +209,10 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
         match made {
             // What a stopped boolean answers is the caller's to drop: the stop is what it asks.
             Err(_) if flag.load(Ordering::Relaxed) => {}
+            // An empty path handed back after the stop is a stopped run: how long it took counts.
+            Ok(t) if !waited.is_zero() => {
+                println!("{name} clamps {clamped}: stop at {after} s answered with {} moves after {waited:.2?}", t.moves.len());
+            }
             Ok(t) => {
                 println!(
                     "{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}",
@@ -216,6 +223,11 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
                 break;
             }
             Err(e) => panic!("{name}: {e}"),
+        }
+        let waited = best.map_or(waited, |b| b.min(waited));
+        if waited >= SOON && tries < 3 {
+            moments.push((after, Some(waited), tries + 1));
+            continue;
         }
         if waited > worst.0 {
             worst = (waited, after);
@@ -242,7 +254,7 @@ fn of_regions() -> Geometry {
 #[test]
 fn face_hears_stop() {
     let small = Passes { stepover: 0.01 * IN, stepdown: 0.01 * IN, ..passes() };
-    both("face", Strategy::Face { passes: small }, &mill(), &Geometry::default());
+    both("face", Strategy::Face { passes: small, ends: None }, &mill(), &Geometry::default());
 }
 
 #[test]

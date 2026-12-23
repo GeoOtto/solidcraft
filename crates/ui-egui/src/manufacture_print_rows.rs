@@ -239,6 +239,24 @@ fn start_read(app: &mut SolveApp, path: String, spans: Option<String>) {
     read_print(app, &path, spans.as_deref());
 }
 
+/// Where the PDF of the print on `plane` was read from, when known.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn print_pdf(app: &SolveApp, plane: u64) -> Option<String> {
+    PDFS.with(|c| c.borrow().get(&(app.session.document_id.clone(), plane)).cloned())
+}
+
+/// Remember the PDF a person picked for the print on `plane`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn keep_print_pdf(app: &SolveApp, plane: u64, path: String) {
+    PDFS.with(|c| c.borrow_mut().insert((app.session.document_id.clone(), plane), path));
+}
+
+/// The (plane, balloon) under the pointer in the list or on the print beside it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
+    CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
+}
+
 /// Whether a print is being read on the worker.
 fn reading() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
@@ -542,7 +560,15 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
             card.print = Some(plane);
             card.scroll_to = from_print.clicked;
         }
-        let linked = from_print.hovered.or(from_print.clicked);
+        let mut linked = from_print.hovered.or(from_print.clicked);
+        // The print laid over the part, linked the same way.
+        if let Some((row, clicked)) = crate::manufacture_print_on_part::hovered() {
+            linked = linked.or(Some(row));
+            if clicked {
+                card.print = Some(row.0);
+                card.scroll_to = Some(row);
+            }
+        }
         if linked != card.linked {
             ctx.request_repaint();
         }
