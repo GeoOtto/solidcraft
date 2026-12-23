@@ -465,6 +465,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         adopt: None,
         folded: Vec::new(),
@@ -797,17 +798,22 @@ fn two_faces() -> Harness {
         "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
     h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
     for bottom in [20.5, 20.0] {
-        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
-            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
-        h.app
-            .run(
-                "cam.operation.create",
-                json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
-                    "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
-            )
-            .unwrap();
+        add_face(&mut h, &setup, bottom);
     }
     h
+}
+
+/// A Face down to `bottom` on [`two_faces`]' part, its tool the setup's only one.
+fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
+    let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    h.app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap();
 }
 
 /// Draws frames until `done`, a minute at most.
@@ -863,28 +869,38 @@ fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done
 /// the pointer: its lines go under the two buttons, and how far along each toolpath is goes on
 /// its own row.
 #[test]
-fn simulate_and_post_stay_put_while_toolpaths_are_made() {
+fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
     let mut h = two_faces();
+    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    let row = format!("cam:{first}");
     let making = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some());
     let at = |h: &mut Harness| {
         crate::scenario::clear_handles();
         h.frames(1);
-        crate::scenario::handle_at("cam:simulate").expect("the Simulate button is drawn")
+        let shown = |id: &str| crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn"));
+        // The rows too: one that moves as the stock is worked out is clicked in the wrong place.
+        (shown("cam:simulate"), shown("cam:show-stock"), shown(&row).y)
     };
     wait_for(&mut h, "the first generate", &making);
     wait_for(&mut h, "its toolpaths", &|h| {
         !making(h) && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
     });
     let still = at(&mut h);
+    assert!(still.1.y > still.0.y, "the In-process stock box is under Simulate");
+    // Picking a toolpath brings its color key and its time up under them.
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(first.clone()));
+    for _ in 0..50 {
+        assert_eq!(at(&mut h), still, "a picked toolpath or its stock moved them");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // A change to the first has it made again.
-    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
     h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
     let mut seen = 0;
     for _ in 0..1200 {
         let now = at(&mut h);
-        assert_eq!(now, still, "Simulate moved, a generate running: {}", making(&h));
+        assert_eq!(now, still, "Simulate or the stock box moved, a generate running: {}", making(&h));
         if making(&h) {
-            assert!(crate::scenario::handle_at("cam:generate-stop").is_none_or(|stop| stop.y > now.y), "Stop goes under Simulate");
+            assert!(crate::scenario::handle_at("cam:generate-stop").is_none_or(|stop| stop.y > now.1.y), "Stop goes under them");
             seen += 1;
         } else if seen > 0 {
             return;
@@ -892,6 +908,36 @@ fn simulate_and_post_stay_put_while_toolpaths_are_made() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("the change was never made: {seen} frames");
+}
+
+/// Simulate, Post and the In-process stock box stand above the part of the panel that scrolls: a
+/// program longer than the screen, a refusal's words or the check's red rows never push them out of
+/// sight (George's laptop, 2026-12-23).
+#[test]
+fn simulate_post_and_the_stock_box_stay_in_sight_above_a_long_list() {
+    let mut h = two_faces();
+    let at = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        ["cam:simulate", "cam:show-stock"].map(|id| crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn")))
+    };
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.live_on = false;
+    }
+    h.frames(2);
+    let still = at(&mut h);
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    for _ in 0..40 {
+        add_face(&mut h, &setup, 20.0);
+    }
+    let window = h.app.manufacture.as_mut().unwrap();
+    window.error = Some("it broke".into());
+    window.live_on = false;
+    h.frames(2);
+    assert_eq!(at(&mut h), still);
+    let last = h.app.session.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+    let row = crate::scenario::handle_at(&format!("cam:{last}")).unwrap();
+    assert!(row.y > still[1].y, "the toolpaths are under them");
 }
 
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
@@ -1625,6 +1671,39 @@ fn a_setup_with_nothing_holding_the_stock_says_so_twice() {
     f.workholding.design.push("Clamp".into());
     let (checks, lines) = setup_checks(&h.app.session.doc, &f);
     assert_eq!((checks.line.as_str(), checks.then, lines.len()), (tr!("ui.cam.setup_ready"), Then::Nothing, 0));
+}
+
+/// Bill, 2026-12-23: a Kurt on 1.5 in stock stood above it and the form said "Ready to save". The
+/// grip starts under the stock's top and follows it; one typed too deep is said over Save.
+#[test]
+fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    crate::manufacture_fixture_build::add(&h.app.session.doc, &mut f.workholding, &crate::manufacture_fixture_build::tests::vise());
+    let panel = Panel::new(340.0);
+    let draw = |h: &mut Harness, f: &mut SetupForm| {
+        for _ in 0..3 {
+            panel.frame(&mut h.app, f, Vec::new());
+        }
+        let grip = length_input::eval(&h.app.session.doc, &f.workholding.uses[0].grip, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+        (f.workholding.stock_height.unwrap(), grip, setup_checks(&h.app.session.doc, f))
+    };
+    let (height, grip, (checks, _)) = draw(&mut h, &mut f);
+    assert!(grip < height && grip >= height / 2.0 - 1e-3, "{grip} in {height}");
+    assert_eq!(checks.line, tr!("ui.cam.setup_ready"));
+    f.stock.top = "10 mm".into();
+    let (taller, deeper, _) = draw(&mut h, &mut f);
+    assert!(taller > height && deeper > grip && deeper < taller, "{deeper} in {taller}");
+    // The whole jaw, 40 mm, typed on stock that is not as tall.
+    f.workholding.uses[0].grip = "40 mm".into();
+    let (height, _, (checks, lines)) = draw(&mut h, &mut f);
+    assert!(height < 39.0, "{height}");
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_stock", name = "VISE", by = &tenths(&h.app.session.doc, 40.0 - height)));
+    assert!(checks.tone == ui_kit::StatusTone::Warning && lines.iter().all(|l| !l.red), "said, never in the way of Save");
+    // Between the part's top and the stock's.
+    f.workholding.uses[0].grip = format!("{} mm", height - 5.0);
+    let (_, _, (checks, _)) = draw(&mut h, &mut f);
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = &tenths(&h.app.session.doc, 5.0)));
 }
 
 /// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on

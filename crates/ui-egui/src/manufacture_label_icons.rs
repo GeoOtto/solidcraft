@@ -18,6 +18,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.section_stock", "cam_stock"),
     ("ui.cam.section_part_stock", "cam_stock"),
     ("ui.cam.stock_type", "cam_stock"),
+    ("ui.cam.stock_proshop", "cam_stock"),
     ("ui.cam.stock_side", "offset_two_sides"),
     ("ui.cam.stock_top", "offset_face"),
     ("ui.cam.stock_bottom", "offset_face"),
@@ -41,6 +42,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.fix_library", "library"),
     ("ui.cam.fix_piece_add", "cam_fixture"),
     ("ui.cam.fix_design", "select_bodies"),
+    ("ui.cam.fix_parallel_height", "measure"),
     ("ui.cam.section_orientation", "axis"),
     ("ui.cam.tool_axis", "axis_normal_to_face"),
     ("ui.cam.x_axis", "axis_edge"),
@@ -101,6 +103,12 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_stepover", "offset"),
     ("ui.cam_op_finish_stepover", "offset"),
     ("ui.cam_op_stepdown", "thicken"),
+    ("ui.cam_op_fine_stepdown", "thicken"),
+    ("ui.cam_op_drill_feed_height", "plane_midplane"),
+    ("ui.cam_op_break_through", "cam_drill"),
+    ("ui.cam_op_blend_band", "cam_steep_shallow"),
+    ("ui.cam_op_blend_extension", "cam_blend"),
+    ("ui.cam_op_cap_width", "hole"),
     ("ui.cam_op_rough_passes", "pattern_rect"),
     ("ui.cam_op_finish_passes", "pattern_rect"),
     ("ui.cam_op_radial_passes", "pattern_rect"),
@@ -156,7 +164,10 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_probe_kind", "cam_probe"),
     ("ui.cam_op_probe_offset", "cam_probe"),
     ("ui.cam_op_probe_null_band", "cam_probe"),
-    ("ui.cam_op_probe_update", "cam_probe"),
+    ("ui.cam_op_probe_after", "cam_probe_geometry"),
+    ("ui.cam_op_probe_limit", "cam_tool"),
+    ("ui.cam_op_probe_size_tolerance", "cam_probe_geometry"),
+    ("ui.cam_op_probe_stock_left", "cam_probe_geometry"),
     ("ui.cam_op_probe_update_tool_pick", "cam_tool"),
     ("ui.cam_op_start_x", "point"),
     ("ui.cam_op_start_y", "point"),
@@ -190,6 +201,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_strategy_bore", "cam_bore"),
     ("ui.cam_op_strategy_chamfer", "cam_chamfer"),
     ("ui.cam_op_strategy_contour", "cam_contour"),
+    ("ui.cam_op_strategy_contour3d", "cam_contour_3d"),
     ("ui.cam_op_strategy_drill", "cam_drill"),
     ("ui.cam_op_strategy_engrave", "cam_engrave"),
     ("ui.cam_op_strategy_face", "cam_face"),
@@ -198,6 +210,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_strategy_parallel", "cam_parallel"),
     ("ui.cam_op_strategy_pocket", "cam_pocket"),
     ("ui.cam_op_strategy_probe", "cam_probe"),
+    ("ui.cam_op_strategy_probe_geometry", "cam_probe_geometry"),
     ("ui.cam_op_strategy_slot", "cam_slot"),
     ("ui.cam_op_strategy_steep_shallow", "cam_steep_shallow"),
     ("ui.cam_op_strategy_thread_mill", "cam_thread_mill"),
@@ -235,8 +248,8 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_probe_surface_z", "plane"),
     ("ui.cam_op_probe_web_x", "rib"),
     ("ui.cam_op_probe_web_y", "rib"),
-    ("ui.cam_op_probe_update_work", "cam_work_offset"),
-    ("ui.cam_op_probe_update_tool", "cam_tool"),
+    ("ui.cam_op_probe_after_check", "cam_probe_geometry"),
+    ("ui.cam_op_probe_after_correct", "cam_tool"),
     ("ui.cam_op_compensation_computer", "offset_symmetric"),
     ("ui.cam_op_thread_inside", "hole"),
     ("ui.cam_op_thread_outside", "cylinder"),
@@ -292,14 +305,24 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.template_replace", "cam_template"),
     ("ui.cam_op_colour_only", "appearance"),
     ("ui.cam_op_hole_chamfer", "chamfer"),
-    ("ui.cam_op_probe_from_stock", "cam_stock"),
+    ("ui.cam_op_probe_on", "cam_stock"),
     ("ui.cam_op_ramp", "plane_angle"),
     ("ui.cam_op_rigid", "thread"),
     ("ui.cam_op_sharp_corners", "corner_join"),
     ("ui.cam_op_single_edges", "line"),
     ("ui.cam_op_spring_pass", "offset"),
+    ("ui.cam_op_step_up", "thicken"),
+    ("ui.cam_op_flats", "plane"),
+    ("ui.cam_op_tip_through", "cam_drill"),
+    ("ui.cam_op_cap_holes", "hole"),
+    ("ui.cam_op_spiral", "coil"),
     ("ui.cam_op_trace_chamfer", "chamfer"),
     ("ui.cam_tool_manual_change", "cam_tool"),
+    // Preferences > Manufacture, My defaults.
+    ("prefs.manufacture.mine", "star"),
+    ("prefs.manufacture.mine_every", "cam"),
+    ("prefs.manufacture.mine_setup", "cam_setup"),
+    ("ui.cam_my_light_cuts", "drive"),
 ];
 
 /// The table in the current language.
@@ -324,7 +347,7 @@ thread_local! {
 pub(crate) fn for_label(text: &str) -> Option<&'static str> {
     SHOWN.with(|shown| {
         let mut shown = shown.borrow_mut();
-        let first = format!("{}:{}", solidcraft_ui_text::language(), solidcraft_ui_text::labels_resolved());
+        let first = format!("{}:{}:{}", solidcraft_ui_text::language(), solidcraft_ui_text::labels_resolved(), solidcraft_ui_text::says_operation());
         if shown.first != first || shown.words.is_empty() {
             let mut fresh = Shown { first, ..Shown::default() };
             for (key, icon) in LABELS {
@@ -368,6 +391,7 @@ mod tests {
 
     #[test]
     fn the_same_words_never_get_two_pictures() {
+        crate::i18n::install();
         let mut by_words: std::collections::HashMap<&str, (&str, &str)> = std::collections::HashMap::new();
         for (key, icon) in LABELS {
             let words = solidcraft_ui_text::tr_by_id(key).trim();
@@ -379,6 +403,7 @@ mod tests {
 
     #[test]
     fn a_label_is_found_by_its_shown_words_and_others_are_left_alone() {
+        crate::i18n::install();
         assert_eq!(for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine")), Some("cam_machine"));
         assert_eq!(for_label(&format!(" {} ", solidcraft_ui_text::tr_by_id("ui.cam.work_offset"))), Some("cam_work_offset"));
         assert_eq!(for_label("Not a Manufacture label"), None);
@@ -391,6 +416,7 @@ mod tests {
     /// German) still builds the table again.
     #[test]
     fn a_language_change_finds_the_labels_in_the_new_language() {
+        crate::i18n::install();
         let english = for_label(solidcraft_ui_text::tr_by_id("ui.cam.machine"));
         let _de = solidcraft_ui_text::scope("de");
         let german = solidcraft_ui_text::tr_by_id("ui.cam.machine");

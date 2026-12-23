@@ -189,13 +189,34 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
         setup.workholding = uses()?;
-        return Some((setup, None));
+        return Some((followed(app, setup), None));
     }
     let setup = match w.pick.as_ref()? {
         Pick::Setup(id) => mfg.setup(id).cloned(),
         Pick::Operation(op) => mfg.find_operation(op).and_then(|(si, _)| mfg.setups.get(si)).cloned(),
     };
-    setup.map(|s| (s, None))
+    setup.map(|s| (followed(app, s), None))
+}
+
+/// `setup` with its joined vises where the points they are joined to are now. Kept till the design
+/// or the setup changes: this is asked every frame.
+fn followed(app: &SolveApp, setup: Setup) -> Setup {
+    static KEPT: Mutex<Option<(String, Setup)>> = Mutex::new(None);
+    if setup.workholding.iter().all(|u| u.joined.is_none()) {
+        return setup;
+    }
+    let key = serde_json::to_string(&(app.session.document_id.to_string(), app.session.doc_revision(), &setup)).ok();
+    let mut kept = KEPT.lock().ok();
+    if let Some((k, now)) = kept.as_deref().and_then(Option::as_ref)
+        && Some(k) == key.as_ref()
+    {
+        return now.clone();
+    }
+    let now = solidcraft_engine::cmd::manufacture_stock_joint::follow(&app.session, &setup).into_owned();
+    if let (Some(kept), Some(key)) = (kept.as_deref_mut(), key) {
+        *kept = Some((key, now.clone()));
+    }
+    now
 }
 
 /// Whether a drawing is being worked out on its thread now: one at a time, so typing in a size box
@@ -222,7 +243,12 @@ fn key_of(app: &SolveApp, setup: &Setup, stock_box: Option<&StockBox>, folder: &
 
 /// The answer for `setup`, started on a thread when it is not known yet. While it is worked out,
 /// the last drawing (of this or an earlier setup), else `None`.
-fn answer(app: &SolveApp, ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), folder: String) -> Option<Arc<Result<ShownFixtures, String>>> {
+fn answer(
+    app: &SolveApp,
+    ctx: &egui::Context,
+    (setup, stock_box): (Setup, Option<StockBox>),
+    folder: String,
+) -> Option<Arc<Result<ShownFixtures, String>>> {
     let key = key_of(app, &setup, stock_box.as_ref(), &folder)?;
     let shown = || SHOWN.lock().ok().and_then(|s| s.clone());
     let mut last = LAST.lock().ok()?;
@@ -284,6 +310,11 @@ fn answer(app: &SolveApp, ctx: &egui::Context, (setup, stock_box): (Setup, Optio
 /// Whether the fixtures are drawn: the eye in the view's corner. On at the start.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
+/// Draws the fixtures again if the eye hid them: a click is about to be asked for on one.
+pub(crate) fn unhide() {
+    HIDDEN.store(false, Ordering::Release);
+}
+
 /// The answer drawn now, without starting any work: for the shown setup when it is in, else the
 /// last one while that is worked out; `None` with no setup or no workholding shown.
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
@@ -297,13 +328,21 @@ fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
     SHOWN.lock().ok().and_then(|s| s.clone())
 }
 
+/// The fixtures (use ids) hidden one by one with the eye on their card in the open setup form.
+fn hidden_pieces(app: &SolveApp) -> &[String] {
+    match app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id)).and_then(|w| w.form.as_ref()) {
+        Some(Form::Setup(f)) => &f.workholding.hidden,
+        _ => &[],
+    }
+}
+
 /// What the model scene's fixtures depend on, for its cache key.
-pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8) {
+pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, Vec<String>) {
     let hidden = HIDDEN.load(Ordering::Acquire);
     if hidden {
-        return (true, 0, 0);
+        return (true, 0, 0, Vec::new());
     }
-    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app))
+    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), hidden_pieces(app).to_vec())
 }
 
 /// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
@@ -315,6 +354,8 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     }
     let Some(answer) = current(app) else { return };
     let Ok(shown) = answer.as_ref() else { return };
+    let pieces = hidden_pieces(app);
+    let drawn = |fixture: &String| !pieces.contains(fixture);
     let tk = Tokens::get();
     // The body colour a little darkened: a grey of the model's own hue that reads behind the part
     // and still stands out from the background.
@@ -327,7 +368,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let shaded = app.ui.visual_style != 2;
     // Opaque, or see-through like glass (far sides first): fixtures are closed solids.
     let face = |sc: &mut GpuScene, p: [f32; 3], n: [f32; 3]| if solid { sc.tri(p, n, fill) } else { sc.glass_tri(p, n, fill) };
-    for (_, m) in &shown.meshes {
+    for (_, m) in shown.meshes.iter().filter(|(fixture, _)| drawn(fixture)) {
         if shaded {
             for t in m.triangle_indices() {
                 for k in t {
@@ -349,7 +390,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let to = &shown.to_design;
     let place = |p: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * p[0] + to[1][r] * p[1] + to[2][r] * p[2] + to[3][r]) as f32) };
     let turn = |v: [f64; 3]| -> [f32; 3] { std::array::from_fn(|r| (to[0][r] * v[0] + to[1][r] * v[1] + to[2][r] * v[2]) as f32) };
-    for (_, lo, hi) in &shown.boxes {
+    for (_, lo, hi) in shown.boxes.iter().filter(|(fixture, ..)| drawn(fixture)) {
         let corner =
             |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
         if shaded {
@@ -386,7 +427,12 @@ fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::
     lefts.sort_by(f32::total_cmp);
     let at = |left: f32, bottom: f32| egui::Rect::from_min_size(egui::pos2(left + GAP, bottom - GAP - size.y), size);
     let free = |r: &egui::Rect| area.contains_rect(*r) && !covers.iter().any(|c| c.intersects(*r));
-    bottoms.iter().flat_map(|b| lefts.iter().map(move |l| (*l, *b))).map(|(l, b)| at(l, b)).find(free).unwrap_or_else(|| at(area.left(), area.bottom()))
+    bottoms
+        .iter()
+        .flat_map(|b| lefts.iter().map(move |l| (*l, *b)))
+        .map(|(l, b)| at(l, b))
+        .find(free)
+        .unwrap_or_else(|| at(area.left(), area.bottom()))
 }
 
 /// Keep the shown setup's fixtures worked out (on a thread), and draw in the view's corner the eye

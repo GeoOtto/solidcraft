@@ -15,6 +15,9 @@ use crate::{EngineError, Session};
 /// saving the setup again takes that line off.
 pub(super) fn settle(s: &Session, setup: &mut model::Setup, before: Option<&model::Setup>) {
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::OffsetPlaceDropped { .. }));
+    // A vise joined to the part stands where that is now. What can't be read is said by whoever
+    // reads the setup, never stored.
+    super::manufacture_stock_joint::refresh(s, setup);
     if setup.offset_place.is_none() {
         let was = before.and_then(|b| b.offset_place.as_ref());
         setup.offset_place = was.filter(|p| matches!(p.from, model::OffsetFrom::Fixture { .. })).cloned();
@@ -30,7 +33,7 @@ pub(super) fn settle(s: &Session, setup: &mut model::Setup, before: Option<&mode
 /// saved: a body used as stock, or the setup the stock comes from, can have changed since, and the
 /// fixture then holds the stock elsewhere.
 pub(crate) fn as_it_stands(s: &Session, setup: &model::Setup) -> (model::Setup, Option<String>) {
-    let mut now = setup.clone();
+    let mut now = super::manufacture_stock_joint::follow(s, setup).into_owned();
     // Posting can name another machine than the setup's own.
     let saved = s.doc.manufacture.setup(&setup.id).map_or_else(|| setup.machine.clone(), |x| x.machine.clone());
     let dropped = work_out(s, &mut now, saved.as_deref());

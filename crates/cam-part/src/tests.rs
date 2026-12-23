@@ -809,6 +809,89 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
 }
 
 #[test]
+fn a_corner_radius_linking_over_a_dome_is_cleared_whole_and_every_gouge_is_still_found() {
+    // A face mill with a corner radius touches a slope low on its corner: the quick clear took it
+    // as wide there as its side, so every link of a 3D Adaptive was searched (minutes a job).
+    let base = PartCheckOptions::default();
+    let quick = PartCheckOptions { clearance_limit: base.tolerance, radial_stock_to_leave: 0.5, axial_stock_to_leave: 0.5, ..base.clone() };
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 1.5, ..flat(20.0) };
+    let dome = || PartSolid::new(vec![solidcraft_kernel::build::sphere(Vec3::ZERO, 60.0).unwrap()]).unwrap();
+    let facets = crate::FacetSolid::from_part(dome(), base.tolerance / 8.0, base.tolerance).unwrap();
+    let at =
+        |x: f64, y: f64, z: f64, kind| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, z], axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    // The tip where the tool, its corner grown by `radial` and `axial`, touches the dome `deg`
+    // down its side, then `into` mm further in, square to the dome.
+    let tip = |tool: &Tool, deg: f64, radial: f64, axial: f64, into: f64| {
+        let (s, c) = (deg.to_radians().sin(), deg.to_radians().cos());
+        let r = tool.corner_radius;
+        ((60.0 - into) * s + tool.diameter / 2.0 - r + (r + radial) * s, (60.0 - into) * c + (r + axial) * c - r)
+    };
+    let pass = |tool: &Tool, from: f64, radial: f64, axial: f64, into: f64| {
+        let mut moves = Vec::new();
+        for k in 0..3 {
+            let (x, z) = tip(tool, from + 0.5 * f64::from(k), radial, axial, into);
+            // Turned about the dome, so the facets are met every way.
+            let (sn, cs) = (f64::from(k) * 1.9 + from).sin_cos();
+            moves.push(at(x * cs, x * sn, 65.0, MoveKind::Rapid));
+            moves.push(at(x * cs, x * sn, z + 0.5, MoveKind::Rapid));
+            moves.push(at(x * cs, x * sn, z, MoveKind::Linear));
+            moves.push(at(x * cs, x * sn, 65.0, MoveKind::Rapid));
+        }
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    for from in [3.0, 25.0, 50.0, 80.0] {
+        let r = check_part(&pass(&bull, from, 0.5, 0.5, 0.0), &bull, Some(&facets), None, &quick).unwrap();
+        assert!(r.events.is_empty(), "{from}: {:?}", r.events);
+        assert!(r.cells_searched < 5_000, "{from}: {} cells", r.cells_searched);
+    }
+    // Every way of growing the tool, on and into the dome: the check that clears poses whole says
+    // what the one that searches each (its clearances measured further out) says.
+    let mut hits = 0;
+    for (radial, axial) in [(0.5, 0.5), (0.0, 0.0), (0.4, 0.1), (0.1, 0.4), (-0.2, -0.2), (0.3, 0.0)] {
+        for tool in [bull.clone(), Tool { corner_radius: 4.0, ..bull.clone() }, flat(12.0)] {
+            for (from, into) in [(8.0, 0.0), (12.0, 0.013), (35.0, 0.013), (75.0, 0.013), (50.0, 0.2)] {
+                let t = pass(&tool, from, radial, axial, into);
+                let quick = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, ..quick.clone() };
+                let full = PartCheckOptions { clearance_limit: 2.0 * base.tolerance, ..quick.clone() };
+                let (got, want) =
+                    (check_part(&t, &tool, Some(&facets), None, &quick).unwrap(), check_part(&t, &tool, Some(&facets), None, &full).unwrap());
+                let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+                assert_eq!(moves(&got), moves(&want), "{:?} r{} grown {radial}/{axial} at {from} into {into}", tool.kind, tool.corner_radius);
+                hits += want.events.len();
+            }
+        }
+    }
+    assert!(hits > 20, "{hits}");
+}
+
+#[test]
+fn a_chamfer_mill_flush_on_its_chamfer_is_cleared_whole() {
+    // Its side lies along the face at every height, so only thin bands clear it: a thousand a
+    // pose, a ninth of the time its search takes (Simone, 2026-12-23).
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let (corner, side) = (Vec2::new(40.0, 15.0), Vec2::new(35.0, 20.0));
+    let profile = solidcraft_math::Loop2::polygon(&[Vec2::ZERO, Vec2::new(40.0, 0.0), corner, side, Vec2::new(0.0, 20.0)]);
+    let up_z = solidcraft_math::Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::Z };
+    let block = solidcraft_kernel::extrude(&up_z, &[solidcraft_math::Region2 { outer: profile, holes: Vec::new() }], -30.0, 30.0).unwrap();
+    let facets = crate::FacetSolid::from_part(PartSolid::new(block).unwrap(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let mill = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(std::f64::consts::FRAC_PI_2), ..flat(12.0) };
+    // The cone's side on the chamfer's plane, `into` mm in.
+    let run = |into: f64| {
+        let x = 41.0 - into * std::f64::consts::SQRT_2;
+        let m = |kind, y: f64, z: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, z], axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let moves = vec![m(MoveKind::Rapid, -20.0, 40.0), m(MoveKind::Linear, -20.0, 14.0), m(MoveKind::Linear, 20.0, 14.0)];
+        check_part(&Toolpath { moves, ..wall_pass(0.0) }, &mill, Some(&facets), None, &opts).unwrap()
+    };
+    for into in [0.0, 0.004, 0.009] {
+        assert!(run(into).events.is_empty(), "{into}");
+    }
+    let r = run(0.0);
+    assert!(r.cells_searched < 300_000, "{} cells", r.cells_searched);
+    assert!(!run(0.02).events.is_empty());
+}
+
+#[test]
 fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
     // George's plate 102936: its STEP body's tolerance (0.01) gave the facets a slack of 0.0225,
     // more than the check's tolerance, so no pose of a finishing ball could be cleared whole on
@@ -1898,21 +1981,54 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
     let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, top)).unwrap();
     let pocket = cylinder(Vec3::new(38.1, 25.4, floor), Vec3::Z, 15.0, 40.0).unwrap();
     let body = solidcraft_kernel::boolean(&plate, &pocket, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
-    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
-    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
-    let run = |down: f64| {
+    // And with holes in the floor under the tool, whose edges are near much of its flat.
+    let mut holed = body.clone();
+    for k in 0..6 {
+        let (s, c) = (std::f64::consts::TAU * f64::from(k) / 6.0).sin_cos();
+        let hole = cylinder(Vec3::new(38.1 + 8.0 * c, 25.4 + 8.0 * s, -1.0), Vec3::Z, 2.0, 40.0).unwrap();
+        holed = solidcraft_kernel::boolean(&holed, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    let facets = |body: &solidcraft_kernel::Body| {
+        let part = PartSolid::new(vec![through_step(body, "0.01")]).unwrap();
+        crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap()
+    };
+    let (plain, holed_facets) = (facets(&body), facets(&holed));
+    a_flats_bound_holds(&holed, &holed_facets, floor);
+    let run = |facets: &crate::FacetSolid, down: f64| {
         let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
         let z = floor - down;
         let moves = vec![m(MoveKind::Rapid, [33.1, 25.4, top + 5.0]), m(MoveKind::Linear, [33.1, 25.4, z]), m(MoveKind::Linear, [43.1, 25.4, z])];
         let began = std::time::Instant::now();
-        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(&facets), None, &opts).unwrap();
+        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(facets), None, &opts).unwrap();
         eprintln!("{down}: {} cells, {} events, {:.2} s", r.cells_searched, r.events.len(), began.elapsed().as_secs_f64());
         r
     };
-    // Asked of the kernel, the first took 2.76 M cells and 90 s, the second 10.8 s (1.5 s each now).
-    let r = run(0.009);
-    assert!(r.events.is_empty() && r.cells_searched < 200_000, "{} cells, {:?}", r.cells_searched, r.events);
-    let r = run(0.0109);
-    let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
-    assert!((depth - 0.0109).abs() < 1e-4, "{depth}: {:?}", r.events);
+    // Asked of the kernel, the first took 2.76 M cells and 90 s, the second 10.8 s.
+    for (name, facets) in [("plain", &plain), ("holed", &holed_facets)] {
+        let r = run(facets, 0.009);
+        assert!(r.events.is_empty() && r.cells_searched < 200_000, "{name}: {} cells, {:?}", r.cells_searched, r.events);
+        let r = run(facets, 0.0109);
+        let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
+        assert!((depth - 0.0109).abs() < 1e-4 && r.cells_searched < 200_000, "{name}: {depth}, {} cells: {:?}", r.cells_searched, r.events);
+    }
+}
+
+/// Boxes about a floor with holes in it: no point of one is deeper in the part than its bound
+/// says, by the kernel's own distance.
+fn a_flats_bound_holds(body: &solidcraft_kernel::Body, facets: &crate::FacetSolid, floor: f64) {
+    let mut dice = Dice(7);
+    let mut close = 0;
+    for _ in 0..400 {
+        let mid = Vec3::new(dice.between(26.0, 50.0), dice.between(13.0, 37.0), floor + dice.between(-0.4, 0.1));
+        let half = Vec3::new(dice.between(0.01, 2.0), dice.between(0.01, 2.0), dice.between(0.0, 0.05));
+        let (low, _) = facets.box_bounds(mid - half, mid + half).unwrap().unwrap();
+        close += usize::from(low > -0.5 && half.len() > 1.0);
+        for _ in 0..6 {
+            let at = |d: &mut Dice, h: f64| d.between(-h, h);
+            let p = mid + Vec3::new(at(&mut dice, half.x), at(&mut dice, half.y), at(&mut dice, half.z));
+            let d = exact_signed(body, p);
+            assert!(d >= low - 2e-5, "{p:?} is at {d}, the box {mid:?} by {half:?} says {low}");
+        }
+    }
+    assert!(close > 40, "only {close} large boxes bounded by the floor");
 }

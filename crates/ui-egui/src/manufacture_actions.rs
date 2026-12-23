@@ -79,7 +79,13 @@ pub(crate) struct Check {
     pub(crate) all_made: bool,
     /// Preferences' "check every operation", as of this frame.
     pub(crate) every: bool,
+    /// The next check waits for memory, and when (frame time) that was last looked at: on a
+    /// computer low on it the check would take what the window and the toolpaths need.
+    pub(crate) waits: Option<f64>,
 }
+
+/// How often, s, a check waiting for memory looks again.
+const MEMORY_LOOK_S: f64 = 1.0;
 
 /// A background check that is running, and what it was started on.
 pub(crate) struct Started {
@@ -301,6 +307,9 @@ pub(crate) struct Hit {
     pub(crate) may_touch: bool,
     /// It is on a rapid: listed before every hit at feed.
     pub(crate) rapid: bool,
+    /// Which toolpath and kind of hit, as the check's red lines count them: a red line stands for
+    /// every hit of its own. Blank when the answer names no toolpath.
+    pub(crate) sort: String,
 }
 
 /// Half the size of the box the view frames around a hit, mm.
@@ -335,13 +344,16 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
                 Some((head, tail)) if depth.is_some() && tail.ends_with(" deep") => head.to_string(),
                 _ => message,
             };
+            let rapid = i.get("rapid").and_then(Value::as_bool).unwrap_or(false);
+            let operation = text(i, "operation");
             Hit {
                 what,
                 depth,
                 at: point(i.get("at")),
                 design_at: point(i.get("design_at")),
                 may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
-                rapid: i.get("rapid").and_then(Value::as_bool).unwrap_or(false),
+                rapid,
+                sort: if operation.is_empty() { String::new() } else { format!("{operation} {} {rapid}", text(i, "kind")) },
             }
         })
         .collect()
@@ -792,10 +804,20 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         }
     }
     let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
+    let c = &mut app.manufacture_actions.check;
+    let due = setup.is_some() && !making && should_start(c, setup, has_operations, at, time);
+    if !due {
+        c.waits = None;
+    } else if c.waits.is_none_or(|t| time - t >= MEMORY_LOOK_S) {
+        c.waits = solidcraft_engine::cmd::manufacture_memory::low().then_some(time);
+    }
+    if c.waits.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(MEMORY_LOOK_S));
+        return;
+    }
     let c = &app.manufacture_actions.check;
     if let Some(id) = setup
-        && !making
-        && should_start(c, setup, has_operations, at, time)
+        && due
         // Not while the playback is still being read: run together, the check took every core
         // and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
         && crate::manufacture_playback_view::check_may_start(ctx)
@@ -952,7 +974,7 @@ fn since_id() -> egui::Id {
     egui::Id::unique("sc_cam_output_since")
 }
 
-/// Draws the two buttons for `setup`; [`show`] draws the lines that go under them. With no setup
+/// Draws the two buttons for `setup`; [`show`] draws the lines that go with them. With no setup
 /// picked (several setups, none chosen) the buttons are greyed and say to pick one.
 pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let found = setup.and_then(|id| app.session.doc.manufacture.setup(id));
@@ -1105,12 +1127,15 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         answer_line(ui, done);
         return;
     }
-    let (off, all_made) = (c.off, c.all_made);
+    let (off, all_made, waits) = (c.off, c.all_made, c.waits.is_some());
     let mut now = false;
     ui.horizontal(|ui| {
         if off {
             now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
             ui_kit::status_line(ui, tr!("manufacture.output.check_off"), ui_kit::StatusTone::Dim);
+        } else if waits {
+            now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
+            ui_kit::status_line(ui, tr!("ui.cam.check_low_memory"), ui_kit::StatusTone::Dim);
         } else if !all_made {
             ui_kit::status_line(ui, tr!("manufacture.output.check_waiting"), ui_kit::StatusTone::Dim);
         } else {
@@ -1201,8 +1226,12 @@ impl<'a> Found<'a> {
 
     fn lines(&self, unit: &str) -> Vec<crate::manufacture_warnings::Line> {
         use crate::manufacture_warnings::Line;
-        let alerts = self.alerts.iter().map(|(a, h)| Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at)));
-        let hits = self.hits.iter().map(|h| Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at));
+        // The other hits a red line counts go under it, not on a second line that says the same.
+        let sort = |h: &Hit| h.sort.clone();
+        let alerts = self.alerts.iter().map(|(a, h)| {
+            Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at)).leading(h.map(sort).unwrap_or_default())
+        });
+        let hits = self.hits.iter().map(|h| Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at).under(sort(h)));
         alerts.chain(hits).chain(self.notes.iter().map(|n| Line::words(n, false))).collect()
     }
 }

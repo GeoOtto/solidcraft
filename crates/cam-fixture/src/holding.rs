@@ -96,6 +96,23 @@ impl std::fmt::Display for HoldNote {
     }
 }
 
+/// What a vise's jaws stand above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JawsOver {
+    Stock,
+    Part,
+}
+
+/// A vise whose jaw tops stand higher than what it holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JawsAbove {
+    /// The fixture, by its use's id.
+    pub fixture: String,
+    pub over: JawsOver,
+    /// How much higher, mm.
+    pub by: f64,
+}
+
 /// What holds the stock.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StockHolding {
@@ -290,6 +307,17 @@ impl StockHolding {
         {
             self.cautions.push(HoldNote::TopsDiffer);
         }
+    }
+
+    /// The vises whose jaw tops stand above the stock's top, or above the part's when they clear
+    /// the stock's; by more than [`JAW_TOP_TOL`]. All in the setup's WCS, this answer's own frame.
+    #[must_use]
+    pub fn jaws_above(&self, stock_top: f64, part_top: Option<f64>) -> Vec<JawsAbove> {
+        let above = |h: &JawHold, over, top: f64| {
+            let by = h.frame.origin[2] + h.rise - top;
+            (by > JAW_TOP_TOL).then(|| JawsAbove { fixture: h.fixture.clone(), over, by })
+        };
+        self.holds.iter().filter_map(|h| above(h, JawsOver::Stock, stock_top).or_else(|| above(h, JawsOver::Part, part_top?))).collect()
     }
 
     /// Every vise stands square to the tool: no answer below makes sense seen at an angle.

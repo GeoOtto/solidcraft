@@ -872,6 +872,24 @@ fn post_probe(offset: u32, tp: Toolpath, options: PostOptions) -> Result<String,
 }
 
 #[test]
+fn a_probing_made_for_an_empty_fixture_says_so_in_the_program() {
+    let moves = || {
+        vec![
+            rapid(p(0.0, 0.0, 1.0)),
+            probe_at(p(0.0, 0.0, 0.25), solidcraft_cam_model::ProbeCycle::Surface { axis: solidcraft_cam_model::ProbeAxis::Z, target: 0.0 }),
+            rapid(p(0.0, 0.0, 1.0)),
+        ]
+    };
+    let mut tp = probe_path("Probe vise", moves());
+    let plain = post_probe(54, tp.clone(), PostOptions::default()).unwrap();
+    assert!(!plain.contains("MUST BE EMPTY"), "{plain}");
+    tp.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind: solidcraft_cam_model::FindingKind::ProbeEmptyFixture });
+    let text = post_probe(54, tp, PostOptions::default()).unwrap();
+    let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what} in {text}"));
+    assert!(at("(FIXTURE MUST BE EMPTY - NO STOCK IN IT)") < at("G65 P9832"), "{text}");
+}
+
+#[test]
 fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups_offset_and_turns_it_off() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // The block's top at Z0: down to 0.4 in above it protected, then P9811 Z0. with Q0.4 (10.16 mm),
@@ -1356,7 +1374,7 @@ fn a_hand_loaded_tools_program_still_turns_by_the_angle_measured_before_it() {
 }
 
 #[test]
-fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
+fn a_bore_check_that_updates_a_tool_writes_t_v_and_u_in_place_of_s_and_stops_past_the_limit() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle, ProbeUpdate};
     // A 3/4 in bore cut by the 1/2 in end mill (T1, diameter offset 1) is measured and T1's offset
     // corrected: T1. (manual p. 3-3, written as on p. 7-10) and the null band V, here half a
@@ -1369,13 +1387,21 @@ fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
             guarded(p(2.0, 1.0, 1.0)),
         ]
     };
-    let tool = |id: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: id.into(), null_band };
+    let tool = |id: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: id.into(), null_band, limit: 0.127 };
     let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0127))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    assert_block(&text, &["G65 P9810 X2. Y1. Z-0.25 F40.", "G65 P9814 D0.75 Q0.4 T1. V0.0005", "G65 P9810 X2. Y1. Z1. F40."]);
+    assert_block(
+        &text,
+        &[
+            "G65 P9810 X2. Y1. Z-0.25 F40.",
+            "G65 P9814 D0.75 Q0.4 T1. V0.0005 U0.005",
+            "IF[ABS[#188-0.75]GT0.005]#3000=4(TOOL CORRECTION OVER LIMIT)",
+            "G65 P9810 X2. Y1. Z1. F40.",
+        ],
+    );
     assert!(!text.contains("P9814 D0.75 Q0.4 S"), "{text}");
     // The manual's default null band, 0: every error corrects the tool.
     let text = post_probe(54, probe_path("Check bore", bore(tool("em", 0.0))), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0."]);
+    assert_block(&text, &["G65 P9814 D0.75 Q0.4 T1. V0. U0.005"]);
     // Refused before a line is written: a tool that is not in the job, the probe's own offset, a
     // null band below 0, and a tool offset from anything but a bore or a boss.
     for (update, word) in [(tool("nope", 0.0), "not in the job"), (tool("probe", 0.0), "its own offset"), (tool("em", -0.1), "null band")] {
@@ -1391,7 +1417,194 @@ fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
         probe_updating(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }, tool("em", 0.0)),
     ];
     let r = post_probe(54, probe_path("Check top", surface), PostOptions::default());
-    assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("bore or a boss")), "{r:?}");
+    assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("only from a bore")), "{r:?}");
+}
+
+#[test]
+fn a_size_check_writes_h_and_no_offset_and_stops_the_operator_past_it() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle, ProbeUpdate};
+    // A 2 in web across X, 0.001 in either way: H0.001 (manual p. 3-2), no S and no T, then the
+    // program's own message stop on the size measured (#188, p. 4-2).
+    let at = p(1.0, 1.0, 0.2);
+    let check = |tolerance: f64| {
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(at),
+            probe_updating(at, ProbeCycle::Web { axis: ProbeAxis::X, width: 2.0 * IN, z: -0.25 * IN }, ProbeUpdate::CheckSize { tolerance }),
+            guarded(p(1.0, 1.0, 1.0)),
+        ]
+    };
+    let text = post_probe(54, probe_path("Check web", check(0.0254)), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &["G65 P9812 X2. Z-0.25 Q0.4 R0.2 H0.001", "IF[ABS[#188-2.]GT0.001]#3006=1(SIZE OUT OF TOLERANCE)", "G65 P9810 X1. Y1. Z1. F40."],
+    );
+    // A tolerance that rounds to nothing would stop every part.
+    for bad in [0.0, 1.0e-7, f64::NAN] {
+        let r = post_probe(54, probe_path("Check web", check(bad)), PostOptions::default());
+        assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("size tolerance")), "{bad}: {r:?}");
+    }
+}
+
+#[test]
+fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
+    use solidcraft_cam_model::{Compensation, Operation, ProbeCycle, ProbeUpdate, Strategy};
+    // Contours with T1 round a bore probe that expects .005 in left on the wall. An operation is
+    // its name, tool, comp, whether its toolpath got G41/G42, and the stock it leaves (in).
+    type Op<'a> = (&'a str, &'a str, Compensation, bool, f64);
+    let post = |ops: &[Op<'_>]| -> (Vec<String>, String) {
+        let mut s = setup(54);
+        let mut paths = Vec::new();
+        for (id, tool, comp, placed, left) in ops {
+            let probes = *tool == "probe";
+            let kind = if probes {
+                serde_json::json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": ["part::hole"], "stock_left": left * IN})
+            } else {
+                serde_json::json!({"kind": "three_axis", "strategy": "contour2d", "edges": ["part::hole|top"], "side": "inside", "passes": {
+                    "top": 0.0, "bottom": -2.0, "stepdown": 2.0, "stepover": 2.0, "radial_stock_to_leave": left * IN, "axial_stock_to_leave": 0.0,
+                    "ramp_angle": null, "lead_radius": 0.0, "clearance_height": 25.4, "retract_height": 5.0
+                }})
+            };
+            let mut op: Operation = serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "tool": tool, "preset": null, "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0,
+                "coolant": "off", "suppressed": false, "kind": kind
+            }))
+            .unwrap();
+            assert_eq!(matches!(op.kind.strategy(), Some(Strategy::Probe(_))), probes);
+            op.compensation = *comp;
+            s.operations.push(op);
+            paths.push(if probes {
+                let at = p(2.0, 1.0, -0.25);
+                let update = ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.127 };
+                probe_path(id, vec![rapid(p(2.0, 1.0, 1.0)), guarded(at), probe_updating(at, ProbeCycle::Bore { diameter: 0.75 * IN }, update)])
+            } else {
+                let mut moves = square(0.25);
+                if !placed {
+                    moves.retain(|m| !m.kind.is_marker());
+                }
+                let mut cut = path(id, tool, 5000.0, moves);
+                if id.starts_with("MIXED") {
+                    // One loop has its markers, another found no room for them.
+                    let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+                    cut.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+                }
+                cut
+            });
+        }
+        let (machine, tools) = (vf2(), probe_tools());
+        let job = PostJob {
+            program_number: 1,
+            comment: "T".into(),
+            program_names: Vec::new(),
+            machine: &machine,
+            tools: &tools,
+            setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+            kinematics: None,
+            options: PostOptions::default(),
+        };
+        let programs = crate::haas::post_programs(&job).unwrap();
+        assert!(programs.iter().flat_map(|p| p.warnings.iter()).all(|w| !w.left_out), "nothing left out");
+        let warnings = programs
+            .iter()
+            .flat_map(|p| p.warnings.iter())
+            .filter(|w| ops.iter().any(|o| (o.1 == "probe" || o.0.starts_with("MIXED")) && w.operation.as_deref() == Some(o.0)))
+            .map(|w| w.text.clone())
+            .collect();
+        (warnings, programs.iter().map(|p| p.text.as_str()).collect())
+    };
+    let texts = |ops: &[Op<'_>]| post(ops).0;
+    let (computer, wear, inverse) = (Compensation::Computer, Compensation::Wear, Compensation::InverseWear);
+    let probe = ("CHECK", "probe", computer, false, 0.005);
+    // Both cuts in wear comp: only the first-run note, and G41 with T1's own D in both cuts.
+    let (t, program) = post(&[("SFN", "em", wear, true, 0.005), probe, ("FN", "em", wear, true, 0.0)]);
+    assert!(t.len() == 1 && t[0].contains("single-block"), "{t:?}");
+    let at = program.find("P9814").unwrap();
+    assert!(program[..at].contains("G41 D1 ") && program[at..].contains("G41 D1 "), "{program}");
+    assert!(program[at..].lines().next().unwrap().contains("T1. "), "{program}");
+    // Neither in comp: the finish wouldn't see the correction, so none is written; the size is
+    // checked to the same limit.
+    let (t, program) = post(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", computer, false, 0.0)]);
+    assert!(t.len() == 1 && t[0].contains("doesn't correct T1") && t[0].contains("`FN`") && t[0].contains("to Wear"), "{t:?}");
+    let checked = |program: &str| {
+        let line = program.lines().find(|l| l.contains("P9814")).unwrap_or_default().to_string();
+        assert!(line.contains("H0.005") && !line.contains(" T1.") && !line.contains(" U0"), "{line}");
+        assert!(!program.contains("TOOL CORRECTION"), "{program}");
+    };
+    checked(&program);
+    // Asked for on the finish, but no cut got it (no room for the leads): as bad as Computer,
+    // with no advice to set what is already set.
+    let (t, program) = post(&[("SFN", "em", wear, true, 0.005), probe, ("FN", "em", wear, false, 0.0)]);
+    assert!(t.len() == 1 && t[0].contains("got no G41/G42") && !t[0].contains("to Wear"), "{t:?}");
+    checked(&program);
+    // One of the two finishes follows D: corrected, and the other is named. The semi-finish cut
+    // without comp is named too.
+    let fn2 = ("FN2", "em", wear, false, 0.0);
+    let (t, program) = post(&[("SFN", "em", computer, false, 0.005), probe, ("FN", "em", wear, true, 0.0), fn2]);
+    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[1].contains("twice") && t[2].contains("not for `FN2`:"), "{t:?}");
+    assert!(program.contains("T1. V0. U0.005"), "{program}");
+    // G41 on one loop of a cut and no room on another: said on the probe and on the cut itself,
+    // whether the cut made the size or takes the correction.
+    let (t, program) = post(&[("MIXED SFN", "em", wear, true, 0.005), probe, ("MIXED FN", "em", wear, true, 0.0)]);
+    let has = |words: &[&str]| t.iter().filter(|w| words.iter().all(|x| w.contains(x))).count();
+    assert_eq!((has(&["corrects T1", "some loops of `MIXED SFN`"]), has(&["corrects T1", "some loops of `MIXED FN`"])), (1, 1), "{t:?}");
+    assert_eq!(has(&["the one at", "is cut without G41"]), 2, "{t:?}");
+    assert!(program.contains("T1. V0. U0.005"), "{program}");
+    // Inverse wear corrects the wrong way, before the probe and after it.
+    let t = texts(&[("SFN", "em", inverse, true, 0.005), probe, ("FN", "em", inverse, true, 0.0)]);
+    assert!(t.len() == 3 && t[1].contains("`SFN`") && t[2].contains("`FN`") && t[1..].iter().all(|w| w.contains("wrong way")), "{t:?}");
+    // The semi-finish leaves .010 now, the probe still expects .005.
+    let t = texts(&[("SFN", "em", wear, true, 0.01), probe, ("FN", "em", wear, true, 0.0)]);
+    assert!(t.len() == 2 && t[1].contains(".005 in left on each wall") && t[1].contains("`SFN` leaves ") && t[1].contains(".01 in"), "{t:?}");
+    // Nothing cut before or after.
+    let t = texts(&[probe]);
+    assert!(t.len() == 3 && t[1].contains("cuts nothing before") && t[2].contains("cuts nothing after"), "{t:?}");
+    // Two corrections in a row off one cut.
+    let t = texts(&[("SFN", "em", wear, true, 0.005), probe, ("AGAIN", "probe", computer, false, 0.005), ("FN", "em", wear, true, 0.0)]);
+    assert!(t.iter().filter(|w| w.contains("a second time")).count() == 1, "{t:?}");
+}
+
+/// The shop's bore checks that correct a tool print the result too: `G65 P9814 D0.6016 Q0.4 T4.
+/// V0. W2.` (Bill's read-only search of the shop's programs, 2026-12-20). The operation's print
+/// setting is the manual's W (p. 3-3): W1. next feature, W2. next component; off writes none.
+#[test]
+fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
+    use solidcraft_cam_model::{Probe, ProbeCycle, ProbeKind, ProbePrint, ProbeUpdate};
+    let moves = vec![
+        rapid(p(2.0, 1.0, 1.0)),
+        guarded(p(2.0, 1.0, -0.25)),
+        probe_updating(
+            p(2.0, 1.0, -0.25),
+            ProbeCycle::Bore { diameter: 0.75 * IN },
+            ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.01 * IN },
+        ),
+        guarded(p(2.0, 1.0, 1.0)),
+    ];
+    let posted = |print: ProbePrint| {
+        let mut s = setup(54);
+        let mut op = operation("Check bore", Compensation::Computer);
+        op.name = "Check bore".into();
+        op.kind = OperationKind::ThreeAxis(Strategy::Probe(Probe {
+            probe: ProbeKind::Bore,
+            target: vec!["part::bore".into()],
+            overtravel: 10.16,
+            feed: 1016.0,
+            clearance: 5.08,
+            from_stock: false,
+            picks: Vec::new(),
+            stock_left: 0.0,
+            update: ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.01 * IN },
+            angle: Default::default(),
+            print,
+        }));
+        s.operations.push(op);
+        run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Check bore", moves.clone())], PostOptions::default(), None)
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert_block(&posted(ProbePrint::NextComponent), &["G65 P9814 D0.75 Q0.4 T1. V0. U0.01 W2."]);
+    assert_block(&posted(ProbePrint::NextFeature), &["G65 P9814 D0.75 Q0.4 T1. V0. U0.01 W1."]);
+    let off = posted(ProbePrint::Off);
+    assert_block(&off, &["G65 P9814 D0.75 Q0.4 T1. V0. U0.01"]);
+    assert!(!off.contains(" W"), "{off}");
 }
 
 #[test]
@@ -1825,21 +2038,6 @@ fn a_facing_operation_is_smoothed_at_the_face_level() {
 }
 
 #[test]
-fn compensation_at_the_control_is_refused_and_computer_is_posted() {
-    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
-    for comp in [Compensation::Control, Compensation::Wear, Compensation::InverseWear] {
-        let mut s = setup(54);
-        s.operations = vec![operation("Contour", comp)];
-        let r = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None);
-        assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Contour" && why.contains("G41/G42")), "{comp:?}: {r:?}");
-    }
-    let mut s = setup(54);
-    s.operations = vec![operation("Contour", Compensation::Computer)];
-    let text = run_setup(&vf2(), &s, &tools(), &[path("Contour", "em", 5000.0, moves())], PostOptions::default(), None).unwrap_or_default();
-    assert!(text.contains("G01 X1. F10.") && !text.contains("G41") && !text.contains("G42"), "{text}");
-}
-
-#[test]
 fn a_split_job_stages_the_probe_only_at_the_end_of_its_last_program() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // Probe, then T1 on the changer, a hand-loaded T9, then T2: three programs. Only the last
@@ -2012,8 +2210,306 @@ fn a_setup_the_control_cannot_run_is_left_out_and_another_machines_setup_warns()
     assert!(matches!(&warnings[..], [w] if !w.left_out && w.operation.is_none() && w.text.contains("`umc-750`")), "{warnings:?}");
 }
 
+// ----- cutter compensation (cam-plan "Plan - Cutter compensation") ---------------------------
+// A 1 in square part, corners (0, 0) and (1, 1), cut on its outside at Z-0.1 with T1 (1/2 in end
+// mill, D1, radius 0.25 in), climbing: clockwise round the part, the tool on the left of the
+// motion (G41). The lead-in comes straight up to the bottom wall's middle from Y-1, the lead-out
+// goes back down. Every expected word is the moves' own numbers in inches.
+
+fn mark(side: Option<solidcraft_cam_model::CompSide>) -> Move {
+    Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: UP, feed: 0.0 }
+}
+
+/// The square's moves with the given lead-in end and the wall at offset `o` (in) outside the
+/// part: `o` = 0.25 is the tool centre, 0 the part edge (a Control profile).
+fn square(o: f64) -> Vec<Move> {
+    use solidcraft_cam_model::CompSide;
+    let z = -0.1;
+    vec![
+        rapid(p(0.5, -1.0, 1.0)),
+        rapid(p(0.5, -1.0, z)),
+        mark(Some(CompSide::Left)),
+        line(p(0.5, -o, z), 10.0),
+        line(p(-o, -o, z), 10.0),
+        line(p(-o, 1.0 + o, z), 10.0),
+        line(p(1.0 + o, 1.0 + o, z), 10.0),
+        line(p(1.0 + o, -o, z), 10.0),
+        line(p(0.5, -o, z), 10.0),
+        mark(None),
+        line(p(0.5, -1.0, z), 10.0),
+        rapid(p(0.5, -1.0, 1.0)),
+    ]
+}
+
+fn post_comp(comp: Compensation, tp: Toolpath, machine: &Machine, options: PostOptions) -> Result<String, PostError> {
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", comp)];
+    run_setup(machine, &s, &tools(), &[tp], options, Some(&TestTable))
+}
+
 #[test]
-fn compensation_markers_are_refused_until_the_post_writes_g41() {
+fn wear_comp_posts_g41_d_on_the_lead_in_and_g40_on_the_lead_out_and_inverse_wear_g42() {
+    let text =
+        post_comp(Compensation::Wear, path("Contour", "em", 5000.0, square(0.25)), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X0.5 Y-0.25 F10.", "X-0.25", "Y1.25", "X1.25", "Y-0.25", "X0.5", "G01 G40 X0.5 Y-1.", "G00 Z1."]);
+    let text = post_comp(Compensation::InverseWear, path("Contour", "em", 5000.0, square(0.25)), &vf2(), PostOptions::default()).unwrap_or_default();
+    assert_block(&text, &["G01 G42 D1 X0.5 Y-0.25 F10."]);
+    assert!(!text.contains("G41"), "{text}");
+    // Metric: the same in mm.
+    let options = PostOptions { units: Units::Millimetre, ..PostOptions::default() };
+    let text = post_comp(Compensation::Wear, path("Contour", "em", 5000.0, square(0.25)), &vf2(), options).unwrap_or_default();
+    assert_block(&text, &["G01 G41 D1 X12.7 Y-6.35 F254.", "X-6.35"]);
+    // Computer, the default: the same centre path without markers posts no G41/G42/G40 words.
+    let plain: Vec<Move> = square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect();
+    let text = post_comp(Compensation::Computer, path("Contour", "em", 5000.0, plain), &vf2(), PostOptions::default()).unwrap_or_default();
+    assert_block(&text, &["G01 Y-0.25 F10.", "X-0.25"]);
+    assert!(!text.contains("G41") && !text.contains("G42") && !text.lines().any(|l| l.contains("G01 G40")), "{text}");
+}
+
+/// The unit square climb-cut outside (clockwise, tool on the left) with a 0.25 in tool: the
+/// centre path, with a corner arc of the tool radius round each corner, and the Control profile,
+/// the sharp square with an arc of no radius at each corner (one for one with the centre path).
+fn rounded_square() -> (Vec<Move>, Vec<Move>) {
+    use solidcraft_cam_model::CompSide;
+    let z = -0.1;
+    let r = 0.25;
+    let ends = |m: Vec<Move>| {
+        let mut v = vec![rapid(p(0.5, -1.0, 1.0)), rapid(p(0.5, -1.0, z)), mark(Some(CompSide::Left))];
+        v.extend(m);
+        v.extend([mark(None), line(p(0.5, -1.0, z), 10.0), rapid(p(0.5, -1.0, 1.0))]);
+        v
+    };
+    let corner = |to: [f64; 3], c: [f64; 3]| arc(to, c, UP, false, 10.0);
+    let centre = ends(vec![
+        line(p(0.5, -r, z), 10.0),
+        line(p(0.0, -r, z), 10.0),
+        corner(p(-r, 0.0, z), p(0.0, 0.0, z)),
+        line(p(-r, 1.0, z), 10.0),
+        corner(p(0.0, 1.0 + r, z), p(0.0, 1.0, z)),
+        line(p(1.0, 1.0 + r, z), 10.0),
+        corner(p(1.0 + r, 1.0, z), p(1.0, 1.0, z)),
+        line(p(1.0 + r, 0.0, z), 10.0),
+        corner(p(1.0, -r, z), p(1.0, 0.0, z)),
+        line(p(0.5, -r, z), 10.0),
+    ]);
+    let edge = ends(vec![
+        line(p(0.5, 0.0, z), 10.0),
+        line(p(0.0, 0.0, z), 10.0),
+        corner(p(0.0, 0.0, z), p(0.0, 0.0, z)),
+        line(p(0.0, 1.0, z), 10.0),
+        corner(p(0.0, 1.0, z), p(0.0, 1.0, z)),
+        line(p(1.0, 1.0, z), 10.0),
+        corner(p(1.0, 1.0, z), p(1.0, 1.0, z)),
+        line(p(1.0, 0.0, z), 10.0),
+        corner(p(1.0, 0.0, z), p(1.0, 0.0, z)),
+        line(p(0.5, 0.0, z), 10.0),
+    ]);
+    (centre, edge)
+}
+
+fn control_refusal(centre: Vec<Move>, edge: Vec<Move>) -> String {
+    let mut tp = path("Contour", "em", 5000.0, centre);
+    tp.control_profile = Some(edge);
+    match post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()) {
+        Err(PostError::Toolpath(op, why)) if op == "Contour" => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn control_comp_checks_the_centre_path_and_posts_the_part_edge() {
+    // Sharp profile corners, rounded centre corners: the corner arcs are not posted (the control
+    // goes round an outside corner by itself), so the program is the part's sharp square.
+    let (centre, edge) = rounded_square();
+    let mut tp = path("Contour", "em", 5000.0, centre.clone());
+    tp.control_profile = Some(edge.clone());
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X0.5 Y0. F10.", "X0.", "Y1.", "X1.", "Y0.", "X0.5", "G01 G40 X0.5 Y-1."]);
+    assert!(!text.lines().any(|l| l.starts_with("G02") || l.starts_with("G03")), "{text}");
+    // Wear on the same centre path posts the corner arcs: G02 round (0, 0) from (0, -0.25).
+    let text = post_comp(Compensation::Wear, path("Contour", "em", 5000.0, centre.clone()), &vf2(), PostOptions::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["X0.", "G02 X-0.25 Y0. I0. J0.25"]);
+
+    // A profile point 0.01 in off where the tool radius puts it (move 7, the left wall's end).
+    let mut off = edge.clone();
+    off[6].to = p(-0.01, 1.0, -0.1);
+    let why = control_refusal(centre.clone(), off);
+    assert!(why.contains("move 7") && why.contains("tool radius"), "{why}");
+
+    // The last profile point slid 0.02 in (0.508 mm) along its own line, toward the lead-out:
+    // still on the line, so only tying the point to its own centre point finds it.
+    let mut slid = edge.clone();
+    slid[12].to = p(0.48, 0.0, -0.1);
+    let why = control_refusal(centre.clone(), slid);
+    assert!(why.contains("move 13") && why.contains("0.5080 mm from where the tool radius"), "{why}");
+
+    // Sharp corners on both: the centre path has no corner arc, so the control's would not be
+    // the path the checks read.
+    let sharp = |o: f64| square(o);
+    let why = control_refusal(sharp(0.25), sharp(0.0));
+    assert!(why.contains("move 5") && why.contains("sharp outside corner"), "{why}");
+}
+
+#[test]
+fn control_comp_ties_each_arc_point_to_its_own_radial() {
+    use solidcraft_cam_model::CompSide;
+    // A 0.1 in profile round on the corner at (0, 0), split in two at 45 degrees; the centre path
+    // goes round it at 0.35 in. Tool on the left, turning right: the tool is outside the arcs.
+    let z = -0.1;
+    let (rp, rc) = (0.1, 0.35);
+    let c = (0.1, 0.1);
+    let on = |r: f64, deg: f64| {
+        let a = deg.to_radians();
+        p(c.0 + r * a.cos(), c.1 + r * a.sin(), z)
+    };
+    let build = |r: f64, lead_in_end: [f64; 3], mid_deg: f64, wall: f64| {
+        vec![
+            rapid(p(0.5, -1.0, 1.0)),
+            rapid(p(0.5, -1.0, z)),
+            mark(Some(CompSide::Left)),
+            line(lead_in_end, 10.0),
+            line(on(r, 270.0), 10.0),
+            arc(on(r, mid_deg), p(c.0, c.1, z), UP, false, 10.0),
+            arc(on(r, 180.0), p(c.0, c.1, z), UP, false, 10.0),
+            line(p(wall, 1.0, z), 10.0),
+            mark(None),
+            line(p(-1.0, 1.0, z), 10.0),
+            rapid(p(-1.0, 1.0, 1.0)),
+        ]
+    };
+    let centre = build(rc, p(0.5, -0.25, z), 225.0, -0.25);
+    let edge = build(rp, p(0.5, 0.0, z), 225.0, 0.0);
+    let mut tp = path("Contour", "em", 5000.0, centre.clone());
+    tp.control_profile = Some(edge);
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(&text, &["G01 G41 D1 X0.5 Y0. F10.", "X0.1", "G02 X0.0293 Y0.0293 I0. J0.1", "G02 X0. Y0.1 I0.0707 J0.0707", "G01 Y1."]);
+    // The profile's middle point turned 2 degrees about the centre: both arcs keep their radius,
+    // so only the point's own radial finds it (0.35 in x 2 degrees = 0.3103 mm off).
+    let why = control_refusal(centre, build(rp, p(0.5, 0.0, z), 227.0, 0.0));
+    assert!(why.contains("move 6") && why.contains("0.3103 mm from where the tool radius"), "{why}");
+}
+
+#[test]
+fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
+    let why = |comp: Compensation, tp: Toolpath, m: &Machine| match post_comp(comp, tp, m, PostOptions::default()) {
+        Err(PostError::Toolpath(_, why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let tp = |moves: Vec<Move>| path("Contour", "em", 5000.0, moves);
+    // Markers on a Computer operation; a profile on Wear; Control with markers but no profile.
+    assert!(why(Compensation::Computer, tp(square(0.25)), &vf2()).contains("Computer"));
+    let mut with_profile = tp(square(0.25));
+    with_profile.control_profile = Some(square(0.0));
+    assert!(why(Compensation::Wear, with_profile, &vf2()).contains("only for Control"));
+    assert!(why(Compensation::Control, tp(square(0.25)), &vf2()).contains("part edge the control offsets"));
+    // Control with no profile and no markers: a locked (imported) toolpath, its moves kept as
+    // they came. Posted plain they would run the tool's centre on the part edge: left out.
+    let plain: Vec<Move> = square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect();
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", Compensation::Control)];
+    let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[tp(plain)], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        warnings.iter().any(|w| w.left_out
+            && w.operation.as_deref() == Some("Contour")
+            && w.text.contains("part edge the control offsets")
+            && w.text.contains("Computer or Wear")),
+        "{warnings:?}"
+    );
+    assert!(!text.contains("X-0.25") && !text.contains("G41"), "{text}");
+    // The same path with the strategy's own word that comp could not be placed is the tool
+    // centre's: posted without G41, and said in red, under Control and Wear alike.
+    for comp in [Compensation::Control, Compensation::Wear] {
+        let mut noted = tp(square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect());
+        let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+        noted.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+        s.operations = vec![operation("Contour", comp)];
+        let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[noted], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("X-0.25") && !text.contains("G41") && !text.contains(" D1"), "{text}");
+        assert!(
+            warnings.iter().any(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains("cut without G41")),
+            "{warnings:?}"
+        );
+    }
+    // One loop with comp and one without: G41 is posted where it was placed, and the other
+    // is named by its place in red. With every loop placed there is nothing to say.
+    for left_off in [true, false] {
+        let mut some = tp(square(0.25));
+        if left_off {
+            some.moves.extend(square(0.25).into_iter().filter(|m| !m.kind.is_marker()));
+            let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+            some.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+        }
+        s.operations = vec![operation("Contour", Compensation::Wear)];
+        let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[some], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((text.matches("G41").count(), text.matches("G40 X").count()), (1, 1), "{text}");
+        let named = "the one at X0. Y0. is cut without G41";
+        let said = warnings.iter().filter(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(named)).count();
+        assert_eq!(said, usize::from(left_off), "{warnings:?}");
+    }
+    // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
+    let mut short = square(0.25);
+    short[1] = rapid(p(0.5, -0.3, -0.1));
+    assert!(why(Compensation::Wear, tp(short), &vf2()).contains("lead-in is 1.270 mm"));
+    // Control needs the radius more: its posted lead-in is 0.3 in (7.62 mm), under 6.35 + 2.54 mm.
+    let mut short_control = tp(square(0.25));
+    let mut prof = square(0.0);
+    short_control.moves[1] = rapid(p(0.5, -0.3, -0.1));
+    prof[1] = rapid(p(0.5, -0.3, -0.1));
+    short_control.moves[10] = line(p(0.5, -0.3, -0.1), 10.0);
+    prof[10] = line(p(0.5, -0.3, -0.1), 10.0);
+    short_control.moves[11] = rapid(p(0.5, -0.3, 1.0));
+    prof[11] = rapid(p(0.5, -0.3, 1.0));
+    short_control.control_profile = Some(prof);
+    assert!(why(Compensation::Control, short_control, &vf2()).contains("lead-in is 7.620 mm"));
+    // Z changes inside the span.
+    let mut dive = square(0.25);
+    dive[5].to = p(-0.25, 1.25, -0.2);
+    assert!(why(Compensation::Wear, tp(dive), &vf2()).contains("Z changes"));
+    // An arc not in XY.
+    let mut tilted_arc = square(0.25);
+    tilted_arc[5] = arc(p(-0.25, 1.25, -0.1), p(-0.25, 0.5, -0.1), [1.0, 0.0, 0.0], true, 10.0);
+    assert!(why(Compensation::Wear, tp(tilted_arc), &vf2()).contains("not in the XY plane"));
+    // Control: an arc the tool runs inside of, radius 0.2 in, under the 0.25 in tool radius.
+    // Left side, counter-clockwise seen from above: it turns toward the tool.
+    let mut tight = tp(square(0.25));
+    let mut prof = square(0.0);
+    prof[5] = arc(p(0.0, 1.0, -0.1), p(0.0, 0.8, -0.1), UP, true, 10.0);
+    prof[4].to = p(0.0, 0.6, -0.1);
+    tight.moves[5] = arc(p(-0.25, 1.25, -0.1), p(-0.25, 0.8, -0.1), UP, true, 10.0);
+    tight.control_profile = Some(prof);
+    assert!(why(Compensation::Control, tight, &vf2()).contains("no larger than the tool"));
+    // D outside D1-D200.
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", Compensation::Wear)];
+    let mut t = tools();
+    if let Some(em) = t.iter_mut().find(|t| t.id == "em") {
+        em.diameter_offset = 0;
+    }
+    let r = run_setup(&vf2(), &s, &t, &[tp(square(0.25))], PostOptions::default(), None);
+    assert!(matches!(&r, Err(PostError::Toolpath(_, w)) if w.contains("D0")), "{r:?}");
+    // A tilted tool axis inside the span (TCPC on the UMC).
+    let s2 = std::f64::consts::FRAC_1_SQRT_2;
+    let mut tcpc = square(0.25);
+    tcpc[5].axis = [s2, 0.0, s2];
+    assert!(why(Compensation::Wear, tp(tcpc), &umc()).contains("TCPC"));
+    // Markers out of place are refused before anything else (compensation_spans).
+    let lone = vec![rapid(p(0.0, 0.0, 0.1)), mark(None), line(p(1.0, 0.0, 0.1), 10.0)];
+    assert!(why(Compensation::Wear, tp(lone), &vf2()).contains("not on"));
+}
+
+#[test]
+fn wear_comp_on_a_3_plus_2_side_face_posts_g41_in_the_turned_frame() {
+    // Under G254 the posted XY is machine-aligned with the tool axis on Z, so G41/G42 applies.
+    let mut tp = path("Contour", "em", 5000.0, square(0.25));
+    tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let text = post_comp(Compensation::Wear, tp, &umc(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(text.contains("G254") && text.lines().any(|l| l.starts_with("G01 G41 D1 ")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("G01 G40 ")), "{text}");
+}
+
+#[test]
+fn compensation_markers_are_refused_on_a_computer_operation_and_out_of_place() {
     let mk = |side| Move { kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0, role: Default::default() };
     let moves = vec![
         rapid(p(-0.5, 0.0, 0.1)),
@@ -2025,7 +2521,7 @@ fn compensation_markers_are_refused_until_the_post_writes_g41() {
         line(p(1.0, -0.5, -0.1), 10.0),
     ];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, moves)], PostOptions::default(), None);
-    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("G41/G42")), "{e:?}");
+    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("is Computer")), "{e:?}");
     // A marker out of place is refused for that, before anything is written.
     let lone = vec![rapid(p(0.0, 0.0, 0.1)), mk(None), line(p(1.0, 0.0, 0.1), 10.0)];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, lone)], PostOptions::default(), None);
@@ -3208,6 +3704,7 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         offset: Some(WorkOffset::Standard { number }),
         idle: false,
         group: None,
+        joined: None,
     };
     let mut s = setup(54);
     s.workholding = vec![vise("kurt", 54, Some(-250.0)), vise("kurt-2", 55, None), vise("kurt-3", 56, Some(250.0))];
@@ -3218,7 +3715,8 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
         rapid(p(1.0, 1.0, 1.0)),
     ];
-    let text = run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let text =
+        run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     assert_block(&text, &["G00 G90 G55 X1. Y1.", "G43 H24 Z1.", "G55", "G65 P9832", "G65 P9810 X1. Y1. Z0.4 F40.", "G65 P9811 Z0. Q0.4 S2."]);
     for other in ["G54", "G56", "S1.", "S3."] {
         assert!(!text.split_whitespace().any(|w| w == other), "{other} in:\n{text}");
@@ -3252,11 +3750,19 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
         vec![
             rapid(p(2.0, 1.0, 1.0)),
             guarded(p(2.0, 1.0, -0.25)),
-            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+            probe_updating(
+                p(2.0, 1.0, -0.25),
+                ProbeCycle::Bore { diameter: 0.75 * IN },
+                ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.254 },
+            ),
             guarded(p(2.0, 1.0, 1.0)),
         ],
     );
-    let run = |t: &[Tool], paths: &[Toolpath]| run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    // The program's own warnings: the probe's about the correction itself are another test's.
+    let run = |t: &[Tool], paths: &[Toolpath]| {
+        let (text, warnings) = run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+        (text, warnings.into_iter().filter(|w| w.operation.is_none()).collect::<Vec<_>>())
+    };
     let (text, warnings) = run(&t, &[cut("em"), check.clone(), cut("drill")]);
     assert_eq!(words_of(&text, 'H', "G43"), [5.0, 24.0, 2.0], "{text}");
     assert_eq!(words_of(&text, 'T', "P9814"), [5.0], "{text}");

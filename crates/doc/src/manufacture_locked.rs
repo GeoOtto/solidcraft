@@ -93,7 +93,7 @@ pub fn check(l: &LockedToolpath, bytes: &[u8], multi_axis: bool) -> Result<Vec<M
             return Err(format!("stored move {n}'s tool axis is not a unit direction"));
         }
         if !multi_axis && (m.axis[2] - 1.0).abs() > AXIS_TOLERANCE {
-            return Err(format!("stored move {n} tilts the tool, but the operation is not simultaneous multi-axis"));
+            return Err(format!("stored move {n} tilts the tool, but the toolpath is not simultaneous multi-axis"));
         }
         for a in 0..3 {
             lo[a] = lo[a].min(m.to[a]);
@@ -202,6 +202,8 @@ pub fn toolpath(
         work_plane,
         moves,
         findings,
+        // A locked toolpath's moves are kept as imported (never made again), so it has no part
+        // edge for Control compensation: the post leaves such an op out rather than post it plain.
         control_profile: None,
     })
 }

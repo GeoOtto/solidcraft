@@ -337,7 +337,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         }
     }
     if check.cancelled {
-        unchecked.push("the part check was stopped before every operation was checked".into());
+        unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
     let whole = check.cancelled;
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
@@ -621,7 +621,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         });
     }
     if toolpaths.is_empty() {
-        out.warnings.push("no operation has a toolpath yet, so nothing was checked".into());
+        out.warnings.push("no toolpath is generated yet, so nothing was checked".into());
     } else {
         out.checked = stock.unchecked.is_empty();
         out.issues.extend(stock.issues);
@@ -654,7 +654,9 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     // With what its pre-op link says (`Setup::made_by`), and whether its soft jaws were cut to the
     // part as it was, for the sheet and the red warnings.
     let m = &s.doc.manufacture;
-    m.setup(id).map(|x| super::manufacture_soft_jaws::with_findings(x.with_pre_op_findings(&m.setups), s)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    m.setup(id)
+        .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
+        .ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
@@ -759,6 +761,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
                 FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
                 FindingKind::EngraveCharsLeftOut { cut, left_out } => format!("{op}: {}", model::engrave_left_out_text(cut, left_out)),
+                FindingKind::ProbeEmptyFixture => {
+                    format!("{op} probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock")
+                }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
@@ -849,6 +854,7 @@ pub(crate) fn zero_line(kind: &FindingKind, units: impl Into<SheetUnits>) -> Opt
 /// can't be made is left out and said in the second list (George, 2026-12-08: Post and Simulate
 /// go through; the programmer takes responsibility for what is sent out).
 pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(String, Arc<Toolpath>)>, Vec<String>)> {
+    super::manufacture_fixture_files::read_again(s);
     let st = s.world_state()?;
     let mut made = Vec::new();
     let mut left_out = Vec::new();
@@ -1156,7 +1162,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup.machine = Some(machine.clone());
     }
     if !setup.operations.iter().any(|o| !o.suppressed) {
-        return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
+        return Err(bad(CMD, format!("{} has no toolpaths to post", setup.name)));
     }
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
@@ -1252,7 +1258,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         // With every operation left out the program would hold only their comments: it is not
         // written under a name the machinist runs, and what is in the folder stays as it is.
         if cuts_nothing {
-            post_notes.push("no operation was posted, so no program was written; the programs already in the folder were left there".into());
+            post_notes.push("no toolpath was posted, so no program was written; the programs already in the folder were left there".into());
             programs.clear();
             n.archive.clear();
         } else {

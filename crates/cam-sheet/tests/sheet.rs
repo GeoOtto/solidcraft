@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
-    SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, ManualAction, ManualNc, Move, MoveKind, Operation,
+    OperationKind, Passes, SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
@@ -544,6 +544,40 @@ fn an_engraving_is_named_on_the_sheet() {
         tool_pictures: &BTreeMap::new(),
     });
     assert_eq!(sheet.setups[0].operations.last().map(|o| o.strategy.as_str()), Some("Engrave"));
+}
+
+/// A Manual NC entry has no tool: the sheet doesn't warn that its tool is missing, and the tool
+/// that cuts on both sides of it is not changed.
+#[test]
+fn a_manual_nc_entry_is_no_missing_tool_and_no_tool_change() {
+    let (mut setups, tools, mut paths, _) = sample();
+    let sheet = |setups: &[Setup], paths: &[Toolpath]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Millimetres,
+            dual_units: false,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let before = sheet(&setups, &paths);
+    let stop = ManualNc { action: ManualAction::Stop { text: "flip part".into() } };
+    setups[0].operations.insert(2, op("stop", "Flip", "", Strategy::ManualNc(stop)));
+    paths.push(path("stop", "", Vec::new()));
+    let with = sheet(&setups, &paths);
+    assert_eq!(with.warnings, before.warnings);
+    assert_eq!((with.setups[0].tool_changes, before.setups[0].tool_changes), (1, 1));
+    assert_eq!(with.setups[0].tools, before.setups[0].tools);
+    assert_eq!(with.setups[0].operations[2].tool_number, None);
 }
 
 #[test]

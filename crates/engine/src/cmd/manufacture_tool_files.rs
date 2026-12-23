@@ -24,6 +24,17 @@ struct KeptFile {
     text: String,
 }
 
+impl KeptFile {
+    fn reads(&self) -> bool {
+        library::read(self.text.as_bytes()).is_ok()
+    }
+}
+
+/// Whether a library's text can't be read as one.
+fn damaged(text: &str) -> bool {
+    names_a_library(text.as_bytes()) && library::read(text.as_bytes()).is_err()
+}
+
 /// The library folder's files, by library name.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ToolFiles {
@@ -66,40 +77,71 @@ impl ToolFiles {
         self.files.is_empty()
     }
 
+    /// Have the next look read every file, also one whose date and size are as they were.
+    pub fn read_all_again(&mut self) {
+        for file in self.files.values_mut() {
+            file.modified = None;
+        }
+    }
+
     /// Look at the folder, and read the files that are new or changed. Whether anything is
     /// different from before; `Err` when the folder can't be listed, and the copy stays as it was.
     pub fn look(&mut self) -> std::result::Result<bool, String> {
         let dir = Path::new(&self.folder);
-        let entries = std::fs::read_dir(dir).map_err(|e| format!("{:?}: {e}", self.folder))?;
+        // The whole listing before anything is let go: one that breaks off partway is a folder that
+        // can't be read, never libraries that are gone.
+        let entries = std::fs::read_dir(dir).and_then(|entries| entries.take(MAX_LISTED).collect::<std::io::Result<Vec<_>>>());
+        let entries = entries.map_err(|e| format!("{:?}: {e}", self.folder))?;
         let mut before = std::mem::take(&mut self.files);
         let had = before.len();
         let mut changed = !std::mem::take(&mut self.unread).is_empty();
-        for entry in entries.filter_map(std::result::Result::ok).take(MAX_LISTED) {
+        for entry in entries {
             let file = entry.file_name();
             let Some(name) = file.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
-            // On Windows the listing holds the date and size: nothing is opened for them.
-            let Some(meta) = entry.metadata().ok().filter(std::fs::Metadata::is_file) else { continue };
             if is_other_file(name) || solidcraft_doc::manufacture::library_file_name(name).is_err() {
                 continue;
             }
-            let at = modified(&meta);
-            if let Some(same) = before.remove(name).filter(|f| at.is_some() && f.modified == at && f.len == meta.len()) {
-                self.files.insert(name.to_string(), same);
+            // On Windows the listing holds the date and size: nothing is opened for them.
+            let Ok(meta) = entry.metadata() else {
+                changed = true;
+                self.not_read(name, before.remove(name));
+                continue;
+            };
+            if !meta.is_file() {
                 continue;
             }
+            let at = modified(&meta);
+            let last = match before.remove(name) {
+                Some(same) if at.is_some() && same.modified == at && same.len == meta.len() => {
+                    self.files.insert(name.to_string(), same);
+                    continue;
+                }
+                last => last,
+            };
             changed = true;
             let text = crate::slicer_icon::read_capped(&entry.path(), library::MAX_FILE_BYTES as u64).and_then(|b| String::from_utf8(b).ok());
             match text {
+                // Cut off partway, or damaged: as one that can't be read, while there is a good copy.
+                Some(text) if last.as_ref().is_some_and(KeptFile::reads) && damaged(&text) => self.not_read(name, last),
                 // Changed again while it was read: its text goes with no date, and it is read next time.
                 Some(text) => {
                     let modified = at.filter(|_| text.len() as u64 == meta.len());
                     self.files.insert(name.to_string(), KeptFile { modified, len: meta.len(), text });
                 }
-                None => self.unread.push(name.to_string()),
+                None => self.not_read(name, last),
             }
         }
         self.unread.sort();
         Ok(changed || had != self.files.len())
+    }
+
+    /// A file that is there and can't be read now: it is named as not read, and what was last read
+    /// of it still shows.
+    fn not_read(&mut self, name: &str, last: Option<KeptFile>) {
+        self.unread.push(name.to_string());
+        if let Some(last) = last {
+            self.files.insert(name.to_string(), last);
+        }
     }
 
     /// Keep this copy on this PC for the next start. A PC that can't keep it reads the folder again.

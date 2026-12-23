@@ -208,7 +208,7 @@ pub(crate) fn not_checked_lines(of: &str, stretches: &[NotChecked], motions: &[N
         }
         let lines: usize = list.iter().map(|n| n.to.saturating_sub(n.from) + 1).sum();
         let last = list.iter().map(|n| n.to).max().unwrap_or(first.to);
-        let op = op.map_or_else(|| "Before the first operation".to_string(), str::to_string);
+        let op = op.map_or_else(|| "Before the first toolpath".to_string(), str::to_string);
         out.push(format!(
             "{of}{op}: {} and {} more stretches to line {last} ({lines} lines in all) not checked on the machine: {why}",
             span(first).to_lowercase(),

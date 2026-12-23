@@ -12,6 +12,7 @@ use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
 use crate::manufacture_generate::Generating;
+use crate::manufacture_operation_form::StrategyChoice;
 use crate::manufacture_warnings::Line;
 use crate::manufacture_window::{Checks, Then};
 use crate::ui_kit;
@@ -33,13 +34,21 @@ pub(crate) struct Live {
     /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
     /// until the form or the design changes.
     failed: Option<(String, String)>,
-    /// The `seen` text a toolpath made already was last looked for, how many had been made then
-    /// and whether a Generate was running: looked for again only when one of those changes, since
-    /// each look reads the vises' model files.
-    looked: Option<(String, u64, bool)>,
+    /// The `seen` text a toolpath made already was last looked for, how many had been made then,
+    /// whether a Generate was running, and how often the fixture files had changed: looked for again
+    /// only when one of those does.
+    looked: Option<(String, u64, bool, u64)>,
+    /// How often the fixture files had changed as last seen.
+    files: u64,
+    /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
+    away: Option<String>,
     /// The operation this form stopped a Generate's work on: closed without saving, or with live
     /// updates switched off, that toolpath is due again.
     pub(crate) took_over: Option<String>,
+    /// The type picked in the form.
+    choice: Option<StrategyChoice>,
+    /// The saved operation the form edits, while the form has it as another type.
+    other_type: Option<String>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -54,6 +63,25 @@ impl Live {
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
         self.shown.as_ref().map(|(t, current)| (t, *current))
+    }
+
+    /// The saved operation whose toolpath is of a type the open form has changed: not drawn.
+    pub(crate) fn other_type(&self) -> Option<&str> {
+        self.other_type.as_deref()
+    }
+
+    /// The form's type now, and the operation it edits. A toolpath of the type it had before says
+    /// nothing about the new one, so it is no longer drawn, not even faded, nor made.
+    pub(crate) fn type_is(&mut self, doc: &Document, editing: Option<&str>, choice: StrategyChoice) {
+        if self.choice.replace(choice).is_some_and(|was| was != choice) {
+            self.shown = None;
+            self.job = None;
+        }
+        let saved = editing.and_then(|id| {
+            let (si, oi) = doc.manufacture.find_operation(id)?;
+            StrategyChoice::of_kind(&doc.manufacture.setups.get(si)?.operations.get(oi)?.kind)
+        });
+        self.other_type = editing.filter(|_| saved.is_some_and(|s| s != choice)).map(str::to_string);
     }
 
     /// What to check on the form's toolpath, for the pop-up: why the form as it is now could not be
@@ -83,6 +111,7 @@ impl Live {
         if let Some(job) = &self.job {
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
             let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.work.elapsed()));
+            let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
             return Some(Checks { line, then: Then::Stop, tone: ui_kit::StatusTone::Dim });
         }
         if let Some(why) = self.why_not() {
@@ -91,6 +120,11 @@ impl Live {
             } else {
                 Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), then: Then::Show, tone: ui_kit::StatusTone::Error }
             });
+        }
+        if let Some(line) = &self.away
+            && !self.shown.as_ref().is_some_and(|(_, current)| *current)
+        {
+            return Some(Checks { line: line.clone(), then: Then::Nothing, tone: ui_kit::StatusTone::Warning });
         }
         let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
         let red = lines.iter().filter(|l| l.red).count();
@@ -204,6 +238,13 @@ pub(crate) fn tick(
             live.job = None;
         }
     }
+    // A vise's model file changed: the toolpath shown was made round the old one.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    if std::mem::replace(&mut live.files, files) != files
+        && let Some((_, current)) = &mut live.shown
+    {
+        *current = false;
+    }
     let Some((seen, setup, op, since)) = live.seen.clone() else { return };
     if live.shown.as_ref().is_some_and(|(_, current)| *current) || live.job.is_some() {
         return;
@@ -221,7 +262,7 @@ pub(crate) fn tick(
     // Made already (or saved unchanged): shown without making it again. Looked for once, and
     // again when another toolpath has been made: a form open on the operation a Generate is at
     // waits here for minutes, on every repaint.
-    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), generating.is_some());
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), generating.is_some(), files);
     if live.looked.as_ref() != Some(&look) {
         #[cfg(test)]
         LOOKS.with(|n| n.set(n.get() + 1));
@@ -231,6 +272,11 @@ pub(crate) fn tick(
             live.failed = None;
             return;
         }
+    }
+    // With the fixture folder out of reach, or not read yet, it would be made round no vise.
+    live.away = crate::manufacture_fixture_read::away_line(&app.session);
+    if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
+        return;
     }
     // The toolpath being edited never waits for the others a Generate is making (George,
     // 2026-12-23): it is made beside them, and the Generate's own work on it, from its values

@@ -17,7 +17,7 @@
     "ui.cam_tool_stick_out": "Stick-out from holder",
     "ui.cam_tool_shank_diameter": "Shank diameter",
     "ui.cam_tool_manual_change": "Loaded by hand (no tool changer)",
-    "ui.cam_tool_feeds_note": "Speed and feeds an operation starts from when it uses this tool.",
+    "ui.cam_tool_feeds_note": "Speed and feeds a toolpath starts from when it uses this tool.",
     "ui.cam_tool_preset_default": "Default",
     "ui.cam_tool_kind_flat_end_mill": "End mill",
     "ui.cam_tool_kind_ball_end_mill": "Ball end mill",

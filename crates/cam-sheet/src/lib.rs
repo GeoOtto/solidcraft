@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
+    Compensation, Coolant, Finding, FindingKind, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
@@ -466,7 +466,10 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         }
         let tool_id = path.map_or(op.tool.as_str(), |t| t.tool.as_str());
         let tool = input.tools.iter().find(|t| t.id == tool_id);
-        if tool.is_none() {
+        // A Manual NC entry has no tool of its own, and changes none.
+        let manual =
+            matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. });
+        if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
@@ -474,7 +477,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
         let spindle = finite(spindle).filter(|v| *v > 0.0);
         let feed = finite(op.cutting_feed).filter(|v| *v > 0.0);
-        if path.is_some() && last_tool.as_deref() != Some(tool_id) {
+        if path.is_some() && !manual && last_tool.as_deref() != Some(tool_id) {
             if last_tool.is_some() {
                 tool_changes += 1;
             }
@@ -705,6 +708,23 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             "jaw_set_missing",
             format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
         ),
+        SetupFinding::JointMisses { fixture, miss } => (
+            "joint_misses",
+            match miss {
+                JointMiss::PastEnd { by } => format!("{fixture}: joined past the end of the stock, its jaws are {} clear of it", length(*by, units, true)),
+                JointMiss::Above { by } => format!("{fixture}: joined too low, the stock is {} above its jaws", length(*by, units, true)),
+                JointMiss::UnderFloor { by } => {
+                    format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
+                }
+            },
+        ),
+        SetupFinding::JointLost { fixture, why } => {
+            ("joint_lost", format!("{fixture}: what it is joined to can't be found ({why}), so it is where it last was: join it again"))
+        }
+        SetupFinding::JointOffStation { fixture, on, by } => (
+            "joint_off_station",
+            format!("{fixture}: joined to the part {} off its spot on {on}: move the joint, or stand it on something else", length(*by, units, true)),
+        ),
         SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
             "opening_not_on_stock",
             format!(
@@ -727,7 +747,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))
         }
         SetupFinding::OperationsNotFollowed { operations, why } => {
-            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+            ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
         SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
@@ -896,6 +916,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::ProbeEmptyFixture => {
+            ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
             "chamfer_width_unconfirmed",
@@ -931,7 +954,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("rest_skipped", format!("Rest roughing does not count what {operation} cuts ({why}): it may cut air {place}"))
         }
         FindingKind::HeightUnresolved { height, why } => {
-            ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
+            ("height_unresolved", format!("The {height} height was not updated ({why}): its last height was used"))
         }
         FindingKind::EngraveCharsLeftOut { cut, left_out } => {
             ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))

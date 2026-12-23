@@ -527,6 +527,127 @@ mod fields {
         assert_eq!(values[2], "0.00", "Scale factor stops at zero");
     }
 
+    /// A click on a row's name leaves the number as it was typed, not rounded to the drag's step,
+    /// and the right button, which opens the row's menu, never drags it.
+    #[test]
+    fn a_click_on_a_value_rows_label_leaves_the_number_as_typed() {
+        let ctx = crate::ui_kit::test_support::context();
+        crate::params_dialog::install_expressions(&ctx);
+        let mut value = "0.2257 mm".to_owned();
+        let mut frame = |events: Vec<egui::Event>| {
+            registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
+            crate::ui_kit::test_support::raw_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() },
+                |ui| {
+                    ui.set_width(280.0);
+                    scope(ui, |ui| {
+                        expr_row(ui, "Distance", &mut value);
+                    });
+                },
+            );
+            value.clone()
+        };
+        frame(vec![]);
+        let at = registry::rect_of("dialog:label:Distance").unwrap().center();
+        for (button, dx) in [(egui::PointerButton::Primary, 0.0), (egui::PointerButton::Secondary, 0.0), (egui::PointerButton::Secondary, 40.0)] {
+            let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            let end = at + egui::vec2(dx, 0.0);
+            for events in
+                [vec![egui::Event::PointerMoved(at)], vec![press(at, true)], vec![egui::Event::PointerMoved(end)], vec![press(end, false)], vec![]]
+            {
+                assert_eq!(frame(events), "0.2257 mm", "{button:?}, moved {dx}");
+            }
+        }
+    }
+
+    /// A finger resting on a row's name shakes a little: the number stays as typed until it moves
+    /// as far as a drag.
+    #[test]
+    fn a_resting_finger_on_a_value_rows_label_leaves_the_number_as_typed() {
+        let ctx = crate::ui_kit::test_support::context();
+        crate::params_dialog::install_expressions(&ctx);
+        let mut value = "0.2257 mm".to_owned();
+        let mut frame = |events: Vec<egui::Event>| {
+            registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
+            crate::ui_kit::test_support::raw_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() },
+                |ui| {
+                    ui.set_width(280.0);
+                    scope(ui, |ui| {
+                        expr_row(ui, "Distance", &mut value);
+                    });
+                },
+            );
+            value.clone()
+        };
+        frame(vec![]);
+        let at = registry::rect_of("dialog:label:Distance").unwrap().center();
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+        let down = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        assert_eq!(frame(vec![touch(egui::TouchPhase::Start, at), egui::Event::PointerMoved(at), down]), "0.2257 mm");
+        let mut to = |dx: f32| {
+            let pos = at + egui::vec2(dx, 0.0);
+            frame(vec![touch(egui::TouchPhase::Move, pos), egui::Event::PointerMoved(pos)])
+        };
+        assert_eq!(to(3.0), "0.2257 mm", "a shake");
+        assert_ne!(to(30.0), "0.2257 mm", "a drag");
+    }
+
+    /// The touch that opened a row's menu goes on to an entry: it drags no number on the way.
+    #[test]
+    fn the_touch_that_opened_a_rows_menu_does_not_drag_its_number() {
+        let ctx = crate::ui_kit::test_support::context();
+        crate::params_dialog::install_expressions(&ctx);
+        let mut value = "0.2257 mm".to_owned();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.05;
+            registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
+            crate::ui_kit::test_support::raw_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), time: Some(time), events, focused: true, ..Default::default() },
+                |ui| {
+                    ui.set_width(280.0);
+                    scope(ui, |ui| {
+                        let wanted = crate::ui_kit::row_menu_wanted(ui.ctx());
+                        let items = if wanted { vec![crate::ui_kit::Item::action("mine", "Mine", "star")] } else { Vec::new() };
+                        crate::ui_kit::with_row_menu(ui, egui::Id::unique("held_row"), items, |ui| expr_row(ui, "Distance", &mut value));
+                    });
+                },
+            );
+            (value.clone(), crate::ui_kit::Menu::any_open(&ctx))
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let at = registry::rect_of("dialog:label:Distance").unwrap().center();
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut hold_and_slide = |hold: usize| {
+            frame(vec![touch(egui::TouchPhase::Start, at), egui::Event::PointerMoved(at), press(at, true)]);
+            let mut open = false;
+            for _ in 0..hold {
+                open = frame(vec![]).1;
+            }
+            for dx in [10.0, 25.0, 40.0] {
+                let pos = at + egui::vec2(dx, 0.0);
+                frame(vec![touch(egui::TouchPhase::Move, pos), egui::Event::PointerMoved(pos)]);
+            }
+            let end = at + egui::vec2(40.0, 0.0);
+            frame(vec![touch(egui::TouchPhase::End, end), press(end, false), egui::Event::PointerGone]);
+            frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            frame(vec![]);
+            (open, frame(vec![]).0)
+        };
+        assert_eq!(hold_and_slide(24), (true, "0.2257 mm".to_owned()), "the menu's touch");
+        let (open, dragged) = hold_and_slide(2);
+        assert!(!open && dragged != "0.2257 mm", "the next touch drags as before: {dragged}");
+    }
+
     /// A label drag that reaches the window's edge moves the cursor to the opposite edge and goes
     /// on scrubbing, and the frame that reports the jump changes the value only by what the hand
     /// did (#22495). Off, the cursor is never moved and the drag stops at the edge. Where the host

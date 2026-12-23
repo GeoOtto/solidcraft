@@ -72,7 +72,7 @@ fn a_threads_name_gives_its_major_diameter() {
     assert_eq!(read(&threading(None, 32.0, None)), (None, Vec::new()));
     let (kept, said) = read(&threading(Some("6-32 UNC-3B"), 32.0, Some(0.14 * 25.4)));
     assert!(kept.is_some_and(|d| (d - 0.14).abs() < 1e-9));
-    assert_eq!(said, ["6-32 UNC-3B has a major diameter of 0.1380, and this operation cuts 0.1400"]);
+    assert_eq!(said, ["6-32 UNC-3B has a major diameter of 0.1380, and this toolpath cuts 0.1400"]);
 }
 
 #[test]
@@ -83,8 +83,8 @@ fn a_name_that_is_not_the_thread_cut_is_said() {
     assert!(matches!(said.as_slice(), [s] if s.contains("is not a thread size Millmold knows") && !s.contains('?')), "{said:?}");
     // The right size cut at another pitch.
     let (_, said) = read(&threading(Some("1/4-20 UNC-2B"), 28.0, None));
-    assert_eq!(said, ["1/4-20 UNC-2B has a pitch of 0.0500, and this operation cuts a pitch of 0.0357"]);
+    assert_eq!(said, ["1/4-20 UNC-2B has a pitch of 0.0500, and this toolpath cuts a pitch of 0.0357"]);
     // A left-hand name cut right-hand.
     let (_, said) = read(&threading(Some("M8x1.25-LH"), 25.4 / 1.25, None));
-    assert_eq!(said, ["M8x1.25-LH is a left-hand thread, and this operation cuts a right-hand one"]);
+    assert_eq!(said, ["M8x1.25-LH is a left-hand thread, and this toolpath cuts a right-hand one"]);
 }

@@ -9,8 +9,8 @@
 
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{FixtureUse, HeldShape, JawCut, PartRole, Setup, SetupFinding, SoftJawNote, Stock};
-use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_geom::Aabb3;
+use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_solids::{FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
@@ -134,6 +134,12 @@ fn jaws_of<'a>(u: &'a FixtureUse, fitted: Option<&str>) -> Vec<&'a str> {
     }
 }
 
+/// Whether `body` of `u`, with `fitted` in it, is a jaw [`cut_to_part`] cuts: its faces are not the
+/// library model's any more.
+pub(super) fn is_cut(u: &FixtureUse, fitted: Option<&str>, body: &str) -> bool {
+    u.config.cut.is_some() && !u.idle && u.at.is_none() && jaws_of(u, fitted).contains(&body)
+}
+
 /// A cut that failed or left nothing leaves its fixture out of the check and the drawing, with why:
 /// jaws drawn uncut would read as ready.
 fn leave_out(solids: &mut FixtureSolids, fixture: &str, reason: String) {
@@ -212,6 +218,49 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
     out
 }
 
+/// What is held as the jaws are cut to it: `held` with the clearance round it.
+fn cutters(held: &[Body], cut: JawCut) -> Result<Vec<Body>, String> {
+    let grown = |b: &Body| {
+        solidcraft_kernel::offset_tool(b, None, cut.clearance, None)
+            .map_err(|e| format!("the clearance round the part can't be made ({e}); set it to 0"))
+    };
+    held.iter().map(|b| if cut.clearance > 0.0 { grown(b) } else { Ok(b.clone()) }).collect()
+}
+
+/// The pockets in one jaw, in the setup's WCS: each goes straight up through the jaw's top, so it
+/// is never narrower higher up.
+pub(super) struct Pockets {
+    pub fixture: String,
+    /// The jaw, as the library's model names it.
+    pub jaw: String,
+    pub bodies: Vec<Body>,
+}
+
+/// The pockets [`cut_to_part`] cuts in the jaws of `solids`, for a check that reads the jaws as
+/// boxes. A jaw whose pocket can't be made, or can't go straight up, is left out: it is then the
+/// whole blank, which is more metal than there is and never less.
+pub(super) fn pockets(solids: &FixtureSolids, setup: &Setup, held: &Held, cancel: &dyn Fn() -> bool) -> Vec<Pockets> {
+    let mut out = Vec::new();
+    let Ok(bodies) = in_wcs(setup, held) else { return out };
+    for u in &setup.workholding {
+        let id = u.use_id();
+        let fitted = solids.fitted.iter().find(|(f, _)| f == id).map(|(_, j)| j.as_str());
+        let Some(Ok(tools)) = u.config.cut.map(|cut| cutters(&bodies, cut)) else { continue };
+        for s in solids.solids.iter().filter(|s| s.fixture == id && is_cut(u, fitted, &s.body)) {
+            if cancel() {
+                return out;
+            }
+            let Ok(bounds) = s.solid.exact_bounds() else { continue };
+            let cut: Result<Vec<_>, String> = tools.iter().filter_map(|t| pocket(t, &bounds).transpose()).collect();
+            let Ok(cut) = cut else { continue };
+            if !cut.is_empty() && cut.iter().all(|(_, why)| why.is_none()) {
+                out.push(Pockets { fixture: id.to_string(), jaw: s.body.clone(), bodies: cut.into_iter().map(|(b, _)| b).collect() });
+            }
+        }
+    }
+    out
+}
+
 /// The cut jaws of fixture `id`, by where they are in `solids`.
 fn cut_jaws(
     solids: &FixtureSolids,
@@ -222,15 +271,7 @@ fn cut_jaws(
     notes: &mut Vec<SoftJawNote>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<(usize, Body)>, String> {
-    let mut tools = Vec::with_capacity(held.len());
-    for b in held {
-        tools.push(if cut.clearance > 0.0 {
-            solidcraft_kernel::offset_tool(b, None, cut.clearance, None)
-                .map_err(|e| format!("the clearance round the part can't be made ({e}); set it to 0"))?
-        } else {
-            b.clone()
-        });
-    }
+    let tools = cutters(held, cut)?;
     let mut out = Vec::new();
     for (k, s) in solids.solids.iter().enumerate() {
         if s.fixture != id || !jaws.contains(&s.body.as_str()) {

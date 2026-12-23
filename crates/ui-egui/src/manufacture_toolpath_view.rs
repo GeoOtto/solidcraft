@@ -106,7 +106,7 @@ pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownT
     let draft = draft_shown(app);
     let mut drawn: Vec<ShownToolpath> = shown_toolpaths(&app.session)
         .into_iter()
-        .filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation))
+        .filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation) && !retyped(app, &tp.operation))
         .filter(|tp| s.contains(&tp.operation) && !h.contains(&tp.operation))
         .collect();
     drawn.extend(draft.filter(|(d, _)| !h.contains(&d.operation)).map(|(d, _)| d));
@@ -142,12 +142,19 @@ fn out_of_date_drawn(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> 
     let draft = draft_shown(app).map(|(d, _)| d.operation);
     solidcraft_engine::cmd::manufacture_toolpath::out_of_date_toolpaths(&app.session)
         .into_iter()
-        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()) && s.contains(&tp.operation) && !h.contains(&tp.operation))
+        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()) && !retyped(app, &tp.operation))
+        .filter(|tp| s.contains(&tp.operation) && !h.contains(&tp.operation))
         .collect()
 }
 
 /// How an out-of-date toolpath is drawn: thin and faded.
 const OUT_OF_DATE: Look = Look { cut: 1.0, rapid: 1.0, faded: true };
+
+/// Whether the open form has changed `operation` to another type: its saved toolpath is no longer
+/// what the form stands for.
+fn retyped(app: &SolveApp, operation: &str) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.is_on(&app.session.document_id) && w.live.other_type() == Some(operation))
+}
 
 /// The open operation form's toolpath, and whether it matches the form as it is now.
 fn draft_shown(app: &SolveApp) -> Option<(ShownToolpath, bool)> {
@@ -651,6 +658,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
         // The strategy's own sentence for an operation that cut nothing.
         FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write),
+        FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &write(*width), model_width = &write(*modelled)).to_string()

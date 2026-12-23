@@ -181,11 +181,11 @@ fn nothing_cut(
     let not_made = |why: &str, lengths: &[f64]| FindingKind::NotMade { why: why.to_string(), lengths: lengths.to_vec() };
     match (picked, part) {
         (Some((lo, hi)), _) if lo > top || hi < bottom => not_made(
-            "Nothing cut: the picked faces (from {} to {} high) are outside the operation's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            "Nothing cut: the picked faces (from {} to {} high) are outside the toolpath's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
             &[lo, hi, top, bottom],
         ),
         (None, Some((lo, hi))) if lo > top || hi < bottom => not_made(
-            "Nothing cut: the part (from {} to {} high) is outside the operation's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
+            "Nothing cut: the part (from {} to {} high) is outside the toolpath's heights (top {}, bottom {}); check where the stock is placed and the top and bottom heights",
             &[lo, hi, top, bottom],
         ),
         _ if passes.top <= passes.bottom => not_made(
@@ -194,7 +194,7 @@ fn nothing_cut(
         ),
         (Some(_), _) if let Some((steepest, slope)) = flat => FindingKind::NotMade {
             why: format!(
-                "Nothing cut: the picked faces are at most {:.1} degrees from flat, and this operation cuts only what is steeper than its slope, {:.1} degrees; lower the slope, or use Parallel or Steep and Shallow",
+                "Nothing cut: the picked faces are at most {:.1} degrees from flat, and this toolpath cuts only what is steeper than its slope, {:.1} degrees; lower the slope, or use Parallel or Steep and Shallow",
                 steepest.to_degrees(),
                 slope.to_degrees()
             ),
@@ -356,7 +356,7 @@ fn make_3d(
         }
     };
     let part: &dyn Surface = match &facets {
-        Ok((mixed, bare, named, (capped, covered))) => {
+        Ok((mixed, bare, named, (capped, (covered, widest)))) => {
             if let Some(w) = cap {
                 measured.push((
                     match capped {
@@ -367,7 +367,11 @@ fn make_3d(
                 ));
             }
             if *covered > 0 {
-                asked.push(format!("{covered} hole(s) not drilled yet were passed over. Drill them first to finish the part with them open."));
+                let said = match covered {
+                    1 => "1 hole not drilled yet was passed over ({} wide). Drill it first to finish the part with it open.".to_string(),
+                    n => format!("{n} holes not drilled yet were passed over (the widest {{}}). Drill them first to finish the part with them open."),
+                };
+                measured.push((said, vec![*widest]));
             }
             if *bare > 0 {
                 asked.push(format!(
@@ -378,7 +382,7 @@ fn make_3d(
             mixed
         }
         Err(why) => {
-            asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this operation"));
+            asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this toolpath"));
             if cap.is_some() {
                 asked.push("Openings could not be capped without facets: the tool drops into them".to_string());
             }
@@ -819,7 +823,7 @@ fn read_part(
     frame: &Frame,
     bound: f64,
     caps: Option<Caps<'_>>,
-) -> Result<(Part3d, Result<(Mixed, usize, String, (usize, usize)), String>, Vec<String>), String> {
+) -> Result<(Part3d, Result<(Mixed, usize, String, (usize, (usize, f64))), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in &setup.part_bodies {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -1026,7 +1030,7 @@ fn facets_of(
     frame: &SurfaceFrame,
     bound: f64,
     caps: Option<Caps<'_>>,
-) -> Result<(Facets, Vec<usize>, (usize, usize)), String> {
+) -> Result<(Facets, Vec<usize>, (usize, (usize, f64))), String> {
     if !(bound.is_finite() && bound > 0.0) {
         return Err(format!("the facet size {bound} is not usable"));
     }
@@ -1056,7 +1060,7 @@ fn facets_of(
         bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
         base += faces;
     }
-    let mut capped = (0, 0);
+    let mut capped = (0, (0, 0.0));
     if let Some(Caps { ride, undrilled, group }) = caps {
         let part: Vec<[[f64; 3]; 3]> = triangles.iter().map(|(t, _)| *t).collect();
         let weld = 0.05 * bound;
@@ -1070,8 +1074,8 @@ fn facets_of(
             let named: Vec<[[f64; 3]; 3]> = triangles.iter().filter(|(_, g)| *g != 0 && *g != group).map(|(t, _)| *t).collect();
             // A hole that is ridden over anyway is not covered twice.
             let ridden = ride.unwrap_or(0.0);
-            let (over, n) = solidcraft_cam_surface::caps::undrilled(&part, &named, weld, ridden, filled);
-            capped.1 = n;
+            let (over, n, widest) = solidcraft_cam_surface::caps::undrilled(&part, &named, weld, ridden, filled);
+            capped.1 = (n, widest);
             triangles.extend(over.into_iter().map(|t| (t, group)));
         }
     }
@@ -1755,12 +1759,13 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 let drop = p[2] - to[2];
                 let feed = if drop > 0.0 { feed.min(plunge_feed * flat.hypot(drop) / drop) } else { feed };
                 fed.changed += 1;
-                out.push(Move { kind: MoveKind::Linear, feed, ..m });
+                // Still the link it was, never drawn as cutting (George, 2026-12-23).
+                out.push(Move { kind: MoveKind::Linear, feed, role: MoveRole::Link, ..m });
             }
             Under::Unknown => {
                 fed.changed += 1;
                 fed.through.get_or_insert(p);
-                out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+                out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, role: MoveRole::Link, ..m });
             }
         }
     }

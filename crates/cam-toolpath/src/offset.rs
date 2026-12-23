@@ -55,6 +55,17 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
         return Ok(q);
     }
     stop.check()?;
+    // Every corner met, and slivers of a few millionths of a millimetre are what stopped the quick
+    // way: they are closed over before the booleans are asked, which take half a second on thirty
+    // sides.
+    if closed.is_none() {
+        let over =
+            if distance > 0.0 { grown_over_slivers(regions, distance, stop) } else { shrunk_quickly(regions, -distance, grown_over_slivers, stop) };
+        stop.check()?;
+        if let Some(q) = over {
+            return Ok(q);
+        }
+    }
     // Grown once more with looser joints, then without the sides no longer than a loose corner is
     // wide, which may be that corner's noise.
     let outline = closed.as_deref().unwrap_or(regions);
@@ -71,7 +82,9 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
         return Ok(q);
     }
     stop.check()?;
-    match offset_by_booleans(kernel, outline, distance, stop) {
+    let answered = offset_by_booleans(kernel, outline, distance, stop)
+        .and_then(|a| if at_distance(&a, outline, distance) { Ok(a) } else { Err(ToolpathError::kernel("an outline could not be offset")) });
+    match answered {
         Err(refused @ ToolpathError::Kernel(_)) if !noisy => {
             stop.check()?;
             let found = loosened();
@@ -80,6 +93,28 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
         }
         answered => answered,
     }
+}
+
+/// How far (mm) from the distance asked an offset's side may stand before the answer is wrong.
+const OFF_DISTANCE: f64 = 0.01;
+
+/// Whether `offset` can be `regions` offset by `distance`: every side of it stands the distance
+/// from theirs, and a growth holds them. The booleans have answered with whole bands left out and
+/// no error (10 of 161 outlines of one 3D Adaptive, 2026-12-23), which would run the tool that
+/// far into a wall.
+fn at_distance(offset: &[Region2], regions: &[Region2], distance: f64) -> bool {
+    use crate::grow::winding;
+    let sides: Vec<(&Seg2, _)> = regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+    let d = distance.abs();
+    let stands = |s: &Seg2| {
+        let m = s.mid();
+        let reach = d + 2.0 * OFF_DISTANCE;
+        let near = |b: &solidcraft_math::Aabb2| m.x >= b.min.x - reach && m.x <= b.max.x + reach && m.y >= b.min.y - reach && m.y <= b.max.y + reach;
+        let far = sides.iter().filter(|(_, b)| near(b)).map(|(s, _)| s.distance_to(m)).fold(f64::INFINITY, f64::min);
+        (far - d).abs() <= OFF_DISTANCE
+    };
+    let holds = |p: Vec2| offset.iter().flat_map(|r| r.loops()).map(|l| winding(l, p)).sum::<i64>() != 0;
+    offset.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).all(stands) && (distance < 0.0 || sides.iter().all(|(s, _)| holds(s.mid())))
 }
 
 /// [`offset_regions_until`] by the bands and the kernel's booleans alone: the reference the
@@ -101,6 +136,11 @@ pub(crate) fn offset_by_booleans<K: Regions>(kernel: &K, regions: &[Region2], di
 /// part outline of a few dozen sides take about a second; this takes milliseconds.
 fn grown_quickly(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
     crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d, stop)).filter(|g| clear_of_itself(g))
+}
+
+/// [`grown_quickly`] closed over the slivers that stopped it ([`crate::dilate::grow_over_slivers`]).
+fn grown_over_slivers(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
+    crate::dilate::grow_over_slivers(regions, d, clear_of_itself, stop)
 }
 
 /// [`grown_quickly`] where a noisy corner stopped it ([`crate::dilate::grow_loosely`]).
@@ -519,5 +559,110 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whether `offset` is `regions` offset by `d`, by points over the whole of both: each is in
+    /// the offset or not by how far it stands from the outline.
+    fn right_at_every_point(offset: &[Region2], regions: &[Region2], d: f64) {
+        let holds = |g: &[Region2], p: Vec2| g.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, p)).sum::<i64>() != 0;
+        for i in 0..175 {
+            for j in 0..50 {
+                let p = Vec2::new(-60.0 + 4.0 * (f64::from(i) + 0.37), -60.0 + 4.0 * (f64::from(j) + 0.41));
+                let far = regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+                if (far - d.abs()).abs() < 1e-3 {
+                    continue;
+                }
+                let inside = holds(regions, p);
+                let want = if d > 0.0 { inside || far < d } else { inside && far > -d };
+                assert_eq!(holds(offset, p), want, "{p:?}, {far} from the outline");
+            }
+        }
+    }
+
+    // Two outlines of a 3D Adaptive's fine steps round a 24 x 8 in made-up part, a 2 in tool. The
+    // booleans took about half a second on each and left out most of it without a word.
+
+    /// Its arcs touch the lines they end on, so the outline runs straight back at four points.
+    #[test]
+    fn an_outline_with_sickle_points_is_grown_quickly_and_right() {
+        let v = Vec2::new;
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        let arc = |x: f64, y: f64, radius: f64, start: f64, sweep: f64| Seg2::Arc { center: v(x, y), radius, start, sweep };
+        let outer = Loop2 {
+            segs: vec![
+                arc(76.04881139722237, 38.22885513082949, 76.77970457007034, -2.7896045932551883, 0.7060507984098315),
+                line(v(38.3820739807186, -28.67659999999998), v(571.2290479669987, -28.676599999999937)),
+                arc(533.3896940224487, 38.459067266550846, 77.06500195462236, -1.0575525255077316, 0.9913631135025873),
+                arc(559.5971829896359, 36.72187133313555, 50.8, -0.06618941200514389, 0.06618941200514389),
+                line(v(610.3971829896359, 36.72187133313555), v(610.3971829896359, 37.476536731402675)),
+                arc(559.5971829896359, 37.476536731402675, 50.8, 0.0, 1.5707963267948832),
+                line(v(559.5971829896366, 88.27653673140267), v(559.5971829896359, 37.476536731402675)),
+                arc(533.5382202891666, 39.27799606919436, 26.121156038165115, -0.06902031557639178, -0.602301024529981),
+                arc(533.6172344777223, 38.50847359087891, 25.58661368867541, -0.6496916274451051, -0.841044786909562),
+                line(v(535.6635089303078, 13.003815959022571), v(74.0239038760529, 13.003815959026259)),
+                arc(76.34542419728928, 39.21381216856218, 26.31260834478028, -1.6591396326165897, -1.4163805095234827),
+                line(v(50.090229816724445, 37.476536731402675), v(50.09022981672442, 88.27653673140267)),
+                arc(50.090229816724445, 37.476536731402675, 50.8, 1.5707963267948972, 1.0654358165107203),
+                arc(-0.7097701832755519, 37.476536731403606, 25.4, 1.3181160716528002, -1.3181160716528002),
+                line(v(24.690229816724447, 37.476536731403606), v(24.690229816724433, 36.721871333136015)),
+                arc(-0.7097701832755661, 36.72187133313649, 25.4, -1.8742662714931778e-14, -1.3852330002665354),
+            ],
+        };
+        let hole = Loop2 {
+            segs: vec![
+                arc(533.6172344777223, 38.50847359087891, 50.986613688675405, -0.9605908263912403, 0.30549768067927574),
+                arc(533.5382202891666, 39.27799606919436, 51.52115603816512, -0.6660031810370777, 0.5969828654606858),
+                arc(559.5971829896359, 37.476536731402675, 25.4, -0.06902031557639154, 0.06902031557637814),
+                line(v(584.9971829896359, 37.476536731402334), v(584.9971829896359, 36.72187133313555)),
+                arc(559.5971829896359, 36.72187133313555, 25.4, 0.0, -0.06618941200514387),
+                arc(533.3896940224487, 38.459067266550846, 51.66500195462236, -0.0661894120051439, -0.8742431357077513),
+                line(v(563.843043670507, -3.276599999999952), v(562.8343938270339, -3.276599999999881)),
+            ],
+        };
+        let r = [Region2 { outer, holes: vec![hole] }];
+        let quick = grown_quickly(&r, 25.4, Stop::NEVER).expect("grown quickly");
+        right_at_every_point(&quick, &r, 25.4);
+        right_at_every_point(&offset_regions(&Solidcore, &r, 25.4).expect("offset"), &r, 25.4);
+        // What the booleans must not get away with: nothing moved, and a piece left out.
+        assert!(at_distance(&quick, &r, 25.4));
+        assert!(!at_distance(&r, &r, 25.4));
+        let one = Region2 { outer: r[0].outer.clone(), holes: Vec::new() };
+        let far = Region2 { outer: Loop2 { segs: vec![circle(v(2000.0, 0.0), 5.0)] }, holes: Vec::new() };
+        assert!(!at_distance(&quick, &[one, far], 25.4), "the far circle is left out");
+    }
+
+    /// A corner turning in by a thousandth of a radian, whose moved sides run past each other.
+    #[test]
+    fn an_outline_with_slivers_is_shrunk_without_booleans_and_right() {
+        let v = Vec2::new;
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        let arc = |x: f64, y: f64, radius: f64, start: f64, sweep: f64| Seg2::Arc { center: v(x, y), radius, start, sweep };
+        let r = [Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    arc(50.090229816724424, 35.64377790703968, 50.8, 3.1415926535897274, 0.05772837056515712),
+                    arc(74.90075319594312, 37.07764216374679, 75.65192220045402, -3.083864283024702, 0.591900992205137),
+                    arc(76.265151310487, 37.14618516780997, 76.78373274507939, -2.5020011481495845, 0.3903115803326394),
+                    line(v(36.72905935617119, -28.676599999999986), v(572.951561242709, -28.676599999999965)),
+                    arc(533.288126604276, 37.52772180997914, 77.17642304251031, -1.0310341251127553, 0.9595479560135763),
+                    arc(559.5971829896359, 35.64377790703968, 50.8, -0.07148616909917915, 0.07148616909917915),
+                    line(v(610.3971829896359, 35.64377790703968), v(610.3971829896359, 36.3984433053068)),
+                    arc(559.5971829896359, 36.3984433053068, 50.8, 0.0, 1.5707963267949392),
+                    line(v(559.5971829896338, 87.1984433053068), v(559.5971829896359, 36.3984433053068)),
+                    arc(533.5382202892164, 38.199902643104515, 26.121156038115853, -0.06902031557675364, -0.602301024530988),
+                    arc(533.6800780969518, 37.37426979046738, 25.502630586545056, -0.6494303855861554, -0.8562284547039057),
+                    line(v(535.3400809024791, 11.925722532923881), v(74.34733190388165, 11.92572253293038)),
+                    arc(76.28374548398595, 38.10312714964124, 26.248927788010835, -1.6446345535264442, -1.4319693731004262),
+                    line(v(50.090229816724474, 36.39844330530679), v(50.09022981672441, 87.1984433053068)),
+                    arc(50.090229816724474, 36.398443305306806, 50.8, 1.570796326794898, 1.5707963267948297),
+                    line(v(-0.7097701832755234, 36.39844330531015), v(-0.7097701832755732, 35.643777907043024)),
+                ],
+            },
+            holes: Vec::new(),
+        }];
+        let quick = shrunk_quickly(&r, 25.4, grown_over_slivers, Stop::NEVER).expect("shrunk without booleans");
+        right_at_every_point(&quick, &r, -25.4);
+        right_at_every_point(&offset_regions(&Solidcore, &r, -25.4).expect("offset"), &r, -25.4);
+        assert!(at_distance(&quick, &r, -25.4));
     }
 }
