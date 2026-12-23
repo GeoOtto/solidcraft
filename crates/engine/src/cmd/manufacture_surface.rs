@@ -636,7 +636,7 @@ fn read_part(
         let Some(b) = st.body(name) else { continue };
         for g in 1..=surfaces.len() {
             let named: Vec<usize> = (0..groups.len()).filter(|f| groups[*f] == g).collect();
-            for face in super::manufacture_plane::whole_round_faces(&b.body, &named) {
+            for face in super::manufacture_plane::whole_round_faces(b, &named) {
                 if groups.len() <= face {
                     groups.resize(face + 1, 0);
                 }

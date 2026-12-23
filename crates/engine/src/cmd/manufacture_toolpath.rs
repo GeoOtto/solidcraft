@@ -726,7 +726,7 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
         return Err(format!("`{reference}`: the hole is not along the tool axis"));
     }
     // A wall in several pieces (two half faces) is one hole, as deep as all of them.
-    let wall = super::manufacture_plane::whole_round_faces(&b.body, &[face]);
+    let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
     let (lo, hi) = span(wall.into_iter().flat_map(|f| face_edge_points(&b.body, f)).map(|p| frame.height(p)))
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
@@ -1807,7 +1807,7 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
 /// round the axis at `at` together: some closed run of the edges they share with other faces
 /// winds once round it. A half hole's or a slot end's edges come back the way they went.
 fn pieces_go_round(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> bool {
-    let wall = super::manufacture_plane::whole_round_faces(&b.body, &[face]);
+    let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
     if wall.len() < 2 {
         return false;
     }

@@ -3164,10 +3164,78 @@ fn a_round_face_beside_a_different_round_is_not_taken_with_it() {
     }
     let (s, _) = split_walls();
     let st = s.world_state().unwrap();
-    let b = &st.bodies[0].body;
-    for f in round_faces(b) {
-        let kind = |i: usize| matches!(solidcraft_kernel::face_surface(b, i), Some(FaceSurface::Cone { .. }));
+    let b = &st.bodies[0];
+    for f in round_faces(&b.body) {
+        let kind = |i: usize| matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Cone { .. }));
         let pieces = whole_round_faces(b, &[f]);
         assert!(pieces.len() >= 2 && pieces.iter().all(|p| kind(*p) == kind(f)), "{f}: {pieces:?}");
+    } // The table read once for the body says of each face what asking about it alone does.
+    let table = b.face_pieces();
+    assert_eq!(table.len(), b.body.face_count());
+    for (f, pieces) in table.iter().enumerate() {
+        let mut alone = solidcraft_kernel::with_same_surface(&b.body, &[f]);
+        alone.sort_unstable();
+        assert_eq!(*pieces, alone, "face {f}");
+    }
+}
+
+/// How long reading 208 split holes takes, and how much of it finding the halves is: asked of the
+/// body once (as now), and once a hole (as it first was).
+#[test]
+#[ignore = "a timing, run by hand"]
+fn time_drilling_a_plate_of_split_holes() {
+    use solidcraft_kernel::api::record::Plane;
+    use solidcraft_kernel::{SplitTool, extrude, split_faces, step_export};
+    let (nx, ny, pitch) = (16, 13, 12.7);
+    let side = |n: i32| f64::from(n + 1) * pitch;
+    let at = |n: i32| f64::from(n + 1) * pitch;
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(side(nx), 0.0), Vec2::new(side(nx), side(ny)), Vec2::new(0.0, side(ny))];
+    let holes = (0..nx).flat_map(|i| (0..ny).map(move |j| Loop2::circle(Vec2::new(at(i), at(j)), 3.175))).collect();
+    let mut plate = extrude(&Plane::XY, &[Region2 { outer: Loop2::polygon(&corners), holes }], 0.0, 12.7).unwrap().pop().unwrap();
+    for j in 0..ny {
+        let row: Vec<usize> = round_faces(&plate)
+            .into_iter()
+            .filter(|f| {
+                matches!(solidcraft_kernel::face_surface(&plate, *f), Some(FaceSurface::Cylinder { origin, .. }) if (origin.y - at(j)).abs() < 1e-6)
+            })
+            .collect();
+        let along = Plane { origin: Vec3::new(0.0, at(j), 0.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 0.0, 1.0) };
+        plate = split_faces(&plate, &row, &SplitTool::Plane(along)).unwrap();
+    }
+    let dir = tempfile::Builder::new().prefix("solidcraft-plate-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let path = dir.path().join("Plate.step");
+    std::fs::write(&path, step_export(&[&plate], "SolidCraft").unwrap()).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": [name], "stock_around": {"side": 2.0, "top": 0.0, "bottom": 0.0}}));
+    let halves = split_pieces(&s, false);
+    let st = s.world_state().unwrap();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
+    let b = &st.bodies[0];
+    let timed = |what: &str, f: &dyn Fn() -> usize| {
+        let t = std::time::Instant::now();
+        let n = f();
+        eprintln!("{what}: {:.3} s ({n})", t.elapsed().as_secs_f64());
+    };
+    let faces = round_faces(&b.body);
+    timed("the halves, once a body", &|| b.face_pieces().len());
+    timed("the halves, once a hole", &|| faces.iter().map(|f| solidcraft_kernel::with_same_surface(&b.body, &[*f]).len()).sum());
+    timed("the halves of every face, from the table", &|| {
+        faces.iter().map(|f| crate::cmd::manufacture_plane::whole_round_faces(b, &[*f]).len()).sum()
+    });
+    let mut one = Vec::new();
+    for f in &faces {
+        if crate::cmd::manufacture_plane::whole_round_faces(b, &[*f]).iter().min() == Some(f) {
+            one.push(split_pieces(&s, false)[faces.iter().position(|g| g == f).unwrap()].clone());
+        }
+    }
+    for (what, holes) in [("one half of each", &one), ("both halves of each", &halves)] {
+        let strategy: Strategy =
+            serde_json::from_value(json!({"strategy": "drill", "holes": holes, "cycle": {"cycle": "drill", "dwell_s": 0.0}})).unwrap();
+        timed(&format!("Drill's holes, {what} named"), &|| geometry(&st, su, &frame, &strategy, &tool).unwrap().0.holes.len());
     }
 }

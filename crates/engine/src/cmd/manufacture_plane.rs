@@ -10,8 +10,8 @@ use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 
 use solidcraft_cam_kinematics::{KinematicsError, TableTable, WorkOffset};
-use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Machine, Setup};
+use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel_api::Vec3;
 
@@ -192,13 +192,17 @@ pub const WALL_LEAN: f64 = 1e-6;
 /// where they share an edge and lie on the same exact surface; flat faces add nothing, and pieces
 /// split on purpose (Split Face) stay apart.
 #[must_use]
-pub fn whole_round_faces(b: &solidcraft_kernel::Body, faces: &[usize]) -> Vec<usize> {
-    let round: Vec<usize> = faces.iter().copied().filter(|f| !matches!(solidcraft_kernel::face_surface(b, *f), Some(FaceSurface::Plane { .. }))).collect();
+pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
     let mut out = faces.to_vec();
-    if !round.is_empty() {
-        for f in solidcraft_kernel::with_same_surface(b, &round) {
-            if !out.contains(&f) {
-                out.push(f);
+    let mut pieces = None;
+    for f in faces {
+        if matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { .. })) {
+            continue;
+        }
+        let all = pieces.get_or_insert_with(|| b.face_pieces());
+        for p in all.get(*f).into_iter().flatten() {
+            if !out.contains(p) {
+                out.push(*p);
             }
         }
     }
