@@ -1924,6 +1924,62 @@ fn taper_arcs<K: Regions>(
     Ok(None)
 }
 
+/// The longest run along a wall left off a pass's start or end, in radial widths of cut.
+const WALL_RUN: f64 = 1.5;
+
+/// A pass without the short runs along the piece's wall at its ends.
+struct OffTheWall {
+    /// Without the run at its end.
+    ended: Vec<Seg2>,
+    /// Without either run.
+    both: Vec<Seg2>,
+    /// The length of the run at its start (0: none).
+    at_start: f64,
+}
+
+/// `segs` (an open pass) without a run along the wall of `region` at its start and end, each no
+/// longer than `most`; `None` where there is neither. A front that meets a wall starts where the
+/// one before it ended there, and steps along the wall to its own line: that step went head on
+/// into the uncut floor beside the wall, about 100 degrees engaged where the pass itself takes
+/// under 40, slowed to a third for it, on every pass of a channel (Finn's block, 2026-12-22). Eased
+/// onto the pass past that step instead, the tool never takes it; what it leaves on the wall is
+/// the cusp between two passes, a few microns, and the finish ring's.
+fn off_the_wall(region: &Region2, segs: &[Seg2], most: f64) -> Option<OffTheWall> {
+    let on_wall = |s: &Seg2| [s.start(), s.mid(), s.end()].iter().all(|p| region.loops().any(|lp| lp.segs.iter().any(|w| w.distance_to(*p) <= 1e-6)));
+    let run = |it: &mut dyn Iterator<Item = &Seg2>| {
+        let (mut n, mut len) = (0usize, 0.0);
+        for s in it {
+            if !on_wall(s) {
+                return (len <= most).then_some((n, len));
+            }
+            n += 1;
+            len += s.length();
+            if len > most {
+                return None;
+            }
+        }
+        None
+    };
+    let (start, at_start) = run(&mut segs.iter()).unwrap_or((0, 0.0));
+    let (end, _) = run(&mut segs.iter().rev()).unwrap_or((0, 0.0));
+    if start + end == 0 || start + end >= segs.len() {
+        return None;
+    }
+    let ended = segs.get(..segs.len() - end)?.to_vec();
+    let both = ended.get(start..)?.to_vec();
+    Some(OffTheWall { ended, both, at_start })
+}
+
+/// The slowed stretches of a pass whose first `cut` is left off. A stretch over by a sample
+/// `spacing` past it was slowed for what is left off alone.
+fn after_start(slowed: &[(f64, f64, f64)], cut: f64, spacing: f64) -> Vec<(f64, f64, f64)> {
+    slowed
+        .iter()
+        .filter(|(from, to, _)| *to > cut + if *from < cut { spacing } else { 0.0 })
+        .map(|&(from, to, f)| ((from - cut).max(0.0), to - cut, f))
+        .collect()
+}
+
 /// How much longer than the straight distance a way round an island may be ([`round_the_island`]):
 /// and at most [`HUG_SHARE`] of the island's outline.
 const HUG_DETOUR: f64 = 6.0;
@@ -3214,6 +3270,9 @@ fn cut_plan_spread<K: Regions>(
                     let arcs_in: &[Region2] = if front.links.is_some() { &front.region } else { cleared };
                     stop.check()?;
                     let slowed = slow_of(pi, k, c);
+                    // The pass without its short runs along the wall: see [`off_the_wall`].
+                    let short = if piece.ring.is_empty() || chain.closed { None } else { off_the_wall(&piece.region, &chain.segs, WALL_RUN * ae) };
+                    let ended: &[Seg2] = short.as_ref().map_or(&chain.segs, |s| s.ended.as_slice());
                     let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                     let down = path.pos().is_some_and(|p| (p[2] - z).abs() <= TOL);
                     // Links run fast only over floor swept before this front (Verify Vera,
@@ -3235,8 +3294,34 @@ fn cut_plan_spread<K: Regions>(
                         }
                         _ => None,
                     };
-                    // Every piece, 2D and 3D Adaptive alike (George 2026-12-16).
+                    // Started off the wall, eased onto the pass where it leaves the wall.
+                    let mut started: Option<&OffTheWall> = None;
                     if hug.is_none()
+                        && down
+                        && let Some(sh) = short.as_ref().filter(|s| s.at_start > 0.0)
+                        && let (Some(h), Some((e, t))) = (here0, last_end)
+                        && h.dist(e) <= TOL
+                        && let Some(first) = sh.both.first()
+                        && let Some((out_arcs, in_arc)) = lead_arcs(kernel, arcs_in, air, e, t, first.start(), first.start_tangent(), cutter.radius)?
+                        && let Some(end) = out_arcs.last().map(|a| a.end())
+                        && link_inside(kernel, cleared, end, in_arc.start())?
+                    {
+                        path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&out_arcs, z));
+                        start_arc = Some(in_arc);
+                        started = Some(sh);
+                    }
+                    let segs: &[Seg2] = started.map_or(ended, |s| s.both.as_slice());
+                    let kept: Vec<(f64, f64, f64)>;
+                    let slowed = match started {
+                        Some(s) => {
+                            kept = after_start(slowed, s.at_start, sample_spacing(cutter.radius));
+                            &kept
+                        }
+                        None => slowed,
+                    };
+                    // Every piece, 2D and 3D Adaptive alike (George 2026-12-16).
+                    if started.is_none()
+                        && hug.is_none()
                         && down
                         && let (Some(h), Some((e, t))) = (here0, last_end)
                         && h.dist(e) <= TOL
@@ -3254,7 +3339,7 @@ fn cut_plan_spread<K: Regions>(
                         }
                     };
                     let prev_end = last_end;
-                    last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
+                    last_end = segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(way) = &hug {
                         // Round the island fast only where all of it lies on floor swept before.
                         let fast = if hug_swept(kernel, before, way)? { link_feeds.cutting } else { feeds.cutting };
@@ -3263,14 +3348,14 @@ fn cut_plan_spread<K: Regions>(
                                 p.seg(seg, z, z, fast);
                             }
                         });
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if let Some(h) = here
                         && down
                         && link_inside(kernel, cleared, h, q)?
                     {
                         crate::pocket::link_to(kernel, &mut path, split, q, z)?;
                         lead_in(&mut path);
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if down
                         && let far = reach(path.pos(), q, z)
                         && stay_down_within(
@@ -3291,7 +3376,7 @@ fn cut_plan_spread<K: Regions>(
                         // inside this front's region as a straight link's are, when that beats
                         // a lift.
                         lead_in(&mut path);
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if !chain.closed {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         // Eased out of the last cut before the lift, and into this one after it
@@ -3308,7 +3393,7 @@ fn cut_plan_spread<K: Regions>(
                         // comes down there, not at the start of an easing arc, which may lie over
                         // floor the tool's centre has not crossed.
                         path.retract_and_enter(q, z, passes.retract_height, passes.clearance_height);
-                        path.segs_at_slowed(&chain.segs, z, slowed);
+                        path.segs_at_slowed(segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         path.retract_and_enter(q, z_above, passes.retract_height, passes.clearance_height);

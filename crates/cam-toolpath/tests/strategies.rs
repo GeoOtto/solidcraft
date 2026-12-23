@@ -5409,3 +5409,70 @@ fn an_adaptive_load_past_the_tools_radius_is_cut_at_the_radius_and_said() {
     assert_eq!(said, vec![&vec![3.0 * r, r]]);
     assert!(at.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_toolpath::LOAD_OVER_RADIUS_NOTE)));
 }
+
+/// Finn's block (2026-12-22): fronts walking down a channel between two walls. Each front used to
+/// step along the wall from the last one's end to its own line, head on into the uncut floor:
+/// about 100 degrees engaged (the pass itself takes under 40), at a third of the feed. Eased onto
+/// the pass past that step, the tool, measured on a grid of the floor, never bites like that.
+#[test]
+fn a_pass_across_a_channel_is_eased_in_at_the_wall_not_stepped_along_it() {
+    let (r, ae, long) = (3.0, 0.6, 24.0);
+    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None };
+    // A channel 11 wide (5 of tool-centre floor), open at x = 0, its stock from there on.
+    let tc = vec![region(rect(-r - 2.0, 0.0, long, 5.0), vec![])];
+    let air = vec![region(rect(-r - 2.0, 0.0, -r - 0.01, 5.0), vec![])];
+    let material = vec![region(rect(0.0, -r, long + r, 5.0 + r), vec![])];
+    let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(&tc),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None },
+        -2.0,
+        ae,
+        &feeds,
+        &entry,
+        adaptive::FrontStyle::Sharp,
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    // The stock on a grid of 0.05, cleared by the tool as it goes; how much of the tool's edge is
+    // in it at each point of the path.
+    let cell = 0.05;
+    let (nx, ny) = (((long + r) / cell) as usize, ((5.0 + 2.0 * r) / cell) as usize);
+    let mut stock = vec![true; nx * ny];
+    let at = |i: usize, j: usize| v((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell - r);
+    let mut bites = 0;
+    let mut cut_length = 0.0;
+    let step = 0.1;
+    for p in cut_points_at(&moves, -2.0, step) {
+        let edge = (0..180)
+            .filter(|k| {
+                let a = (*k as f64 * 2.0).to_radians();
+                let q = v(p.x + (r - 0.08) * a.cos(), p.y + (r - 0.08) * a.sin());
+                let (i, j) = (q.x / cell, (q.y + r) / cell);
+                i >= 0.0 && j >= 0.0 && (i as usize) < nx && (j as usize) < ny && stock[j as usize * nx + i as usize]
+            })
+            .count() as f64
+            * 2.0;
+        if edge > 0.0 {
+            cut_length += step;
+        }
+        if edge > 75.0 {
+            bites += 1;
+        }
+        for j in 0..ny {
+            for i in (((p.x - r) / cell).max(0.0) as usize)..((((p.x + r) / cell).max(0.0) as usize + 1).min(nx)) {
+                if at(i, j).dist(p) <= r {
+                    stock[j * nx + i] = false;
+                }
+            }
+        }
+    }
+    let left = (0..nx * ny).filter(|k| stock[*k] && at(k % nx, k / nx).x < long).count() as f64 * cell * cell;
+    assert!(left < 0.5, "{left} mm2 left");
+    assert!(f64::from(bites) * step < 0.02 * cut_length, "{} bites in {cut_length:.0} mm", bites);
+}
