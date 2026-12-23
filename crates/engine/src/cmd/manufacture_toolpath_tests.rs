@@ -1741,7 +1741,9 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
     // Those used longest ago go: past the most, or the memory, for the design being worked on (1),
     // then, past the memory for all, the other designs' first. Its last one always stays.
     let (ends, options, bytes) = stocks().iter().find(|e| e.session == s.uid).map(|e| (e.ends.clone(), e.options.clone(), e.bytes)).unwrap();
-    assert!(bytes > ends.setups[0].end.dexels.dims().0 * ends.setups[0].end.dexels.dims().1 * 24, "{bytes}");
+    // Every column of the setup's end holds 24 bytes in place (one interval, or a list's own size).
+    let (nx, ny) = ends.setups[0].end.dexels.dims();
+    assert!(bytes >= nx * ny * 24, "{bytes} for {nx} x {ny}");
     let left = |most: usize, design: usize, all: usize| {
         let stock = |session: u64, n: usize| KeptStock {
             session,
