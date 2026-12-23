@@ -3413,6 +3413,62 @@ fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
     }
 }
 
+/// George's Bottom Step (2026-12-23): one height that couldn't be read lost the whole open contour.
+/// A step 20 wide at Z 10 beside a wall to Z 30, with another body standing on its far end.
+#[test]
+fn an_open_contour_takes_its_side_from_what_can_be_read() {
+    let mut s = Session::default();
+    for (name, at, size, how) in [
+        ("Part", [0.0, 0.0, 0.0], [40.0, 60.0, 10.0], "new"),
+        ("Part", [20.0, 0.0, 10.0], [20.0, 60.0, 20.0], "join"),
+        ("Clip", [0.0, 50.0, 10.0], [20.0, 10.0, 5.0], "new"),
+    ] {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": how, "body_name": name});
+        if how == "join" {
+            p["targets"] = json!([name]);
+        }
+        run(&mut s, "solid.box", p);
+    }
+    let st = s.world_state().unwrap();
+    let part = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::edge_names(part);
+    let edge = |x: f64| {
+        let on = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 10.0).abs() < 1e-6 && (p.x - x).abs() < 1e-6);
+        let at = part.body.edge_faces_and_points().iter().position(|(_, pts)| on(pts)).unwrap();
+        format_geometry_ref("Part", &names[at])
+    };
+    let frame = Frame { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+    let bodies = ["Part".to_string(), "Clip".to_string()];
+    // The heights of one body that aren't read: over the step, under it, both or none.
+    let chains = |x: f64, body: &str, over: bool, under: bool| {
+        let read = |b: &ModelBody, heights: &[f64]| match b.name == body && ((over && heights[0] > 10.0) || (under && heights[0] < 10.0)) {
+            true => Err("refused".to_string()),
+            false => section_clear(&frame, b, heights),
+        };
+        edge_chains_read(&st, &bodies, &frame, &[edge(x)], Side::Outside, None, &read).unwrap()
+    };
+    let side = |c: &EdgeChains| c.chains.first().map(|o| o.outside_area);
+    // The step's outer edge: the metal is under it, so only the section under it tells.
+    let whole = side(&chains(0.0, "", false, false));
+    assert!(whole.is_some());
+    let one = chains(0.0, "Part", true, false);
+    assert_eq!((side(&one), one.left_out.len(), one.notes.len()), (whole, 0, 1));
+    let none = chains(0.0, "Part", false, true);
+    assert_eq!((side(&none), none.left_out.len()), (None, 1), "{:?}", none.left_out);
+    // The wall's foot: the section over it tells, the floor under it doesn't.
+    let whole = side(&chains(20.0, "", false, false));
+    assert!(whole.is_some());
+    let one = chains(20.0, "Part", false, true);
+    assert_eq!((side(&one), one.left_out.len(), one.notes.len()), (whole, 0, 1));
+    assert_eq!(chains(20.0, "Part", true, false).left_out.len(), 1);
+    // Neither read, the edge is left out in red; another body not read loses nothing.
+    assert_eq!(chains(20.0, "Part", true, true).left_out.len(), 1);
+    for x in [0.0, 20.0] {
+        let other = chains(x, "Clip", true, true);
+        assert_eq!((side(&other), other.left_out.len()), (side(&chains(x, "", false, false)), 0), "{:?}", other.left_out);
+    }
+}
+
 /// A weldment of six bodies in one setup, a hair into or short of one another as a STEP's welded
 /// parts are: a base, two walls, a cross bar over them, a round pin through the bar and an arm.
 fn weldment() -> (Session, String) {
