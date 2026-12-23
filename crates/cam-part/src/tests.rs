@@ -2172,6 +2172,48 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
     }
 }
 
+/// A box low over a flat is only as deep as it goes in past it while no other face is near: beside
+/// a thin web's other side, the roof of a narrow slot, a round bar hung just over a slot's floor and
+/// the edge a floor ends at, it still holds.
+#[test]
+fn a_flats_bound_holds_by_a_web_a_slot_and_an_edge() {
+    let cut = |body, lo, hi| solidcraft_kernel::boolean(&body, &box_solid(lo, hi).unwrap(), solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let block = box_solid(Vec3::ZERO, Vec3::new(60.0, 40.0, 10.0)).unwrap();
+    // A web 0.3 thick under a pocket, a slot 0.3 high, and one with a bar 0.02 off its floor.
+    let body = cut(block, Vec3::new(5.0, 5.0, 0.3), Vec3::new(25.0, 35.0, 11.0));
+    let body = cut(body, Vec3::new(35.0, -1.0, 6.0), Vec3::new(61.0, 41.0, 6.3));
+    let body = cut(body, Vec3::new(35.0, -1.0, 2.0), Vec3::new(61.0, 41.0, 3.0));
+    let bar = cylinder(Vec3::new(45.0, 0.0, 3.52), Vec3::Y, 1.5, 40.0).unwrap();
+    let body = solidcraft_kernel::boolean(&body, &bar, solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, 0.01 / 8.0, 0.01).unwrap();
+    let mut dice = Dice(11);
+    for (name, lo, hi, tall) in [
+        ("over the web", Vec3::new(10.0, 10.0, 0.2), Vec3::new(20.0, 30.0, 0.8), 0.5),
+        ("in the slot", Vec3::new(40.0, 5.0, 5.9), Vec3::new(55.0, 35.0, 6.4), 0.5),
+        ("under the bar", Vec3::new(44.0, 5.0, 2.0), Vec3::new(46.0, 35.0, 2.1), 0.1),
+        ("over the block's edge", Vec3::new(28.0, -1.0, 9.8), Vec3::new(50.0, 1.0, 10.6), 0.5),
+        ("over the block", Vec3::new(30.0, 5.0, 9.99), Vec3::new(55.0, 35.0, 10.6), 0.5),
+    ] {
+        let mut shallow = 0;
+        for _ in 0..150 {
+            let mid = Vec3::new(dice.between(lo.x, hi.x), dice.between(lo.y, hi.y), dice.between(lo.z, hi.z));
+            let half = Vec3::new(dice.between(0.01, 1.0), dice.between(0.01, 1.0), dice.between(0.0, tall));
+            let (low, _) = facets.box_bounds(mid - half, mid + half).unwrap().unwrap();
+            shallow += usize::from(low > -0.1 && half.len() > 0.7);
+            // The corners too: the deepest point of a box is often one.
+            for n in 0..12 {
+                let at = |d: &mut Dice, h: f64, bit: usize| if n < 8 { if n >> bit & 1 == 0 { h } else { -h } } else { d.between(-h, h) };
+                let p = mid + Vec3::new(at(&mut dice, half.x, 0), at(&mut dice, half.y, 1), at(&mut dice, half.z, 2));
+                let d = exact_signed(&body, p);
+                assert!(d >= low - 2e-5, "{name}: {p:?} is at {d}, the box {mid:?} by {half:?} says {low}");
+            }
+        }
+        eprintln!("{name}: {shallow} large boxes held shallow");
+        assert!(name != "over the block" || shallow > 10, "{name}: only {shallow} large boxes held shallow");
+    }
+}
+
 /// Boxes about a floor with holes in it: no point of one is deeper in the part than its bound
 /// says, by the kernel's own distance.
 fn a_flats_bound_holds(body: &solidcraft_kernel::Body, facets: &crate::FacetSolid, floor: f64) {
