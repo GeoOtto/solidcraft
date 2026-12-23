@@ -100,11 +100,20 @@ pub(crate) struct Line {
     pub(crate) size: Option<f64>,
     /// Where in the design, mm.
     pub(crate) at: Option<[f64; 3]>,
+    /// The words before this byte name a toolpath and never fold: "Pocket 1" and "Pocket 2" are
+    /// two toolpaths, not one line with another number.
+    pub(crate) named: usize,
 }
 
 impl Line {
     pub(crate) fn words(text: &str, red: bool) -> Self {
-        Self { text: text.to_string(), red, size: None, at: None }
+        Self { text: text.to_string(), red, size: None, at: None, named: 0 }
+    }
+
+    /// A line of the check or of Post, which starts with the name of its toolpath.
+    pub(crate) fn of_toolpath(text: String, size: Option<f64>, at: Option<[f64; 3]>) -> Self {
+        let named = text.find(", move ").or_else(|| text.find(": ")).unwrap_or(0);
+        Self { text, red: true, size, at, named }
     }
 }
 
@@ -116,10 +125,12 @@ pub(crate) struct Group {
 }
 
 /// `line`'s words with every number (its sign and decimal point too) as `#`: what lines that say
-/// the same share.
+/// the same share. A toolpath's name in it stays as it is.
 fn fold_key(line: &Line) -> String {
+    let (name, words) = line.text.split_at_checked(line.named).unwrap_or(("", &line.text));
     let mut key = String::from(if line.red { "!" } else { "" });
-    let mut chars = line.text.chars().peekable();
+    key.push_str(name);
+    let mut chars = words.chars().peekable();
     let mut in_number = false;
     while let Some(c) = chars.next() {
         let digit = c.is_ascii_digit() || (matches!(c, '.' | '-') && chars.peek().is_some_and(|n| n.is_ascii_digit() || *n == '.'));
@@ -187,6 +198,7 @@ fn has_place(kind: &FindingKind) -> bool {
     !matches!(
         kind,
         FindingKind::PickLeftOut { .. }
+            | FindingKind::NotMade { .. }
             | FindingKind::PartNotKept { .. }
             | FindingKind::HeightUnresolved { .. }
             | FindingKind::RestSkipped { .. }
@@ -217,15 +229,27 @@ pub(crate) fn finding_lines(findings: &[ShownFinding], unit: &str) -> Vec<Line> 
             red: f.kind.holds_post(),
             size: size_of(&f.kind),
             at: Some([f.at.x, f.at.y, f.at.z]).filter(|p| has_place(&f.kind) && p.iter().all(|x| x.is_finite())),
+            named: 0,
         })
         .collect()
 }
 
-/// The one short line a panel keeps for `lines`, and whether it is red. None with no lines.
-pub(crate) fn summary(lines: &[Line]) -> Option<(String, bool)> {
-    let red = lines.iter().filter(|l| l.red).count();
-    let other = lines.len() - red;
-    match (red, other) {
+/// How many lines a list has: what a panel shows, counted on every frame without the words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    pub(crate) red: usize,
+    pub(crate) other: usize,
+}
+
+/// How many lines [`finding_lines`] gives.
+pub(crate) fn finding_counts(findings: &[ShownFinding]) -> Counts {
+    let red = findings.iter().filter(|f| f.kind.holds_post()).count();
+    Counts { red, other: findings.len() - red }
+}
+
+/// The one short line a panel keeps for a list, and whether it is red. None with no lines.
+pub(crate) fn summary(counts: Counts) -> Option<(String, bool)> {
+    match (counts.red, counts.other) {
         (0, 0) => None,
         (0, n) => Some((tr!("ui.cam.findings_count", count = &n.to_string()).to_string(), false)),
         (n, 0) => Some((tr!("ui.cam.warnings.problems", count = &n.to_string()).to_string(), true)),
@@ -244,9 +268,9 @@ fn clicked(ui: &mut egui::Ui, text: &str, red: bool, tip: &str) -> (bool, egui::
     (r.clicked(), r.rect)
 }
 
-/// Draws the short line of `lines` in a panel; a click opens the list of `of`. True when clicked.
-pub(crate) fn summary_line(app: &SolveApp, ui: &mut egui::Ui, of: Of, lines: &[Line]) -> bool {
-    let Some((words, red)) = summary(lines) else { return false };
+/// Draws the short line of a list in a panel; a click opens the list of `of`. True when clicked.
+pub(crate) fn summary_line(app: &SolveApp, ui: &mut egui::Ui, of: Of, counts: Counts) -> bool {
+    let Some((words, red)) = summary(counts) else { return false };
     let (open_it, rect) = clicked(ui, &words, red, tr!("ui.cam.warnings.open_tip"));
     crate::scenario::publish_target(
         &match &of {

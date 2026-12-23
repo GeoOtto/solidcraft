@@ -594,12 +594,65 @@ fn a_post_after_a_check_says_the_checks_lines_once() {
         text: "Posted".into(),
         ..quiet_outcome()
     };
-    let shown = without(post.clone(), Some(&check));
-    assert_eq!(shown.alerts, vec!["Chamfer is left out of the program: no edge".to_string()]);
+    let shown = Found::new(&post, Some(&check));
+    assert_eq!(shown.alerts, [("Chamfer is left out of the program: no edge", None)]);
     assert!(shown.hits.is_empty());
-    assert_eq!(shown.text, "Posted");
-    // No check shown: the post says all of its own.
-    assert_eq!(without(post.clone(), None), post);
+    // No check shown: the post says all of its own, the red line standing in for its hit.
+    let all = Found::new(&post, None);
+    assert_eq!((all.alerts.len(), all.hits.len()), (2, 1));
+}
+
+/// The engine's words end with the depth in the design's unit; the line writes it, so it is said
+/// once in an inch design too.
+#[test]
+fn a_hits_depth_is_said_once_in_inches_and_in_mm() {
+    crate::i18n::install();
+    for tail in ["0.0500 in deep", "1.270 mm deep"] {
+        let issue = json!([{"kind": "gouge", "message": format!("Pocket 1, move 5: the tool cuts into the part, {tail}"), "at": [0.0, 0.0, 0.0], "depth": 1.27}]);
+        let line = hit_line(&hits_of(Some(&issue))[0], "in");
+        assert_eq!(line.matches("deep").count(), 1, "{line}");
+        assert!(line.contains("0.0500 in"), "{line}");
+    }
+}
+
+/// Two toolpaths' red lines never fold into one, which would read as moves of the first
+/// (Verify Vera, 2026-12-23); the hits of one toolpath do, the deepest first.
+#[test]
+fn red_lines_of_two_toolpaths_stay_two_lines() {
+    let hit = |what: &str, depth: f64| Hit { what: what.into(), depth: Some(depth), design_at: Some([depth, 0.0, 0.0]), ..Hit::default() };
+    let o = Outcome {
+        alerts: vec![
+            "Pocket 1, move 5: the tool cuts into the part, 0.0100 in deep".into(),
+            "Pocket 2, move 9: the tool cuts into the part, 0.0200 in deep".into(),
+            "Slot 1: the tool may touch the stock on 3 moves".into(),
+            "Slot 2: the tool may touch the stock on 4 moves".into(),
+        ],
+        hits: vec![
+            hit("Pocket 1, move 5: the tool cuts into the part", 0.254),
+            hit("EM .5 Face, move 3: the tool cuts into the part", 0.1),
+            hit("EM .25 Face, move 3: the tool cuts into the part", 0.3),
+            hit("EM .25 Face, move 8: the tool cuts into the part", 0.4),
+        ],
+        ..quiet_outcome()
+    };
+    let found = Found::new(&o, None);
+    let lines = found.lines("in");
+    assert_eq!(found.counts(), crate::manufacture_warnings::Counts { red: 7, other: 0 });
+    assert_eq!((lines.len(), lines[0].size, lines[0].at), (7, Some(0.254), Some([0.254, 0.0, 0.0])), "a red line has its hit's depth and place");
+    let groups = crate::manufacture_warnings::fold(lines);
+    assert_eq!(groups.iter().map(|g| g.lines.len()).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 2], "{groups:?}");
+    assert_eq!(groups[5].lines[0].size, Some(0.4), "the deepest first");
+}
+
+/// An answer that found nothing to list keeps its own color, as nothing under it says why.
+#[test]
+fn a_warning_answer_is_dim_only_when_the_list_says_why() {
+    use ui_kit::StatusTone::{Dim, Error, Warning};
+    let bare = Outcome { tone: Tone::Warning, ..quiet_outcome() };
+    assert!(matches!(answer_tone(&bare), Warning));
+    assert!(matches!(answer_tone(&Outcome { notes: vec!["odd".into()], ..bare.clone() }), Dim));
+    assert!(matches!(answer_tone(&Outcome { tone: Tone::Error, ..bare.clone() }), Error));
+    assert!(matches!(answer_tone(&Outcome { tone: Tone::Done, ..bare }), Dim));
 }
 
 /// A post takes the background check's lines only from one that ran to its end: stopped or failed
@@ -659,7 +712,7 @@ fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
         "s",
         &json!({"program": "a.nc", "sheet": "a", "part_hits": hits, "alerts": [worst, "the zero is not confirmed"], "warnings": warnings}),
     );
-    let lines = lines_of(&o, "in");
+    let lines = Found::new(&o, None).lines("in");
     assert_eq!((lines.iter().filter(|l| l.red).count(), lines.len()), (31, 51), "30 hits and the zero, each once");
     assert_eq!((lines[0].text.as_str(), lines[0].at), (worst, Some([1.0, 2.0, 3.0])), "the operation's line shows its worst hit's place");
     // Nothing of the list is drawn in the panel: only the count.
@@ -668,6 +721,6 @@ fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
     let found = found_lines(&h.app, "s");
     assert_eq!(found.len(), 51);
     assert!(found_lines(&h.app, "other").is_empty());
-    let (words, red) = crate::manufacture_warnings::summary(&found).unwrap();
+    let (words, red) = crate::manufacture_warnings::summary(found_counts(&h.app, "s")).unwrap();
     assert!(red && words.contains("31") && words.contains("20"), "{words}");
 }

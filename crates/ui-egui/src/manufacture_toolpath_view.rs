@@ -721,7 +721,7 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
         return r.interact(egui::Sense::click()).clicked();
     }
     let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
-    crate::manufacture_warnings::summary_line(app, ui, of, &warning_lines(app, operation))
+    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings_of(app, operation)))
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's
