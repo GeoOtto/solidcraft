@@ -25,7 +25,6 @@ use serde_json::{Value, json};
 use crate::SolveApp;
 use crate::viewport::Proj;
 use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownToolpath, shown_toolpaths};
-use solidcraft_engine::geom::Vec3Geom as _;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
 
@@ -211,8 +210,11 @@ fn move_ending_at(path: &DisplayPath, i: usize) -> Option<usize> {
 pub(crate) fn measure_pick(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<solidcraft_engine::Sel> {
     use solidcraft_engine::Sel;
     // A move's end near the pointer wins over the line through it: the nearest one.
-    let (eye, into) = proj.ray(p);
-    let depth = |at: Vec3| (at - eye).dot(into);
+    // The view's own depth: 0 near, 1 far.
+    let depth = |at: Vec3| {
+        let c = proj.vp.apply(at);
+        c[2] / c[3]
+    };
     let mut end: Option<(f32, f64, &ShownToolpath, usize, Vec3)> = None;
     for tp in toolpaths {
         for stretch in stretches(&tp.paths).iter().filter(|s| s.may_be_near(proj, p, POINT_RADIUS)) {

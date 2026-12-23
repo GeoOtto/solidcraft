@@ -208,7 +208,7 @@ fn with_measure_open_the_point_under_the_pointer_shows_before_the_click_and_read
     assert!(!measure_hover(&h.app, &ctx, &proj, Some(at)), "its eye is off");
     // The measurement reads from the setup's zero: move the zero, and the same point reads so.
     let sel = Sel::ToolpathPoint { operation: op.clone(), index: 0, point: Vec3::new(5.0, 6.0, 7.0) };
-    h.app.session.doc.manufacture.setups[0].wcs.origin = [1.0, 2.0, 3.0];
+    std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups[0].wcs.origin = [1.0, 2.0, 3.0];
     let r = h.app.session.measure_items(std::slice::from_ref(&sel));
     let p = &r["items"][0]["setup_position"];
     assert!((p[0].as_f64().unwrap() - 4.0).abs() < 1e-9 && (p[2].as_f64().unwrap() - 4.0).abs() < 1e-9, "{r}");
