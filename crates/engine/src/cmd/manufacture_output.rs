@@ -250,10 +250,14 @@ fn probe_note(probes: &[&Operation]) -> Option<String> {
 fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool, units: SheetUnits) -> PartIssues {
     // A probe cuts nothing: its operations are left out of the check and said in one plain line.
     let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
-    let probes: Vec<&Operation> = toolpaths.iter().filter_map(|(op, _)| probing(op)).collect();
+    // One with no toolpath has its own red line, and was checked against nothing.
+    let not_made = |t: &Toolpath| t.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
+    let (none, probes): (Vec<_>, Vec<_>) = toolpaths.iter().filter_map(|(op, t)| Some((probing(op)?, not_made(t)))).partition(|(_, none)| *none);
+    let probes: Vec<&Operation> = probes.into_iter().map(|(o, _)| o).collect();
     let mut warnings: Vec<String> = probe_note(&probes).into_iter().collect();
     // Not in red, but no clear mark in the tree either: not all of it was checked.
     let mut operations: Vec<(String, String)> = probes.iter().map(|o| (o.id.clone(), format!("{}: {PROBE_CHECKED}", o.name))).collect();
+    operations.extend(none.iter().map(|(o, _)| (o.id.clone(), format!("{} has no toolpath, so it is not checked", o.name))));
     let toolpaths: Vec<(String, Arc<Toolpath>)> = toolpaths.iter().filter(|(op, _)| probing(op).is_none()).cloned().collect();
     let toolpaths = toolpaths.as_slice();
     if toolpaths.is_empty() {

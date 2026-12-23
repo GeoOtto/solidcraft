@@ -1693,6 +1693,8 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
         (0.1, 18.0, [10.0, 75.0, 140.0]),
         (-3.0, 34.0, [10.0, 75.0, 140.0]),
         (-0.3, 18.0, [74.0, 75.0, 76.0]),
+        // Into the middle one's slope for 0.3.
+        (-3.3, 26.0, [72.0, 75.0, 78.0]),
         // Its tip's corner along the bosses' slopes, 0.004 off them.
         (-2.91, 26.0, [10.0, 75.0, 140.0]),
     ] {
@@ -1712,6 +1714,34 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
         // faces (SurfCAM row 39, 2026-12-23) was still being checked after an hour and a half.
         assert!(!want.0.is_empty() || got.1 < 2_000, "{off} off at {z}: {} cells", got.1);
     }
+    // Points all through the middle boss and about it, alone and together: never above the true
+    // distance, a gouge as deep as the exact part says, and on the side it says.
+    let exact = solid();
+    let slack = part.slack();
+    let points: Vec<Vec3> = (0..700)
+        .map(|i| {
+            let share = |of: f64| (f64::from(i) * of).fract();
+            Vec3::new(58.0 + 34.0 * share(0.618_033_988_7), 13.0 + 34.0 * share(0.754_877_666_2), 14.0 + 22.0 * share(0.569_840_291))
+        })
+        .collect();
+    let together = part.signed_distances(&points).unwrap();
+    let want = exact.signed_distances(&points).unwrap();
+    let all: Vec<usize> = (0..body.face_count()).collect();
+    // The exact part's own answer outside is a bound: the kernel's distance is held to there.
+    let off = exact.member_distances(0, &all, &points);
+    let mut inside = 0;
+    for (((&p, got), want), off) in points.iter().zip(together).zip(want).zip(off) {
+        let want = if want > 0.0 { off.unwrap() } else { want };
+        assert_eq!(got.to_bits(), part.signed_distance(p).unwrap().to_bits(), "{p:?}");
+        assert!(got <= want.max(-opts.tolerance) + slack, "{p:?}: {got} above {want}");
+        if want < -opts.tolerance - slack {
+            inside += 1;
+            assert!((got - want).abs() <= slack + 1e-3, "{p:?}: {got} for {want}");
+        } else if want > slack {
+            assert!(got >= -opts.tolerance, "{p:?}: {got} for {want}");
+        }
+    }
+    assert!((200..600).contains(&inside), "{inside}");
 }
 
 /// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.

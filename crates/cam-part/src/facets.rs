@@ -33,7 +33,7 @@
 //!   never missed (a point deeper than `gate` is deeper than that on the facets too), and one
 //!   is never reported that is not one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::api::record::brep::Curve;
@@ -407,42 +407,66 @@ impl FacetSolid {
         near.is_empty() || self.exact.member_distance(i, &near, p).is_some_and(|d| d > b.slack)
     }
 
-    /// [`FacetSolid::settled`] at `p` once each body `p` is surely inside, but whose bare faces
-    /// left its depth open, is measured to those of them that may be the nearest: NaN where that
-    /// too leaves it to the exact part. The exact part would measure every face, and first ask
-    /// where `p` lies (20 s for 2 mm of a cut into a bare spline face).
-    fn settled_by_the_bare(&self, p: Vec3) -> f64 {
+    /// [`FacetSolid::settled`] at each of `points` once each body it is surely inside, but whose
+    /// bare faces left its depth open, is measured to those of them that may be the nearest: NaN
+    /// where that too leaves it to the exact part. The exact part would measure every face, and
+    /// first ask where the point lies (20 s for 2 mm of a cut into a bare spline face).
+    ///
+    /// Points beside the same bare faces are solved for together: most of a solve for one point
+    /// goes to setting it up.
+    fn settled_by_the_bare(&self, points: &[(Vec3, Reading)]) -> Vec<f64> {
         if self.bodies.iter().all(|b| b.bare.is_empty()) {
-            return f64::NAN;
+            return vec![f64::NAN; points.len()];
         }
-        let mut best = Reading::NONE;
+        let mut best = vec![Reading::NONE; points.len()];
         for (i, (b, m)) in self.bodies.iter().zip(&self.exact.members).enumerate() {
-            let mut at = b.between(m, p);
-            if at.high < 0.0 && at.high - at.low > at.room + 1e-9 {
-                let n = b.nearest(p);
-                let reach = n.most + b.slack;
-                let near: Vec<usize> = b.bare.iter().copied().filter(|&f| bare_gap(m, &[f], p, reach) < reach).collect();
-                if let Some(d) = self.exact.member_distance(i, &near, p) {
-                    let (least, most) = (n.least.min(d), n.most.min(d));
-                    at = Reading { low: least.min(-most) - b.slack, mesh: -n.far.min(d), high: b.slack - least, room: at.room };
+            let mut beside: BTreeMap<Vec<usize>, Vec<(usize, Vec3, Nearest, Reading)>> = BTreeMap::new();
+            for (k, (&(p, whole), best)) in points.iter().zip(best.iter_mut()).enumerate() {
+                let at = self.own(b, m, p, whole);
+                // Nothing told which side `p` is on where the high end is above 0: how near the
+                // surface is may still say that it is no gouge.
+                let open = at.high < 0.0 || at.low < -self.gate;
+                if open && at.high - at.low > at.room + 1e-9 {
+                    let n = b.nearest(p);
+                    let reach = n.most + b.slack;
+                    let near: Vec<usize> = b.bare.iter().copied().filter(|&f| bare_gap(m, &[f], p, reach) < reach).collect();
+                    beside.entry(near).or_default().push((k, p, n, at));
+                } else {
+                    *best = best.min(at);
                 }
             }
-            best = best.min(at);
+            for (near, asked) in beside {
+                let at: Vec<Vec3> = asked.iter().map(|a| a.1).collect();
+                let depths = self.exact.member_distances(i, &near, &at);
+                for ((k, _, n, mut at), d) in asked.into_iter().zip(depths) {
+                    if let Some(d) = d {
+                        let (least, most) = (n.least.min(d), n.most.min(d));
+                        if at.high >= 0.0 {
+                            at.low = at.low.max(least.min(-most) - b.slack);
+                        } else {
+                            at = Reading { low: least.min(-most) - b.slack, mesh: -n.far.min(d), high: b.slack - least, room: at.room };
+                        }
+                    }
+                    if let Some(best) = best.get_mut(k) {
+                        *best = best.min(at);
+                    }
+                }
+            }
         }
-        self.settled(best)
+        best.into_iter().map(|at| self.settled(at)).collect()
     }
 
     /// The signed distance at `p` where each body the facets leave open has one plain face there
     /// ([`Facets::beside_one_face`]): NaN where one has not, or where what is left open may still
     /// be a gouge or not. A tool a hair under a floor (0.0004 in, George's comparison part 10)
     /// is all over in the band the facets leave open, and the kernel took minutes over it.
-    fn settled_by_one_face(&self, p: Vec3) -> f64 {
+    fn settled_by_one_face(&self, p: Vec3, whole: Reading) -> f64 {
         let mut best = (f64::INFINITY, f64::INFINITY);
         for (b, m) in self.bodies.iter().zip(&self.exact.members) {
             let (low, high) = match b.beside_one_face(m, p) {
                 Some(d) => (d, d),
                 None => {
-                    let at = b.between(m, p);
+                    let at = self.own(b, m, p, whole);
                     (at.low, at.high)
                 }
             };
@@ -452,10 +476,30 @@ impl FacetSolid {
         if best.0 >= -self.gate || best.1 - best.0 <= 0.0 { best.0 } else { f64::NAN }
     }
 
-    /// The signed distance at `p`, which the facets leave open.
-    fn left_open(&self, p: Vec3) -> f64 {
-        let d = self.settled_by_the_bare(p);
-        if d.is_nan() { self.settled_by_one_face(p) } else { d }
+    /// What the facets `b` of one body say at `p`, where all of them say `whole`: not worked out
+    /// again for a part of one body.
+    fn own(&self, b: &Facets, m: &Member, p: Vec3, whole: Reading) -> Reading {
+        if self.bodies.len() == 1 { whole } else { b.between(m, p) }
+    }
+
+    /// The signed distance at each of `points`, which the facets leave open, saying only what
+    /// stands with each.
+    fn left_open(&self, points: &[(Vec3, Reading)]) -> Vec<f64> {
+        let by_the_bare = self.settled_by_the_bare(points);
+        points.iter().zip(by_the_bare).map(|(&(p, at), d)| if d.is_nan() { self.settled_by_one_face(p, at) } else { d }).collect()
+    }
+
+    /// The signed distance at `p`, where the facets say `at`: theirs, or what else settles it, or
+    /// the exact part's.
+    fn or_exact(&self, p: Vec3, at: Reading) -> Result<f64, ObstacleError> {
+        let d = self.settled(at);
+        if !d.is_nan() {
+            return Ok(d);
+        }
+        match self.left_open(&[(p, at)]).first() {
+            Some(d) if !d.is_nan() => Ok(*d),
+            _ => self.exact.signed_distance(p),
+        }
     }
 
     /// What the facets say at `p`, and whether they leave it to the exact part: for tests.
@@ -907,6 +951,7 @@ impl Facets {
             (bare, if n.side != 0.0 && bare > n.most + self.slack { Some(n.side < 0.0) } else { self.within(m, p) })
         };
         let least = n.least.min(bare) - self.slack;
+        let within = within.or_else(|| self.within_beside(m, p, least));
         let most = n.most + self.slack;
         let low = (n.least - self.slack).min(-most);
         let room = 2.0 * self.slack + (n.most - n.least);
@@ -987,6 +1032,19 @@ impl Facets {
             let within = self.leaves(p, dir)?;
             self.bare.iter().filter_map(|&i| m.bounds.get(i)).all(|b| self.passes(m, b, p, dir)).then_some(within)
         })
+    }
+
+    /// [`Facets::within`] from beside `p`, where every look from `p` itself comes too near a bare
+    /// face: none of the surface is nearer than `clear` to `p`, so a point nearer than that is on
+    /// the same side of it.
+    fn within_beside(&self, m: &Member, p: Vec3, clear: f64) -> Option<bool> {
+        if !(clear > 0.0 && clear.is_finite()) {
+            return None;
+        }
+        let step = clear * 0.9;
+        [(0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0)]
+            .into_iter()
+            .find_map(|(x, y, z)| self.within(m, p + Vec3::new(x, y, z) * step))
     }
 
     /// Whether the ray from `p` along `dir` keeps further than the slack (and the loosest corner's
@@ -1515,11 +1573,7 @@ impl Obstacle for FacetSolid {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
-        let mut d = self.settled(self.on_facets(p));
-        if d.is_nan() {
-            d = self.left_open(p);
-        }
-        if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
+        self.or_exact(p, self.on_facets(p))
     }
 
     fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
@@ -1532,34 +1586,33 @@ impl Obstacle for FacetSolid {
         if at.low <= want && at.high > want && at.low >= -self.gate {
             return self.exact.signed_distance(p);
         }
-        let mut d = self.settled(at);
-        if d.is_nan() {
-            d = self.left_open(p);
-        }
-        if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
+        self.or_exact(p, at)
     }
 
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
         if let Some(p) = points.iter().find(|p| !p.is_finite()) {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
-        let mut out: Vec<f64> = points
-            .iter()
-            .map(|&p| {
-                let d = self.settled(self.on_facets(p));
-                if d.is_nan() { self.left_open(p) } else { d }
-            })
-            .collect();
-        let deep: Vec<usize> = out.iter().enumerate().filter(|&(_, d)| d.is_nan()).map(|(i, _)| i).collect();
-        if deep.is_empty() {
+        let read: Vec<(Vec3, Reading)> = points.iter().map(|&p| (p, self.on_facets(p))).collect();
+        let mut out: Vec<f64> = read.iter().map(|(_, at)| self.settled(*at)).collect();
+        let open = |out: &[f64]| -> Vec<usize> { out.iter().enumerate().filter(|(_, d)| d.is_nan()).map(|(i, _)| i).collect() };
+        let mut fill = |at: &[usize], ds: Vec<f64>| {
+            for (&i, d) in at.iter().zip(ds) {
+                if let Some(o) = out.get_mut(i) {
+                    *o = d;
+                }
+            }
+            open(&out)
+        };
+        let left = fill(&[], Vec::new());
+        if left.is_empty() {
             return Ok(out);
         }
-        let at: Vec<Vec3> = deep.iter().filter_map(|&i| points.get(i).copied()).collect();
-        let exact = self.exact.signed_distances(&at)?;
-        for (i, d) in deep.into_iter().zip(exact) {
-            if let Some(o) = out.get_mut(i) {
-                *o = d;
-            }
+        let asked: Vec<(Vec3, Reading)> = left.iter().filter_map(|&i| read.get(i).copied()).collect();
+        let left = fill(&left, self.left_open(&asked));
+        if !left.is_empty() {
+            let asked: Vec<Vec3> = left.iter().filter_map(|&i| points.get(i).copied()).collect();
+            fill(&left, self.exact.signed_distances(&asked)?);
         }
         Ok(out)
     }
@@ -1617,7 +1670,7 @@ impl Obstacle for FacetSolid {
             // reach clears no part of it until the parts are as small as the resolution, 100
             // times the work. The floor's own plane says at once how deep it can be.
             low = self.bodies.iter().zip(&self.exact.members).fold(f64::INFINITY, |least, (b, m)| {
-                let own = b.between(m, centre).low - half;
+                let own = self.own(b, m, centre, at).low - half;
                 least.min(if own < -self.gate { b.along_a_flat(m, min, max).map_or(own, |flat| own.max(flat)) } else { own })
             });
         }
