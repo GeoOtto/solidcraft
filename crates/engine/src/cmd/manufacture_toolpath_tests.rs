@@ -2890,7 +2890,7 @@ fn a_drill_starts_over_a_counterbore_not_cut_yet_and_down_in_one_already_cut() {
         // Not cut: 0.704 is the small hole's top, 1.04 the stock's.
         let (top, r, said) = start(&mut s, &drill);
         assert!((top - 0.704).abs() < 1e-6, "the depth stays measured from the hole's own top: {top}");
-        assert!(r >= 1.04 && r < 1.04 + 0.13, "R {r} is just over the stock's top");
+        assert!((1.04..1.04 + 0.13).contains(&r), "R {r} is just over the stock's top");
         assert!(said, "it says why it starts high");
         // Cut before it: down at the small hole, 0.0984 over it as it always was.
         let heights = json!({"top": 1.04 * IN, "bottom": 0.704 * IN, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
