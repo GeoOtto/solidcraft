@@ -1748,6 +1748,15 @@ fn a_tagged_copy_of_the_print_has_each_rows_number_beside_its_callout() {
         assert!(refused.is_err(), "{}: any case", out.display());
     }
     assert!(!approved.join("x.pdf").exists() && !folder.path().join("APPROVED_PRINTS").join("y.pdf").exists());
+    // Windows drops a folder name's trailing dots and spaces: these are that folder too.
+    for name in ["Approved_Prints.", "Approved_Prints ", "approved_prints. ."] {
+        let dir = folder.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("z.pdf");
+        let refused = s.execute("print.tagged_copy", &json!({"plane": plane, "pdf": print.to_string_lossy(), "out": out.to_string_lossy()}));
+        assert!(refused.is_err_and(|e| e.to_string().contains("Approved_Prints")), "{name:?}");
+        assert!(!out.exists());
+    }
     let other = folder.path().join("other.pdf");
     std::fs::write(&other, synthetic_print(&[(600.0, 300.0, "2.362")])).unwrap();
     let err = s

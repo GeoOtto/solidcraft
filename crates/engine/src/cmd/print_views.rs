@@ -340,7 +340,7 @@ mod desktop {
                 out.left.push(format!("page {n}: no view of the outside of this part was found"));
                 continue;
             }
-            let picture = solidcraft_io::print_render::render_page(&bytes, n, solidcraft_io::print_render::MAX_SIDE_PX).map_err(|e| e.to_string())?;
+            let picture = page_picture(&bytes, n)?;
             for (k, view) in found.iter().enumerate() {
                 let cut = cut_view(&picture, &lines, &page.spans, &found, k).map_err(|e| e.to_string())?;
                 let Some(reach) = reach(&bodies, toward_reader(view.axes)) else {
@@ -351,6 +351,18 @@ mod desktop {
             }
         }
         Ok(out)
+    }
+
+    /// The page drawn at full size, a few seconds waited for the print view's own drawings.
+    fn page_picture(bytes: &[u8], page: u32) -> std::result::Result<solidcraft_io::print_render::PagePicture, String> {
+        use solidcraft_io::print_render::{MAX_SIDE_PX, render_page, render_page_when_free};
+        for _ in 0..20 {
+            if let Some(picture) = render_page_when_free(bytes, page, MAX_SIDE_PX).map_err(|e| e.to_string())? {
+                return Ok(picture);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        render_page(bytes, page, MAX_SIDE_PX).map_err(|e| e.to_string())
     }
 
     /// The model direction of a signed axis (`3` is +z, `-1` is -x).

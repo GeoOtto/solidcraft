@@ -40,10 +40,12 @@ pub const MAX_RUNNING: usize = 2;
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 /// One drawing thread counted while it lives.
-struct Running;
+#[doc(hidden)]
+pub struct Running;
 
 impl Running {
-    fn start() -> Option<Running> {
+    /// Takes one of the [`MAX_RUNNING`] places until it is dropped; `None` when all are taken.
+    pub fn start() -> Option<Running> {
         RUNNING.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_RUNNING).then_some(n + 1)).ok().map(|_| Running)
     }
 }
@@ -65,10 +67,22 @@ pub struct PagePicture {
 /// Draw page `page` (from 1) of the print `bytes`, its longest side `side_px` pixels (at most
 /// [`MAX_SIDE_PX`]). Every failure is an error saying the page could not be drawn.
 pub fn render_page(bytes: &[u8], page: u32, side_px: u32) -> Result<PagePicture> {
+    render_page_when_free(bytes, page, side_px)?
+        .ok_or_else(|| IoError::Invalid(format!("page {page} could not be drawn: a drawing of a print is still running; try again in a moment")))
+}
+
+/// [`render_page`], with `None` when [`MAX_RUNNING`] drawings are still running: not a failure
+/// of this page, so the caller can ask again.
+pub fn render_page_when_free(bytes: &[u8], page: u32, side_px: u32) -> Result<Option<PagePicture>> {
     render_within(bytes, page, side_px, Duration::from_secs(DRAW_SECONDS))
 }
 
-fn render_within(bytes: &[u8], page: u32, side_px: u32, limit: Duration) -> Result<PagePicture> {
+/// Whether every place for a drawing is taken, so a caller can wait before it reads the print.
+pub fn all_busy() -> bool {
+    RUNNING.load(Ordering::Acquire) >= MAX_RUNNING
+}
+
+fn render_within(bytes: &[u8], page: u32, side_px: u32, limit: Duration) -> Result<Option<PagePicture>> {
     let not_drawn = |why: &str| IoError::Invalid(format!("page {page} could not be drawn: {why}"));
     if bytes.len() > MAX_PRINT_BYTES {
         return Err(not_drawn(&format!("the print is larger than {} MB", MAX_PRINT_BYTES >> 20)));
@@ -78,7 +92,7 @@ fn render_within(bytes: &[u8], page: u32, side_px: u32, limit: Duration) -> Resu
     }
     let side = side_px.clamp(16, MAX_SIDE_PX);
     let Some(running) = Running::start() else {
-        return Err(not_drawn("a drawing of a print is still running; try again in a moment"));
+        return Ok(None);
     };
     let owned = bytes.to_vec();
     let (tx, rx) = mpsc::channel();
@@ -91,7 +105,7 @@ fn render_within(bytes: &[u8], page: u32, side_px: u32, limit: Duration) -> Resu
         return Err(not_drawn(&e.to_string()));
     }
     match rx.recv_timeout(limit) {
-        Ok(drawn) => drawn.map_err(|why| not_drawn(&why)),
+        Ok(drawn) => drawn.map(Some).map_err(|why| not_drawn(&why)),
         Err(mpsc::RecvTimeoutError::Timeout) => Err(not_drawn(&format!("it took longer than {} s", limit.as_secs()))),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(not_drawn("the drawing stopped")),
     }

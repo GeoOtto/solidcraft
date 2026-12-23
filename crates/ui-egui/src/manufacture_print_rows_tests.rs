@@ -197,6 +197,13 @@ fn a_scanned_prints_rows_show_their_piece_of_the_picture() {
                 .unwrap_or_default()
         })
     };
+    // A row's picture shows under its line once it is opened.
+    assert!(pictures().is_empty(), "nothing is drawn for a closed row");
+    let plane = CARD.with(|c| c.borrow().as_ref().and_then(|k| k.reply.as_ref().ok()?["prints"][0]["plane"].as_u64())).unwrap();
+    for row in &scanned {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, row["number"].as_u64().unwrap())));
+        h.frames(2);
+    }
     let shown = pictures();
     assert_eq!(shown.len(), scanned.len(), "{shown:?}");
     assert!(shown.iter().all(|p| p.as_ref().is_ok_and(|[w, hh]| *w > 0 && *w < 400 && *hh > 0 && *hh < 200)), "{shown:?}");
@@ -449,9 +456,99 @@ fn sizes_outside_the_limits_are_kept_apart_and_a_repeated_size_shows_once() {
     assert_eq!(fits, [(1, 34.295), (3, 34.2)]);
     assert_eq!(outside, [(0, 34.5), (4, 34.02)]);
     assert_eq!(list::check_of(&two, false, &len), list::Check::Look);
+    // What a line lights on the model is what it shows and accepts, not whichever size is first.
+    assert_eq!(list::sizes_shown(&two, &len), [1, 3]);
+    assert_eq!(list::sizes_shown(&row(&[34.5, 34.295, 34.295]), &len), [1]);
+    assert_eq!(list::sizes_shown(&row(&[34.5, 34.02]), &len), [0, 1], "none fits: the ones it says are outside");
+    let limits = |lower: Value, upper: Value| {
+        let mut row = row(&[34.295]);
+        (row["lower_mm"], row["upper_mm"]) = (lower, upper);
+        list::limits_text(&row, &len)
+    };
+    assert_eq!(limits(Value::Null, json!(0.13)).as_deref(), Some("At most 34.420"));
+    assert_eq!(limits(json!(-0.13), Value::Null).as_deref(), Some("At least 34.160"));
+    assert_eq!(limits(Value::Null, Value::Null), None);
     assert_eq!(list::check_of(&row(&[34.5, 34.295, 34.295]), false, &len), list::Check::Accept(Some(1)));
     let mut bare = row(&[34.295]);
     bare["tolerance_from"] = Value::Null;
     assert_eq!(list::check_of(&bare, false, &len), list::Check::Look, "no tolerance: a person types one or accepts it as a note");
     assert_eq!(list::check_of(&bare, true, &len), list::Check::Accept(Some(0)));
+}
+
+/// A drilled block with its two-callout print read onto it, the list open and its PDF known.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_print_on_a_block(folder: &std::path::Path) -> (crate::scenario::Harness, u64, String) {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    let path = folder.join("2-99995_Rev_A.pdf").to_string_lossy().into_owned();
+    std::fs::write(&path, tiny_print(&[(300.0, 500.0, "1.575"), (600.0, 300.0, "2.362")])).unwrap();
+    let plane = h.app.run("print.read", json!({"path": path})).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    PDFS.with(|c| c.borrow_mut().insert((h.app.session.document_id.clone(), plane), path.clone()));
+    (h, plane, path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn press(h: &mut crate::scenario::Harness, ask: Ask) {
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    run_ask(&mut h.app, &mut card, ask);
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_page_waits_for_other_drawings_and_then_appears() {
+    use solidcraft_engine::io::print_render::{MAX_RUNNING, Running};
+    let folder = std::env::temp_dir().join(format!("print-view-busy-{}", std::process::id()));
+    let (mut h, plane, _) = read_print_on_a_block(&folder);
+    // Every place for a drawing taken, as when pages are turned quickly.
+    let mut held = Vec::new();
+    while held.len() < MAX_RUNNING {
+        match Running::start() {
+            Some(place) => held.push(place),
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    press(&mut h, Ask::ViewPrint { plane });
+    for _ in 0..40 {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(crate::manufacture_print_view::error(), None, "waiting is not a failure");
+        assert!(crate::manufacture_print_view::shown().is_none(), "nothing to show yet");
+    }
+    drop(held);
+    let drawn = (0..1000).any(|_| {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        matches!(crate::manufacture_print_view::shown(), Some((_, true)))
+    });
+    assert!(drawn, "the page appears once the others are done: {:?}", crate::manufacture_print_view::error());
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_tagged_copy_starts_outside_the_approved_prints_and_is_written_on_a_worker() {
+    let part = std::env::temp_dir().join(format!("print-tagged-{}", std::process::id()));
+    let approved = part.join("Approved_Prints");
+    let name = |pdf: std::path::PathBuf| std::path::PathBuf::from(tagged_name(&pdf.to_string_lossy()));
+    assert_eq!(name(approved.join("a.pdf")), part.join("a_Tagged.pdf"), "the part's folder, not the approved prints");
+    assert_eq!(name(part.join("a.pdf")), part.join("a_Tagged.pdf"));
+
+    let (mut h, plane, path) = read_print_on_a_block(&approved);
+    let out = tagged_name(&path);
+    write_tagged(&mut h.app, plane, &path, &out);
+    let done = (0..1000).any(|_| {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        TAGGING.with(|t| t.borrow().is_none())
+    });
+    assert!(done, "the worker's answer is taken");
+    assert!(std::path::Path::new(&out).is_file(), "written: {out}");
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&part);
 }

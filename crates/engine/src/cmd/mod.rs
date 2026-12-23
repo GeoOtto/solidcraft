@@ -405,6 +405,8 @@ pub use print_accept::fail_next_accept_after_dimension;
 pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input, find_print as print_find_ahead};
 pub use print_read::read_ahead as print_read_ahead;
 #[cfg(not(target_arch = "wasm32"))]
+pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
+#[cfg(not(target_arch = "wasm32"))]
 pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input};
 pub use print_views::{slid as print_view_slid, stands_off as print_view_stands_off};
 pub(crate) use script::step_params;

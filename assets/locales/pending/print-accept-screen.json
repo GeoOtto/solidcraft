@@ -17,7 +17,7 @@
     "prefs.manufacture.customers_folder_help": "The folder with one folder per customer, each holding its parts' folders. Read print looks there for the part's approved print. Empty: Read print looks only beside the job's programs and the design.",
     "ui.cam.print": "Print",
     "ui.cam.print_counts": "{ok} OK'd, {waiting} waiting",
-    "ui.cam.print_none": "No customer print on the model yet. Read one on the Print Callouts card.",
+    "ui.cam.print_none": "No customer print on the model yet. Read one in the Print Callouts panel.",
     "ui.cam.print_show_tip": "Shows or hides this print's callouts and accepted dimensions on the model.",
     "ui.print_rows.accept": "Accept",
     "ui.print_rows.accept_all_tip": "Accepts the rows that fit the model inside the print's limits with only one size. Rows outside the limits, or where more than one size fits, wait for you.",

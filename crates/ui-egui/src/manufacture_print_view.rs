@@ -26,6 +26,11 @@ const TAG_RADIUS: f32 = 8.0;
 const TAG_GAP: f32 = 2.0;
 /// How wide the print first shows, points.
 const VIEW_WIDTH: f32 = 720.0;
+/// How soon a page is asked for again while other drawings run, seconds.
+const ASK_AGAIN_S: f64 = 0.25;
+/// How long a page waits for other drawings before the view says so, seconds: longer than a
+/// drawing is given ([`solidcraft_engine::io::print_render::DRAW_SECONDS`]).
+const LONGEST_WAIT_S: f64 = 30.0;
 /// The most memory the drawn pages kept for going back to them may take, bytes (about eight
 /// pages at [`SIDE_PX`]).
 const KEPT_BYTES: usize = 128 << 20;
@@ -38,6 +43,8 @@ enum Fail {
     NoFingerprint,
     OtherPdf,
     Draw(String),
+    /// Every place for a drawing is taken (pages turned quickly): asked again shortly.
+    Busy,
 }
 
 type Drawn = Result<solidcraft_engine::io::print_render::PagePicture, Fail>;
@@ -51,6 +58,10 @@ struct View {
     sha: String,
     picture: Option<Result<egui::TextureHandle, String>>,
     drawing: Option<Receiver<Drawn>>,
+    /// While other drawings run: since when this page waits, and when it is asked for again.
+    waiting: Option<(f64, f64)>,
+    /// Shown as large as the space over the model takes, to read a big sheet.
+    large: bool,
     /// Where the page was drawn last frame, on screen.
     shown: Option<egui::Rect>,
 }
@@ -112,7 +123,18 @@ pub(crate) struct Linked {
 pub(crate) fn open_view(app: &SolveApp, plane: u64, pdf: String, sha: String, page: u32) {
     // Another print opened in its place reads its file afresh too.
     KEPT.with(|k| k.borrow_mut().clear());
-    let view = View { document: app.session.document_id.clone(), plane, page, pdf, sha, picture: None, drawing: None, shown: None };
+    let view = View {
+        document: app.session.document_id.clone(),
+        plane,
+        page,
+        pdf,
+        sha,
+        picture: None,
+        drawing: None,
+        waiting: None,
+        large: false,
+        shown: None,
+    };
     VIEW.with(|v| *v.borrow_mut() = Some(view));
 }
 
@@ -147,23 +169,33 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     let mut linked = Linked::default();
     let mut go_to: Option<u32> = None;
     let page = view.page;
+    // Over the model, clear of the docked panels: the list stays in sight beside it.
+    let room = crate::shell::content_rect(app, app.viewport.rect.unwrap_or_else(|| ctx.content_rect()));
+    let mut large = view.large;
+    let width = if large { large_width(room.size(), view.shown) } else { VIEW_WIDTH };
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_print_view"), "measure", &title)
-        .placed(egui::Align2::RIGHT_TOP, ctx.content_rect().right_top() + egui::vec2(-16.0, 64.0))
+        .placed(egui::Align2::RIGHT_TOP, room.right_top() + egui::vec2(-16.0, 16.0))
         .actions("", tr!("ui.close"), None)
-        .cards(VIEW_WIDTH / 240.0)
+        .cards(width / Tokens::get().form_card_width)
         .show(ctx, true, |ui| {
-            if pages.len() > 1 {
-                ui.horizontal(|ui| {
-                    for p in &pages {
-                        ui.push_id(("print_view_page", *p), |ui| {
-                            let label = tr!("ui.print_view.page", page = &p.to_string());
-                            if ui_kit::button(ui, label, ui_kit::Button::Enabled(*p != page)).clicked() {
-                                go_to = Some(*p);
-                            }
-                        });
-                    }
-                });
-            }
+            ui.horizontal_wrapped(|ui| {
+                let (label, tip) = if large {
+                    (tr!("ui.print_view.smaller"), tr!("ui.print_view.smaller_tip"))
+                } else {
+                    (tr!("ui.print_view.larger"), tr!("ui.print_view.larger_tip"))
+                };
+                if ui_kit::icon_label_button(ui, label, "zoom", true, false).on_hover_text(tip).clicked() {
+                    large = !large;
+                }
+                for p in pages.iter().filter(|_| pages.len() > 1) {
+                    ui.push_id(("print_view_page", *p), |ui| {
+                        let label = tr!("ui.print_view.page", page = &p.to_string());
+                        if ui_kit::button(ui, label, ui_kit::Button::Enabled(*p != page)).clicked() {
+                            go_to = Some(*p);
+                        }
+                    });
+                }
+            });
             ui_kit::text(ui, tr!("ui.print_view.key"), ui_kit::Text::Note("print_view_key"));
             match &view.picture {
                 None => {
@@ -183,7 +215,9 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
         view.page = p;
         view.picture = None;
         view.drawing = None;
+        view.waiting = None;
     }
+    view.large = large;
     if closed || action == ui_kit::Action::Cancel {
         KEPT.with(|k| k.borrow_mut().clear());
     } else {
@@ -196,7 +230,16 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
 }
 
 fn view_busy() -> bool {
-    VIEW.with(|v| v.borrow().as_ref().is_some_and(|k| k.drawing.is_some()))
+    VIEW.with(|v| v.borrow().as_ref().is_some_and(|k| k.drawing.is_some() || k.waiting.is_some()))
+}
+
+/// The width that shows the whole page as large as `room` (the space over the model) takes; the
+/// page's shape is what was `shown` last frame.
+fn large_width(room: egui::Vec2, shown: Option<egui::Rect>) -> f32 {
+    // Around the page: the window's own edges, and its title, buttons, note and footer.
+    let (across, down) = (room.x - 32.0, room.y - 200.0);
+    let shape = shown.map_or(1.5, |r| r.width() / r.height().max(1.0));
+    across.min(down * shape + 32.0).max(VIEW_WIDTH.min(across)).max(320.0)
 }
 
 /// Start the page's drawing on a worker, or take its picture once drawn.
@@ -214,6 +257,15 @@ fn draw_page(ctx: &egui::Context, view: &mut View) {
         match rx.try_recv() {
             Ok(drawn) => {
                 view.drawing = None;
+                let now = ctx.input(|i| i.time);
+                if matches!(drawn, Err(Fail::Busy)) {
+                    let since = view.waiting.map_or(now, |(since, _)| since);
+                    if now - since < LONGEST_WAIT_S {
+                        view.waiting = Some((since, now + ASK_AGAIN_S));
+                        return;
+                    }
+                }
+                view.waiting = None;
                 view.picture = Some(match drawn {
                     Ok(p) => {
                         let image = egui::ColorImage::from_rgba_unmultiplied([p.width as usize, p.height as usize], &p.rgba);
@@ -232,10 +284,15 @@ fn draw_page(ctx: &egui::Context, view: &mut View) {
         }
         return;
     }
+    if view.waiting.is_some_and(|(_, again)| ctx.input(|i| i.time) < again) {
+        return;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let (pdf, sha, page) = (view.pdf.clone(), view.sha.clone(), view.page);
+    // Never a picture bigger than the graphics card takes: egui panics on one that is.
+    let side = SIDE_PX.min(u32::try_from(ctx.input(|i| i.max_texture_side)).unwrap_or(SIDE_PX));
     let started = std::thread::Builder::new().name("print-view".to_owned()).spawn(move || {
-        let _ = tx.send(read_and_draw(&pdf, &sha, page));
+        let _ = tx.send(read_and_draw(&pdf, &sha, page, side));
     });
     match started {
         Ok(_) => view.drawing = Some(rx),
@@ -244,9 +301,14 @@ fn draw_page(ctx: &egui::Context, view: &mut View) {
 }
 
 /// The print's bytes, checked against the fingerprint the list was read with, and its page drawn.
-fn read_and_draw(path: &str, sha: &str, page: u32) -> Drawn {
+fn read_and_draw(path: &str, sha: &str, page: u32, side: u32) -> Drawn {
     use sha2::{Digest, Sha256};
+    use solidcraft_engine::io::print_render;
     use std::io::Read;
+    // Asked before the file is read: a print on a share is not read again for every ask.
+    if print_render::all_busy() {
+        return Err(Fail::Busy);
+    }
     if sha.is_empty() {
         return Err(Fail::NoFingerprint);
     }
@@ -259,7 +321,7 @@ fn read_and_draw(path: &str, sha: &str, page: u32) -> Drawn {
     if got != sha {
         return Err(Fail::OtherPdf);
     }
-    solidcraft_engine::io::print_render::render_page(&bytes, page, SIDE_PX).map_err(|e| Fail::Draw(e.to_string()))
+    print_render::render_page_when_free(&bytes, page, side).map_err(|e| Fail::Draw(e.to_string()))?.ok_or(Fail::Busy)
 }
 
 fn said(fail: Fail) -> String {
@@ -268,6 +330,7 @@ fn said(fail: Fail) -> String {
         Fail::TooBig => tr!("ui.print_rows.too_big", size = &(MAX_PRINT_BYTES >> 20).to_string()).to_string(),
         Fail::NoFingerprint => tr!("ui.print_rows.no_fingerprint").to_string(),
         Fail::OtherPdf => tr!("ui.print_rows.other_pdf").to_string(),
+        Fail::Busy => tr!("ui.print_view.busy").to_string(),
     }
 }
 
