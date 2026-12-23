@@ -29,17 +29,18 @@ fn now() -> Stamp {
     Stamp { year: u32::try_from(t.year()).unwrap_or(0), month: t.month(), day: t.day(), hour: t.hour(), minute: t.minute() }
 }
 
-/// Files `programs` (name and text) in `op_folder`, the `OP<op>` folder of the job's sheet folder,
-/// both of which are there. Returns a line for each program moved to the archive. A failure leaves
+/// Files `programs` (name and text) in `op_folder`, the `OP<op>` folder of the job's sheet folder
+/// (an archived name says OP0 for a setup with no op number), both of which are there. Returns a line for each program moved to the archive. A failure leaves
 /// the program that was there in its place.
-pub(super) fn file_programs(op: u32, op_folder: &Path, programs: &[(String, &str)]) -> Result<Vec<String>> {
+pub(super) fn file_programs(op: Option<u32>, op_folder: &Path, programs: &[(String, &str)]) -> Result<Vec<String>> {
+    let op = op.unwrap_or(0).to_string();
     let sheet_folder = op_folder.parent().unwrap_or(op_folder);
     let gcode = listing(sheet_folder)?;
     let op_listing = listing(op_folder)?;
     let archive = solidcraft_cam_sheet::filing::find_archive_folder(&gcode).map_or_else(|| Ok(Vec::new()), |a| listing(&sheet_folder.join(a)))?;
     let when = now();
     let names: Vec<String> = programs.iter().map(|(n, _)| n.clone()).collect();
-    let plan = filing_plan(&op.to_string(), &names, &op_listing, &gcode, &archive, when);
+    let plan = filing_plan(&op, &names, &op_listing, &gcode, &archive, when);
     let archive_folder = sheet_folder.join(&plan.archive_folder);
     let mut notes = plan.warnings;
     for step in plan.steps {
@@ -53,7 +54,7 @@ pub(super) fn file_programs(op: u32, op_folder: &Path, programs: &[(String, &str
             FileStep::Replace { staged, .. } => {
                 // Named from the archive as it is now: another PC may have archived this same
                 // program since the plan was made, and a rename would write over it.
-                let to = archive_folder.join(archive_name(&op.to_string(), file, when, &listing(&archive_folder)?));
+                let to = archive_folder.join(archive_name(&op, file, when, &listing(&archive_folder)?));
                 replace(&path, &op_folder.join(staged), &to, text)?;
                 notes.push(format!("the {file} that was there is now {}", to.display()));
             }

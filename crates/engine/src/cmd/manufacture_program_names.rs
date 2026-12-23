@@ -28,21 +28,26 @@ pub(super) struct ProgramNames {
     pub alerts: Vec<String>,
 }
 
+/// The first number for a setup with no op number: the post goes through and says it in red.
+const NO_OP_NUMBER: u32 = 1;
+
 /// One setup of the job that posts, as the standard names it.
 struct Named<'a> {
     setup: &'a Setup,
-    name: ProgramName,
+    /// `None` for a setup with no op number, which has no standard name.
+    name: Option<ProgramName>,
     notes: Vec<String>,
     /// The number its name gives, or why it gives none.
     standard: Result<u32, String>,
 }
 
 impl Named<'_> {
-    /// The number to ask for: the rule's, else the op's own.
+    /// The number to ask for: the rule's, else the op's own, else [`NO_OP_NUMBER`].
     fn wanted(&self) -> u32 {
-        match &self.standard {
-            Ok(n) if *n > 0 => *n,
-            _ => self.name.op.parse().unwrap_or(MAX_PROGRAM_NUMBER).clamp(1, MAX_PROGRAM_NUMBER),
+        match (&self.standard, &self.name) {
+            (Ok(n), _) if *n > 0 => *n,
+            (_, Some(name)) => name.op.parse().unwrap_or(MAX_PROGRAM_NUMBER).clamp(1, MAX_PROGRAM_NUMBER),
+            (_, None) => NO_OP_NUMBER,
         }
     }
 }
@@ -84,11 +89,13 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
         .setups
         .iter()
         .filter(|x| x.id == setup.id || x.operations.iter().any(|o| !o.suppressed))
-        .filter_map(|x| {
-            let op = op_number(x, &s.cam_job)?;
+        .map(|x| {
+            let Some(op) = op_number(x, &s.cam_job) else {
+                return Named { setup: x, name: None, notes: Vec::new(), standard: Ok(NO_OP_NUMBER) };
+            };
             let (name, notes) = naming::setup_program(part.as_deref().unwrap_or_default(), op, &x.name, probe_only(x));
             let standard = filing::o_number(&name.op, name.stage);
-            Some(Named { setup: x, name, notes, standard })
+            Named { setup: x, name: Some(name), notes, standard }
         })
         .collect();
     let mut given = filing::job_numbers(&job.iter().map(|x| (x.wanted(), programs_of(m, x.setup))).collect::<Vec<_>>());
@@ -104,11 +111,13 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
         }
         out.numbers = vec![n];
     }
-    let Some(this) = at.and_then(|at| job.get(at)) else {
-        return if out.numbers.is_empty() { Err("give `program_number`, or an op number on the setup".into()) } else { Ok(out) };
-    };
     let Some(number) = out.numbers.first().copied() else {
         return Err("every program number is taken: give `program_number`".into());
+    };
+    let Some(this) = at.and_then(|at| job.get(at)) else { return Ok(out) };
+    let Some(name) = &this.name else {
+        out.alerts.push(format!("no op number on {}: posted as {}. Put OP and its number in the setup's name", setup.name, filing::o_word(number)));
+        return Ok(out);
     };
     out.notes.extend(this.notes.iter().cloned());
     if asked.is_none() {
@@ -123,14 +132,16 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
             Ok(_) => {}
         }
     }
-    let same = |x: &&Named<'_>| x.setup.id != setup.id && x.name.to_string().eq_ignore_ascii_case(&this.name.to_string());
+    let same = |x: &&Named<'_>| {
+        x.setup.id != setup.id && x.name.as_ref().is_some_and(|n| n.to_string().eq_ignore_ascii_case(&name.to_string()))
+    };
     if let Some(other) = job.iter().find(same) {
-        let op = &this.name.op;
+        let op = &name.op;
         out.alerts.push(format!(
-            "{} posts under the same program name as {}, {}: name the setups OP{op}-1 and OP{op}-2",
-            other.setup.name, setup.name, this.name
+            "{} posts under the same program name as {}, {name}: name the setups OP{op}-1 and OP{op}-2",
+            other.setup.name, setup.name
         ));
     }
-    out.name = (!this.name.part.is_empty()).then(|| this.name.clone());
+    out.name = (!name.part.is_empty()).then(|| name.clone());
     Ok(out)
 }

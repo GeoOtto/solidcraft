@@ -433,6 +433,35 @@ fn posting_to_a_path_writes_beside_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// George, 2026-12-08: Post goes through and says what is wrong. No op number is no reason to
+/// refuse: the program gets a number no other setup has and a folder of its own, said in red.
+#[test]
+fn a_setup_with_no_op_number_still_posts() {
+    let (mut s, setup, _) = session_with_setup("Setup 1");
+    with_machine(&mut s, &setup);
+    let gcode = scratch("no-op");
+    run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
+    let said = |r: &Value| r["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("no op number on Setup 1: posted as O00001"));
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(said(&r), "{r}");
+    let file = std::path::PathBuf::from(r["program"].as_str().unwrap());
+    assert_eq!(file.parent().unwrap(), gcode.join("No op number"));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("O00001"));
+    // With a path but no number, the same number and the same line.
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": gcode.join("mine.nc").to_string_lossy()}));
+    assert!(said(&r), "{r}");
+    assert!(std::fs::read_to_string(gcode.join("mine.nc")).unwrap().contains("O00001"));
+    // A second setup with no op number never takes the first one's.
+    let mut other = s.doc.manufacture.setups[0].clone();
+    other.id = "second".into();
+    other.name = "Setup 2".into();
+    let names = |s: &Session, x: &solidcraft_doc::manufacture::model::Setup| super::super::manufacture_program_names::program_names(s, x, None).unwrap().numbers;
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.push(other.clone());
+    let first = s.doc.manufacture.setups[0].clone();
+    assert_eq!((names(&s, &first), names(&s, &other)), (vec![1], vec![2]));
+    let _ = std::fs::remove_dir_all(&gcode);
+}
+
 #[test]
 fn posting_refuses_what_it_cannot_file() {
     let (mut s, setup, _) = session_with_setup("Setup 1");
@@ -446,11 +475,7 @@ fn posting_refuses_what_it_cannot_file() {
     // No sheet folder and no path.
     let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": 1}));
     assert!(e.contains("sheet folder"), "{e}");
-    // A sheet folder but no op number anywhere.
-    let gcode = scratch("no-op");
-    run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
-    let e = refused(&mut s, "cam.post", json!({"setup": setup, "program_number": 1}));
-    assert!(e.contains("op number"), "{e}");
+    let gcode = scratch("missing-folder");
     // A sheet folder that does not exist is never made.
     let missing = gcode.join("not here");
     run(&mut s, "cam.job.set", json!({"sheet_folder": missing.to_string_lossy(), "op": 30}));
