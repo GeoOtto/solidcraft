@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_cam_fixture::StockBox;
+use solidcraft_cam_fixture::holding::stock_holding;
+pub use solidcraft_cam_fixture::holding::{JawsAbove, JawsOver};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Setup, Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::record::brep::Curve;
 
-use super::manufacture::{from_wcs, setup_preview, stock_box};
+use super::manufacture::{from_wcs, part_bounds, setup_preview, stock_box};
 use crate::Session;
 
 /// Shorter than this (as a unit vector's length) is no direction.
@@ -168,6 +170,8 @@ pub struct Preview {
     /// The setup itself, and its stock's box when the stock is a body or an earlier setup's
     /// result: what its fixtures are drawn from.
     pub made: Option<Arc<(Setup, Option<StockBox>)>>,
+    /// The vises whose jaws stand above the stock or the part, by the library's jaw heights.
+    pub jaws_above: Vec<JawsAbove>,
 }
 
 /// A joint point of a fixture in the setup, to draw and click.
@@ -238,6 +242,13 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
             .into_iter()
             .map(|j| ShownJoint { on: j.on, station: j.station, at: from_wcs(w, j.frame.origin), holds: j.holds })
             .collect();
+        let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
+        if !held.holds.is_empty()
+            && let Ok((_, top)) = solidcraft_cam_fixture::stock_bounds(&setup.stock, box_of)
+        {
+            let part = part_bounds("cam.setup.create", s, w, &setup.part_bodies).ok().map(|(_, max)| max[2]);
+            out.jaws_above = held.jaws_above(top[2], part);
+        }
     }
     out.made = Some(Arc::new((setup, box_of)));
     Ok(out)

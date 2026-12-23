@@ -1626,6 +1626,39 @@ fn a_setup_with_nothing_holding_the_stock_says_so_twice() {
     assert_eq!((checks.line.as_str(), checks.then, lines.len()), (tr!("ui.cam.setup_ready"), Then::Nothing, 0));
 }
 
+/// Bill, 2026-12-23: a Kurt on 1.5 in stock stood above it and the form said "Ready to save". The
+/// grip starts under the stock's top and follows it; one typed too deep is said over Save.
+#[test]
+fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    crate::manufacture_fixture_build::add(&h.app.session.doc, &mut f.workholding, &crate::manufacture_fixture_build::tests::vise());
+    let panel = Panel::new(340.0);
+    let draw = |h: &mut Harness, f: &mut SetupForm| {
+        for _ in 0..3 {
+            panel.frame(&mut h.app, f, Vec::new());
+        }
+        let grip = length_input::eval(&h.app.session.doc, &f.workholding.uses[0].grip, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+        (f.workholding.stock_height.unwrap(), grip, setup_checks(&h.app.session.doc, f))
+    };
+    let (height, grip, (checks, _)) = draw(&mut h, &mut f);
+    assert!(grip < height && grip >= height / 2.0 - 1e-3, "{grip} in {height}");
+    assert_eq!(checks.line, tr!("ui.cam.setup_ready"));
+    f.stock.top = "10 mm".into();
+    let (taller, deeper, _) = draw(&mut h, &mut f);
+    assert!(taller > height && deeper > grip && deeper < taller, "{deeper} in {taller}");
+    // The whole jaw, 40 mm, typed on stock that is not as tall.
+    f.workholding.uses[0].grip = "40 mm".into();
+    let (height, _, (checks, lines)) = draw(&mut h, &mut f);
+    assert!(height < 39.0, "{height}");
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_stock", name = "VISE", by = tenths(&h.app.session.doc, 40.0 - height)));
+    assert!(checks.tone == ui_kit::StatusTone::Warning && lines.iter().all(|l| !l.red), "said, never in the way of Save");
+    // Between the part's top and the stock's.
+    f.workholding.uses[0].grip = format!("{} mm", height - 5.0);
+    let (_, _, (checks, _)) = draw(&mut h, &mut f);
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = tenths(&h.app.session.doc, 5.0)));
+}
+
 /// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on
 /// the last one's (George, 2026-12-23: nothing blank, and never one picked for him).
 #[test]
