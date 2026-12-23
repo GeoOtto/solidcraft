@@ -468,7 +468,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         offset_place: offset_place_text(&app.session.doc, &s["offset_place"]),
         offset_place_was: offset_place_text(&app.session.doc, &s["offset_place"]),
         place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
-        stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
+        stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups).with_casting(app),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
         machine: Some(s["machine"].as_str().unwrap_or_default().to_string()),
@@ -584,6 +584,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             open(app);
         }
     }
+    crate::manufacture_casting_form::tick(app);
     let Some(mut w) = app.manufacture.take() else { return };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
@@ -1316,6 +1317,10 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
         probe.place = place;
     }
     probe.preview = None;
+    // Until the casting has its first change, the setup is drawn round the part.
+    if probe.stock.is_casting() && probe.stock.casting.copies.is_empty() {
+        probe.stock.casting.copies.clone_from(&probe.place.part);
+    }
     // Save waits for a machine to be picked; the drawing doesn't.
     if probe.machine.is_none() {
         probe.machine = probe.machines.first().map(|(id, _)| id.clone());
@@ -1349,6 +1354,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     crate::manufacture_setup::show_model(ui, &mut f.place);
     let stock_was = f.stock.stock_bodies().to_vec();
     let kind_was = f.stock.kind;
+    // The casting stock is a copy of the part as ticked now.
+    f.stock.casting.part.clone_from(&f.place.part);
+    let casting_tool = f.stock.casting.tool;
+    let changes_were = f.stock.casting.changes.clone();
     crate::manufacture_stock::show(app, ui, &mut f.stock);
     let selection = f.stock.stock_type() == crate::manufacture_stock::StockType::Body;
     if f.stock.kind != kind_was {
@@ -1361,6 +1370,28 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         crate::manufacture_setup::pick_row(ui, &mut f.place, PickFor::Stock);
     } else if f.place.pick == Some(PickFor::Stock) {
         f.place.pick = None;
+    }
+    // One thing at a time takes the clicks in the view: the casting's tools or the placement.
+    if !f.stock.is_casting() {
+        f.stock.casting.tool = None;
+    } else if f.stock.casting.tool.is_some() && casting_tool.is_none() {
+        f.place.pick = None;
+    } else if f.place.pick.is_some() {
+        f.stock.casting.tool = None;
+    }
+    // The copies are the stock, never offered as the part.
+    if f.stock.is_casting() {
+        let copies = &f.stock.casting.copies;
+        f.place.bodies.retain(|b| !copies.contains(b));
+        for copy in copies {
+            if !f.stock.bodies.contains(copy) {
+                f.stock.bodies.push(copy.clone());
+            }
+        }
+    }
+    // The copy changed under the same name: the setup is drawn round it as it is now.
+    if f.stock.casting.changes != changes_were {
+        f.preview = None;
     }
     crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.

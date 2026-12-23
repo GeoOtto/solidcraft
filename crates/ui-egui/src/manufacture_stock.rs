@@ -20,7 +20,7 @@ use crate::length_input;
 use crate::ui_kit;
 
 /// The stock types, in the picker's order, with their label ids.
-pub const STOCK_TYPES: [(StockType, &str); 10] = [
+pub const STOCK_TYPES: &[(StockType, &str)] = &[
     (StockType::RelativeBox, "ui.cam.stock_relative_box"),
     (StockType::FixedBox, "ui.cam.stock_fixed_box"),
     (StockType::RelativeDovetail, "ui.cam.stock_relative_dovetail"),
@@ -30,6 +30,7 @@ pub const STOCK_TYPES: [(StockType, &str); 10] = [
     (StockType::RelativeTube, "ui.cam.stock_relative_tube"),
     (StockType::FixedTube, "ui.cam.stock_fixed_tube"),
     (StockType::Body, "ui.cam.stock_body"),
+    (StockType::Casting, "ui.cam.stock_casting"),
     (StockType::FromSetup, "ui.cam.stock_from_setup"),
 ];
 
@@ -46,6 +47,8 @@ pub enum StockType {
     RelativeTube,
     FixedTube,
     Body,
+    /// A copy of the part, changed to match the casting or weldment as measured.
+    Casting,
     FromSetup,
 }
 
@@ -107,6 +110,8 @@ pub struct StockFields {
     /// that is gone from the design stays picked, so an edit doesn't change the stock by itself.
     pub bodies: Vec<String>,
     pub picked: Vec<String>,
+    /// A casting or weldment: the part's copy and its changes.
+    pub casting: crate::manufacture_casting_form::CastingFields,
     /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
     pub setups: Vec<(String, String)>,
     pub from_setup: usize,
@@ -195,9 +200,28 @@ impl StockFields {
         self.bodies.iter().map(|b| (b.clone(), false)).chain(gone).collect()
     }
 
-    /// The bodies the stock is made of: empty unless the stock is a selection.
+    /// The bodies the stock is made of: the ones picked, or a casting's copies.
     pub fn stock_bodies(&self) -> &[String] {
-        if self.stock_type() == StockType::Body { &self.picked } else { &[] }
+        match self.stock_type() {
+            StockType::Body => &self.picked,
+            StockType::Casting => &self.casting.copies,
+            _ => &[],
+        }
+    }
+
+    pub fn is_casting(&self) -> bool {
+        self.stock_type() == StockType::Casting
+    }
+
+    /// A stock that is a copy of the part changed here opens on its changes.
+    pub fn with_casting(mut self, app: &SolveApp) -> Self {
+        if self.stock_type() == StockType::Body
+            && let Some(casting) = crate::manufacture_casting_form::CastingFields::of_stock(app, &self.picked)
+        {
+            self.casting = casting;
+            self.kind = index_of(StockType::Casting);
+        }
+        self
     }
 
     pub fn stock_type(&self) -> StockType {
@@ -303,8 +327,9 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
     let mm_or_zero = |v: &str| if v.trim().is_empty() { Ok(0.0) } else { mm(v) };
     let t = f.stock_type();
     let param = match t {
-        StockType::Body => {
-            let (body, also) = f.picked.split_first().ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
+        StockType::Body | StockType::Casting => {
+            let none = || if t == StockType::Casting { tr!("ui.cam.casting_none") } else { tr!("ui.cam.stock_no_body") }.to_string();
+            let (body, also) = f.stock_bodies().split_first().ok_or_else(none)?;
             let mut p = json!({ "kind": "body", "body": body });
             if !also.is_empty() {
                 p["also"] = json!(also);
@@ -650,6 +675,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
                 });
             }
         }
+        StockType::Casting => crate::manufacture_casting_form::show(app, ui, &mut f.casting),
         StockType::FromSetup => {
             let setups: Vec<&str> = f.setups.iter().map(|(_, name)| name.as_str()).collect();
             ui_kit::choice_row(ui, tr!("ui.cam.stock_setup_pick"), "cam_stock_setup", &mut f.from_setup, &setups);
