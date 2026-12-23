@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 
 use crate::path::widened;
+use crate::stack::Piece;
 use crate::search;
 use crate::{search::Surface, Stack, Stop, SurfaceError};
 
@@ -185,6 +186,18 @@ struct Walk {
     drops: usize,
 }
 
+/// How wide (mm, radius) the pin is that looks straight under a block's centre.
+const PIN: f64 = 0.01;
+
+/// A flat pin on the axis, as low as each group's lowest piece: it only says where to look.
+fn pin(stack: &Stack) -> Stack {
+    let one = |pieces: &[Piece]| {
+        let low = pieces.iter().map(|p| p.lift).fold(f64::INFINITY, f64::min);
+        pieces.first().map(|p| Piece { lift: low, flat: PIN, corner: 0.0, slope: 0.0, radius: PIN, part: p.part }).into_iter().collect()
+    };
+    Stack { pieces: one(&stack.pieces), groups: stack.groups.iter().map(|g| one(g)).collect() }
+}
+
 /// Walks the quadtree below `root` (`(i, j, side)`, in cells). A block of `defer` cells a side or
 /// less is not worked through but listed in `deferred`, in the order the walk comes to it.
 #[allow(clippy::too_many_arguments)]
@@ -204,6 +217,7 @@ fn walk(
     stop: Stop,
 ) -> Result<(), SurfaceError> {
     let mut work = vec![root];
+    let pin = pin(stack);
     let mut widened_cache: HashMap<usize, Stack> = HashMap::new();
     while let Some((i, j, s)) = work.pop() {
         if i >= n || j >= m {
@@ -227,11 +241,21 @@ fn walk(
         // distance, and a point in the cell is at most `reach` further from it).
         if s > 1 {
             let reach = half * std::f64::consts::SQRT_2;
-            if let search::Fit::Above { at, group } = part.fits(stack, centre[0], centre[1], z, tolerance, stop)? {
-                let rho = (at[0] - centre[0]).hypot(at[1] - centre[1]) + reach;
-                if stack.group(group).iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
-                    continue;
+            // Asked first straight under the centre, where one face point rules out the largest
+            // block: the whole tool may be held by any point under it, and one near its rim rules
+            // out none, so a solid stretch would be halved down to its cells.
+            let mut ruled_out = false;
+            for tool in [&pin, stack] {
+                if let search::Fit::Above { at, group } = part.fits(tool, centre[0], centre[1], z, tolerance, stop)? {
+                    let rho = (at[0] - centre[0]).hypot(at[1] - centre[1]) + reach;
+                    if stack.group(group).iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
+                        ruled_out = true;
+                        break;
+                    }
                 }
+            }
+            if ruled_out {
+                continue;
             }
         }
         match part.fits(wide, centre[0], centre[1], z, tolerance, stop)? {
@@ -393,4 +417,40 @@ fn straighten(g: &Grid, lp: Vec<[i64; 2]>) -> Vec<[f64; 2]> {
         k = best;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stack::Part;
+
+    /// A block's solid inside is ruled out in large blocks of cells, not cell by cell (a deep bowl
+    /// asked some 1.4 million questions at 12 heights, 119 thousand now), and the outline round it
+    /// still stands off its walls by the tool's radius, inside the allowed set.
+    #[test]
+    fn solid_ground_is_ruled_out_in_large_blocks() {
+        // A 40 x 40 block's top, 5 above the level, in small triangles, as a curved face gives.
+        let at = |i: usize, j: usize| [i as f64, j as f64, 5.0];
+        let mut mesh = Vec::new();
+        for i in 0..40 {
+            for j in 0..40 {
+                mesh.push(([at(i, j), at(i + 1, j), at(i + 1, j + 1)], 0));
+                mesh.push(([at(i, j), at(i + 1, j + 1), at(i, j + 1)], 0));
+            }
+        }
+        let facets = crate::facets::Facets::new(mesh, 0.0).unwrap();
+        let ball = Piece { lift: 0.0, flat: 0.0, corner: 2.0, slope: 0.0, radius: 2.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: Vec::new() };
+        let cell = 0.1;
+        let got = level(&facets, &stack, 0.0, [-5.0; 2], [45.0; 2], cell, 0.01, Stop::NEVER).unwrap();
+        // 250 thousand cells; the outline runs through about 1,700 of them.
+        assert!(got.drops < 40_000, "{} questions", got.drops);
+        assert_eq!(got.loops.len(), 2, "the area's edge and one hole round the block");
+        let hole = got.loops.iter().find(|lp| lp.iter().all(|p| p[0] > -4.0 && p[0] < 44.0)).unwrap();
+        for p in hole {
+            let off = |v: f64| (-v).max(v - 40.0).max(0.0);
+            let d = (off(p[0]) * off(p[0]) + off(p[1]) * off(p[1])).sqrt();
+            assert!((2.0 - 1e-6..2.0 + 3.0 * cell).contains(&d), "{p:?} stands {d} off the block");
+        }
+    }
 }
