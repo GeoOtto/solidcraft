@@ -52,7 +52,8 @@ fn at_most() -> usize {
 /// Holds every call in this process, those already running too, to `n` threads (at least one)
 /// until told otherwise; `usize::MAX` lets them go. For a computer nearly out of memory: each
 /// piece in hand holds its own, so fewer at once hold less, and the answer is the same. A call
-/// already running lets a thread go once its piece is done.
+/// already running lets a thread go once its piece is done; one of [`map_chunks_mut`] goes on as it
+/// started.
 pub fn hold_to(n: usize) {
     AT_MOST.store(n, Ordering::Relaxed);
 }
@@ -235,7 +236,14 @@ pub fn try_map_polled<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R,
     }
     let mut out = Vec::with_capacity(n);
     for (i, s) in slots.into_iter().enumerate() {
-        out.push(s.unwrap_or_else(|| f(i))?);
+        out.push(match s {
+            Some(r) => r,
+            // No thread took it: fewer started than were asked for, and those were let go.
+            None => {
+                poll();
+                f(i)
+            }
+        }?);
     }
     Ok(out)
 }

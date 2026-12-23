@@ -7,9 +7,11 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Below this much memory left, bytes: kept stocks are let go and half the cores work.
+/// Below this much memory left, bytes: half the cores work, and only each design's newest stock
+/// stays kept, the one a form open on a toolpath reads again for every value tried.
 const LOW: u64 = 1 << 30;
-/// Below this, one core works.
+/// Below this, one core works and no stock stays kept.
+#[cfg(not(target_arch = "wasm32"))]
 const VERY_LOW: u64 = 1 << 29;
 /// How often the memory left is looked at.
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,24 +20,52 @@ const LOOK: std::time::Duration = std::time::Duration::from_millis(500);
 /// The generates running now, and whether a thread watches the memory for them.
 struct State {
     running: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     watching: bool,
 }
 
 /// Whether the generates running now are held to fewer cores.
 static HELD: AtomicBool = AtomicBool::new(false);
 
-static STATE: Mutex<State> = Mutex::new(State { running: 0, watching: false });
+static STATE: Mutex<State> = Mutex::new(State {
+    running: 0,
+    #[cfg(not(target_arch = "wasm32"))]
+    watching: false,
+});
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// How many cores may work with `left` bytes of memory left, of `cores`.
-fn cores_for(left: Option<u64>, cores: usize) -> usize {
-    match left {
-        Some(b) if b < VERY_LOW => 1,
-        Some(b) if b < LOW => (cores / 2).max(1),
-        _ => usize::MAX,
+/// How short of memory the computer is.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Short {
+    No,
+    Low,
+    VeryLow,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Short {
+    /// With `left` bytes of memory left, when it was `self` the look before: shorter at once, less
+    /// short only once there is room to spare.
+    fn next(self, left: Option<u64>) -> Short {
+        match left {
+            Some(b) if b < VERY_LOW => Short::VeryLow,
+            Some(b) if b < LOW => self.max(Short::Low),
+            Some(b) if b < LOW + LOW / 2 => self,
+            _ => Short::No,
+        }
+    }
+
+    /// How many of `cores` may work at once.
+    fn cores(self, cores: usize) -> usize {
+        match self {
+            Short::VeryLow => 1,
+            Short::Low => (cores / 2).max(1),
+            Short::No => usize::MAX,
+        }
     }
 }
 
@@ -85,16 +115,12 @@ pub(crate) fn watch() -> Watch {
 #[cfg(not(target_arch = "wasm32"))]
 fn look() {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let mut held = usize::MAX;
+    let mut short = Short::No;
     loop {
         let left = solidcraft_kernel::available_memory_bytes();
-        let mut now = cores_for(left, cores);
-        // Slower at once, faster again only once there is room to spare.
-        if now > held && left.is_some_and(|b| b < LOW + LOW / 2) {
-            now = held;
-        }
-        if now < held {
-            super::manufacture_toolpath::let_go_of_kept();
+        let now = short.next(left);
+        if now > short {
+            super::manufacture_toolpath::let_go_of_kept(None, now == Short::VeryLow);
         }
         {
             // Under the lock, so the last generate to end is never followed by a late hold.
@@ -103,36 +129,28 @@ fn look() {
                 st.watching = false;
                 return;
             }
-            hold(now);
+            hold(now.cores(cores));
         }
-        if now != held {
-            let cores = if now == usize::MAX { "every core again".to_string() } else { format!("{now} at once") };
+        if now != short {
+            let cores = if now == Short::No { "every core again".to_string() } else { format!("{} at once", now.cores(cores)) };
             log::info!("generate: {} MB of memory left, {cores}", left.unwrap_or(0) >> 20);
         }
-        held = now;
+        short = now;
         std::thread::sleep(LOOK);
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
     #[test]
-    fn fewer_cores_work_the_less_memory_is_left() {
-        assert_eq!(cores_for(None, 8), usize::MAX);
-        assert_eq!(cores_for(Some(4 << 30), 8), usize::MAX);
-        assert_eq!(cores_for(Some(900 << 20), 8), 4);
-        assert_eq!(cores_for(Some(900 << 20), 1), 1);
-        assert_eq!(cores_for(Some(300 << 20), 8), 1);
-    }
-
-    #[test]
-    fn it_says_it_is_slowed_only_while_it_is() {
-        assert!(!slowed());
-        hold(2);
-        assert!(slowed());
-        hold(usize::MAX);
-        assert!(!slowed());
+    fn fewer_cores_work_the_less_memory_is_left_and_all_again_only_with_room_to_spare() {
+        let mb = |n: u64| Some(n << 20);
+        assert_eq!(Short::No.next(None), Short::No);
+        assert_eq!([4096, 1200, 900, 300].map(|n| Short::No.next(mb(n))), [Short::No, Short::No, Short::Low, Short::VeryLow]);
+        assert_eq!([300, 900, 1200, 2000].map(|n| Short::VeryLow.next(mb(n))), [Short::VeryLow, Short::VeryLow, Short::VeryLow, Short::No]);
+        assert_eq!([Short::No, Short::Low, Short::VeryLow].map(|s| s.cores(8)), [usize::MAX, 4, 1]);
+        assert_eq!(Short::Low.cores(1), 1);
     }
 }

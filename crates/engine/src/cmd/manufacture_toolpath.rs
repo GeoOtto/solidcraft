@@ -6277,16 +6277,24 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
     true
 }
 
-/// Lets go of what is kept only to be quicker next time: the in-process stocks, and the
-/// toolpaths open forms tried and moved on from (each form's newest stays). Any of it is made
-/// again when it is wanted. For a computer nearly out of memory.
-pub(crate) fn let_go_of_kept() {
-    stocks().clear();
+/// Lets go of what is kept only to be quicker next time: the in-process stocks but each design's
+/// newest (`all`: that too), and the toolpaths open forms tried and moved on from (each form's
+/// newest stays). Any of it is made again when it is wanted. For a computer nearly out of memory;
+/// `only`: that session's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
+    let theirs = |session: u64| only.is_some_and(|o| o != session);
+    {
+        let mut kept = stocks();
+        let newest: Vec<bool> = kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session)).collect();
+        let mut at = newest.into_iter();
+        kept.retain(|e| (at.next().unwrap_or(false) && !all) || theirs(e.session));
+    }
     let mut kept = store();
     let newest: Vec<bool> =
         kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
     let mut at = newest.into_iter();
-    kept.retain(|e| at.next().unwrap_or(true) || !e.draft);
+    kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and

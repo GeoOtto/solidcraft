@@ -5252,10 +5252,35 @@ fn letting_go_of_what_is_kept_leaves_every_toolpath_in_use() {
         assert!(begin_generate_draft(&s, &setup, &draft(feed)).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
     }
     assert!(shown_draft(&s, &setup, &draft(1100.0)).is_some());
-    let_go_of_kept();
+    let_go_of_kept(Some(s.uid), true);
     assert_eq!(shown_toolpaths(&s).len(), 1, "the design's own");
     assert!(shown_draft(&s, &setup, &draft(1100.0)).is_none(), "an older try");
     assert!(shown_draft(&s, &setup, &draft(1150.0)).is_some(), "the form's newest");
+}
+
+/// Short of memory, a design's newest in-process stock stays: every value typed in a form reads it
+/// again, and cutting it again would take more memory than keeping it. Nearly out, it goes too.
+#[test]
+fn low_on_memory_the_newest_stock_stays_until_there_is_nearly_none_left() {
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let mut shallow = boss_rough(false);
+    shallow["passes"]["bottom"] = json!(14.0);
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": shallow}));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let kept = |s: &Session| stocks().iter().filter(|e| e.session == s.uid).map(|e| Arc::as_ptr(&e.ends) as usize).collect::<Vec<_>>();
+    let two = kept(&s);
+    assert_eq!(two.len(), 2);
+    let_go_of_kept(Some(s.uid), false);
+    assert_eq!(kept(&s), two[1..], "the newest stays");
+    // The next value tried is made on it: kept, nothing simulated.
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "cutting_feed": 900.0}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": rest}))["generated"][0]["reused"], json!(false));
+    assert_eq!(kept(&s), two[1..]);
+    let_go_of_kept(Some(s.uid), true);
+    assert!(kept(&s).is_empty(), "nearly out of memory, none");
 }
 
 /// A new operation's form cancelled over other operations finds none it was saved as without
