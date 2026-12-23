@@ -322,21 +322,41 @@ fn a_retract_that_could_come_down_does_not_make_a_good_toolpath_again() {
         }
         panic!("never: {what}");
     };
+    // Whichever is made first, the Face before it or the form's own, the form's is made once.
     wait(&mut h, "made", &current);
-    let raw = retract(&h);
+    let made_at = retract(&h);
     for _ in 0..40 {
         h.frame();
         std::thread::sleep(std::time::Duration::from_millis(5));
         assert!(current(&h), "made once");
     }
-    assert_eq!(retract(&h), raw);
+    assert_eq!(retract(&h), made_at);
     match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
         Some(Form::Operation(f)) => f.cutting_feed = "1234".into(),
         _ => panic!("the form is open"),
     }
-    wait(&mut h, "over the faced stock", &|h| retract(h) < raw);
     wait(&mut h, "made again", &current);
-    assert!((raw - retract(&h) - 1.0).abs() < 1e-6, "the 1 mm the Face before it takes off");
+    assert_eq!(retract(&h), 25.0, "over the part the Face before it left, before it was made again");
+}
+
+/// The rule itself: over raw stock "for now", the retract is asked again only when the form's
+/// toolpath is not a good one.
+#[test]
+fn a_retract_over_raw_stock_is_asked_again_only_when_its_toolpath_is_not_good() {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice, read_clear};
+    let mut h = Harness::new();
+    let (setup, before) = faced(&mut h);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    read_clear(&h.app, None, &mut form);
+    let raw = form.retract.clone();
+    h.app.run("cam.operation.generate", json!({"operation": before.id})).unwrap();
+    form.clear.in_use = true;
+    read_clear(&h.app, None, &mut form);
+    assert_eq!(form.retract, raw, "made with it: left alone");
+    form.clear.in_use = false;
+    read_clear(&h.app, None, &mut form);
+    assert_ne!(form.retract, raw, "over what the Face before it left");
 }
 
 /// A new operation saved while its form is making the toolpath, in the window: the setup, the
