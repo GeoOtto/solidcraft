@@ -1036,7 +1036,7 @@ fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
             true => Err("refused".to_string()),
             false => section_clear(&frame, &part, heights),
         };
-        let p = prisms_read(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY, section).unwrap();
+        let p = prisms_read(&frame, &part, ObstacleKind::Part, section).unwrap();
         let ends: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
         assert_eq!(p.len(), if boss { 3 } else { 2 }, "{ends:?}");
         let step = &p[1];
