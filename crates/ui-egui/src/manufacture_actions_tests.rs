@@ -94,10 +94,11 @@ fn a_post_with_hits_is_written_red_and_lists_where_the_tool_meets_the_part() {
     assert!(o.text.contains("a.nc"), "{}", o.text);
     assert_eq!(o.alerts.len(), 1);
     assert_eq!(o.hits.len(), 2);
-    assert_eq!(o.hits[0].what, "Pocket 1, move 12: the tool cuts into the part");
-    assert_eq!((o.hits[0].depth, o.hits[0].design_at), (Some(2.54), Some([11.0, 12.0, 3.0])));
-    assert_eq!(o.hits[1].what, "Contour 2, move 3: the holder hits a fixture");
-    assert_eq!((o.hits[1].depth, o.hits[1].design_at), (None, None));
+    // The worst first: one whose depth is not known is never put behind a known one.
+    assert_eq!(o.hits[0].what, "Contour 2, move 3: the holder hits a fixture");
+    assert_eq!((o.hits[0].depth, o.hits[0].design_at), (None, None));
+    assert_eq!(o.hits[1].what, "Pocket 1, move 12: the tool cuts into the part");
+    assert_eq!((o.hits[1].depth, o.hits[1].design_at), (Some(2.54), Some([11.0, 12.0, 3.0])));
 }
 
 #[test]
