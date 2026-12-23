@@ -350,7 +350,29 @@ pub(crate) struct EdgeLoops {
     /// Modelled chamfers the picks stand on: where, and the face's angle from the tool axis
     /// (radians), to check against the tool.
     chamfers: Vec<([f64; 3], f64)>,
+    /// How much of each of `loops` was picked (mm along its edges), index for index.
+    picked_length: Vec<f64>,
 }
+
+impl EdgeLoops {
+    /// The note for a loop cut all the way round when only some of its edges were picked, once per
+    /// operation, at the first such loop (Integrator Iggy, 2026-12-23: never silent).
+    fn whole_loop_note(&self) -> Option<Finding> {
+        use solidcraft_math::prelude::*;
+        let part = |((region, _, z), picked): (&(Region2, bool, f64), &f64)| {
+            let round: f64 = region.outer.segs.iter().map(|s| s.length()).sum();
+            let start = region.outer.segs.first()?.start();
+            (*picked < round * MOST_OF_A_LOOP).then_some([start.x, start.y, *z])
+        };
+        let at = self.loops.iter().zip(&self.picked_length).find_map(part)?;
+        let text = "Only some edges of an outline are picked, and the whole outline is cut: tick Open chain to cut only the picked edges";
+        Some(Finding { at, kind: FindingKind::note(text, &[]) })
+    }
+}
+
+/// The share of a loop's length that counts as all of it: an arc's edge is measured between points
+/// along it, a little short.
+const MOST_OF_A_LOOP: f64 = 0.95;
 
 /// A modelled chamfer along an edge: the chamfer face, its angle from the tool axis (radians),
 /// when the edge borders such a face and a wall along the tool axis.
@@ -421,8 +443,10 @@ fn chamfer_edge(st: &ModelState, bodies: &[String], frame: &Frame, reference: &s
 }
 
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String], any_level: bool) -> std::result::Result<EdgeLoops, String> {
-    let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new() };
+    use solidcraft_math::prelude::*;
+    let mut found = EdgeLoops { loops: Vec::new(), modelled: Vec::new(), used: Vec::new(), top: None, findings: Vec::new(), chamfers: Vec::new(), picked_length: Vec::new() };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
+    let mut measured: Vec<(String, usize)> = Vec::new();
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
         let all = b.body.edge_faces_and_points();
@@ -480,6 +504,10 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
             }
         } };
         found.top.get_or_insert(z);
+        // An edge picked twice counts once.
+        let again = measured.contains(&(b.name.clone(), index));
+        let along: f64 = if again { 0.0 } else { local.windows(2).map(|w| w[0].dist(w[1])).sum() };
+        measured.push((b.name.clone(), index));
         let mut hit = false;
         for (ri, region) in regions.iter().enumerate() {
             for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
@@ -500,10 +528,14 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 hit = true;
                 // One loop once, however many of its edges are picked.
                 let key = (b.name.clone(), face, if face.is_some() { 0 } else { z.to_bits() }, ri, li);
-                if picked.contains(&key) {
+                if let Some(i) = picked.iter().position(|k| *k == key) {
+                    if let Some(l) = found.picked_length.get_mut(i) {
+                        *l += along;
+                    }
                     continue;
                 }
                 picked.push(key);
+                found.picked_length.push(along);
                 found.loops.push((alone, li > 0, loop_top));
                 found.modelled.push(modelled);
             }
@@ -1731,6 +1763,9 @@ fn geometry(
                 edges = read.closed_picks;
             }
             let mut found = edge_loops(st, bodies, frame, &edges, matches!(strategy, Strategy::Contour2d { .. }))?;
+            if let Strategy::Contour2d { open_chain: false, .. } | Strategy::Chamfer2d { open_chain: false, .. } = strategy {
+                findings.extend(found.whole_loop_note());
+            }
             found.used.extend(chained);
             found.chamfers.extend(chamfers_met);
             if !matches!(strategy, Strategy::Contour2d { side: Side::On, .. }) {
