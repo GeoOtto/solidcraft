@@ -113,7 +113,7 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_joint_x"), x);
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_joint_y"), y);
             }
-            if ui_kit::checkbox_row(ui, "cam_fix_joint_keep", &tr!("ui.cam.fix_joint_keep", name = name.as_str()), *keep) {
+            if ui_kit::checkbox_row(ui, "cam_fix_joint_keep", tr!("ui.cam.fix_joint_keep"), *keep) {
                 *keep = !*keep;
             }
             if let Some(why) = said {
