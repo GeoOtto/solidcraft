@@ -116,6 +116,12 @@ impl ManufactureWindow {
     pub(crate) fn is_on(&self, document: &str) -> bool {
         self.document == document
     }
+
+    /// Open `form`. What was said before it opened (no tools yet, no setup) is not about it.
+    fn open_form(&mut self, form: Form) {
+        self.error = None;
+        self.form = Some(form);
+    }
 }
 
 /// The unit Manufacture reads and shows lengths in: the shop's (Preferences, units for new
@@ -198,7 +204,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Setup(Box::new(form)));
+                w.open_form(Form::Setup(Box::new(form)));
             }
         }
         // A Manual NC entry goes right after the picked operation (plan "Manual NC finish").
@@ -207,7 +213,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             let form = new_manual_form(app, &p);
             if let Some(w) = &mut app.manufacture {
                 match form {
-                    Ok(f) => w.form = Some(Form::Manual(Box::new(f))),
+                    Ok(f) => w.open_form(Form::Manual(Box::new(f))),
                     Err(e) => w.error = Some(e),
                 }
             }
@@ -217,7 +223,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             let form = new_operation_form(app, &p, operation_type(id));
             if let Some(w) = &mut app.manufacture {
                 match form {
-                    Ok(f) => w.form = Some(Form::Operation(Box::new(f))),
+                    Ok(f) => w.open_form(Form::Operation(Box::new(f))),
                     Err(e) => w.error = Some(e),
                 }
             }
@@ -226,7 +232,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
         "cam.tools.library" => crate::manufacture_tools::open(app),
         "cam.fixtures.library" => {
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Fixtures(Box::default()));
+                w.open_form(Form::Fixtures(Box::default()));
             }
         }
         _ => {}
@@ -834,7 +840,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
     // for the one being made.
-    if w.queued_generate.is_some() && w.live_generating
+    if w.queued_generate.is_some()
+        && w.live_generating
         && let Some(job) = &w.generating
     {
         job.stop();
@@ -978,36 +985,47 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let error = w.error.clone();
     with_pinned_buttons(ui, "cam_form", error.as_deref().map(shop_error), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
-        ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| {
-            match w.form.take() {
-                Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
-                Some(Form::Operation(mut f)) => {
-                    // How far the form's toolpath has got, or why it could not be made.
-                    if let Some((line, bad)) = w.live.status() {
-                        let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
-                        ui.horizontal(|ui| {
-                            ui_kit::text(ui, &line, kind);
-                            // Stop beside it, as for Generate: a slow toolpath need not be waited for.
-                            if w.live.generating() {
-                                let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
-                                crate::scenario::publish_target("cam:draft-stop", stop.rect);
-                                if stop.clicked() {
-                                    w.live.stop();
+        let icons = crate::manufacture_label_icons::for_label;
+        // A box keeps the cursor and what is typed in it until the person leaves it, whatever
+        // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
+        ui_kit::with_label_icons(ui, icons, |ui| {
+            ui_kit::with_steady_rows(ui, |ui| {
+                match w.form.take() {
+                    Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+                    Some(Form::Operation(mut f)) => {
+                        // How far the form's toolpath has got, or why it could not be made. Its line is
+                        // kept while there is nothing to say, so the form does not jump under the
+                        // pointer each time a typed value starts the toolpath again.
+                        let status = w.live.status();
+                        if w.live_on || status.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(ui_kit::row_height());
+                                let Some((line, bad)) = status else { return };
+                                let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
+                                ui_kit::text(ui, &line, kind);
+                                // Stop beside it, as for Generate: a slow toolpath need not be waited for.
+                                if w.live.generating() {
+                                    let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
+                                    crate::scenario::publish_target("cam:draft-stop", stop.rect);
+                                    if stop.clicked() {
+                                        w.live.stop();
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
+                        w.form =
+                            crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
                     }
-                    w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+                    Some(Form::SaveTemplate(mut f)) => {
+                        w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+                    }
+                    Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
+                    Some(Form::Manual(mut f)) => {
+                        w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
+                    }
+                    None => {}
                 }
-                Some(Form::SaveTemplate(mut f)) => {
-                    w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
-                }
-                Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
-                Some(Form::Manual(mut f)) => {
-                    w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
-                }
-                None => {}
-            }
+            })
         });
     });
     if w.form.is_none() {
@@ -1234,7 +1252,10 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
-        (ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"), RowAction::NewManual { setup: id.into(), after: None }),
+        (
+            ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"),
+            RowAction::NewManual { setup: id.into(), after: None },
+        ),
         (
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "cam_generate"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
@@ -1312,7 +1333,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
                 let shop = shop_defaults(app);
-                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
+                w.open_form(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
         RowAction::NewOperation(setup) => {
@@ -1328,7 +1349,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                     crate::manufacture_operation_form::StrategyChoice::Face,
                 )
                 .seeded(&app.session.doc, program, shop);
-                w.form = Some(Form::Operation(Box::new(form)));
+                w.open_form(Form::Operation(Box::new(form)));
             }
         }
         RowAction::SaveTemplate(setup) => {
@@ -1339,7 +1360,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 .find(|s| s["id"] == *setup)
                 .map(|s| text(&s["name"]).to_string())
                 .unwrap_or_default();
-            w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
+            w.open_form(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::NewManual { setup, after } => {
             w.pick = Some(match &after {
@@ -1817,12 +1838,8 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// A sketch point or curve under the pointer, naming its sketch.
 fn sketch_sel(hit: &crate::viewport::Hit) -> Option<solidcraft_engine::Sel> {
     match hit {
-        crate::viewport::Hit::SketchPoint { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() })
-        }
-        crate::viewport::Hit::SketchCurve { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() })
-        }
+        crate::viewport::Hit::SketchPoint { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() }),
+        crate::viewport::Hit::SketchCurve { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }),
         _ => None,
     }
 }
@@ -2226,7 +2243,8 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        let lines =
+            ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
         // The red box's own margins (`Text::Error`), and the gap over and under it.
         (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });

@@ -77,6 +77,12 @@ impl Live {
         }
     }
 
+    /// As while the form's toolpath is being made (or not), without making one.
+    #[cfg(test)]
+    pub(crate) fn pretend_generating(&mut self, on: bool) {
+        self.job = on.then(|| DraftJob { for_seen: String::new(), stop: Arc::default(), at: Arc::default(), done: mpsc::channel().1 });
+    }
+
     /// Forgets the form (closed, or live toolpaths switched off), stopping any work on it.
     pub(crate) fn clear(&mut self) {
         *self = Live::default();
