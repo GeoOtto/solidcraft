@@ -1715,7 +1715,7 @@ impl OperationForm {
         }
         let preset = doc.manufacture.tool(&self.tool).and_then(|t| t.presets.first());
         for (i, field) in ShopField::ALL.into_iter().enumerate() {
-            if field == ShopField::Stepdown && self.strategy == StrategyChoice::Contour {
+            if (field == ShopField::Stepdown && self.strategy == StrategyChoice::Contour) || !self.shop_feeds.may_fill(field) {
                 continue;
             }
             let Some((value, _)) = self.shop_value(doc, field) else { continue };
@@ -1725,7 +1725,7 @@ impl OperationForm {
                 ShopField::Stepover => preset.is_some_and(|p| p.stepover.is_some()),
                 _ => false,
             };
-            if ours && !(tools_own && value.from == Source::BuiltIn) {
+            if ours && !(tools_own && (value.from == Source::BuiltIn || self.shop_feeds.came_back())) {
                 self.use_shop(doc, field);
             }
         }
@@ -5399,6 +5399,9 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     let unit = length_input::unit(doc).to_string();
     if form.shop_feeds.reading() {
         ui_kit::status_line(ui, tr!("ui.cam_shop_feeds_reading"), ui_kit::StatusTone::Dim);
+    }
+    if form.shop_feeds.unreachable() {
+        ui_kit::status_line(ui, tr!("ui.cam_shop_feeds_unreachable"), ui_kit::StatusTone::Warning);
     }
     form.follow_speed(doc);
     layout::link_speeds(doc, form);
