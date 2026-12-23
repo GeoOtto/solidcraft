@@ -783,7 +783,7 @@ impl Strip<'_> {
     /// Cuts the flutes swept along a feed span out of the strip; returns the length removed, summed
     /// over its columns, mm.
     pub(crate) fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
-        if span.fixed_axis() && cutter.flutes_widen() {
+        if span.fixed_axis() && cutter.bottom().widen {
             if (span.axis_from - Vec3::Z).len2() < 1e-18 {
                 return self.cut_vertical(cutter, span, false);
             }
@@ -836,7 +836,7 @@ impl Strip<'_> {
     /// from below with `from_below`. From below everything is worked out in a stock turned upside
     /// down (every height with its sign changed), where the tool points down.
     fn cut_vertical(&mut self, cutter: &Cutter, span: &Span, from_below: bool) -> f64 {
-        let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+        let crate::cutter::Bottom { radius, ref profile, .. } = *cutter.bottom();
         let flute = cutter.flute_length();
         let turned = |v: Vec3| if from_below { Vec3::new(v.x, v.y, -v.z) } else { v };
         let (a, b) = (turned(span.from), turned(span.to));
@@ -847,12 +847,22 @@ impl Strip<'_> {
         let l2 = dx * dx + dy * dy;
         let mut cut = Vec::with_capacity(1);
         let mut candidates = Vec::with_capacity(16);
-        let profile = cutter.bottom_profile();
+        let glide = crate::cutter::Glide::new(cutter.bottom(), a, b);
+        // A level move leaves alone all that lies no higher than its floor, wherever it stands.
+        let level = if a.z == b.z { a.z + cutter.bottom().lowest } else { f64::NEG_INFINITY };
         let mut removed = 0.0;
         for j in j0..=j1 {
             for i in i0..=i1 {
+                let Some(column) = self.column(i, j) else { continue };
+                let top = if from_below { column.first().map(|iv| -iv.0) } else { column.last().map(|iv| iv.1) };
+                let Some(top) = top.filter(|top| *top > level) else { continue };
                 let (x, y) = self.g.center(i, j);
                 let (ex, ey) = (a.x - x, a.y - y);
+                // Most columns a finishing move passes over are already lower than it reaches:
+                // told from a height it stays above, without finding its lowest.
+                if glide.as_ref().is_some_and(|g| top <= g.floor((-ex, -ey))) {
+                    continue;
+                }
                 // t where the column is within the flutes' reach: |e + t d|² ≤ R².
                 let (t0, t1) = if l2 < 1e-24 {
                     if ex * ex + ey * ey > radius * radius {
@@ -873,7 +883,7 @@ impl Strip<'_> {
                     continue;
                 }
                 let dist = |t: f64| (ex + t * dx).det_hypot(ey + t * dy);
-                let low = |t: f64| a.z + (b.z - a.z) * t + crate::cutter::bottom_in(&profile, dist(t).min(radius)).unwrap_or(flute);
+                let low = |t: f64| a.z + (b.z - a.z) * t + crate::cutter::bottom_in(profile, dist(t).min(radius)).unwrap_or(flute);
                 // f is convex on t0..t1 (a convex, widening profile of a convex distance plus a
                 // linear height): its minimum is at an end or at one of the cutter's few candidate
                 // points along the line (`sweep_low_candidates`), each a real height of
@@ -884,7 +894,7 @@ impl Strip<'_> {
                     let nearest = -(ex * dx + ey * dy) / l2;
                     let (px, py) = (ex + nearest * dx, ey + nearest * dy);
                     candidates.clear();
-                    crate::cutter::sweep_low_candidates(&profile, px.det_hypot(py), (b.z - a.z) / length, &mut candidates);
+                    crate::cutter::sweep_low_candidates(profile, px.det_hypot(py), (b.z - a.z) / length, &mut candidates);
                     for &u in &candidates {
                         let t = nearest + u / length;
                         if t > t0 && t < t1 {
@@ -1396,5 +1406,76 @@ impl DexelStock {
             }
         }
         m
+    }
+}
+
+/// [`DexelStock::cut_span`] as it was before columns out of the flutes' reach were passed over:
+/// every column of the span's box cut in full. The tests hold the two to the same stock, column
+/// for column.
+#[cfg(test)]
+impl DexelStock {
+    pub(crate) fn cut_span_plain(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+        let vertical = span.fixed_axis() && (span.axis_from - Vec3::Z).len2() < 1e-18 && cutter.flutes_widen();
+        if !vertical {
+            return self.cut_span(cutter, span);
+        }
+        let g = self.layout();
+        let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+        let flute = cutter.flute_length();
+        let (a, b) = (span.from, span.to);
+        let lo = a.min(b) - Vec3::new(radius, radius, 0.0);
+        let hi = a.max(b) + Vec3::new(radius, radius, 0.0);
+        let Some((i0, i1, j0, j1)) = g.range(lo, hi, (0, self.ny)) else { return 0.0 };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let l2 = dx * dx + dy * dy;
+        let mut removed = 0.0;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let (x, y) = g.center(i, j);
+                let (ex, ey) = (a.x - x, a.y - y);
+                let (t0, t1) = if l2 < 1e-24 {
+                    if ex * ex + ey * ey > radius * radius {
+                        continue;
+                    }
+                    (0.0, 1.0)
+                } else {
+                    let bq = ex * dx + ey * dy;
+                    let cq = ex * ex + ey * ey - radius * radius;
+                    let disc = bq * bq - l2 * cq;
+                    if disc < 0.0 {
+                        continue;
+                    }
+                    let s = disc.sqrt();
+                    (((-bq - s) / l2).max(0.0), ((-bq + s) / l2).min(1.0))
+                };
+                if t0 > t1 {
+                    continue;
+                }
+                let dist = |t: f64| (ex + t * dx).det_hypot(ey + t * dy);
+                let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
+                // The same bottom as the quick cut (the few exact points): this reference holds
+                // the passing-over and the subtracting to it, not how the bottom is found.
+                let mut z_low = low(t0).min(low(t1));
+                if l2 >= 1e-24 {
+                    let length = l2.sqrt();
+                    let nearest = -(ex * dx + ey * dy) / l2;
+                    let (px, py) = (ex + nearest * dx, ey + nearest * dy);
+                    let mut candidates = Vec::new();
+                    crate::cutter::sweep_low_candidates(&cutter.bottom_profile(), px.det_hypot(py), (b.z - a.z) / length, &mut candidates);
+                    for &u in &candidates {
+                        let t = nearest + u / length;
+                        if t > t0 && t < t1 {
+                            z_low = z_low.min(low(t));
+                        }
+                    }
+                }
+                // The flutes' top over this column, as the quick cut has it.
+                let z_high = (a.z + (b.z - a.z) * t0).max(a.z + (b.z - a.z) * t1) + flute;
+                if let Some(col) = self.columns.get_mut(j * self.nx + i) {
+                    removed += subtract(col, &mut [(z_low, z_high)]);
+                }
+            }
+        }
+        removed * self.cell * self.cell
     }
 }
