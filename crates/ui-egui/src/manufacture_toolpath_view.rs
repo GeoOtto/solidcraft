@@ -77,6 +77,32 @@ fn picking_on_model(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(picking_id())).is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
 }
 
+/// The toolpaths drawn now: the current ones, with an open operation form's toolpath drawn in
+/// place of its saved one.
+pub(crate) fn drawn_toolpaths(app: &SolveApp) -> Vec<ShownToolpath> {
+    let draft = draft_shown(app);
+    let mut drawn: Vec<ShownToolpath> =
+        shown_toolpaths(&app.session).into_iter().filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation)).collect();
+    drawn.extend(draft.map(|(d, _)| d));
+    drawn
+}
+
+/// The saved operations' toolpaths that are out of date now, drawn faded until made again: not
+/// the open form's operation, whose draft is drawn in its place.
+pub(crate) fn out_of_date(app: &SolveApp) -> Vec<ShownToolpath> {
+    let draft = draft_shown(app).map(|(d, _)| d.operation);
+    solidcraft_engine::cmd::manufacture_toolpath::out_of_date_toolpaths(&app.session)
+        .into_iter()
+        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()))
+        .collect()
+}
+
+/// The open operation form's toolpath, and whether it matches the form as it is now.
+fn draft_shown(app: &SolveApp) -> Option<(ShownToolpath, bool)> {
+    let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
+    w.live.shown().map(|(t, current)| (t.clone(), current))
+}
+
 /// Whether the open design's toolpaths are drawn coloured by feed: the Manufacture window's tick
 /// box, on that design's window (off when the window is closed or on another design).
 pub(crate) fn feed_colours(app: &SolveApp) -> bool {
@@ -228,7 +254,10 @@ pub(crate) fn colour_key(app: &SolveApp, ui: &mut egui::Ui) {
     if !drawn(ui.ctx()) {
         return;
     }
-    let roles = roles_in(&shown_toolpaths(&app.session));
+    // The out-of-date ones too: they are still drawn, faded, while the new ones are made.
+    let mut on_screen = drawn_toolpaths(app);
+    on_screen.extend(out_of_date(app));
+    let roles = roles_in(&on_screen);
     if roles.is_empty() {
         return;
     }
@@ -263,19 +292,32 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if !drawn(painter.ctx()) {
         return;
     }
-    let toolpaths = shown_toolpaths(&app.session);
-    if toolpaths.is_empty() {
+    let toolpaths = drawn_toolpaths(app);
+    let out_of_date = out_of_date(app);
+    if toolpaths.is_empty() && out_of_date.is_empty() {
         return;
     }
     let t = Tokens::get();
     // The picked operation stands out only among others.
     let picked = picked(painter.ctx()).filter(|p| toolpaths.iter().any(|tp| tp.operation != *p));
     let mut budget = MAX_POINTS_PER_FRAME;
+    // Saved operations whose toolpaths something changed: the last one, faded, until the new one
+    // is made (George, 2026-12-08: the old path marked out of date). Under the current ones.
+    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()) {
+        if budget < path.points.len() {
+            return;
+        }
+        budget -= path.points.len();
+        draw(painter, proj, path, Stroke::new(1.0, faded(role_colour(&t, path.role))));
+    }
     let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
     let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
+    // The open form's toolpath while a newer one is being made: faded, as out of date.
+    let stale = draft_shown(app).filter(|(_, current)| !current).map(|(d, _)| d.operation);
     for tp in rest.into_iter().chain(on_top) {
-        let look = look(picked.as_deref(), &tp.operation);
+        let mut look = look(picked.as_deref(), &tp.operation);
+        look.faded |= stale.as_deref() == Some(tp.operation.as_str());
         let shade = |c: Color32| if look.faded { faded(c) } else { c };
         for path in tp.paths.iter() {
             if budget < path.points.len() {
