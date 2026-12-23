@@ -1222,6 +1222,8 @@ fn geometry(
     let mut left = Vec::new();
     // Findings about picks that were read (not left out), added after the readers.
     let mut read_notes: Vec<Finding> = Vec::new();
+    // Notes with a place of their own, kept where they are.
+    let mut placed: Vec<Finding> = Vec::new();
     let mut g = Geometry::default();
     // The readers name the pick by its stored reference; the shop reads "this pick" (the view
     // shows which).
@@ -1299,7 +1301,7 @@ fn geometry(
                 let found = edge_loops(st, bodies, frame, edges)?;
                 let mut round = Vec::new();
                 if let (Strategy::Contour2d { side: Side::Outside, passes, .. }, Some(tool)) = (strategy, tool) {
-                    read_notes.extend(joined_outlines_note(&found.regions, &found.picked_at, tool.diameter / 2.0 + passes.radial_stock_to_leave));
+                    placed.extend(joined_outlines_note(&found.regions, &found.picked_at, tool.diameter / 2.0 + passes.radial_stock_to_leave));
                     round = round_the_picks(&found, passes.bottom);
                 }
                 let EdgeLoops { regions, used: from, heights, .. } = found;
@@ -1468,6 +1470,7 @@ fn geometry(
             f.at = at;
         }
     }
+    left.extend(placed);
     Ok((g, used, left))
 }
 
