@@ -516,4 +516,12 @@ fn a_tolerance_beside_its_pattern_is_read_and_one_pattern_alone_is_not() {
     ];
     assert_eq!(defaults(rows), [(Some(2), 0.01), (Some(3), 0.005), (Some(4), 0.0005)]);
     assert!(defaults(vec![span("X.X", 100.0, 100.0, 3.0, 0.0), span("\u{00B1}0.3", 110.0, 100.0, 3.0, 0.0)]).is_empty());
+    // A sheet number or a scale beside the patterns is not a tolerance (Verify Vera).
+    let numbers = vec![
+        span(".XX", 330.0, 40.0, 2.0, 0.0),
+        span("2", 340.0, 40.0, 2.0, 0.0),
+        span(".XXX", 330.0, 36.0, 2.0, 0.0),
+        span("1", 340.0, 36.0, 2.0, 0.0),
+    ];
+    assert!(defaults(numbers).is_empty());
 }

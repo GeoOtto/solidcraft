@@ -250,11 +250,13 @@ fn places_pattern(text: &str) -> Option<u8> {
     (whole.len() <= 1 && all_x(whole) && all_x(places) && (1..=4).contains(&places.len())).then_some(places.len() as u8)
 }
 
-/// A tolerance table's value: `±0.13`, `+/-.005`, or bare where the sign is drawn as lines.
+/// A tolerance table's value: `±0.13`, `+/-.005`, or `.005` where the sign is drawn as lines. A bare
+/// whole number is a sheet number, a scale or a revision, never a tolerance.
 fn table_tolerance(text: &str) -> Option<f64> {
     let t = text.trim().trim_start_matches(['=', ':', ' ']);
-    let t = t.strip_prefix('\u{00B1}').or_else(|| t.strip_prefix("+/-")).unwrap_or(t).trim();
-    if !t.chars().all(|c| c.is_ascii_digit() || c == '.') {
+    let signed = t.strip_prefix('\u{00B1}').or_else(|| t.strip_prefix("+/-"));
+    let t = signed.unwrap_or(t).trim();
+    if !t.chars().all(|c| c.is_ascii_digit() || c == '.') || (signed.is_none() && !t.contains('.')) {
         return None;
     }
     number(t).filter(|v| *v > 0.0 && *v <= MAX_TABLE_TOLERANCE)
