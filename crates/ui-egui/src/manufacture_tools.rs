@@ -573,6 +573,7 @@ pub fn open(app: &mut crate::SolveApp) {
             w.check_libraries();
         }
         w.open = true;
+        crate::panel_runtime::bring_to_front(app, "manufacture-tools");
         return;
     }
     app.manufacture_tools = Some(ToolsWindow::new(app));
