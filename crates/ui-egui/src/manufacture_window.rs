@@ -2160,8 +2160,9 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width()).size().y;
-        (lines + 2.0 * t.space_8).min(full.height() * 0.4)
+        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        // The red box's own margins (`Text::Error`), and the gap over and under it.
+        (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), footer.top() - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
