@@ -497,10 +497,18 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
     }
 }
 
+/// A reamer's share of a drill's surface speed, the one the built-in numbers keep too.
+const REAMER_SHARE: f64 = 0.5;
+
 /// The speeds and feeds for `tool` worked out from the shop's materials file, in place of the
 /// built-in ones in `s`, whose steps stay. `None` when the file has no numbers for this material
-/// cut by what the tool is made of: another tool material's are never taken for it.
+/// cut by what the tool is made of: another tool material's are never taken for it. The file has
+/// one surface speed for each, a drill's or an end mill's, so a tap gets nothing from it (that
+/// speed breaks taps) and a reamer runs at [`REAMER_SHARE`] of it.
 pub fn from_materials(s: &Suggestion, tool: &Tool, material: &Material, materials: &Materials, max_rpm: Option<f64>) -> Option<Suggestion> {
+    if tool.kind == ToolKind::Tap {
+        return None;
+    }
     let made_of = tool_material(tool);
     let near = match made_of {
         ToolMaterial::Cobalt => ToolMaterial::Hss,
@@ -508,7 +516,14 @@ pub fn from_materials(s: &Suggestion, tool: &Tool, material: &Material, material
         same => same,
     };
     let data = [made_of, near].into_iter().find_map(|m| material.cutting.iter().find(|c| c.tool_material == m))?;
-    let only = Material { cutting: vec![data.clone()], ..material.clone() };
+    let mut data = data.clone();
+    let mut notes = s.notes.clone();
+    if tool.kind == ToolKind::Reamer {
+        data.speed.low *= REAMER_SHARE;
+        data.speed.high *= REAMER_SHARE;
+        notes.push("half the materials file's cutting speed, for a reamer".into());
+    }
+    let only = Material { cutting: vec![data], ..material.clone() };
     let bare = Tool { presets: Vec::new(), ..tool.clone() };
     let e = feeds::expected(&bare, Some(&only), materials, feeds::Cut::default(), feeds::Limits { max_rpm, max_feed: None })?;
     let good = |v: f64| v.is_finite() && v > 0.0;
@@ -528,6 +543,7 @@ pub fn from_materials(s: &Suggestion, tool: &Tool, material: &Material, material
         cutting_feed: given(rpm * per_rev),
         plunge_feed: given(rpm * e.plunge / e.rpm),
         row: None,
+        notes,
         ..s.clone()
     })
 }

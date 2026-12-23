@@ -193,3 +193,34 @@ fn the_built_in_speeds_are_slower_for_high_speed_steel_and_slowest_for_an_unknow
     // A tap is high-speed steel to begin with.
     near(sfm("1018", "tap", Hss), sfm("1018", "tap", Carbide));
 }
+
+/// The materials file has one speed for each tool material: a tap takes none of it, and a reamer
+/// half. Numbers made up.
+#[test]
+fn the_materials_file_never_sets_a_taps_speed_and_gives_a_reamer_half() {
+    let materials: Materials = serde_json::from_value(serde_json::json!({"format": "solidcraft-materials/1", "materials": []})).unwrap();
+    let steel: Material = serde_json::from_value(serde_json::json!({
+        "id": "1018", "name": "1018 Steel", "group": "Steel", "aliases": [], "source": "made up",
+        "cutting": [{"tool_material": "hss", "speed": {"low": 27.0, "high": 33.0}, "drill_feed": [{"diameter": 12.7, "low": 0.1, "high": 0.2}]}]
+    }))
+    .unwrap();
+    let hss = |kind: &str, pitch: Option<f64>| -> Tool {
+        serde_json::from_value(serde_json::json!({
+            "id": kind, "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": kind, "description": kind, "vendor": null,
+            "product_id": null, "diameter": 12.7, "corner_radius": 0.0, "tip_angle": null, "flute_length": 50.0, "shoulder_length": 50.0,
+            "body_length": 60.0, "overall_length": 90.0, "shaft_diameter": 12.7, "flutes": 4, "thread_pitch": pitch, "material": "HSS",
+            "coolant": "flood", "holder": null, "presets": []
+        }))
+        .unwrap()
+    };
+    let built_in = |tool: &str, tap_pitch| {
+        suggest(Err("no file"), &Query { made_of: crate::materials::ToolMaterial::Hss, tap_pitch, ..query("1018", tool, "holes", 0.5, 4) })
+    };
+    let tap = hss("tap", Some(25.4 / 13.0));
+    assert_eq!(from_materials(&built_in("tap", tap.thread_pitch), &tap, &steel, &materials, None), None);
+    let drill = from_materials(&built_in("drill", None), &hss("drill", None), &steel, &materials, None).unwrap();
+    let reamer = from_materials(&built_in("reamer", None), &hss("reamer", None), &steel, &materials, None).unwrap();
+    assert!((reamer.spindle_rpm.value - 0.5 * drill.spindle_rpm.value).abs() <= 1.0, "{} and {}", reamer.spindle_rpm.value, drill.spindle_rpm.value);
+    near(reamer.feed_per_rev, drill.feed_per_rev);
+    assert!(reamer.notes.iter().any(|n| n.contains("half")) && !drill.notes.iter().any(|n| n.contains("half")));
+}
