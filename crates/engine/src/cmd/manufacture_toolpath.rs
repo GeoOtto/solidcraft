@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::bore_cone::{self, Cone};
+pub use solidcraft_cam_toolpath::fit::ToolFit;
+use solidcraft_cam_toolpath::fit::tool_fit;
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::thread::ThreadHole;
@@ -359,6 +361,32 @@ fn cut_into(st: &ModelState, bodies: &[String], passes: &Passes, b: &ModelBody, 
     (bottom.offset < 0.0 && index == face && std::ptr::eq(of, b)).then_some(-bottom.offset)
 }
 
+/// Takes out each picked floor that opens in another picked one: it is cleared with it, where the
+/// two go to one height. `heights` is `Geometry::floor_heights`.
+fn drop_covered(regions: &mut Vec<Region2>, floors: &mut Vec<FloorSides>, heights: &mut Vec<Option<f64>>, bottom: f64) {
+    let mut i = 0;
+    while i < regions.len() {
+        let cut = |j: usize| floors.get(j).is_some_and(|f| *f != FloorSides::Outline);
+        let ends = |j: usize| heights.get(j).copied().flatten().map_or(bottom, |z| z.max(bottom));
+        let within = |j: usize| {
+            j != i
+                && cut(j)
+                && !solidcraft_cam_toolpath::floor_over(ends(j), ends(i))
+                && lies_in(&regions[i], &regions[j])
+                && !(j > i && lies_in(&regions[j], &regions[i]))
+        };
+        // The part's outline named by two of its edges is one outline.
+        let again = |j: usize| !cut(j) && lies_in(&regions[i], &regions[j]) && lies_in(&regions[j], &regions[i]);
+        if (cut(i) && (0..regions.len()).any(within)) || (!cut(i) && (0..i).any(again)) {
+            regions.remove(i);
+            floors.remove(i);
+            heights.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
 /// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
 /// part that stays.
@@ -370,6 +398,77 @@ fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from
         solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, std::slice::from_ref(r), -tool.diameter / 2.0).map_or(true, |c| !c.is_empty())
     };
     if from_outside || fits(region) { FloorSides::Outline } else { FloorSides::Open }
+}
+
+/// How tool `tool` goes with the picks of `kind` in setup `setup`, for an operation that may not be
+/// saved yet: the inside corners it can't reach into, and the places too narrow for it (2D
+/// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them). Generates nothing.
+/// `None`: another operation, an open contour, or picks that can't be read.
+pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<ToolFit> {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
+    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else {
+        return None;
+    };
+    let program = &s.doc.manufacture;
+    let tool = program.tool(tool)?;
+    let setup = match editing {
+        Some(op) => program.setups.iter().find(|x| x.operations.iter().any(|o| o.id == op)),
+        None => program.setups.iter().find(|x| x.id == setup),
+    }?;
+    let frame = Frame::of_operation(&setup.wcs, &unsaved(editing, tool, kind)).ok()?;
+    let st = s.world_state().ok()?;
+    let bodies = &setup.part_bodies;
+    // Each area with the side its tool is on, and the heights its open sides are read at.
+    let mut areas: Vec<(Region2, Side, Option<f64>)> = Vec::new();
+    match strategy {
+        Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
+            let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
+            let depth = passes.bottom + passes.axial_stock_to_leave;
+            let (mut regions, mut floors, mut heights) = (Vec::new(), Vec::new(), Vec::new());
+            for reference in faces {
+                let (read, z) = if names_edge(&st, bodies, reference) {
+                    let read = cleared_loop(&st, bodies, &frame, Some(tool), reference, from_outside, depth).ok()?;
+                    (read.regions.into_iter().map(|r| (r, read.sides)).collect::<Vec<_>>(), None)
+                } else {
+                    let (b, i) = locate(&st, bodies, reference, RefKind::Face).ok()?;
+                    let z = height_of(&frame, b, i);
+                    // From outside, a floor the bottom goes below is the part that stays.
+                    let stays =
+                        from_outside && z.is_some_and(|z| solidcraft_cam_toolpath::floor_over(z, solidcraft_cam_toolpath::lowest_cut(passes)));
+                    let sides = |r: &Region2| if stays { FloorSides::Outline } else { floor_sides(&frame, b, i, r, from_outside, tool) };
+                    (floor(&frame, b, i, reference).ok()?.into_iter().map(|r| (r.clone(), sides(&r))).collect(), z)
+                };
+                heights.extend(read.iter().map(|_| z));
+                let (r, f): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+                regions.extend(r);
+                floors.extend(f);
+            }
+            drop_covered(&mut regions, &mut floors, &mut heights, passes.bottom);
+            // Each floor's open sides are read just over that floor, or over the bottom.
+            let at = |z: Option<f64>| z.map_or(passes.bottom, |z| z.max(passes.bottom));
+            areas.extend(regions.into_iter().zip(floors).zip(heights).map(|((r, sides), z)| match sides {
+                FloorSides::Outline if from_outside => (r, Side::Outside, None),
+                FloorSides::Open => (r, Side::Inside, Some(at(z))),
+                _ => (r, Side::Inside, None),
+            }));
+        }
+        Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
+            let read = edge_loops(&st, bodies, &frame, edges, true).ok()?;
+            areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
+        }
+        _ => return None,
+    }
+    let mut fit = ToolFit::default();
+    for (region, side, open_at) in &areas {
+        let region = std::slice::from_ref(region);
+        let open = match open_at {
+            Some(z) => open_sides(&st, bodies, &frame, region, *z).ok()?,
+            None => Vec::new(),
+        };
+        let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, Stop::NEVER).ok()?;
+        fit = fit.with(one);
+    }
+    (fit.pockets > 0).then_some(fit)
 }
 
 /// How close beside a floor (mm) [`walls_beside`] looks for the part's walls.
@@ -2346,29 +2445,7 @@ fn geometry(
                 let text = "The bottom is below the floor you picked, so From outside clears the stock around the part and leaves that floor. To cut the floor, set the bottom to it";
                 read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) });
             }
-            // A floor opening in another picked one is cleared with it, where the two go to one
-            // height.
-            let mut i = 0;
-            while i < g.regions.len() {
-                let cut = |j: usize| g.floors.get(j).is_some_and(|f| *f != FloorSides::Outline);
-                let ends = |j: usize| g.floor_heights.get(j).copied().flatten().map_or(passes.bottom, |z| z.max(passes.bottom));
-                let within = |j: usize| {
-                    j != i
-                        && cut(j)
-                        && !solidcraft_cam_toolpath::floor_over(ends(j), ends(i))
-                        && lies_in(&g.regions[i], &g.regions[j])
-                        && !(j > i && lies_in(&g.regions[j], &g.regions[i]))
-                };
-                // The part's outline named by two of its edges is one outline.
-                let again = |j: usize| !cut(j) && lies_in(&g.regions[i], &g.regions[j]) && lies_in(&g.regions[j], &g.regions[i]);
-                if (cut(i) && (0..g.regions.len()).any(within)) || (!cut(i) && (0..i).any(again)) {
-                    g.regions.remove(i);
-                    g.floors.remove(i);
-                    g.floor_heights.remove(i);
-                } else {
-                    i += 1;
-                }
-            }
+            drop_covered(&mut g.regions, &mut g.floors, &mut g.floor_heights, passes.bottom);
             if from_outside && g.floors.contains(&FloorSides::Closed) && !g.floors.contains(&FloorSides::Outline) {
                 read_notes.push(Finding {
                     at: [0.0; 3],
@@ -3567,6 +3644,30 @@ pub struct BorePasses {
     pub all: Option<(usize, usize)>,
 }
 
+/// The operation a form has open, as Generate would read it: `editing`, or a new one.
+fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) -> Operation {
+    Operation {
+        id: editing.unwrap_or_default().to_string(),
+        name: String::new(),
+        tool: tool.id.clone(),
+        preset: None,
+        spindle_rpm: 0.0,
+        cutting_feed: 0.0,
+        plunge_feed: 0.0,
+        coolant: Default::default(),
+        compensation: Default::default(),
+        kind: kind.clone(),
+        suppressed: false,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
+        edits: Vec::new(),
+        feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
+        imported: None,
+        free_feed: None,
+    }
+}
+
 /// How many passes clear the holes of the bore `kind`, cut in setup `setup` with tool `tool`, as
 /// operation `editing` or (`None`) as the setup's next one: counted by the toolpath's own ring
 /// code, from the holes earlier operations left. Generates nothing: while a drilling operation
@@ -3587,26 +3688,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
     .clone();
     // The operation as the form has it, in its place in the setup.
     let oi = editing.and_then(|op| setup.operations.iter().position(|o| o.id == op)).unwrap_or(setup.operations.len());
-    let op = Operation {
-        id: editing.unwrap_or_default().to_string(),
-        name: String::new(),
-        tool: tool.id.clone(),
-        preset: None,
-        spindle_rpm: 0.0,
-        cutting_feed: 0.0,
-        plunge_feed: 0.0,
-        coolant: Default::default(),
-        compensation: Default::default(),
-        kind: kind.clone(),
-        suppressed: false,
-        fixture_avoid: None,
-        fixtures_ignored: Vec::new(),
-        edits: Vec::new(),
-        feeds_source: Default::default(),
-        feeds_filled: Vec::new(),
-        imported: None,
-        free_feed: None,
-    };
+    let op = unsaved(editing, tool, kind);
     let frame = Frame::of_operation(&setup.wcs, &op).ok()?;
     match setup.operations.get_mut(oi) {
         Some(o) => *o = op,

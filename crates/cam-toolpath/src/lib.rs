@@ -43,6 +43,7 @@ mod error;
 pub mod face;
 pub mod figures;
 pub mod finish_feed;
+pub mod fit;
 pub mod fixtures;
 mod geom2;
 mod grow;
