@@ -3996,6 +3996,37 @@ fn a_contour_round_the_top_of_a_drafted_boss_and_a_lower_edge_leaves_the_boss_wh
 }
 
 #[test]
+fn a_contour_round_an_island_in_a_moat_keeps_out_of_the_moats_far_wall() {
+    // Verify Vera, 2026-12-23: an island as high as the block round it, a moat between them, the
+    // block's front edge and the island's edge both picked, down to the moat's floor. Nothing
+    // stands over the picks, so the pass round the island cut the moat's far wall where the moat
+    // is narrower than the 3/8 tool. Wider than the tool, the island is cut whole.
+    const IN: f64 = 25.4;
+    for (moat, blocked) in [(0.25, true), (0.45, false)] {
+        let (mut s, setup) = plate();
+        stepped(&mut s, &setup, &[(0.0, 4.0, 0.5)]);
+        let mut slab = |x: f64, y: f64, operation: &str| {
+            let (length, width) = ((4.0 - 2.0 * x) * IN, (2.0 - 2.0 * y) * IN);
+            run(
+                &mut s,
+                "solid.box",
+                json!({"length": length, "width": width, "height": 0.25 * IN, "corner": [x * IN, y * IN, 0.25 * IN], "operation": operation, "targets": ["Steps"]}),
+            );
+        };
+        slab(1.0, 0.4, "cut");
+        slab(1.0 + moat, 0.4 + moat, "join");
+        let edges = [step_edge(&s, None, 0.5, 2.0), step_edge(&s, Some(1.0 + moat), 0.5, 1.0)];
+        let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0, false);
+        assert_eq!(steps_blocked(&found), blocked, "a {moat} moat: {found:?}");
+        let into = into_steps(&cuts, &[(0.0, 1.0, 0.5), (3.0, 4.0, 0.5)]);
+        assert!(into < 1e-3, "{into} in into the far wall of a {moat} moat");
+        assert!(cuts.iter().any(|m| (m.to[1] / IN + 0.1875).abs() < 1e-3 && m.to[2] < 0.26 * IN), "the block's front is cut");
+        let beside = cuts.iter().any(|m| (m.to[0] / IN - (1.0 + moat - 0.1875)).abs() < 1e-3 && m.to[2] < 0.26 * IN);
+        assert_eq!(beside, !blocked, "the island's side in a {moat} moat");
+    }
+}
+
+#[test]
 fn a_contour_round_a_floor_keeps_out_of_the_part_standing_beside_it() {
     // George's comparison part 8 (2026-12-22): a floor with the part standing up beside it. The
     // floor's outline runs along the foot of the standing part, so a contour outside it ran its

@@ -758,9 +758,27 @@ pub(crate) struct EdgeLoops {
     picked_length: Vec<f64>,
     /// Points along the picked edges, each with which of `loops` it is on.
     picked_at: Vec<(usize, Vec2)>,
+    /// The body and the whole area of the flat face each of `loops` goes round, its holes left out
+    /// of it. `None` for a hole's loop, or one read off a section.
+    faces: Vec<Option<(String, Region2)>>,
 }
 
 impl EdgeLoops {
+    /// The faces a picked outline stands inside, down to `bottom`: a pass round an island in a
+    /// moat is kept out of the moat's far wall, which is the face round it, picked too (Verify
+    /// Vera, 2026-12-23: nothing stands over the picks there, so nothing else kept it out).
+    fn round_the_picks(&self, bottom: f64) -> Vec<OwnSection> {
+        let mut out = Vec::new();
+        for (i, ((_, _, top), face)) in self.loops.iter().zip(&self.faces).enumerate() {
+            let Some((name, face)) = face else { continue };
+            let holds = |r: &Region2| solidcraft_cam_toolpath::contour::stands_inside(&Solidcore, r, face).unwrap_or(false);
+            if top - bottom >= THIN_SLAB && self.loops.iter().enumerate().any(|(j, (r, _, _))| i != j && holds(r)) {
+                out.push(OwnSection { name: name.clone(), regions: vec![face.clone()], bottom, top: *top, over: None });
+            }
+        }
+        out
+    }
+
     /// The note for an outside contour whose picked edge the tool never gets to, `reach` off it
     /// (the tool's radius and the stock left), because another picked outline touches it or
     /// stands closer than the tool: the two are cut round as one (Verify Vera, 2026-12-23: never
@@ -889,6 +907,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         chamfers: Vec::new(),
         picked_length: Vec::new(),
         picked_at: Vec::new(),
+        faces: Vec::new(),
     };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     let mut measured: Vec<(String, usize)> = Vec::new();
@@ -983,6 +1002,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 }
                 picked.push(key);
                 found.picked_length.push(along);
+                found.faces.push((li == 0 && face.is_some()).then(|| (b.name.clone(), region.clone())));
                 found.loops.push((alone, li > 0, loop_top));
                 found.modelled.push(modelled);
             }
@@ -2408,6 +2428,9 @@ fn geometry(
                 let tops: Vec<f64> = found.loops.iter().map(|(_, _, z)| *z).chain(g.chain_levels.iter().map(|l| l.0)).collect();
                 let (own, not_kept) = own_part(st, frame, tool, &found.used, &tops, matches!(strategy, Strategy::Chamfer2d { .. }));
                 g.own_part = own;
+                if let Strategy::Contour2d { side: Side::Outside, passes, .. } = strategy {
+                    g.own_part.extend(found.round_the_picks(passes.bottom));
+                }
                 g.lowest_pick = lowest_of_several(&tops);
                 findings.extend(not_kept);
             }
