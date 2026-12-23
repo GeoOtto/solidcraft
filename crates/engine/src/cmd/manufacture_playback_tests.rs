@@ -99,6 +99,31 @@ fn a_playback_names_an_operation_it_leaves_out_and_refuses_what_it_cannot_play()
     assert!(begin_playback(&s, &setup).is_err());
 }
 
+/// Stop pressed while Simulate makes a toolpath it is missing ends that toolpath too, and
+/// nothing half made is kept.
+#[test]
+fn stop_reaches_a_toolpath_the_playback_is_making() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    // A stepover this small takes far longer than the stop below.
+    let mut fine = passes(20.0, 15.0);
+    fine["stepover"] = json!(0.002);
+    fine["stepdown"] = json!(0.05);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": fine}));
+    let stop = AtomicBool::new(false);
+    let job = begin_playback(&s, &setup).unwrap();
+    let (ended, waited) = std::thread::scope(|scope| {
+        let making = scope.spawn(|| job.build(&stop).err());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let clock = std::time::Instant::now();
+        (making.join().unwrap(), clock.elapsed())
+    });
+    assert_eq!(ended.as_deref(), Some(STOPPED));
+    assert!(waited.as_secs() < 5, "{waited:?}");
+    assert_eq!(crate::cmd::manufacture_toolpath::operations_without_toolpath(&s), [op]);
+}
+
 #[test]
 fn a_setup_on_the_umc_draws_the_machine_around_the_part_and_says_where_the_offset_was_put() {
     use solidcraft_doc::manufacture::model::{OffsetFrom, OffsetPlace};
