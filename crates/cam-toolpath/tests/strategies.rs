@@ -1858,6 +1858,68 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
 }
 
+/// At a load over the tool's radius the last pass along a wall leaves the tool some of its width:
+/// the thin wall it would leave goes with it only up to half of what the load leaves of the tool
+/// (George's 1.5 in on a 2 in tool, 2026-12-23: it took up to 2.25). A wall thicker than that gets a
+/// pass of its own: come down beside, not on it, and none of it left standing.
+#[test]
+fn adaptive_last_pass_at_a_heavy_load_is_never_as_wide_as_the_tool() {
+    let (r, ae, w) = (5.0, 7.5, 100.0);
+    // What the strip along the wall is over the load: past the cap (1.25), up to half the load.
+    for over in [1.5, 2.0, 3.0] {
+        let h = ae + over;
+        let tc = vec![region(rect(-3.0 * r, r, w + 3.0 * r, h + 3.0 * r), vec![])];
+        let beside = [region(rect(-r - 0.01, 0.0, w + r + 0.01, h + r + 0.01), vec![])];
+        let air = K.region_boolean(&tc, &beside, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+        let material = vec![region(rect(0.0, 0.0, w, h), vec![])];
+        let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+        let moves = adaptive::clear_level_air(
+            &K,
+            adaptive::Area::ToolCentre(&tc),
+            Some(&material),
+            Cutter { radius: r, centre_cutting: None },
+            -2.0,
+            ae,
+            &feeds(),
+            &entry,
+            adaptive::FrontStyle::default(),
+            Stop::NEVER,
+            &|_| {},
+            None,
+            Some(&air),
+        )
+        .unwrap()
+        .0;
+        // The stock as cells, and what each step takes that none before it took.
+        const CELL: f64 = 0.25;
+        let mut left: std::collections::HashSet<(i64, i64)> =
+            (0..(w / CELL) as i64).flat_map(|i| (0..(h / CELL) as i64).map(move |j| (i, j))).collect();
+        let reach = (r / CELL) as i64 + 1;
+        let mut widest = 0.0f64;
+        for m in moves.windows(2).filter(|m| m[1].to[2] <= -2.0 + 1e-9) {
+            let (a, b) = (v(m[0].to[0], m[0].to[1]), v(m[1].to[0], m[1].to[1]));
+            let n = (a.dist(b) / 0.5).ceil().max(1.0) as usize;
+            for k in 1..=n {
+                let p = a + (b - a) * (k as f64 / n as f64);
+                let (i, j) = ((p.x / CELL) as i64, (p.y / CELL) as i64);
+                let mut took = 0;
+                for (i, j) in (i - reach..=i + reach).flat_map(|i| (j - reach..=j + reach).map(move |j| (i, j))) {
+                    let at = v((i as f64 + 0.5) * CELL, (j as f64 + 0.5) * CELL);
+                    took += usize::from(at.dist(p) < r && left.remove(&(i, j)));
+                }
+                let took = took as f64 * CELL * CELL;
+                if a.dist(b) < 1e-9 {
+                    assert!(took < 0.5, "{over}: {took} mm2 under a landing at {b:?}");
+                } else if p.x > 2.0 * r && p.x < w - 2.0 * r {
+                    widest = widest.max(took / (a.dist(b) / n as f64));
+                }
+            }
+        }
+        assert!(left.is_empty(), "{over}: {} cells left standing", left.len());
+        assert!(widest < ae + (2.0 * r - ae) / 2.0 + 0.1, "{over}: a pass {widest} wide");
+    }
+}
+
 /// Levels with the same area, stock and air share the passes worked out for the first of them, and
 /// each still gives the moves and notes it gives on its own, at its own height; another area gets
 /// its own passes.
