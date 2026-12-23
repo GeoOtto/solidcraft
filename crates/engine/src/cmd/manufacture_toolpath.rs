@@ -4302,6 +4302,9 @@ fn threaded_holes(st: &ModelState, m: &solidcraft_doc::manufacture::Manufacture,
     use solidcraft_doc::manufacture::model::DrillCycle;
     let mut out = Vec::new();
     for op in setup.operations.iter().filter(|o| !o.suppressed) {
+        // A thread's name gives the sizes left blank, as it does for the toolpath.
+        let (named, _) = super::manufacture_thread_name::sized(op);
+        let op = &*named;
         let strategy = match &op.kind {
             OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
             OperationKind::MultiAxis(_) => continue,
