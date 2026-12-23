@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
     MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
 };
@@ -439,6 +439,7 @@ fn check_inner(
                 setup: bare.clone(),
                 operation: serde_json::to_string(op).ok()?,
                 tool: serde_json::to_string(tool).ok()?,
+                threads: super::manufacture_toolpath::threads_key(&s.doc.manufacture, su, op)?,
                 toolpath: t.clone(),
                 bodies: shapes.clone(),
                 base: base.clone(),
@@ -490,15 +491,14 @@ fn check_inner(
         let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
         // Likewise a tap, a thread mill or a hole chamfer in the holes it picked: the part is
         // modelled at the drilled size, so it is checked against the part less that thread.
-        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, su, op, tool).map(|(cuts, whys)| {
+        let holes = super::manufacture_toolpath::asked_hole_cuts(&st, &s.doc.manufacture, su, op, tool).map(|(cuts, whys)| {
             mine.partly.extend(whys.into_iter().map(|why| (op_id.clone(), why)));
             cuts
         });
-        let threaded = holes.as_ref().filter(|c| !c.is_empty()).map(|c| Less { solid: &placed, cut: c });
-        let part_now: &(dyn Obstacle + Sync) = match (&less, &threaded) {
-            (Some(l), _) => l,
-            (None, Some(t)) => t,
-            (None, None) => &placed,
+        let threaded = holes.as_ref().filter(|c| !c.is_empty());
+        let part_now: &(dyn Obstacle + Sync) = match &less {
+            Some(l) => l,
+            None => &placed,
         };
         let (radial, axial) = stock_to_leave(op);
         // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
@@ -520,7 +520,12 @@ fn check_inner(
         };
         let began = web_time::Instant::now();
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        let answer = check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel);
+        let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
+        let answer = match threaded {
+            // Only the flutes may be in the thread: the shank and holder see the part as modelled.
+            Some(cuts) => check_part_with_cuts(t, tool, part_now, cuts, held, &options, cancel),
+            None => check_part_on_cores(t, tool, Some(part_now), held, &options, cancel),
+        };
         solidcraft_cam_surface::stage_times::print(&format!("part check (background check / Simulate): {}", op.name), began.elapsed().as_secs_f64());
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
@@ -636,6 +641,8 @@ struct CheckKey {
     setup: String,
     operation: String,
     tool: String,
+    /// The setup's threading operations, for a drill ([`super::manufacture_toolpath::threads_key`]).
+    threads: String,
     toolpath: Arc<Toolpath>,
     bodies: Vec<(String, solidcraft_kernel::Body)>,
     base: PartCheckOptions,
@@ -645,6 +652,7 @@ impl CheckKey {
     fn same(&self, other: &CheckKey) -> bool {
         self.session == other.session
             && self.library == other.library
+            && self.threads == other.threads
             && self.setup == other.setup
             && self.operation == other.operation
             && self.tool == other.tool

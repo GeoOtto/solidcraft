@@ -1113,7 +1113,7 @@ pub fn check_part_cancellable(
 ) -> Result<PartReport, SimError> {
     let plan = PartPlan::new(toolpath, tool, options)?;
     let all: Vec<(usize, usize, usize)> = plan.spans.iter().enumerate().map(|(k, (_, n))| (k, 0, *n)).collect();
-    let found = plan.check(&all, part, fixtures, cancel);
+    let found = plan.check(&all, (part, None), fixtures, cancel);
     Ok(plan.report(toolpath, vec![found]))
 }
 
@@ -1143,14 +1143,43 @@ pub fn check_part_on_cores(
     options: &PartCheckOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PartReport, SimError> {
-    check_part_in_pieces(toolpath, tool, part, fixtures, options, cancel, POSES_PER_PIECE)
+    check_part_in_pieces(toolpath, tool, PartSeen { part, to_flutes: None }, fixtures, options, cancel, POSES_PER_PIECE)
+}
+
+/// The part as [`check_part_in_pieces`] measures it: the flutes may see it with the material they
+/// are asked to take gone (a tap's own thread), everything above them sees it as modelled.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PartSeen<'a> {
+    pub part: Option<&'a (dyn Obstacle + Sync)>,
+    /// What the flutes see instead of `part`.
+    pub to_flutes: Option<&'a (dyn Obstacle + Sync)>,
+}
+
+/// [`check_part_on_cores`] for an operation asked to take material off the part (`cuts`: a tap's
+/// thread, a hole chamfer): only the flutes may be in it. The shank, a neck and the holder are
+/// checked against the part as modelled, so a tap's shank wider than its drilled hole is a hit
+/// however wide the thread is (Verify Vera, 2026-12-23).
+///
+/// # Errors
+/// As [`check_part`].
+pub fn check_part_with_cuts(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    part: &(dyn Obstacle + Sync),
+    cuts: &crate::HoleCuts,
+    fixtures: Option<&(dyn Obstacle + Sync)>,
+    options: &PartCheckOptions,
+    cancel: &dyn Fn() -> bool,
+) -> Result<PartReport, SimError> {
+    let less = crate::Less { solid: part, cut: cuts };
+    check_part_in_pieces(toolpath, tool, PartSeen { part: Some(part), to_flutes: Some(&less) }, fixtures, options, cancel, POSES_PER_PIECE)
 }
 
 /// [`check_part_on_cores`] with pieces of about `per_piece` poses.
 pub(crate) fn check_part_in_pieces(
     toolpath: &Toolpath,
     tool: &Tool,
-    part: Option<&(dyn Obstacle + Sync)>,
+    part: PartSeen<'_>,
     fixtures: Option<&(dyn Obstacle + Sync)>,
     options: &PartCheckOptions,
     cancel: &dyn Fn() -> bool,
@@ -1168,7 +1197,8 @@ pub(crate) fn check_part_in_pieces(
         pieces.len(),
         |k| {
             let poses = pieces.get(k).map_or(&[][..], Vec::as_slice);
-            Ok::<Found, std::convert::Infallible>(plan.check(poses, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
+            let seen = (part.part.map(|p| p as &dyn Obstacle), part.to_flutes.map(|p| p as &dyn Obstacle));
+            Ok::<Found, std::convert::Infallible>(plan.check(poses, seen, fixtures.map(|f| f as &dyn Obstacle), &stopped))
         },
         &mut || {
             if !stopped() && cancel() {
@@ -1510,11 +1540,12 @@ impl PartPlan {
     }
 
     /// Checks every pose of `spans`, asking `cancel` before the first and every
-    /// [`CANCEL_EVERY_POSES`] after it.
+    /// [`CANCEL_EVERY_POSES`] after it. The part comes as modelled and as the flutes see it when
+    /// that is something else ([`PartSeen`]).
     fn check(
         &self,
         poses: &[(usize, usize, usize)],
-        part: Option<&dyn Obstacle>,
+        (part, to_flutes): (Option<&dyn Obstacle>, Option<&dyn Obstacle>),
         fixtures: Option<&dyn Obstacle>,
         cancel: &dyn Fn() -> bool,
     ) -> Found {
@@ -1550,7 +1581,8 @@ impl PartPlan {
                     let proved = flutes_left_out
                         && !span.rapid
                         && (self.whole_tool_proved || (*part_kind == ToolPart::Shank && self.shank_in_flutes));
-                    if let Some(obstacle) = part.filter(|_| !(flutes_left_out && grow) && !proved && !climb_clear) {
+                    let seen = if *part_kind == ToolPart::Flutes { to_flutes.or(part) } else { part };
+                    if let Some(obstacle) = seen.filter(|_| !(flutes_left_out && grow) && !proved && !climb_clear) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                         // Only the flutes' clearance is measured; for the shank and holder all
                         // that is reported is whether they meet the part, so their search stops

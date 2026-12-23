@@ -579,7 +579,9 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     let mut spot = tool_of("T6", 6, "spot_drill", 10.0);
     spot["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
     spot["shaft_diameter"] = json!(10.0);
-    run(&mut s, "cam.tools.add", json!({"tools": [tap, big, no_pitch, mill, spot]}));
+    let mut drill = tool_of("T7", 7, "drill", 6.2);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [tap, big, no_pitch, mill, spot, drill]}));
     let hole = hole_face(&s);
     let op = |s: &mut crate::Session, tool: &str, kind: serde_json::Value| {
         let made = run(
@@ -592,7 +594,17 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     let tapping = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "tap", "rigid": true}});
     let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
 
+    // A 6.2 tap drill in the 6 hole, a tenth past the model all round: a gouge until an M7 x 1
+    // is tapped there (comparison part 8's 6.75 drill in an M8 hole modelled at 6.647).
+    let drilling = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let drilled = op(&mut s, "T7", drilling);
+    let (before, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(gouges(&before) > 0, "nothing threads the hole: {before:?}");
+
     let tapped = op(&mut s, "T2", tapping.clone());
+    let (after, beside) = as_made_and_shifted(&mut s, &setup, &drilled, [0.5, 0.0, 0.0]);
+    assert!(after.hits.is_empty() && after.partly.is_empty(), "{after:?}");
+    assert!(gouges(&beside) > 0, "half a millimetre off the hole: {beside:?}");
     let (made, deeper) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -1.0]);
     assert!(made.hits.is_empty() && made.partly.is_empty() && made.unchecked.is_empty(), "{made:?}");
     assert!(gouges(&deeper) > 0, "a millimetre past the floor: {deeper:?}");

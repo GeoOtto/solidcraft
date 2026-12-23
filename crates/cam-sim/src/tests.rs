@@ -675,7 +675,7 @@ fn a_stop_reaches_every_core_while_their_pieces_run() {
         crate::sim::check_part_in_pieces(
             &tp,
             &flat(10.0),
-            Some(&part_block()),
+            crate::sim::PartSeen { part: Some(&part_block()), to_flutes: None },
             None,
             &opts,
             &|| asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1,
@@ -3011,14 +3011,14 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     let ball = tool(ToolKind::BallEndMill, 6.0, 3.0, 12.0, 30.0, 6.0);
     let part = part_block();
     let jaw = Prism::new(&Region2 { outer: rect(50.0, 0.0, 60.0, 30.0), holes: vec![] }, 0.0, 22.0).unwrap();
+    let seen = crate::sim::PartSeen { part: Some(&part), to_flutes: None };
     for max_events in [1000, 5] {
         let opts = PartCheckOptions { max_events, ..PartCheckOptions::default() };
         let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
         assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
         assert_eq!(one.truncated, max_events == 5);
         for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
-            let r =
-                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece)).unwrap();
+            let r = with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap();
             assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
         }
         let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
@@ -4262,6 +4262,26 @@ fn a_tap_is_a_gouge_only_past_its_own_threads_diameter_and_floor() {
     });
     let r = check_part(&tap_cycle(25.0, 10.0), &held, Some(&less), None, &opts).unwrap();
     assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", r.events);
+}
+
+#[test]
+fn a_taps_shank_is_not_excused_by_its_thread() {
+    // Verify Vera, 2026-12-23: a tap 7 across on a 6.8 shank with 5 of flutes, in a 6 hole
+    // tapped 10 deep: the shank comes down between the drilled size and the major diameter.
+    let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+    let hole = Loop2::circle(Vec2::new(25.0, 15.0), 3.0);
+    let part = Prism::new(&Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![hole] }, 0.0, 20.0).unwrap();
+    let mut cuts = HoleCuts::default();
+    cuts.thread(Vec2::new(25.0, 15.0), 3.5, 10.0, 21.0).unwrap();
+    let run = |tap: &Tool, depth: f64| check_part_with_cuts(&tap_cycle(25.0, depth), tap, &part, &cuts, None, &opts, &|| false).unwrap();
+    let shank =
+        |r: &PartReport| r.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Shank }) && near(e.depth, 0.4, 0.05));
+    let tap = tool(ToolKind::Tap, 7.0, 0.0, 5.0, 30.0, 6.8);
+    let deep = run(&tap, 9.5);
+    assert!(shank(&deep) && gouges(&deep).is_empty(), "{:?}", deep.events);
+    // No deeper than its flutes, or on a shank that fits the drilled hole: clear.
+    assert!(run(&tap, 4.9).events.is_empty());
+    assert!(run(&tool(ToolKind::Tap, 7.0, 0.0, 5.0, 30.0, 5.9), 9.5).events.is_empty());
 }
 
 #[test]
