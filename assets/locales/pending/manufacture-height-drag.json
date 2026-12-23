@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam_height_turn_view": "Turn the view to drag a height"
+  },
+  "ar": {
+    "ui.cam_height_turn_view": "أدِر العرض لسحب ارتفاع"
+  },
+  "de": {
+    "ui.cam_height_turn_view": "Ansicht drehen, um eine Höhe zu ziehen"
+  },
+  "he": {
+    "ui.cam_height_turn_view": "סובב את התצוגה כדי לגרור גובה"
+  },
+  "ja": {
+    "ui.cam_height_turn_view": "高さをドラッグするにはビューを回転してください"
+  },
+  "ko": {
+    "ui.cam_height_turn_view": "높이를 끌려면 보기를 돌리세요"
+  },
+  "vi": {
+    "ui.cam_height_turn_view": "Xoay góc nhìn để kéo một độ cao"
+  },
+  "zh": {
+    "ui.cam_height_turn_view": "旋转视图以拖动高度"
+  }
+}

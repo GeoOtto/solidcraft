@@ -4,14 +4,18 @@
 //! with a handle. A drag on a handle slides that plane along the tool axis and puts the new value
 //! in the form's box, as if typed (so a refill from picks leaves it); a value typed in the box
 //! moves the plane. The engine places the WCS and the work plane in the design
-//! (`plane_to_design`) and gives the stock's box (`saw_cut_box`), so nothing here measures the
-//! model.
+//! (`plane_to_design`), gives the stock's box (`saw_cut_box`) and the part's floors and tops
+//! (`facing_heights`), so nothing here measures the model.
+//!
+//! A dragged value is a clean number: it snaps to a floor or top of the part, the stock's top or
+//! bottom or the zero when the handle passes near one, and otherwise rounds to a step that the
+//! zoom makes a few points long.
 
 use cad_geom::det::DetMath;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use egui::{Pos2, Shape, Stroke};
-use solidcraft_engine::cmd::manufacture_plane::plane_to_design;
+use solidcraft_engine::cmd::manufacture_plane::{facing_heights, plane_to_design};
 use solidcraft_engine::cmd::manufacture_saw_cut::saw_cut_box;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_theme::Tokens;
@@ -27,6 +31,22 @@ const GRAB_RADIUS: f32 = 9.0;
 
 /// How far past the stock (a share of its size) a plane is drawn.
 const MARGIN: f64 = 0.1;
+
+/// How near (screen points) a dragged handle comes to a face's height before it snaps there.
+const SNAP_POINTS: f64 = 6.0;
+
+/// The shortest step (screen points) a dragged value rounds to: finer than this, a drag would
+/// type digits the hand can't place.
+const STEP_POINTS: f64 = 3.0;
+
+/// The steps a dragged value rounds to, finest first: in inches for an inch design, in mm for a
+/// metric one.
+const INCH_STEPS: [f64; 8] = [0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0];
+const MM_STEPS: [f64; 7] = [0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0];
+
+/// Below this (screen points per mm along the tool axis) the planes face the view and a handle
+/// can't be dragged: the view says to turn it.
+const FACE_ON: f64 = 0.05;
 
 /// One of the form's heights.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,16 +103,69 @@ impl Height {
     }
 }
 
-/// A drag in progress: the height, its value at the press (mm) and where the press was.
+/// A drag in progress: the height, its value at the press (mm), where the press was, and whether
+/// the value now sits on a snap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Drag {
     height: Height,
     from: f64,
     press: [f32; 2],
+    snapped: bool,
 }
 
 thread_local! {
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+    /// The heights a drag snaps to (mm along the tool axis), read once as it starts.
+    static SNAPS: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    /// A drag was let go since the last ask: the moment a live toolpath is made again.
+    static SETTLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a height is being dragged now: a live toolpath waits for the drag to end rather than
+/// remaking itself at every step.
+#[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
+pub(crate) fn dragging() -> bool {
+    DRAG.with(Cell::get).is_some()
+}
+
+/// Whether a drag ended since the last call (each end is told once): the toolpath is made again
+/// from the height let go.
+#[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
+pub(crate) fn drag_settled() -> bool {
+    SETTLED.with(|s| s.replace(false))
+}
+
+/// Where a dragged value lands: on a snap height within [`SNAP_POINTS`] of it, else rounded to the
+/// finest step of the design's unit that is at least [`STEP_POINTS`] long on the screen. `per_mm`
+/// is screen points per mm along the tool axis. Whether it snapped comes with it.
+pub(crate) fn settle(raw: f64, per_mm: f64, snaps: &[f64], inch: bool) -> (f64, bool) {
+    if !(per_mm.is_finite() && per_mm > 0.0) {
+        return (raw, false);
+    }
+    let near = snaps.iter().copied().filter(|z| z.is_finite()).min_by(|a, b| (a - raw).abs().total_cmp(&(b - raw).abs()));
+    if let Some(z) = near.filter(|z| (z - raw).abs() * per_mm <= SNAP_POINTS) {
+        return (z, true);
+    }
+    let (steps, mm): (&[f64], f64) = if inch { (&INCH_STEPS, 25.4) } else { (&MM_STEPS, 1.0) };
+    let step = steps.iter().map(|s| s * mm).find(|s| s * per_mm >= STEP_POINTS).unwrap_or(steps[steps.len() - 1] * mm);
+    let rounded = (raw / step).round() * step;
+    // Round off what dividing by a step that is not a whole number of mm leaves behind.
+    ((rounded / mm * 1e6).round() / 1e6 * mm, false)
+}
+
+/// The heights a drag of `f`'s planes snaps to: the part's floors and tops, the stock's top and
+/// bottom (in the WCS), and the zero.
+fn snap_heights(app: &SolveApp, f: &OperationForm) -> Vec<f64> {
+    let mut out = vec![0.0];
+    if let Ok(st) = app.session.world_state() {
+        out.extend(facing_heights(&st, &app.session, &f.setup, f.plane()));
+    }
+    if f.plane().is_none()
+        && let Some((min, max)) = saw_cut_box(&app.session, &f.setup)
+    {
+        out.extend([min[2], max[2]]);
+    }
+    out
 }
 
 /// The open operation form, when it has heights to draw: a strategy with passes, in the WCS or a
@@ -168,7 +241,9 @@ pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
 /// Start dragging the height whose handle is under the press at `p`; whether there was one.
 pub(crate) fn start_drag(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some((height, from)) = grabbed(app, proj, p) else { return false };
-    DRAG.with(|d| d.set(Some(Drag { height, from, press: [p.x, p.y] })));
+    let snaps = form(app).map(|f| snap_heights(app, f)).unwrap_or_default();
+    SNAPS.with(|s| *s.borrow_mut() = snaps);
+    DRAG.with(|d| d.set(Some(Drag { height, from, press: [p.x, p.y], snapped: false })));
     true
 }
 
@@ -188,6 +263,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         DRAG.with(|d| d.set(None));
         return;
     };
+    let inch = crate::length_input::unit(&app.session.doc) == "in";
     let Some(e) = extent(app, f) else { return };
     let drag = DRAG.with(Cell::get);
 
@@ -198,8 +274,11 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             let h0 = handle(app, f, e, proj, d.from);
             let h1 = handle(app, f, e, proj, d.from + 1.0);
             if let (Some(h0), Some(h1)) = (h0, h1)
-                && let Some(value) = dragged_at(d.from, [p.x - d.press[0], p.y - d.press[1]], [h1.x - h0.x, h1.y - h0.y])
+                && let Some(raw) = dragged_at(d.from, [p.x - d.press[0], p.y - d.press[1]], [h1.x - h0.x, h1.y - h0.y])
             {
+                let per_mm = f64::from(h0.distance(h1));
+                let (value, snapped) = SNAPS.with(|s| settle(raw, per_mm, &s.borrow(), inch));
+                DRAG.with(|c| c.set(Some(Drag { snapped, ..d })));
                 move_height(app, d.height, value);
             }
             // The toolpath would hide the planes it runs between (Fern: as while picking a height).
@@ -207,6 +286,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else {
             DRAG.with(|d| d.set(None));
+            SETTLED.with(|s| s.set(true));
         }
     }
 
@@ -215,7 +295,8 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     let tk = Tokens::get();
     let hover = ui.input(|i| i.pointer.hover_pos());
     let hot = if drag.is_none() { hover.and_then(|p| grabbed(app, proj, p)).map(|(h, _)| h) } else { None };
-    for (height, z) in heights(app, f) {
+    let shown = heights(app, f);
+    for &(height, z) in &shown {
         let corners: Vec<Pos2> =
             [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().filter_map(|(u, v)| screen(app, f, proj, on_plane(e, z, *u, *v))).collect();
         if corners.len() != 4 {
@@ -234,14 +315,35 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         painter.add(Shape::closed_line(corners, Stroke::new(if lit { 2.0 } else { 1.0 }, colour)));
         if let Some(h) = handle(app, f, e, proj, z) {
             painter.circle_filled(h, if lit { 5.5 } else { 4.5 }, colour);
+            // A ring round the handle says the value sits on a face's height.
+            if drag.is_some_and(|d| d.height == height && d.snapped) {
+                painter.circle_stroke(h, 9.0, Stroke::new(1.5, colour));
+            }
             let label = format!("{} {}", height.label(), height.text(f).trim());
-            painter.text(h + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(tk.font_small), colour);
+            halo_text(painter, h + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, label, colour);
             crate::scenario::publish_handle(height.handle_name(), h);
         }
     }
     if hot.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
+    // Looking straight down the tool axis, the planes lie on top of each other and a drag can't
+    // move them: one line says to turn the view, beside the handles.
+    if let Some(&(_, z)) = shown.first()
+        && let (Some(h0), Some(h1)) = (handle(app, f, e, proj, z), handle(app, f, e, proj, z + 1.0))
+        && f64::from(h0.distance(h1)) < FACE_ON
+    {
+        halo_text(painter, h0 + egui::vec2(10.0, 18.0), egui::Align2::LEFT_CENTER, tr!("ui.cam_height_turn_view").to_string(), tk.text_dim);
+    }
+}
+
+/// Text on a soft backing of the panel's colour, so it reads over the part and the toolpaths.
+fn halo_text(painter: &egui::Painter, at: Pos2, align: egui::Align2, text: String, colour: egui::Color32) {
+    let tk = Tokens::get();
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(tk.font_small), colour);
+    let rect = align.anchor_size(at, galley.size());
+    painter.rect_filled(rect.expand2(egui::vec2(4.0, 2.0)), tk.radius_sm, tk.panel.gamma_multiply(0.85));
+    painter.galley(rect.min, galley, colour);
 }
 
 #[cfg(test)]

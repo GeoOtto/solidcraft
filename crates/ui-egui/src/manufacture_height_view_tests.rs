@@ -58,3 +58,45 @@ fn a_form_without_passes_draws_no_heights() {
         move_height(&mut app, Height::Top, 1.0);
     }
 }
+
+/// A drag lands on clean numbers: near a face's height it snaps there, otherwise it rounds to
+/// the finest step of the design's unit that is a few points long on the screen.
+#[test]
+fn a_dragged_height_snaps_to_a_face_and_otherwise_rounds_to_a_step() {
+    // 10 points per mm: a snap 0.5 mm away (5 points) takes it.
+    assert_eq!(settle(12.47, 10.0, &[12.97, 0.0], false), (12.97, true));
+    // 1 mm away (10 points) is too far: it rounds to 0.5 mm, the first metric step >= 3 points.
+    let (v, snapped) = settle(11.93, 10.0, &[12.93], false);
+    assert!(!snapped && (v - 12.0).abs() < 1e-9, "{v}");
+    // An inch design at 2 points per mm: 0.1 in (5.08 points) is the step.
+    let (v, snapped) = settle(25.4 * 0.437, 2.0, &[], true);
+    assert!(!snapped && (v - 25.4 * 0.4).abs() < 1e-9, "{v}");
+    // Zoomed far in, the steps get finer: 0.0005 in at 400 points per mm.
+    let (v, _) = settle(25.4 * 0.43712, 400.0, &[], true);
+    assert!((v - 25.4 * 0.437).abs() < 1e-9, "{v}");
+    // A view that can't measure the drag leaves the value as it came.
+    assert_eq!(settle(3.3, 0.0, &[3.0], false), (3.3, false));
+}
+
+/// The part's floors and tops, the stock's top and bottom and the zero are what a drag snaps to.
+#[test]
+fn a_drag_snaps_to_the_parts_top_the_stocks_box_and_the_zero() {
+    let app = app_with_form(StrategyChoice::Pocket);
+    let f = form(&app).unwrap();
+    let snaps = snap_heights(&app, f);
+    for want in [0.0, 20.0] {
+        assert!(snaps.iter().any(|z| (z - want).abs() < 1e-6), "{want} in {snaps:?}");
+    }
+}
+
+/// Letting a drag go is told once, for a live toolpath to be made again from the height let go.
+#[test]
+fn letting_a_drag_go_is_told_once() {
+    DRAG.with(|d| d.set(Some(Drag { height: Height::Top, from: 0.0, press: [0.0, 0.0], snapped: false })));
+    assert!(dragging());
+    DRAG.with(|d| d.set(None));
+    SETTLED.with(|s| s.set(true));
+    assert!(!dragging());
+    assert!(drag_settled());
+    assert!(!drag_settled(), "each end is told once");
+}
