@@ -100,3 +100,37 @@ fn letting_a_drag_go_is_told_once() {
     assert!(drag_settled());
     assert!(!drag_settled(), "each end is told once");
 }
+
+/// A drag that starts on something of the open form moves that alone: no selection box is drawn
+/// and nothing gets picked (George, 2026-12-23: dragging the engraving's box also drew one).
+#[test]
+fn a_drag_on_a_height_or_an_engraving_draws_no_selection_box() {
+    for (strategy, handle) in [(StrategyChoice::Pocket, "cam-height-top"), (StrategyChoice::Engrave, "cam-engrave-box")] {
+        let mut h = crate::scenario::Harness::new();
+        *h.app = app_with_form(strategy);
+        if let Some(Form::Operation(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+            f.text = "7312-07".into();
+        }
+        h.app.home.open = false;
+        h.frames(5);
+        let at = h.at(&json!({"handle": handle})).unwrap_or_else(|e| panic!("{handle}: {e}"));
+        let pos = |d: f32| egui::pos2(at[0] as f32 + 1.0 + d, at[1] as f32 - 1.0 - d);
+        let button = |d: f32, pressed: bool| egui::Event::PointerButton {
+            pos: pos(d),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.frame_with(vec![egui::Event::PointerMoved(pos(0.0))]);
+        h.frame_with(vec![button(0.0, true)]);
+        for k in 1..=6 {
+            h.frame_with(vec![egui::Event::PointerMoved(pos(10.0 * k as f32))]);
+            assert!(h.app.viewport.boxsel.is_none(), "{handle}: step {k} drew a selection box");
+        }
+        assert!(crate::manufacture_window::dragging_in_view(&h.app), "{handle} is being dragged");
+        h.frame_with(vec![button(60.0, false)]);
+        h.frames(2);
+        assert!(!crate::manufacture_window::dragging_in_view(&h.app), "{handle} was let go");
+        assert!(h.app.session.selection.is_empty(), "{handle}: nothing picked");
+    }
+}

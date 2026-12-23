@@ -36,6 +36,8 @@ use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
+use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
 use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
@@ -694,6 +696,15 @@ pub struct OperationForm {
     /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
     /// Y from the start).
     pub drag_grab: Option<[f64; 2]>,
+    /// What the dragged box can line up with on the picked face, read once as the drag starts.
+    pub drag_spots: Option<Spots>,
+    /// What the box lines up with now, along the text and up the letters, while it is dragged.
+    pub drag_guides: [Option<Guide>; 2],
+    /// The spot the text is kept on while it is typed, sized or turned: the middle of a picked
+    /// face, or where a drag snapped.
+    pub text_held: Option<HeldText>,
+    /// The face the text was last put on, so a click on the box over it does not move it back.
+    pub text_face: Option<String>,
     /// The warning Save gave last; a second Save with the same values keeps them.
     pub ask_again: Option<String>,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
@@ -1081,6 +1092,10 @@ impl OperationForm {
             probe_angle: AngleSettings::default(),
             saved_passes: None,
             drag_grab: None,
+            drag_spots: None,
+            drag_guides: [None, None],
+            text_held: None,
+            text_face: None,
             ask_again: None,
             measured: false,
             note: None,
@@ -2483,6 +2498,48 @@ impl OperationForm {
         })
     }
 
+    /// The size of the text's box (its length and the letter height, mm) and its angle, also
+    /// before any text is typed; `None` while a value does not read.
+    pub(crate) fn text_size(&self, doc: &Document) -> Option<([f64; 2], f64)> {
+        let height = self.eval(doc, &self.letter_height, ValueKind::Length).ok().filter(|h| h.is_finite() && *h > 0.0)?;
+        let angle = self.eval(doc, &self.angle, ValueKind::Angle).ok().filter(|a| a.is_finite())?;
+        let content = if self.serial {
+            EngraveContent::SerialNumber { digits: self.digits.trim().parse().ok()? }
+        } else {
+            EngraveContent::Text { text: self.text.trim().to_string() }
+        };
+        let length = solidcraft_cam_engrave::text_length(&solidcraft_cam_engrave::shown_text(&content), height);
+        Some(([length, height], angle))
+    }
+
+    /// Put the text's start where `held` has it for a box of `size`, and keep it there.
+    pub(crate) fn hold_text(&mut self, doc: &Document, held: Held, size: [f64; 2], angle: f64) {
+        let start = held.start(size, angle);
+        if start.iter().any(|c| !c.is_finite()) {
+            return;
+        }
+        self.start_x = length_input::shown(doc, start[0]);
+        self.start_y = length_input::shown(doc, start[1]);
+        self.text_held = Some(HeldText { held, start });
+    }
+
+    /// Keep held text on its spot as it is typed, sized or turned. A start typed by the person
+    /// lets go of it; a start that does not read yet waits.
+    pub(crate) fn keep_text_held(&mut self, doc: &Document) {
+        let Some(kept) = self.text_held.clone() else { return };
+        let read = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+        let (Some(x), Some(y)) = (read(&self.start_x), read(&self.start_y)) else { return };
+        if (x - kept.start[0]).abs() > START_TOL || (y - kept.start[1]).abs() > START_TOL {
+            self.text_held = None;
+            return;
+        }
+        let Some((size, angle)) = self.text_size(doc) else { return };
+        let start = kept.held.start(size, angle);
+        if (0..2).any(|i| (start[i] - kept.start[i]).abs() > 1e-9) {
+            self.hold_text(doc, kept.held, size, angle);
+        }
+    }
+
     /// What Save asks about before keeping an engraving that is deep or tall (George's add-in's
     /// limits), or `None`.
     pub(crate) fn engrave_warning(&self, doc: &Document) -> Option<String> {
@@ -2525,6 +2582,8 @@ impl OperationForm {
         if before == after {
             return;
         }
+        // A spot of the old plane is nowhere in the new one.
+        self.text_held = None;
         if !self.geometry.is_empty() {
             self.geometry.clear();
             self.note = Some(tr!("ui.cam_op_plane_picks_cleared").to_string());
@@ -3283,6 +3342,9 @@ pub(crate) fn show(
     if !form.measured {
         form.measured = true;
         measure(app, form);
+        if form.strategy == StrategyChoice::Engrave {
+            hold_saved_text(app, form);
+        }
     }
     // A saved plane read back: check it against the setup's machine once.
     if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
@@ -4380,6 +4442,68 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
     }
     if into_geometry {
         measure(app, form);
+        if want == Geometry::Surface {
+            text_to_face(app, form);
+        }
+    }
+}
+
+/// Engraved text kept on a spot: which point of its box sits where, and the Start X and Y that
+/// gave, so a start typed since lets go of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldText {
+    pub held: Held,
+    pub start: [f64; 2],
+}
+
+/// How near (mm) Start X and Y must read to where the held spot put them to still be on it.
+const START_TOL: f64 = 1e-3;
+
+/// Put the text on the face just picked (George, 2026-12-23: picking a face snaps to its middle):
+/// its middle on the face's middle, or where the face was clicked when the middle is in an opening
+/// or a notch. A click on the text's own box is no new pick of the face under it.
+fn text_to_face(app: &SolveApp, form: &mut OperationForm) {
+    let Some(face) = form.geometry.first().cloned() else { return };
+    let doc = &app.session.doc;
+    let (size, angle) = form.text_size(doc).unwrap_or(([0.0; 2], 0.0));
+    let clicked = app.session.selection.iter().find_map(|item| match item {
+        Sel::Face { point, .. } => design_to_plane(&app.session, &form.setup, form.plane(), *point),
+        _ => None,
+    });
+    if let Some(p) = clicked
+        && form.text_face.as_ref() == Some(&face)
+        && form.engrave(doc).is_ok_and(|e| crate::manufacture_engrave_view::on_box(&e, [p[0], p[1]]))
+    {
+        return;
+    }
+    let Ok(st) = app.session.world_state() else { return };
+    let Some(on) = face_spots(&st, &app.session, &form.setup, form.plane(), &face, angle) else { return };
+    let Some(middle) = on.spots.middle() else { return };
+    form.text_face = Some(face);
+    let at = match clicked {
+        _ if on.middle_on_face => middle,
+        Some(p) => [p[0], p[1]],
+        None => {
+            form.note = Some(tr!("ui.cam_engrave_middle_open").to_string());
+            middle
+        }
+    };
+    form.hold_text(doc, Held::center(at), size, angle);
+}
+
+/// A saved engraving opened again stays centered on its face when it was: the text it is changed
+/// to keeps the middle.
+fn hold_saved_text(app: &SolveApp, form: &mut OperationForm) {
+    let Some(face) = form.geometry.first().cloned() else { return };
+    form.text_face = Some(face.clone());
+    let Ok(e) = form.engrave(&app.session.doc) else { return };
+    let Some((size, angle)) = form.text_size(&app.session.doc) else { return };
+    let Ok(st) = app.session.world_state() else { return };
+    let Some(middle) = face_spots(&st, &app.session, &form.setup, form.plane(), &face, angle).and_then(|on| on.spots.middle()) else { return };
+    let held = Held::center(middle);
+    let start = held.start(size, angle);
+    if (0..2).all(|i| (start[i] - e.start[i]).abs() <= START_TOL) {
+        form.text_held = Some(HeldText { held, start: e.start });
     }
 }
 
@@ -5737,8 +5861,13 @@ fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         tip(ui, tr!("ui.cam_op_tip_engrave_text"), |ui| {
             ui_kit::text_row(ui, tr!("ui.cam_op_engrave_text"), &mut form.text, tr!("ui.cam_op_engrave_text_hint"))
         });
+        // A dash pasted from a print or a file name is the machine's own dash, not one left out.
+        let plain = solidcraft_cam_engrave::plain_dashes(&form.text);
+        if plain != form.text {
+            form.text = plain;
+        }
         // What the shop engraves most (George, 2026-12-07).
-        let number = part_number(app);
+        let number = part_number(app).map(|n| solidcraft_cam_engrave::plain_dashes(&n));
         if let Some(number) = &number
             && form.text.trim() != number
             && tip(ui, tr!("ui.cam_op_tip_part_number"), |ui| ui_kit::action_row(ui, "cam_op_part_number", tr!("ui.cam_op_part_number")))
@@ -5767,6 +5896,7 @@ fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_letter_height"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_letter_height"), &mut form.letter_height));
     tip(ui, tr!("ui.cam_op_tip_depth"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_depth"), &mut form.depth));
     tip(ui, tr!("ui.cam_op_tip_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_angle"), &mut form.angle));
+    form.keep_text_held(&app.session.doc);
     if let Some(warning) = form.engrave_warning(&app.session.doc) {
         ui_kit::status_line(ui, &warning, ui_kit::StatusTone::Warning);
     }
