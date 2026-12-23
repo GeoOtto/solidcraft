@@ -3201,7 +3201,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                             ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
-                            if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
+                            if ui_kit::list_picker(ui, &format!("cam_op_tool:{}", t.id), &tool_label(doc, t), t.id == form.tool).clicked() {
                                 picked = Some(t.id.clone());
                             }
                         }
@@ -3209,7 +3209,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     if !lib_all.is_empty() {
                         ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
                         for t in &lib_all {
-                            if ui.selectable_label(false, tool_label(doc, t)).clicked() {
+                            if ui_kit::list_picker(ui, &format!("cam_op_library_tool:{}", t.id), &tool_label(doc, t), false).clicked() {
                                 from_library = serde_json::to_value(t).ok();
                             }
                         }

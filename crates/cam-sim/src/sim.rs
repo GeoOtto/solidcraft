@@ -1087,7 +1087,19 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, flutes_on_feeds: options.flutes_on_feeds, spans, left_out })
+        Ok(PartPlan {
+            cutter,
+            by_part,
+            tol,
+            resolution,
+            limit,
+            radial,
+            axial,
+            cap: options.max_events,
+            flutes_on_feeds: options.flutes_on_feeds,
+            spans,
+            left_out,
+        })
     }
 
     /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper

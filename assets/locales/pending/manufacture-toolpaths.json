@@ -5,7 +5,7 @@
     "cmd.cam.toolpath": "Toolpath",
     "help.cam.live_toolpaths": "While an operation's form is open, its toolpath is generated again a moment after each change, before you press OK. Slow operations keep the last toolpath, faded, until the new one is ready. Toolpaths already generated are generated again after you change the model or a setup.",
     "help.cam.operation.generate": "Makes the toolpaths of an operation, or of every operation in a setup, from the faces, edges and holes it names. Toolpaths show in the view: rapids dashed, cutting moves solid.",
-    "ui.cam.colour_by_feed": "Colour by feed",
+    "ui.cam.colour_by_feed": "Color by feed",
     "ui.cam.draft_not_generated": "Toolpath not generated: {why}",
     "ui.cam.draft_stopped": "stopped. Change a value to generate it again.",
     "ui.cam.feed_legend": "Feedrate",

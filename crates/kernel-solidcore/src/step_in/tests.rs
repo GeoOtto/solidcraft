@@ -12355,8 +12355,8 @@ fn an_imported_curve_draws_within_its_chord_tolerance() {
     let dist = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt();
     for pair in drawn.windows(2) {
         assert!((dist(pair[0], centre) - r).abs() < 1e-9 && (dist(pair[1], centre) - r).abs() < 1e-9);
-        let half = (0.5 * dist(pair[0], pair[1]) / r).asin();
-        assert!(r * (1.0 - half.cos()) <= 0.01 + 1e-12, "{pair:?}");
+        let half = (0.5 * dist(pair[0], pair[1]) / r).det_asin();
+        assert!(r * (1.0 - half.det_cos()) <= 0.01 + 1e-12, "{pair:?}");
     }
     assert!(near(arc.point(arc.span()[0]).unwrap(), arc.ends[0]));
 }
