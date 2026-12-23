@@ -266,12 +266,20 @@ fn a_picked_floor_is_cleared_straight_across_its_holes_and_round_its_boss() {
 
 /// Whether a move at z 15 or below passes within `r` of (`x`, `y`).
 fn deep_near(moves: &[Move], x: f64, y: f64, r: f64) -> bool {
-    let deep: Vec<[f64; 2]> = moves.iter().filter(|m| m.to[2] < 15.0 + 1e-6).map(|m| [m.to[0], m.to[1]]).collect();
-    deep.windows(2).any(|w| {
-        let (ux, uy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
-        let l = ux * ux + uy * uy;
-        let t = if l > 0.0 { (((x - w[0][0]) * ux + (y - w[0][1]) * uy) / l).clamp(0.0, 1.0) } else { 0.0 };
-        (w[0][0] + ux * t - x).powi(2) + (w[0][1] + uy * t - y).powi(2) < r * r
+    let from: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
+    from.windows(2).filter(|w| w.iter().all(|m| m.to[2] < 15.0 + 1e-6)).any(|w| {
+        let (a, b) = (w[0].to, w[1].to);
+        let near = |p: [f64; 2]| (p[0] - x).powi(2) + (p[1] - y).powi(2) < r * r;
+        let at = |t: f64| match w[1].kind {
+            MoveKind::Arc { center: c, ccw, .. } => {
+                let (start, end) = ((a[1] - c[1]).atan2(a[0] - c[0]), (b[1] - c[1]).atan2(b[0] - c[0]));
+                let turn = if ccw { (end - start).rem_euclid(std::f64::consts::TAU) } else { -(start - end).rem_euclid(std::f64::consts::TAU) };
+                let (radius, angle) = ((a[0] - c[0]).hypot(a[1] - c[1]), start + turn * t);
+                [c[0] + radius * angle.cos(), c[1] + radius * angle.sin()]
+            }
+            _ => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
+        };
+        (0..=200).any(|k| near(at(f64::from(k) / 200.0)))
     })
 }
 
@@ -281,7 +289,8 @@ fn a_curved_slots_floor_is_cut_and_not_the_bore_it_runs_round() {
     // the wall and the bore, none of it the floor's.
     let mut s = Session::default();
     let round = |s: &mut Session, r: f64, base: f64, height: f64, operation: &str, name: &str| {
-        let p = json!({"radius": r, "height": height, "base": [0, 0, base], "axis": [0, 0, 1], "operation": operation, "body_name": name, "targets": ["Part"]});
+        let targets = if operation == "cut" { json!(["Part"]) } else { json!([]) };
+        let p = json!({"radius": r, "height": height, "base": [0, 0, base], "axis": [0, 0, 1], "operation": operation, "body_name": name, "targets": targets});
         run(s, "solid.cylinder", p);
     };
     round(&mut s, 45.0, 0.0, 20.0, "new", "Part");
@@ -295,7 +304,8 @@ fn a_curved_slots_floor_is_cut_and_not_the_bore_it_runs_round() {
             .as_str()
             .unwrap()
             .to_string();
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor_face(&s)], "passes": passes(20.0, 15.0)}));
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     let moves = moves_of(&mut s, &op);
