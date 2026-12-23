@@ -437,7 +437,7 @@ pub fn comes_down_through(moves: &[Move], tops: &dyn StockTops, radius: f64) -> 
     let mut at: Option<[f64; 3]> = None;
     // Where the descent it is on began.
     let mut from = f64::INFINITY;
-    for m in moves.iter().filter(|m| !m.kind.is_marker()) {
+    for m in moves {
         let to = m.to;
         let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
         if !(straight && at.replace(to).is_none_or(|p| (to[0] - p[0]).det_hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2])) {
