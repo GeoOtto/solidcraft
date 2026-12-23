@@ -871,12 +871,15 @@ fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done
 #[test]
 fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
     let mut h = two_faces();
+    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    let row = format!("cam:{first}");
     let making = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some());
     let at = |h: &mut Harness| {
         crate::scenario::clear_handles();
         h.frames(1);
         let shown = |id: &str| crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn"));
-        (shown("cam:simulate"), shown("cam:show-stock"))
+        // The rows too: one that moves as the stock is worked out is clicked in the wrong place.
+        (shown("cam:simulate"), shown("cam:show-stock"), shown(&row).y)
     };
     wait_for(&mut h, "the first generate", &making);
     wait_for(&mut h, "its toolpaths", &|h| {
@@ -885,10 +888,11 @@ fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
     let still = at(&mut h);
     assert!(still.1.y > still.0.y, "the In-process stock box is under Simulate");
     // Picking a toolpath brings its color key and its time up under them.
-    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
     h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(first.clone()));
-    h.frames(2);
-    assert_eq!(at(&mut h), still, "a picked toolpath moved them");
+    for _ in 0..50 {
+        assert_eq!(at(&mut h), still, "a picked toolpath or its stock moved them");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // A change to the first has it made again.
     h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
     let mut seen = 0;
