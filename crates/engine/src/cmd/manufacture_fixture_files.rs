@@ -33,12 +33,13 @@ impl Stamps {
     /// The stamps of the library in `folder` and of its model files `models`, read now.
     pub(crate) fn read<'a>(folder: &Path, models: impl IntoIterator<Item = &'a str>) -> Stamps {
         #[cfg(test)]
-        READS.with(|n| n.set(n.get() + 1));
-        let library =
-            crate::slicer_icon::read_capped(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64);
+        READS.lock().unwrap_or_else(PoisonError::into_inner).push(folder.to_path_buf());
+        let model = |m: &str| {
+            if solidcraft_cam_fixture::model_path_is_valid(m) { stamp(&folder.join(m), MODEL_HASH_BYTES) } else { MISSING.to_string() }
+        };
         Stamps {
-            library: sha256_hex(&library.unwrap_or_default()),
-            models: models.into_iter().map(|m| (m.to_string(), model_stamp(folder, m))).collect(),
+            library: stamp(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64),
+            models: models.into_iter().map(|m| (m.to_string(), model(m))).collect(),
         }
     }
 
@@ -48,17 +49,18 @@ impl Stamps {
     }
 }
 
-/// A model file up to [`MODEL_HASH_BYTES`] is known by what it holds (a copy tool can keep the
-/// time: Verify Vera, 2026-12-19); a bigger one by its size and time.
-fn model_stamp(folder: &Path, model: &str) -> String {
-    let path = folder.join(model);
-    let meta = if solidcraft_cam_fixture::model_path_is_valid(model) { std::fs::metadata(&path).ok() } else { None };
-    match meta {
-        Some(m) if m.len() <= MODEL_HASH_BYTES => {
-            crate::slicer_icon::read_capped(&path, MODEL_HASH_BYTES).map_or_else(|| format!("{:?}", (m.len(), m.modified().ok())), |b| sha256_hex(&b))
-        }
-        Some(m) => format!("{:?}", (m.len(), m.modified().ok())),
-        None => "None".to_string(),
+/// The stamps of a file that isn't there, and of one that is but can't be read: no content's.
+const MISSING: &str = "missing";
+const UNREADABLE: &str = "can't be read";
+
+/// A file up to `whole` bytes is known by what it holds (a copy tool can keep the time: Verify
+/// Vera, 2026-12-19); a bigger one by its size and time.
+fn stamp(path: &Path, whole: u64) -> String {
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() <= whole => crate::slicer_icon::read_capped(path, whole).map_or_else(|| UNREADABLE.to_string(), |b| sha256_hex(&b)),
+        Ok(m) => format!("{:?}", (m.len(), m.modified().ok())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => MISSING.to_string(),
+        Err(_) => UNREADABLE.to_string(),
     }
 }
 
@@ -69,6 +71,16 @@ struct Held {
     stamps: Arc<Stamps>,
     /// The design revisions they were read for, newest last.
     read_for: Vec<u64>,
+    /// When the read they come from began ([`begins`]).
+    began: u64,
+}
+
+/// The order reads began in: one that began before the read held ended late (a slow drive), and
+/// never replaces it.
+static BEGAN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn begins() -> u64 {
+    BEGAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
@@ -84,11 +96,9 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The folder of every read made, on any thread (tests).
 #[cfg(test)]
-thread_local! {
-    /// How often this thread read the files (tests).
-    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+static READS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// The files to read for the design of `s`: the folder and the models of its setups' fixtures.
 /// `None` when no folder is set or no setup holds a library fixture.
@@ -98,11 +108,16 @@ fn wanted(s: &Session) -> Option<(&str, BTreeSet<&str>)> {
     (!models.is_empty()).then_some((folder, models))
 }
 
-/// Keeps `read` as the files of design `session` at `revision`. Files that hold what they did keep
-/// the stamps they had, so what was worked out from those still stands.
-fn keep(session: u64, folder: &str, revision: u64, read: Stamps) -> Arc<Stamps> {
+/// Keeps `read`, begun at `began`, as the files of design `session` at `revision`, and answers with
+/// the newest. Files that hold what they did keep the stamps they had, so what was worked out from
+/// those still stands.
+fn keep(session: u64, folder: &str, revision: u64, began: u64, read: Stamps) -> Arc<Stamps> {
     let mut held = held();
     if let Some(h) = held.iter_mut().find(|h| h.session == session && h.folder == folder) {
+        if h.began > began && read.models.keys().all(|m| h.stamps.models.contains_key(m)) {
+            return h.stamps.clone();
+        }
+        h.began = began;
         // Models read before and not asked for now stay: an undo brings their fixture back.
         let mut merged = Stamps { library: read.library, models: h.stamps.models.clone() };
         merged.models.extend(read.models);
@@ -122,7 +137,7 @@ fn keep(session: u64, folder: &str, revision: u64, read: Stamps) -> Arc<Stamps> 
         held.remove(0);
     }
     let stamps = Arc::new(read);
-    held.push(Held { session, folder: folder.to_string(), stamps: stamps.clone(), read_for: vec![revision] });
+    held.push(Held { session, folder: folder.to_string(), stamps: stamps.clone(), read_for: vec![revision], began });
     CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     stamps
 }
@@ -141,15 +156,19 @@ pub(crate) fn stamps_now(s: &Session) -> Option<Arc<Stamps>> {
     let (folder, models) = wanted(s)?;
     match look(s, folder, &models) {
         Some((stamps, true)) => Some(stamps),
-        _ => Some(keep(s.uid, folder, s.doc_revision(), Stamps::read(Path::new(folder), models))),
+        _ => {
+            let began = begins();
+            Some(keep(s.uid, folder, s.doc_revision(), began, Stamps::read(Path::new(folder), models)))
+        }
     }
 }
 
-/// Reads the files again, whatever is held: a generate starting, so what it makes is named by the
-/// files as they are.
+/// Reads the files again, whatever is held: a Generate, a Post or a Simulate starting goes by the
+/// files as they are, also when one was swapped with no change to the design (Verify Vera).
 pub(crate) fn read_again(s: &Session) {
     if let Some((folder, models)) = wanted(s) {
-        keep(s.uid, folder, s.doc_revision(), Stamps::read(Path::new(folder), models));
+        let began = begins();
+        keep(s.uid, folder, s.doc_revision(), began, Stamps::read(Path::new(folder), models));
     }
 }
 
@@ -175,7 +194,11 @@ pub struct FixtureRead {
     revision: u64,
     folder: String,
     models: Vec<String>,
+    began: u64,
 }
+
+/// A finished [`FixtureRead`], for [`take_read`].
+pub struct FixtureReadDone(FixtureRead, Stamps);
 
 /// The read due for the design of `s` as it is now: `None` when its files were read for it already,
 /// or it has none.
@@ -189,13 +212,23 @@ pub fn begin_read(s: &Session) -> Option<FixtureRead> {
         revision: s.doc_revision(),
         folder: folder.to_string(),
         models: models.into_iter().map(str::to_string).collect(),
+        began: begins(),
     })
 }
 
 impl FixtureRead {
-    pub fn run(self) {
+    pub fn run(self) -> FixtureReadDone {
         let read = Stamps::read(Path::new(&self.folder), self.models.iter().map(String::as_str));
-        keep(self.session, &self.folder, self.revision, read);
+        FixtureReadDone(self, read)
+    }
+}
+
+/// Takes a finished read into the design of `s`. One for another design, an older revision or
+/// another folder is dropped: the next read is due already.
+pub fn take_read(s: &Session, done: FixtureReadDone) {
+    let FixtureReadDone(asked, read) = done;
+    if asked.session == s.uid && asked.revision == s.doc_revision() && s.cam_fixture_folder.as_deref() == Some(asked.folder.as_str()) {
+        keep(asked.session, &asked.folder, asked.revision, asked.began, read);
     }
 }
 

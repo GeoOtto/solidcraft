@@ -4578,6 +4578,9 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
 /// before it was done.
 fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let started = web_time::Instant::now();
+    // The fixture files as read before any fixture's shape is: one changed while the toolpath is
+    // made leaves it out of date, never current round the old shape (Verify Vera).
+    let files = stamps_now(s);
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
@@ -4656,8 +4659,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     if stopped(stop) {
         return Err(STOPPED.into());
     }
-    if let (Some((key, setup_id)), Some(edits)) = (key_of(s, op_id), edits_of(s, op_id)) {
-        let (own, files) = (own_key(s, op_id), stamps_now(s));
+    if let (Some((key, setup_id)), Some(edits)) = (key_in(s, mfg, op_id, files.as_deref()), edits_of(s, op_id)) {
+        let own = key_with(s, mfg, op_id, false, files.as_deref()).map(|(k, _)| k);
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();

@@ -43,5 +43,14 @@ fn a_changed_model_file_is_found_beside_the_window() {
     app.session.execute("solid.box", &json!({"length": 5, "width": 5, "height": 5, "body_name": "Other"})).unwrap();
     assert!(begin_read(&app.session).is_some(), "due after a change to the design");
     assert!(settle(&mut app, &mut files), "found changed");
+    // A folder that never answers: the window goes on, the design is changed as usual, and no
+    // second read piles up behind the first.
+    let (_never, reading) = mpsc::channel();
+    files.reading = Some(reading);
+    app.session.execute("solid.box", &json!({"length": 6, "width": 6, "height": 6, "body_name": "Third"})).unwrap();
+    for _ in 0..50 {
+        files.tick(&mut app, &ctx);
+    }
+    assert!(files.reading.is_some() && begin_read(&app.session).is_some(), "still waiting for the one");
     let _ = std::fs::remove_dir_all(dir);
 }
