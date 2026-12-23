@@ -137,12 +137,16 @@ struct PartIssues {
     unchecked: Vec<String>,
 }
 
-/// The one line that names a setup's probe operations as not checked for collisions (nothing
-/// checks a probe's moves yet); none when it has none.
+/// The one line that says what a setup's probe operations were and were not checked against:
+/// Generate looks at the part and the fixture bodies (`cam_toolpath::probe`) and names each
+/// library fixture in red. None when the setup has no probe operation.
 fn probe_note(probes: &[&Operation]) -> Option<String> {
     let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
     (!names.is_empty()).then(|| {
-        format!("Probing ({}): the probe's moves are not checked for collisions here. Watch them the first time through", names.join(", "))
+        format!(
+            "Probing ({}): checked against the part and modelled fixtures when generated, not against the stock left or a library fixture. Watch them the first time through",
+            names.join(", ")
+        )
     })
 }
 

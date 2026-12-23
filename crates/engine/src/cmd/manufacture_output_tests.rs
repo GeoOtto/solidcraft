@@ -638,16 +638,11 @@ fn a_mazak_program_is_filed_as_eia_and_a_haas_one_as_nc() {
     assert_eq!(program_ext(&s.doc.manufacture, &s_setup(&s)), "eia");
 }
 
-/// A setup with a library fixture: its operations were checked against the part, so Simulate
-/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
-/// #439); with no part body at all it still says "not checked against the part".
-#[test]
-fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
+/// A vise from a fixture library that is not given, on `setup`'s table: nothing can read its shape.
+fn with_library_vise(s: &mut Session, setup: &str) {
     use solidcraft_doc::manufacture::model::{
         FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, QuarterTurn,
     };
-    let (mut s, setup, _) = session_with_part("OP20");
-    with_machine(&mut s, &setup);
     let def = FixtureDef {
         id: "vise".into(),
         name: "vise".into(),
@@ -676,6 +671,16 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None });
+}
+
+/// A setup with a library fixture: its operations were checked against the part, so Simulate
+/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
+/// #439); with no part body at all it still says "not checked against the part".
+#[test]
+fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    with_library_vise(&mut s, &setup);
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(lines.iter().any(|w| w.contains("is not fully checked: it was checked against the part")), "{r}");
@@ -685,6 +690,37 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(lines.iter().any(|w| w.contains("is not checked against the part: no part body")), "{r}");
+}
+
+/// Simulate and Post say in plain words what a probe's moves were and weren't checked against; a
+/// library vise they could not be checked against stays in red (Verify Vera on #716).
+#[test]
+fn a_library_vise_a_probe_was_not_checked_against_stays_in_red_in_simulate_and_post() {
+    use solidcraft_kernel::FaceSurface;
+
+    use crate::cmd::manufacture_toolpath::tests::{face_named, plate, probe_tool};
+    let (mut s, setup) = plate();
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = json!({"setup": setup, "tool": "P", "name": "Probe side", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    run(&mut s, "cam.operation.create", probe);
+    let dir = scratch("probe-vise");
+    let path = dir.join("a.nc").to_string_lossy().to_string();
+    let words = |r: &Value, key: &str| -> Vec<String> { r[key].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect() };
+    for vise in [false, true] {
+        if vise {
+            with_library_vise(&mut s, &setup);
+        }
+        for r in [run(&mut s, "cam.simulate", json!({"setup": setup})), run(&mut s, "cam.post", json!({"setup": setup, "path": path}))] {
+            let red = words(&r, "alerts").iter().any(|w| w.contains("Probe side") && w.contains("vise"));
+            assert_eq!(red, vise, "{r}");
+            let said = words(&r, "warnings");
+            assert_eq!(said.iter().filter(|w| w.contains("Probing (Probe side)") && w.contains("not against the stock left")).count(), 1, "{r}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

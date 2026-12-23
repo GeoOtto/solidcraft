@@ -135,8 +135,8 @@ fn a_probe_between_two_contours_takes_nothing_from_the_stock_and_puts_no_red_lin
     let plain = run(&mut bare, "cam.simulate", json!({"setup": bare_setup}));
     // Red as without the probes, line for line, and nothing else left unchecked for them.
     assert_eq!((&r["alerts"], &r["unchecked"]), (&plain["alerts"], &plain["unchecked"]), "{r}");
-    let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("probe")).collect();
-    assert!(said.len() == 1 && said[0].contains("not checked for collisions") && probes.iter().all(|n| said[0].contains(n.as_str())), "{said:?}");
+    let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("Probing (")).collect();
+    assert!(said.len() == 1 && said[0].contains("not against the stock left") && probes.iter().all(|n| said[0].contains(n.as_str())), "{said:?}");
 }
 
 #[test]
