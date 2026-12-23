@@ -216,9 +216,10 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     if let Some(end) = last {
         out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
     }
+    let proved = crate::smooth::Proved::at(s.tolerance);
     if let Some(t) = s.smoothing {
         // Each pass is a run of its own, fitted apart from the others on every core at once.
-        let guard = crate::smooth::SharedGuard { part, stack, region: Some(region), tolerance: s.tolerance, flag };
+        let guard = crate::smooth::SharedGuard { part, stack, region: Some(region), proved: &proved, flag };
         let cancelled = || Stop::quiet(flag).check().is_err();
         let smoothed = solidcraft_cam_smooth::smooth_spread(&out.moves, None, t - lift, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
             .map_err(|e| match e {
@@ -227,7 +228,7 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
             })?;
         out.moves = smoothed.moves;
     }
-    crate::verify::verify(part, stack, Some(region), &out.moves, None, s.tolerance, stop)?;
+    crate::verify::verify_rest(part, stack, Some(region), &out.moves, None, s.tolerance, &proved, stop)?;
     stop.report(1.0);
     out.findings = crate::steep::held_once(std::mem::take(&mut out.findings));
     Ok(out)
