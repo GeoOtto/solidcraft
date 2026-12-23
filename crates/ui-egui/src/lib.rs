@@ -226,6 +226,7 @@ mod manufacture_fixture_view;
 mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
+mod manufacture_joint_make;
 mod manufacture_label_icons;
 mod manufacture_live;
 pub mod manufacture_manual_form;
