@@ -15,11 +15,17 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
+use solidcraft_engine::doc::manufacture::model::{
+    FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat,
+    WorkOffset,
+};
+use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_fixture_build::{self as build, Build};
+use crate::manufacture_page as page;
+use crate::manufacture_setup_art as art;
 use crate::ui_kit;
 
 const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
@@ -144,7 +150,18 @@ const CUT_INTO: f64 = 3.175;
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 pub(crate) fn plain_config() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, cut: None }
+    FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+        cut: None,
+    }
 }
 
 fn turn_index(t: QuarterTurn) -> usize {
@@ -231,7 +248,12 @@ pub(crate) fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields)
     let id = FixtureUse::next_id(&def.id, &taken_ids(f));
     // The first use of a fixture is known by the fixture's id, as in every file so far.
     let beside = build::beside(f, seated(def));
-    UseFields { id: if id == def.id { String::new() } else { id }, table: beside.is_some(), place_beside: beside, ..use_fields(doc, def.clone(), &config, None) }
+    UseFields {
+        id: if id == def.id { String::new() } else { id },
+        table: beside.is_some(),
+        place_beside: beside,
+        ..use_fields(doc, def.clone(), &config, None)
+    }
 }
 
 /// A fixture's work offset as its row shows it: `G55`, `G154 P3`, blank for none.
@@ -306,7 +328,8 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     });
     let mut config = FixtureConfig {
         name: String::new(),
-        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()), plain_jaws: false,
+        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
+        plain_jaws: false,
         gripper: u.gripper && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper),
         opening: if u.def.slide.is_some() && u.opening == 1 { Opening::Value { mm: mm(&u.opening_value)? } } else { Opening::ToStock },
         grip: if seat && parallels.is_none() { own(&u.grip, &u.grip_shown)? } else { None },
@@ -581,6 +604,107 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields) {
     follow(&mut u.parallel_length, &mut u.length_shown, width);
 }
 
+/// The picture of a kind of fixture.
+fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
+    match def.kind {
+        FixtureKind::Vise | FixtureKind::Dovetail => art::vise,
+        FixtureKind::Plate => art::riser,
+        FixtureKind::Custom => art::clamp,
+    }
+}
+
+/// The top of a piece's card: its picture and name, where it stands, whether it holds the stock,
+/// and the button that takes it out. True when that was pressed.
+fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>) -> bool {
+    let t = Tokens::get();
+    let mut remove = false;
+    let row = ui_kit::row_height();
+    ui.horizontal(|ui| {
+        let (at, _) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
+        kind_art(&u.def)(ui.painter(), at);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
+            remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();
+            crate::scenario::publish_target(&format!("cam:fix-remove:{}", u.use_id()), at);
+            if u.holds() {
+                let words = tr!("ui.cam.fix_holds_stock").to_owned();
+                let words = ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success);
+                let (at, _) = ui.allocate_exact_size(words.size() + egui::vec2(t.space_12, t.space_4), egui::Sense::hover());
+                ui.painter().rect_filled(at, at.height() / 2.0, t.form_success_fill);
+                ui.painter().galley(at.center() - words.size() / 2.0, words, t.form_success);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
+                let words = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
+                ui_kit::text(ui, &words, ui_kit::Text::Cell);
+            });
+        });
+    });
+    remove
+}
+
+/// The vise's jaws as pictures: the ones the library has for it, and the choice made for the stock.
+fn jaw_tiles(ui: &mut egui::Ui, u: &mut UseFields, auto: bool) {
+    let first = if auto {
+        (tr!("ui.cam.fix_jaws_auto_short"), tr!("ui.cam.fix_jaws_auto"))
+    } else {
+        (tr!("ui.cam.fix_jaws_model"), tr!("ui.cam.fix_jaws_model"))
+    };
+    let tile = |k: usize, label, about, draw| page::Tile {
+        art: page::Art::Drawn(draw),
+        label,
+        about,
+        on: u.jaw_set == k,
+        target: format!("cam:fix-jaws:{}:{k}", u.use_id()),
+    };
+    let mut tiles = vec![tile(0, first.0, first.1, art::jaws_plain as fn(&egui::Painter, egui::Rect))];
+    tiles.extend(u.def.jaw_sets.iter().enumerate().map(|(k, j)| {
+        let draw = match j.grips {
+            JawGrip::Plain => art::jaws_plain as fn(&egui::Painter, egui::Rect),
+            JawGrip::Gripper => art::jaws_gripper,
+            JawGrip::Dovetail { .. } => art::jaws_dovetail,
+        };
+        tile(k + 1, j.name.as_str(), j.name.as_str(), draw)
+    }));
+    if let Some(k) = page::tiles(ui, "cam_fix_jaws", 4, &tiles) {
+        u.jaw_set = k;
+    }
+}
+
+/// How deep the stock sits in the jaws, marked while it is the jaws' own height.
+fn grip_row(ui: &mut egui::Ui, u: &mut UseFields, label: &str) {
+    let mark = (!u.grip.is_empty() && u.grip == u.grip_shown).then(|| page::follows(tr!("ui.cam.fix_follows_jaws")));
+    ui_kit::marked_expr_row(ui, label, &mut u.grip, tr!("ui.cam.fix_grip_hint"), mark);
+}
+
+/// The jaws' opening, and what the stock sits on in them: the grip, or the parallels.
+fn jaw_rows(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields, shop_height: &str, stock_height: Option<f64>) {
+    if u.def.slide.is_some() {
+        let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed")];
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, &kinds);
+        if u.opening == 1 {
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
+        }
+    }
+    if u.def.seat.is_none() && u.def.jaw_sets.is_empty() {
+        return;
+    }
+    if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
+        tick_parallels(doc, u, shop_height, stock_height);
+    }
+    if u.parallels {
+        ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
+        ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
+        ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
+        ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
+        let follows = !u.parallel_length.is_empty() && u.parallel_length == u.length_shown;
+        let mark = follows.then(|| page::follows(tr!("ui.cam.fix_follows_jaws")));
+        ui_kit::marked_expr_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"), mark);
+    } else if !u.cut {
+        grip_row(ui, u, tr!("ui.cam.fix_grip"));
+    }
+}
+
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
     let doc = &app.session.doc;
@@ -596,9 +720,10 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let hold_note = f.hold_note.clone();
     let mut hold = None;
     let mut joints_were = None;
+    let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| o.def.name.clone());
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u);
-    ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
+    let remove = card_head(ui, u, on_name.as_deref());
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
     }
@@ -617,7 +742,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     names.extend(u.def.configs.iter().map(|c| c.name.clone()));
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let before = u.config;
-    ui_kit::choice_row(ui, tr!("ui.cam.fix_config"), "cam_fix_config", &mut u.config, &names);
+    if !u.def.configs.is_empty() {
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_config"), "cam_fix_config", &mut u.config, &names);
+    }
     if u.config != before
         && let Some(saved) = u.config.checked_sub(1).and_then(|k| u.def.configs.get(k)).cloned()
     {
@@ -646,10 +773,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     if !u.def.jaw_sets.is_empty() {
         // With gripper or dovetail jaws, the first choice picks them by itself for the stock.
         let auto = u.def.jaw_sets.iter().any(|j| !j.grips.is_plain());
-        let mut jaws = vec![if auto { tr!("ui.cam.fix_jaws_auto") } else { tr!("ui.cam.fix_jaws_model") }.to_string()];
-        jaws.extend(u.def.jaw_sets.iter().map(|j| j.name.clone()));
-        let jaws: Vec<&str> = jaws.iter().map(String::as_str).collect();
-        ui_kit::choice_row(ui, tr!("ui.cam.fix_jaws"), "cam_fix_jaws", &mut u.jaw_set, &jaws);
+        jaw_tiles(ui, u, auto);
         if u.jaw_set == 0 && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper) {
             if ui_kit::checkbox_row(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper) {
                 u.gripper = !u.gripper;
@@ -668,9 +792,17 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         }
         if u.cut {
             ui_kit::text(ui, tr!("ui.cam.fix_cut_tip"), ui_kit::Text::Note("cam_fix_cut_tip"));
-            ui_kit::hint_row(ui, tr!("ui.cam.fix_cut_depth"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_into"), &mut u.cut_into);
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_clearance"), &mut u.cut_clearance);
+            grip_row(ui, u, tr!("ui.cam.fix_cut_depth"));
+            page::pair(
+                ui,
+                u,
+                |ui, u| {
+                    ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_into"), &mut u.cut_into);
+                },
+                |ui, u| {
+                    ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_clearance"), &mut u.cut_clearance);
+                },
+            );
         }
     }
     if seated(&u.def) {
@@ -694,7 +826,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 }
             }
         }
-        ui_kit::hint_row(ui, tr!("ui.cam.fix_offset"), &mut u.offset, tr!("ui.cam.fix_offset_hint"));
+        // The setup runs in the offset of the vise holding the stock and no other: a box on
+        // another vise would read as if its parts ran in it (Felix, 2026-12-23).
+        if u.holds() || !u.offset.trim().is_empty() {
+            ui_kit::hint_row(ui, tr!("ui.cam.fix_offset"), &mut u.offset, tr!("ui.cam.fix_offset_hint"));
+        }
         if typed_offset(u).is_err() {
             ui_kit::text(ui, tr!("ui.cam.bad_offset"), ui_kit::Text::Error("cam_fix_offset_bad"));
         }
@@ -707,10 +843,18 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             ui_kit::text(ui, tr!("ui.cam.fix_table_placing"), ui_kit::Text::Note("cam_fix_table_placing"));
         } else if u.table {
             ui_kit::text(ui, tr!("ui.cam.fix_table_tip"), ui_kit::Text::Note("cam_fix_table_tip"));
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_table_x"), &mut u.table_x);
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_table_y"), &mut u.table_y);
-            ui_kit::expr_row(ui, tr!("ui.cam.fix_table_z"), &mut u.table_z);
-            ui_kit::choice_row(ui, tr!("ui.cam.fix_table_turn"), "cam_fix_table_turn", &mut u.table_turn, &TURN_NAMES);
+            page::pair(
+                ui,
+                u,
+                |ui, u| {
+                    ui_kit::expr_row(ui, tr!("ui.cam.fix_table_x"), &mut u.table_x);
+                    ui_kit::expr_row(ui, tr!("ui.cam.fix_table_z"), &mut u.table_z);
+                },
+                |ui, u| {
+                    ui_kit::expr_row(ui, tr!("ui.cam.fix_table_y"), &mut u.table_y);
+                    ui_kit::choice_row(ui, tr!("ui.cam.fix_table_turn"), "cam_fix_table_turn", &mut u.table_turn, &TURN_NAMES);
+                },
+            );
         }
     }
     if !others.is_empty() || u.on.is_some() {
@@ -734,28 +878,13 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut save = false;
     let can_save = library_def.is_some() && !f.folder.is_empty();
     let (shop_height, stock_height) = (&f.parallels_height, f.stock_height);
+    if u.holds() {
+        jaw_rows(doc, ui, u, shop_height, stock_height);
+    }
     ui_kit::section(ui, "cam_fix_more", tr!("ui.cam.fix_more"), false, |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
-        if u.def.slide.is_some() {
-            let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed")];
-            ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, &kinds);
-            if u.opening == 1 {
-                ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
-            }
-        }
-        if u.def.seat.is_some() || !u.def.jaw_sets.is_empty() {
-            if ui_kit::checkbox_row(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels) {
-                tick_parallels(doc, u, shop_height, stock_height);
-            }
-            if u.parallels {
-                ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
-                ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
-                ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
-                ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
-                ui_kit::hint_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"));
-            } else if !u.cut {
-                ui_kit::hint_row(ui, tr!("ui.cam.fix_grip"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
-            }
+        if !u.holds() {
+            jaw_rows(doc, ui, u, shop_height, stock_height);
         }
         if can_save {
             ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
@@ -770,7 +899,6 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     {
         u.config = 0;
     }
-    let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
     if let Some(were) = joints_were {
         build::keep_on(f, &id, &were);
     }
@@ -811,36 +939,93 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     remove
 }
 
-/// Draw the Fixture section.
-pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
-    refresh(app, f);
+/// Whether the setup has nothing at all to hold its stock: no piece from the library and no body of
+/// the design.
+pub(crate) fn nothing_holds(f: &WorkholdingFields) -> bool {
+    f.uses.is_empty() && f.design.is_empty()
+}
+
+/// What to look at in the fixture before Save, for the line over it: nothing picked, a plate whose
+/// place is only a guess, fixtures that can't be drawn, a library that can't be read.
+pub(crate) fn missing(f: &WorkholdingFields) -> Vec<String> {
+    let none = nothing_holds(f).then(|| tr!("ui.cam.fix_nothing_holds_how").to_string());
+    let guess = build::guessed(f).map(|name| tr!("ui.cam.fix_place_guessed", name = name).to_string());
+    let undrawn = f.build.not_drawn.as_ref().map(|why| tr!("ui.cam.fix_not_drawn", why = why.as_str()).to_string());
+    [none, guess, undrawn, f.library_note.clone()].into_iter().flatten().collect()
+}
+
+/// The library's folder and the button that changes it.
+fn library_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &WorkholdingFields) {
     if f.folder.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.fix_library_none"), ui_kit::Text::Note("cam_fix_library_none"));
     } else {
         ui_kit::value_row(ui, tr!("ui.cam.fix_library"), &f.folder);
     }
-    if let Some(note) = &f.library_note {
-        ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
-    }
     if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "library", true, false).clicked() {
         choose_folder(app);
     }
-    build::show_add(app, ui, f);
-    if f.uses.is_empty() {
-        ui_kit::text(ui, tr!("ui.cam.fix_none"), ui_kit::Text::Note("cam_fix_none"));
+}
+
+/// What the form asks for before anything holds the stock, in a dashed box nobody scrolls past
+/// (George, 2026-12-23).
+fn asked<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let t = Tokens::get();
+    let drawn = egui::Frame::NONE.inner_margin(t.space_8).show(ui, |ui| {
+        ui_kit::status_line(ui, tr!("ui.cam.fix_nothing_holds_add"), ui_kit::StatusTone::Warning);
+        add(ui)
+    });
+    let r = drawn.response.rect.shrink(1.0);
+    let round = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    ui.painter().extend(egui::Shape::dashed_line(&round, egui::Stroke::new(1.5, t.warning), 6.0, 4.0));
+    crate::scenario::publish_target("cam:fix-asked", r);
+    drawn.inner
+}
+
+/// Draw the Fixture section.
+pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
+    refresh(app, f);
+    let t = Tokens::get();
+    let unread = f.folder.is_empty() || f.library_note.is_some();
+    if let Some(note) = &f.library_note {
+        ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
+    }
+    let mut add = |ui: &mut egui::Ui, f: &mut WorkholdingFields| {
+        if unread {
+            library_rows(app, ui, f);
+        }
+        build::show_add(app, ui, f);
+    };
+    if nothing_holds(f) {
+        asked(ui, |ui| add(ui, f))
+    } else {
+        add(ui, f)
     }
     let mut remove = None;
     for i in 0..f.uses.len() {
+        // A piece is set in under the one it stands on.
+        let deep = f.uses.get(i).map_or(0, |u| build::under(f, u.use_id()).len().saturating_sub(1)).min(3);
         ui.push_id(("cam_fix_use", i), |ui| {
-            if use_rows(app, ui, f, i) {
-                remove = Some(i);
-            }
+            ui.add_space(t.space_6);
+            let set_in = (t.space_16 * deep as f32) as i8;
+            egui::Frame::NONE
+                .outer_margin(egui::Margin { left: set_in, ..egui::Margin::ZERO })
+                .inner_margin(t.space_8)
+                .stroke(t.control_border_stroke(t.control_border))
+                .corner_radius(t.control_radius)
+                .show(ui, |ui| {
+                    if use_rows(app, ui, f, i) {
+                        remove = Some(i);
+                    }
+                });
         });
     }
     if let Some(i) = remove {
         build::remove(f, i);
     }
     build::show_save(ui, f);
+    if !unread {
+        ui_kit::section(ui, "cam_fix_library", tr!("ui.cam.fix_library"), false, |ui| library_rows(app, ui, f));
+    }
     build::give_places(f);
 }
 

@@ -12,10 +12,11 @@ use crate::ui_kit::BackingTooltipExt as _;
 /// Narrowest a picture button gets, points.
 const TILE: f32 = 70.0;
 
-/// What a picture button shows: an icon by name.
+/// What a picture button shows: an icon by name, or a small drawing of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Art<'a> {
     Icon(&'a str),
+    Drawn(fn(&egui::Painter, Rect)),
 }
 
 /// A picture button: its picture over its name.
@@ -66,8 +67,10 @@ fn tile(ui: &mut egui::Ui, tile: &Tile<'_>) -> bool {
     let line = if on || response.has_focus() { t.form_primary } else { t.control_border };
     ui.painter().rect(rect, t.control_radius, fill, t.control_border_stroke(line), egui::StrokeKind::Inside);
     let at = Rect::from_center_size(pos2(rect.center().x, rect.top() + t.space_6 + icon / 2.0), vec2(icon, icon));
-    let Art::Icon(icon) = tile.art;
-    solidcraft_ui_kit::tint::icon(ui.painter(), at, icon, 1.0);
+    match tile.art {
+        Art::Icon(icon) => solidcraft_ui_kit::tint::icon(ui.painter(), at, icon, 1.0),
+        Art::Drawn(draw) => draw(ui.painter(), at),
+    }
     let words = Rect::from_min_max(pos2(rect.left() + t.space_2, at.bottom()), rect.right_bottom() - vec2(t.space_2, t.space_2));
     let ink = if on { t.selected_ink } else { t.form_ink };
     // One line where it fits, else two smaller ones.
@@ -123,6 +126,42 @@ pub(crate) fn section(ui: &mut egui::Ui, words: &str) {
     ui.add_space(Tokens::get().space_8);
     let at = ui.scope(|ui| ui_kit::section_heading(ui, words)).response.rect;
     crate::scenario::publish_target(&format!("cam:op-section:{words}"), at);
+}
+
+/// A row's control with small picture buttons at its end: `add` draws the control in the room left.
+/// Each button is its picture, its name and words, and whether it is lit; the place of the one
+/// pressed.
+pub(crate) fn with_ends<R>(ui: &mut egui::Ui, ends: &[End<'_>], add: impl FnOnce(&mut egui::Ui) -> R) -> (R, Option<usize>) {
+    let t = Tokens::get();
+    let all = ui.max_rect();
+    let side = all.height().min(all.width() / (ends.len() as f32 + 1.0));
+    let room = (side + t.space_4) * ends.len() as f32;
+    let field = Rect::from_min_max(all.min, pos2((all.right() - room).max(all.left()), all.bottom()));
+    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(field), add).inner;
+    let mut pressed = None;
+    for (i, end) in ends.iter().enumerate() {
+        let left = field.right() + t.space_4 + (side + t.space_4) * i as f32;
+        let at = Rect::from_min_size(pos2(left, all.top()), vec2(side, side));
+        if end.on {
+            ui.painter().rect_filled(at, t.control_radius, t.selected_bg);
+        }
+        let ink = end.on.then_some(t.selected_ink);
+        let button = ui.push_id(("row_end", end.target), |ui| ui_kit::icon_button_colored(ui, at, end.icon, end.help, ink)).inner;
+        crate::scenario::publish_target(end.target, at);
+        if button.clicked() {
+            pressed = Some(i);
+        }
+    }
+    (out, pressed)
+}
+
+/// A small picture button at a row's end ([`with_ends`]).
+pub(crate) struct End<'a> {
+    pub icon: &'a str,
+    pub help: &'a str,
+    pub on: bool,
+    /// Its name for the control channel.
+    pub target: &'a str,
 }
 
 /// Two boxes side by side, each label over its box.
@@ -187,6 +226,21 @@ pub(crate) fn picture_choice(ui: &mut egui::Ui, label: &str, options: &[&str], i
     // The label over the pictures, so three fit in a narrow panel.
     ui_kit::with_labels_above(ui, |ui| {
         ui_kit::row(ui, label, |ui| ui_kit::segmented(ui, at, options, ui_kit::Segments { icons, proportional: false, ..Default::default() }));
+    });
+}
+
+/// The mark on a box that follows the part, the stock or the fixture until it is typed in.
+pub(crate) fn follows(tip: &str) -> ui_kit::RowMark<'_> {
+    ui_kit::RowMark { icon: "link", tip, button: false }
+}
+
+/// The line that says what that mark means.
+pub(crate) fn follows_key(ui: &mut egui::Ui) {
+    let t = Tokens::get();
+    ui.horizontal(|ui| {
+        let (at, _) = ui.allocate_exact_size(vec2(t.space_16, t.space_16), egui::Sense::hover());
+        solidcraft_ui_kit::tint::icon(ui.painter(), at, "link", 1.0);
+        ui_kit::text(ui, tr!("ui.cam.follows_key"), ui_kit::Text::Inline);
     });
 }
 

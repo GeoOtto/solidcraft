@@ -150,9 +150,8 @@ pub fn refresh(app: &mut SolveApp, f: &mut SetupForm) {
 }
 
 /// The Template row at the top of a new setup's form.
-pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
-    refresh(app, f);
-    if !f.template.list.is_empty() {
+pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, open: bool) {
+    if open && !f.template.list.is_empty() {
         let mut names = vec![tr!("ui.cam.template_none").to_string()];
         names.extend(f.template.list.iter().map(|(_, label, _)| label.clone()));
         let names: Vec<&str> = names.iter().map(String::as_str).collect();

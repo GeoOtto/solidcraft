@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::SolveApp;
+use crate::manufacture_page as page;
 use crate::ui_kit;
 
 /// How a name is compared: the tool library's own rule (`cam_library::materials::normalise`,
@@ -173,17 +174,29 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
         .chain(f.list.iter().map(|e| if e.missing { tr!("ui.cam.material_missing", id = &e.id).to_string() } else { e.name.clone() }))
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_tip"), |ui| {
-        ui_kit::choice_row(ui, tr!("ui.cam.material"), "cam_setup_material", &mut f.pick, &names);
-    });
-    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_text_tip"), |ui| {
-        ui_kit::text_row(ui, tr!("ui.cam.material_text"), &mut f.text, tr!("ui.cam.material_text_hint"));
-    });
+    page::pair(
+        ui,
+        f,
+        |ui, f| {
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_tip"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam.material"), "cam_setup_material", &mut f.pick, &names);
+            });
+        },
+        |ui, f| {
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.material_text_tip"), |ui| {
+                ui_kit::text_row(ui, tr!("ui.cam.material_text"), &mut f.text, tr!("ui.cam.material_text_hint"));
+            });
+        },
+    );
     f.follow_text();
     if let Some(note) = &f.note {
         ui_kit::text(ui, note, ui_kit::Text::Note("cam_material_note"));
     }
-    if app.services.pick_folder.is_some() && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false).clicked() {
+    // Once its list is there, the folder is changed in Preferences.
+    if f.list.is_empty()
+        && app.services.pick_folder.is_some()
+        && ui_kit::icon_label_button(ui, tr!("ui.cam.material_folder"), "folder", true, false).clicked()
+    {
         let current = app.preferences.cam_tool_library.clone();
         app.pick_folder(&current, |app, path| {
             if let Some(p) = path {

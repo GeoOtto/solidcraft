@@ -246,6 +246,8 @@ pub mod manufacture_print_rows;
 mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
+mod manufacture_setup_art;
+mod manufacture_setup_figure;
 pub mod manufacture_stock;
 mod manufacture_shop_feeds;
 mod manufacture_stock_view;
