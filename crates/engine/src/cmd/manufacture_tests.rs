@@ -1194,7 +1194,7 @@ fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
     let (_, wall) = spot(&st, Clicked::Face { body: "Part", index: wall }, [38.1, 25.4, 10.0]).unwrap();
     assert!(matches!(wall, ZeroGeometry::Axis { .. }), "{wall:?}");
     let rim = (0..b.body.edge_count())
-        .find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center[2] - 25.4).abs() < 1e-9))
+        .find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center.z - 25.4).abs() < 1e-9))
         .unwrap();
     let (_, rim) = spot(&st, Clicked::Edge { body: "Part", index: rim, near: [38.1, 25.4, 25.4] }, [38.1, 25.4, 25.4]).unwrap();
     assert!(corner(&st, "Part", [0.0, 0.0, 99.0]).is_err() && corner(&st, "Nope", [0.0; 3]).is_err());
