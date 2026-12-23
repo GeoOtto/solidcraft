@@ -373,7 +373,7 @@
     "ui.cam_op_tip_start": "Where the text starts, in the setup's X and Y. Drag the box in the view to move it.",
     "ui.cam_op_tip_starts": "How many thread starts. Almost always 1; the lead is starts times pitch.",
     "ui.cam_op_tip_stepdown": "How deep each pass cuts.",
-    "ui.cam_op_tip_stepdown_contour": "How deep each pass cuts. Blank or 0 cuts the whole depth in one pass.",
+    "ui.cam_op_tip_stepdown_contour": "How deep each pass cuts. Blank or 0 cuts the whole depth in one pass, or in as few even passes as the flutes reach.",
     "ui.cam_op_tip_stepover": "How far over each pass moves, side to side.",
     "ui.cam_op_tip_strategy": "What kind of cut this is. Each type does one job; for a different job pick a different type.",
     "ui.cam_op_tip_strategy_parallel": "Parallel passes over the faces at one angle. Also called Raster or Planar.",

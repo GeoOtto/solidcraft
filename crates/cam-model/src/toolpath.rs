@@ -176,6 +176,10 @@ pub enum FindingKind {
         #[serde(default)]
         lengths: Vec<f64>,
     },
+    /// The step-down typed (or saved) cuts `cut` (mm) deep at a time, and the tool has only
+    /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
+    /// is where the operation starts cutting (George, 2026-12-23).
+    DeeperThanFlutes { cut: f64, flutes: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -345,6 +349,7 @@ impl FindingKind {
             | Self::AngleProbeNotFirst { .. }
             | Self::UnroughedStock { .. }
             | Self::HoleNotOpen { .. }
+            | Self::DeeperThanFlutes { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::Other => true,

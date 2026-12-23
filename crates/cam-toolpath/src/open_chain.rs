@@ -428,7 +428,8 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
 }
 
 /// Contour passes along every open chain of `chains`: `stepovers` roughing passes `stepover`
-/// apart, then `finish_passes` `finish_stepover` apart, at every depth of `passes`, the tool
+/// apart, at every depth of `passes`, then `finish_passes` `finish_stepover` apart, at the full depth
+/// or as few even depths as the tool's `flutes` (mm; `None`: not known) reach, the tool
 /// lifting between passes. Among fixtures (`keep`) each pass is cut where it is clear of them.
 #[allow(clippy::too_many_arguments)]
 pub fn open_chain_passes<K: Regions>(
@@ -439,6 +440,7 @@ pub fn open_chain_passes<K: Regions>(
     stepovers: u32,
     finish_passes: u32,
     finish_stepover: f64,
+    flutes: Option<f64>,
     run: &RunOut<'_>,
     keep: Option<&KeepOut>,
     feeds: &Feeds,
@@ -462,7 +464,7 @@ pub fn open_chain_passes<K: Regions>(
         return Err(ToolpathError::Parameter { name: "radial stock to leave", value: stock });
     }
     let finish_band = f64::from(finish_passes) * finish_stepover;
-    // Stock each pass leaves, outermost first: roughing at every depth, finishing at the last.
+    // Stock each pass leaves, outermost first: roughing at every depth, finishing at the last (or as the flutes reach).
     let rough: Vec<f64> = (0..stepovers).rev().map(|k| stock + finish_band + f64::from(k) * passes.stepover).collect();
     let finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
     let levels = depth_levels(passes)?;
@@ -498,7 +500,11 @@ pub fn open_chain_passes<K: Regions>(
         }
         notes.extend(first_notes);
     }
-    let fences = levels.iter().map(|&z| keep.map(|k| k.at(kernel, z)).transpose()).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
+    // The finishing passes, at as few even depths as the flutes reach.
+    let finish_levels = if finish_paths.is_empty() { Vec::new() } else { crate::flute_levels(passes, flutes)? };
+    let finish_fences = finish_levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut path = Path::new(*feeds);
     let mut findings = notes;
     let last = levels.len();
@@ -565,12 +571,12 @@ pub fn open_chain_passes<K: Regions>(
             cut(&mut path, cp, z, fence.as_ref(), i + 1 == last)?;
         }
     }
-    if let (Some(&z), Some(fence)) = (levels.last(), fences.last())
-        && !finish_paths.is_empty()
-    {
+    if !finish_paths.is_empty() {
         path.section("finish", true);
         for cp in &finish_paths {
-            cut(&mut path, cp, z, fence.as_ref(), true)?;
+            for (i, (&z, fence)) in finish_levels.iter().zip(&finish_fences).enumerate() {
+                cut(&mut path, cp, z, fence.as_ref(), i + 1 == finish_levels.len())?;
+            }
         }
     }
     for (p, z) in plunged {

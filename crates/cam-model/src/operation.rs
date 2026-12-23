@@ -227,8 +227,10 @@ pub enum Strategy {
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
-    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
-    /// on the edge at every depth, as before.
+    /// (less any radial stock), at the final depth only, or at as few even depths as the tool's
+    /// flutes reach. Older files read 1, 0 and 0: one pass on the edge at every depth, as before.
+    /// A `passes.stepdown` of 0 is one pass at full depth, or as few even ones as the flutes reach
+    /// (George, 2026-12-23).
     /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
     /// button to select the position"): a point in design coordinates, mm, so it stays put when
     /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
