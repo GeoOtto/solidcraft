@@ -95,8 +95,9 @@ pub struct LibraryPicker {
     /// to a second library is there twice), and the index in `libraries` each came from.
     pub tools: Vec<Value>,
     pub tool_library: Vec<usize>,
-    /// What the library reads left out.
+    /// How many tools the library reads left out, and why for those a library says it for.
     pub problems: usize,
+    pub left_out: Vec<String>,
     /// Ticked tools, by [`key`](Self::key) (library and id: a copied tool keeps its id), with the
     /// pocket number typed for each.
     pub ticked: BTreeSet<String>,
@@ -294,6 +295,7 @@ impl LibraryPicker {
         self.libraries.clear();
         self.names.clear();
         self.problems = 0;
+        self.left_out.clear();
         let mut failed = Vec::new();
         if folder.is_empty() {
             self.error = Some(tr!("ui.cam_tools_pick_no_folder").to_string());
@@ -318,7 +320,10 @@ impl LibraryPicker {
             match app.session.execute("cam.tools.library", &json!({ "folder": folder, "name": name })) {
                 Ok(v) => {
                     let library = &v["library"];
-                    self.problems += library["problems"].as_array().map_or(0, Vec::len);
+                    for why in library["left_out"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        self.problems += 1;
+                        self.left_out.push(format!("{name}: {why}"));
+                    }
                     self.take_tools(&library["tools"], i);
                 }
                 Err(_) => failed.push(name),
@@ -458,7 +463,16 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
         ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_pick_error"));
     }
     if p.problems > 0 {
-        ui_kit::text(ui, &tr!("ui.cam_tools_pick_left_out", count = &p.problems.to_string()), ui_kit::Text::Note("cam_tools_pick_left_out"));
+        let count = p.problems.to_string();
+        let note = ui_kit::text(ui, &tr!("ui.cam_tools_pick_left_out", count = &count), ui_kit::Text::Note("cam_tools_pick_left_out"));
+        if !p.left_out.is_empty() {
+            const NAMED: usize = 12;
+            let mut why = p.left_out.iter().take(NAMED).cloned().collect::<Vec<_>>().join("\n");
+            if p.left_out.len() > NAMED {
+                why.push_str("\n…");
+            }
+            tip(note, &why);
+        }
     }
     if !p.libraries.is_empty() {
         let names: Vec<&str> = std::iter::once(tr!("ui.cam_tools_pick_all")).chain(p.names.iter().map(String::as_str)).collect();

@@ -188,6 +188,40 @@ pub(crate) fn name_cell(ui: &mut egui::Ui, kind: ToolKind, name: &str, strong: b
     ui_kit::paint_text(ui, words, name, egui::FontId::proportional(t.font_label), ink, false);
 }
 
+/// A tool whose length (H) or diameter (D) offset is not its T number, as "H5 D5": the program
+/// calls the offsets, so a wrong one runs the tool at another tool's length.
+pub fn offsets_apart(t: &Value) -> Option<String> {
+    let n = t["number"].as_u64()?;
+    let apart = |key: &str, letter: char| t[key].as_u64().filter(|o| *o != n).map(|o| format!("{letter}{o}"));
+    let words: Vec<String> = [apart("length_offset", 'H'), apart("diameter_offset", 'D')].into_iter().flatten().collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// The offsets that are not the tool's T number, said in red, and the button that sets them to it.
+fn offsets_box(ui: &mut egui::Ui, tool: &Value, run: &mut Option<(&'static str, Value)>) {
+    let Some(apart) = offsets_apart(tool) else { return };
+    let t = Tokens::get();
+    let n = tool["number"].to_string();
+    ui.add_space(t.space_4);
+    let frame = egui::Frame::NONE
+        .inner_margin(egui::Margin::same(t.space_8 as i8))
+        .corner_radius(t.control_radius)
+        .stroke(egui::Stroke::new(1.0, t.form_error));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let words = tr!("ui.cam_tools_offsets_apart", offsets = &apart, number = &n);
+        ui.add(egui::Label::new(egui::RichText::new(words).color(t.form_ink)).wrap());
+        let label = tr!("ui.cam_tools_offsets_follow", number = &n);
+        if tip(ui_kit::icon_label_action(ui, &label, Some("edit"), true, false), tr!("ui.cam_tools_offsets_follow_help")).clicked() {
+            let mut fixed = tool.clone();
+            for key in ["length_offset", "diameter_offset"] {
+                fixed[key] = tool["number"].clone();
+            }
+            *run = Some(("cam.tools.add", json!({ "tools": [fixed] })));
+        }
+    });
+}
+
 /// What the list's clicks asked for besides a command.
 enum Press {
     Edit,
@@ -261,16 +295,27 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
             for (t, id, kind, used, mark) in shown {
                 let open = pick.as_deref() == Some(*id);
                 let doc = &app.session.doc;
+                let apart = offsets_apart(t);
+                // A wrong offset is said before a difference from the library.
+                let short = match (&apart, mark) {
+                    (Some(words), _) => Some((words.as_str(), Tokens::get().form_error)),
+                    (None, Some(_)) => Some((tr!("ui.cam_tools_mark_differs"), Tokens::get().warning)),
+                    (None, None) => None,
+                };
                 let line = table.row(ui, id, open, |cells| {
                     for column in &shown_columns {
-                        cells.cell(|ui| cell(ui, doc, t, *kind, *used, open, mark.as_ref(), *column));
+                        cells.cell(|ui| cell(ui, doc, t, *kind, *used, open, short, *column));
                     }
                 });
                 solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), line.rect.center());
-                let hover = match mark {
-                    Some((m, _)) => format!("{} ({})\n{m}", name_of(t), kind_label(*kind)),
-                    None => format!("{} ({})", name_of(t), kind_label(*kind)),
-                };
+                let mut hover = format!("{} ({})", name_of(t), kind_label(*kind));
+                if let Some(words) = &apart {
+                    let n = t["number"].to_string();
+                    hover = format!("{hover}\n{}", tr!("ui.cam_tools_offsets_apart", offsets = words, number = &n));
+                }
+                if let Some((m, _)) = mark {
+                    hover = format!("{hover}\n{m}");
+                }
                 let line = tip(line, &hover);
                 if line.double_clicked() {
                     pick = Some((*id).to_string());
@@ -342,14 +387,20 @@ pub fn finds(doc: &Document, t: &Value, find: &str) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cell(ui: &mut egui::Ui, doc: &Document, t: &Value, kind: ToolKind, used: usize, open: bool, mark: Option<&(String, bool)>, column: ToolColumn) {
+fn cell(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    t: &Value,
+    kind: ToolKind,
+    used: usize,
+    open: bool,
+    mark: Option<(&str, egui::Color32)>,
+    column: ToolColumn,
+) {
     let tokens = Tokens::get();
     let words = match column {
         ToolColumn::Number => format!("T{}", t["number"]),
-        ToolColumn::Description => {
-            let mark = mark.map(|(_, _)| (tr!("ui.cam_tools_mark_differs"), tokens.warning));
-            return name_cell(ui, kind, &name_of(t), open, mark, true);
-        }
+        ToolColumn::Description => return name_cell(ui, kind, &name_of(t), open, mark, true),
         ToolColumn::Kind => kind_label(kind).to_string(),
         ToolColumn::Diameter => size_text(doc, &t["diameter"]),
         ToolColumn::CornerRadius => size_text(doc, &t["corner_radius"]),
@@ -419,6 +470,7 @@ fn more(
     run: &mut Option<(&'static str, Value)>,
 ) -> Option<Press> {
     let doc = &app.session.doc;
+    offsets_box(ui, t, run);
     sizes(ui, doc, t, kind);
     let (speed, feed) = speeds(doc, t);
     let line = |ui: &mut egui::Ui, label: &str, value: &str| {

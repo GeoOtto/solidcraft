@@ -500,3 +500,13 @@ fn a_copied_tool_is_a_new_one_with_the_same_sizes_and_no_library() {
     assert!(speed.contains("8000") && speed.contains("1047.2"), "{speed}");
     assert!(feed.contains("72") && feed.contains("0.003"), "{feed}");
 }
+
+/// A program calls H and D, so a tool in the list says when they are not its T number.
+#[test]
+fn a_tool_whose_h_or_d_is_not_its_t_number_is_marked() {
+    let t = |h: u32, d: u32| json!({"number": 9, "length_offset": h, "diameter_offset": d});
+    assert_eq!(list::offsets_apart(&t(9, 9)), None);
+    assert_eq!(list::offsets_apart(&t(5, 5)).as_deref(), Some("H5 D5"));
+    assert_eq!(list::offsets_apart(&t(9, 59)).as_deref(), Some("D59"));
+    assert_eq!(list::offsets_apart(&json!({"number": 9})), None);
+}
