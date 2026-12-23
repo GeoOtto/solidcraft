@@ -1159,7 +1159,7 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
 #[test]
 fn a_refused_save_says_why_beside_the_buttons() {
     crate::i18n::install();
-    refused_save_says(tr!("ui.cam.machine_pick_first"));
+    refused_save_says(tr!("ui.cam.bad_op_number"));
     // One that wraps to several lines shows its last line whole.
     refused_save_says(&"Diameter: this is a longer reason. ".repeat(4));
 }
@@ -1319,4 +1319,33 @@ fn a_setup_with_nothing_holding_the_stock_says_so_twice() {
     assert!(setup_params(&h.app.session.doc, &f).is_ok());
     f.workholding.design.push("Clamp".into());
     assert_eq!(setup_checks(&h.app.session.doc, &f).line, tr!("ui.cam.setup_ready"));
+
+/// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on
+/// the last one's (George, 2026-12-23: nothing blank, and never one picked for him).
+#[test]
+fn a_new_setup_has_no_machine_until_one_is_picked() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    // A machine already in the program is not picked either.
+    let shop = h.app.run("cam.machines.shop", json!({})).unwrap();
+    h.app.run("cam.machine.add", json!({"machine": shop["machines"][0]["id"]})).unwrap();
+    let new_form = |h: &mut Harness| {
+        h.app.start("cam.setup.create");
+        h.frames(2);
+        match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+            Some(Form::Setup(f)) => *f,
+            other => panic!("a setup form: {other:?}"),
+        }
+    };
+    let f = new_form(&mut h);
+    assert_eq!(f.machine.as_deref(), Some(""));
+    let p = setup_params(&h.app.session.doc, &f).unwrap();
+    assert_eq!(p["machine"], "");
+    h.app.run("cam.setup.create", p).unwrap();
+    assert_eq!(h.app.session.doc.manufacture.setups[0].machine, None);
+    // The last setup's machine carries over once one was picked.
+    let picked = shop["machines"][1]["id"].as_str().unwrap().to_string();
+    h.app.run("cam.setup.create", json!({"machine": picked})).unwrap();
+    assert_eq!(new_form(&mut h).machine, Some(picked));
 }

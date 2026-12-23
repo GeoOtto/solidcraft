@@ -434,9 +434,8 @@ fn machine_name(program: &Value, id: &Value) -> Option<String> {
     Some(named.unwrap_or(id).to_string())
 }
 
-/// The Machine row's choices, read once. A new setup with no machine yet starts on the one the
-/// engine would give it: the last setup's, else the program's first. A program with no machine
-/// leaves it unset, and Save asks for a pick (never a silent default: the integrator, 2026-12-06).
+/// The Machine row's choices, read once. A new setup starts on the last setup's machine, else on
+/// No machine: none is ever picked for the person (George, 2026-12-23).
 fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
     if !f.machines.is_empty() {
         return;
@@ -452,22 +451,11 @@ fn load_machines(app: &mut SolveApp, f: &mut SetupForm) {
             })
             .collect();
     }
-    if f.machine.is_none() && f.editing.is_none() {
-        let m = &app.session.doc.manufacture;
-        f.machine = m.setups.iter().rev().find_map(|x| x.machine.clone()).or_else(|| m.machines.first().map(|x| x.id.clone()));
-    }
+    f.machine.get_or_insert_default();
 }
 
-/// Under the machine's row, while a new setup waits for one to be picked.
-fn machine_note(ui: &mut egui::Ui, f: &SetupForm) {
-    if f.machine.is_none() && !f.machines.is_empty() {
-        ui_kit::text(ui, tr!("ui.cam.machine_pick_note"), ui_kit::Text::Note("cam_machine_pick_note"));
-    }
-}
-
-/// The Machine row: the program's machines, then the shop's (picking one of those adds it to the
-/// program on Save), then No machine. A new setup shows the machine it will get, or "Pick a
-/// machine" when there is none to start from.
+/// The Machine row: No machine, then the program's machines, then the shop's (picking one of those
+/// adds it to the program on Save).
 fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
     if f.machines.is_empty() {
         return;
@@ -477,22 +465,13 @@ fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
     if !current.is_empty() && !f.machines.iter().any(|(id, _)| *id == current) {
         f.machines.push((current.clone(), current.clone()));
     }
-    let asking = f.machine.is_none();
-    let mut names: Vec<String> = Vec::new();
-    if asking {
-        names.push(tr!("ui.cam.machine_pick").to_string());
-    }
-    names.extend(f.machines.iter().map(|(_, name)| name.clone()));
-    names.push(tr!("ui.cam.machine_none").to_string());
-    let skip = usize::from(asking);
-    let mut pick = if asking { 0 } else { skip + f.machines.iter().position(|(id, _)| *id == current).unwrap_or(f.machines.len()) };
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut names = vec![tr!("ui.cam.machine_none")];
+    names.extend(f.machines.iter().map(|(_, name)| name.as_str()));
+    let mut pick = f.machines.iter().position(|(id, _)| *id == current).map_or(0, |i| i + 1);
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.machine_tip"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.machine"), "cam_setup_machine", &mut pick, &names);
     });
-    if !(asking && pick == 0) {
-        f.machine = Some(f.machines.get(pick.saturating_sub(skip)).map(|(id, _)| id.clone()).unwrap_or_default());
-    }
+    f.machine = Some(pick.checked_sub(1).and_then(|i| f.machines.get(i)).map(|(id, _)| id.clone()).unwrap_or_default());
 }
 
 pub(crate) fn operation_line(program: &Value, op: &Value) -> String {
@@ -719,12 +698,14 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if !f.name.trim().is_empty() {
         p.insert("name".into(), json!(f.name.trim()));
     }
-    // "" is no machine. A new setup whose Machine row still asks is refused: no silent default.
+    // "" is no machine. A new setup always says so: left out, the engine would pick one.
     match &f.machine {
         Some(m) => {
             p.insert("machine".into(), json!(m));
         }
-        None if f.editing.is_none() && !f.machines.is_empty() => return Err(tr!("ui.cam.machine_pick_first").to_string()),
+        None if f.editing.is_none() => {
+            p.insert("machine".into(), json!(""));
+        }
         None => {}
     }
     if !f.op_number.trim().is_empty() || f.editing.is_some() {
@@ -1906,9 +1887,6 @@ fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
     let picks = &picks;
     let mut probe = f.clone();
     (probe.preview, probe.zero_read) = (None, None);
-    if probe.machine.is_none() {
-        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
-    }
     let Some(bare) = params_without_picks(&app.session.doc, &probe) else {
         f.zero_read = None;
         return;
@@ -1932,9 +1910,6 @@ fn fill_stock_blanks(app: &SolveApp, f: &mut SetupForm) {
     let mut probe = f.clone();
     probe.stock.kind = crate::manufacture_stock::index_of(around);
     probe.preview = None;
-    if probe.machine.is_none() {
-        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
-    }
     let Ok(params) = setup_params(&app.session.doc, &probe) else { return };
     let Ok(stock) = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &params) else { return };
     let Ok(stock) = serde_json::to_value(stock) else { return };
@@ -2037,10 +2012,6 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     // Until the casting has its first change, the setup is drawn round the part.
     if probe.stock.is_casting() && probe.stock.casting.copies.is_empty() {
         probe.stock.casting.copies.clone_from(&probe.place.part);
-    }
-    // Save waits for a machine to be picked; the drawing doesn't.
-    if probe.machine.is_none() {
-        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
     }
     // While the zero picks do not pin a point yet, the stock is still drawn, with zero where it
     // was.
@@ -2145,7 +2116,6 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     page::pair(ui, f, machine_row, |ui, f| {
         ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     });
-    machine_note(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
     // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
     let stock_was = f.stock.stock_bodies().to_vec();
