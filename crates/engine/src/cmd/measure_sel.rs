@@ -1345,12 +1345,13 @@ pub(crate) fn measure_items(s: &Session, items: &Value) -> Result<Value> {
 /// The way from `a` to `b` along X, then Y, then Z, as its four corners: along the axes of the
 /// setup `result` (what [`measure_items`] gave) reads in, or the design's without one.
 pub fn axis_path(result: &Value, a: Vec3, b: Vec3) -> [Vec3; 4] {
-    let axis = |k: &str| serde_json::from_value::<[f64; 3]>(result["setup"][k].clone()).ok().map(Vec3::from);
-    let (Some(x), Some(y)) = (axis("x"), axis("y")) else {
+    let axis = |k: &str| serde_json::from_value::<[f64; 3]>(result["setup"][k].clone()).ok();
+    let (Some(x), Some(y), Some(z)) = (axis("x"), axis("y"), axis("z")) else {
         return [a, Vec3::new(b.x, a.y, a.z), Vec3::new(b.x, b.y, a.z), b];
     };
-    let along_x = a + x * (b - a).dot(x);
-    [a, along_x, along_x + y * (b - a).dot(y), b]
+    let from_a = super::manufacture_toolpath::Frame { origin: a.into(), x, y, z };
+    let [dx, dy, _] = from_a.point_in(b.into());
+    [a, from_a.point_out([dx, 0.0, 0.0]).into(), from_a.point_out([dx, dy, 0.0]).into(), b]
 }
 
 impl MeasuredItems {
