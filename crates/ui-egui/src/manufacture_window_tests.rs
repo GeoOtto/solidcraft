@@ -387,6 +387,12 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         form: None,
         error: None,
         feed_colours: false,
+        generating: None,
+        stopped: 0,
+        live: crate::manufacture_live::Live::default(),
+        live_on: true,
+        live_saved: crate::manufacture_live::Saved::default(),
+        live_generating: false,
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
@@ -632,6 +638,49 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
+}
+
+/// A job opened while the MANUFACTURE tab is already up has its toolpaths generated on open, as
+/// when the tab is entered (Bill's look at the Preview, 2026-12-19: none drawn until Generate).
+#[test]
+fn a_design_opened_on_the_manufacture_tab_generates_its_toolpaths() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let before = h.app.session.document_id.clone();
+    assert!(h.app.manufacture.as_ref().is_some_and(|w| w.is_on(&before)));
+    h.app.run("file.new", json!({})).unwrap();
+    assert_ne!(h.app.session.document_id, before, "another design");
+    h.app.ui.tab = TAB.into();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    h.app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap();
+    for _ in 0..1200 {
+        h.frames(1);
+        if solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty() {
+            assert!(h.app.manufacture.as_ref().is_some_and(|w| w.is_on(&h.app.session.document_id)));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the opened design's toolpaths were never generated");
 }
 
 #[test]
