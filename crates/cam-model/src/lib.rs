@@ -52,7 +52,7 @@ pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock,
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
     CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,
-    compensation_spans, engrave_left_out_text, note_text,
+    comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, note_text,
 };
 pub use zero::{
     DatumKind, FixtureDatum, MAX_ZERO_PICKS, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick,

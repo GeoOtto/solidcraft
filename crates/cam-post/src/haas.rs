@@ -1052,7 +1052,17 @@ impl<'a> Haas<'a> {
         {
             return Err(err(why));
         }
+        // Compensation asked for, but none placed: posted as the tool centre's own path when the
+        // toolpath says so itself (Vera, 2026-12-23). Under Control without that word, it may be
+        // an old or imported path on the part's edge, which `comp_plan` leaves out.
+        let placed = solidcraft_cam_model::compensation_spans(&tp.moves).map_err(err)?.len();
+        let off = comp != Compensation::Computer && placed == 0 && tp.control_profile.is_none();
+        let comp = if off && solidcraft_cam_model::comp_left_off(&tp.findings) { Compensation::Computer } else { comp };
         let plan = self.comp_plan(tp, tool, comp, &frame).map_err(err)?;
+        if off {
+            let text = "cut without G41: changing the wear offset won't change its size".to_string();
+            self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+        }
         self.rpm = rpm;
         self.clamp_noted = false;
 

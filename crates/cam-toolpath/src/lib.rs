@@ -598,8 +598,7 @@ fn made<K: Regions>(
             if op.compensation == Compensation::Control
                 && let Some(m) = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid))
             {
-                let text = "Control comp isn't offered on a chamfer (the chamfer tool runs closer to the edge than its radius): it is cut as Computer (no G41/G42). Use Wear to adjust it at the machine";
-                findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
+                findings.push(Finding { at: m.to, kind: FindingKind::note(solidcraft_cam_model::comp_notes::CHAMFER_CONTROL, &[]) });
             }
             moves
         }
@@ -910,8 +909,7 @@ fn made<K: Regions>(
             moves = kept;
             control_profile = profile;
             if let Some(&at) = left_out.first() {
-                let text = "This loop can't be offset by the tool radius for Control comp (a corner tighter than the tool): it is cut without comp (no G41/G42), as Computer";
-                findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                findings.push(Finding { at, kind: FindingKind::note(solidcraft_cam_model::comp_notes::TIGHT_CORNER, &[]) });
             }
         }
     }

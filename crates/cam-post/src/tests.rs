@@ -1853,6 +1853,20 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
         "{warnings:?}"
     );
     assert!(!text.contains("X-0.25") && !text.contains("G41"), "{text}");
+    // The same path with the strategy's own word that comp could not be placed is the tool
+    // centre's: posted without G41, and said in red, under Control and Wear alike.
+    for comp in [Compensation::Control, Compensation::Wear] {
+        let mut noted = tp(square(0.25).into_iter().filter(|m| !m.kind.is_marker()).collect());
+        let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+        noted.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind });
+        s.operations = vec![operation("Contour", comp)];
+        let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[noted], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("X-0.25") && !text.contains("G41") && !text.contains(" D1"), "{text}");
+        assert!(
+            warnings.iter().any(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains("cut without G41")),
+            "{warnings:?}"
+        );
+    }
     // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
     let mut short = square(0.25);
     short[1] = rapid(p(0.5, -0.3, -0.1));
