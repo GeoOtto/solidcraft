@@ -272,7 +272,7 @@ fn arc_end() -> Region2 {
 
 /// The arc end's contour, `stepovers` passes 0.025 in apart, 0.010 in left, in the box stock that
 /// just holds the part.
-fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes: u32) -> (Vec<Move>, usize) {
+fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes: u32) -> (Vec<Move>, Vec<String>) {
     let p = Passes { stepdown: 6.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius: 1.0, ..passes() };
     let (moves, found) = solidcraft_cam_toolpath::contour::contour_passes_around(
         &K,
@@ -291,7 +291,11 @@ fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_pas
         Stop::NEVER,
     )
     .unwrap();
-    (moves, found.len())
+    let texts = found.iter().map(|f| match &f.kind {
+        solidcraft_cam_model::FindingKind::Note { text, .. } => text.clone(),
+        other => format!("{other:?}"),
+    });
+    (moves, texts.collect())
 }
 
 /// The stock the arc end is cut from: nothing past its sides, square corners round its arc.
@@ -329,7 +333,7 @@ fn a_contour_stepping_in_cuts_only_the_corners_the_stock_has_and_leaves_what_ful
     let stock = arc_end_stock();
     let (full, _) = arc_end_contour(None, 16, 0);
     let (trimmed, notes) = arc_end_contour(Some(&stock), 16, 0);
-    assert_eq!(notes, 0);
+    assert!(notes.is_empty(), "every pass cuts some of the corners: {notes:?}");
     let (long, short) = (feed_at(&full, -6.0), feed_at(&trimmed, -6.0));
     // One whole lap is left: the last, which makes the wall.
     let (one, _) = arc_end_contour(None, 1, 0);
@@ -372,16 +376,26 @@ fn a_contour_stepping_in_cuts_only_the_corners_the_stock_has_and_leaves_what_ful
 #[test]
 fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_are_whole() {
     let (one, _) = arc_end_contour(None, 1, 0);
-    let (gone, _) = arc_end_contour(Some(&Nothing), 16, 0);
+    let (gone, said) = arc_end_contour(Some(&Nothing), 16, 0);
+    let why = "roughing passes were left out: the setup's stock, less what the operations before cut, doesn't reach there";
+    assert_eq!(said, [format!("15 of 16 {why}")], "the wall pass stays");
     assert!((feed_at(&gone, -6.0) - feed_at(&one, -6.0)).abs() < 1e-6, "only the last pass");
     // With finishing passes every roughing pass goes, and the finishing ones are as they were.
-    let (finish, _) = arc_end_contour(Some(&Nothing), 16, 2);
+    let (finish, said) = arc_end_contour(Some(&Nothing), 16, 2);
+    assert_eq!(said, [format!("16 of 16 {why}")]);
     let lap = feed_at(&one, -6.0);
     let got = feed_at(&finish, -6.0);
     assert!(got > 1.9 * lap && got < 2.1 * lap, "{got} {lap}");
     // Stock all round changes nothing.
     let all = Block { shape: vec![rect(-100.0, -100.0, 200.0, 200.0)], low: -6.0, high: 0.0 };
-    assert_eq!(arc_end_contour(Some(&all), 16, 1).0, arc_end_contour(None, 16, 1).0);
+    let (cut, said) = arc_end_contour(Some(&all), 16, 1);
+    assert_eq!(cut, arc_end_contour(None, 16, 1).0);
+    assert!(said.is_empty(), "{said:?}");
+    // Stock 5 mm past the part: the passes that start further out than it meets are left out.
+    let near = Block { shape: vec![rect(-5.0, -5.0, 106.6, 55.8)], low: -6.0, high: 0.0 };
+    let (_, said) = arc_end_contour(Some(&near), 40, 0);
+    let left: usize = said[0].split(' ').next().unwrap().parse().unwrap();
+    assert!(said.len() == 1 && (1..39).contains(&left), "{said:?}");
     // One roughing pass is never trimmed.
     assert_eq!(arc_end_contour(Some(&Nothing), 1, 0).0, one);
 }
@@ -403,5 +417,6 @@ fn a_contour_whose_stock_cannot_be_read_cuts_full_laps_and_says_so() {
     let (full, none) = arc_end_contour(None, 4, 0);
     let (moves, notes) = arc_end_contour(Some(&Unreadable), 4, 0);
     assert_eq!(moves, full);
-    assert_eq!(notes, none + 1);
+    assert!(none.is_empty());
+    assert!(notes.len() == 1 && notes[0].contains("full laps"), "{notes:?}");
 }

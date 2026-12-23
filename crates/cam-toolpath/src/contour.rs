@@ -247,6 +247,7 @@ pub fn contour_passes_around<K: Regions>(
     let last = levels.len();
     let mut z_above = passes.top;
     let mut log = FenceLog::default();
+    let (mut roughing, mut no_stock) = (0, 0);
     let fence_at = |z: f64| -> Result<Option<Vec<(String, Vec<Region2>)>>, ToolpathError> { keep.map(|k| k.at(kernel, z)).transpose() };
     for (i, &z) in levels.iter().enumerate() {
         let finishing = i + 1 == last && finish.is_empty();
@@ -276,9 +277,24 @@ pub fn contour_passes_around<K: Regions>(
             let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
             let stock = reach.as_deref().filter(|_| !wall).map(|r| (r, short));
             let round = Round { lead_radius: passes.lead_radius, z_above, z, lead_first: false, fence: fence.as_deref(), stock };
+            (log.air, log.cut) = (false, false);
             pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
+            roughing += 1;
+            no_stock += usize::from(log.air && !log.cut);
         }
         z_above = z;
+    }
+    // Said once, so a block bigger than the setup's stock is noticed before the wall pass meets
+    // all of it.
+    if let Some(&z) = levels.last()
+        && no_stock > 0
+    {
+        let at = edge.loops.first().and_then(|l| l.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
+        let were = if roughing == 1 { "pass was" } else { "passes were" };
+        let text = format!(
+            "{no_stock} of {roughing} roughing {were} left out: the setup's stock, less what the operations before cut, doesn't reach there"
+        );
+        findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
     }
     if let Some(&z) = levels.last()
         && !finish.is_empty()
@@ -507,6 +523,9 @@ struct FenceLog {
     blocked: Vec<(String, f64, Vec2)>,
     record: bool,
     plunged: Option<Vec2>,
+    /// Whether the pass left a stretch out for want of stock, and whether it cut any.
+    air: bool,
+    cut: bool,
 }
 
 /// How one pass is entered: from `z_above` to `z`, by a ramp, or a lead arc of at most
@@ -554,7 +573,9 @@ fn pass_round<K: Regions>(
                 Some((reach, short)) => clip::runs_in_stock(kernel, &segs, f, reach, short)?,
                 None => clip::runs(kernel, &segs, true, f)?,
             };
+            log.air |= runs.iter().any(|r| r.air);
             if runs.iter().any(|r| !r.kept()) {
+                log.cut |= runs.iter().any(|r| r.kept());
                 let centres = tabs.as_mut().map(|(t, dropped)| (*t, t.centres(&paths.loops, k, &segs, dropped)));
                 cut_runs(kernel, path, paths, passes, round, &segs, &runs, centres, f, log)?;
                 continue;
@@ -568,6 +589,7 @@ fn pass_round<K: Regions>(
                 }
             }
         }
+        log.cut = true;
         // A lead arc when asked first, or when there is no ramp to come down on.
         let ramp = passes.ramp_angle.filter(|_| z_above > z && !(lead_first && lead.is_some()));
         // Over tabs: the walk round the loop, as heights (the entry ramp's first, then the loop).
