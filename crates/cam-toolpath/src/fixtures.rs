@@ -185,6 +185,9 @@ impl Fixtures for Surroundings<'_> {
     fn avoid(&self) -> FixtureAvoid {
         self.fixtures.map_or(FixtureAvoid::DEFAULT, |f| f.avoid())
     }
+    fn ignored(&self) -> Option<&dyn Fixtures> {
+        self.fixtures.and_then(|f| f.ignored())
+    }
     fn parts(&self) -> &[Obstacle] {
         self.parts
     }
