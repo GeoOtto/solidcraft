@@ -974,6 +974,23 @@ fn a_box_keeps_the_cursor_when_its_mark_arrives() {
     assert_eq!(frame(None, vec![]).matches('5').count(), 4);
 }
 
+/// A long line in a strip of one row stays on that row.
+#[test]
+fn a_short_status_line_takes_one_row() {
+    let ctx = context();
+    let height = |line: fn(&mut egui::Ui, &str, StatusTone) -> egui::Response| {
+        let mut tall = 0.0;
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                tall = line(ui, "Nothing on the riser holds the stock yet. Its place is a guess.", StatusTone::Warning).rect.height();
+            })
+        });
+        tall
+    };
+    assert!(height(status_line) > height(status_line_short) * 1.8);
+}
+
 /// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
 /// side by side; outside it nothing changes.
 #[test]

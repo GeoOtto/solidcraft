@@ -2689,7 +2689,7 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks, open: bool, open_i
                 (false, false) => ui_kit::StatusTone::Warning,
                 (false, true) => ui_kit::StatusTone::Dim,
             };
-            ui_kit::status_line(ui, &c.line, tone);
+            ui_kit::status_line_short(ui, &c.line, tone);
         });
     });
 }
