@@ -2114,6 +2114,50 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
 }
 
+/// Plan "Manual NC finish": a tool break check with no tool of its own checks the tool of the
+/// operation before it; moved to the top of the setup it has none and says so (red), and moved
+/// back it checks that tool again.
+#[test]
+fn a_tool_break_check_checks_the_tool_before_it_and_follows_a_move() {
+    let (mut s, setup) = plate();
+    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    let check = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "break_check", "tolerance": 0.254});
+    let entry = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": check}))["operation"].as_str().unwrap().to_string();
+    // `cam.toolpath` hands out only a current toolpath, so the entry is generated first.
+    let checked = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"operation": entry}));
+        match moves_of(s, &entry).first().map(|m| m.kind.clone()) {
+            Some(MoveKind::Manual { action: solidcraft_doc::manufacture::model::ManualAction::BreakCheck { tool, .. } }) => tool,
+            k => panic!("{k:?}"),
+        }
+    };
+    assert_eq!(checked(&mut s).as_deref(), Some("T1"));
+    assert!(findings_of(&mut s, &entry).is_empty());
+    // The saved entry keeps no tool: the toolpath carries the one it found.
+    let saved = &run(&mut s, "cam.program", json!({}))["program"]["setups"][0]["operations"][1]["kind"];
+    assert!(saved.get("tool").is_none_or(Value::is_null), "{saved}");
+
+    run(&mut s, "cam.operation.move", json!({"operation": entry, "before": face}));
+    assert_eq!(checked(&mut s), None);
+    let found = findings_of(&mut s, &entry);
+    assert!(found.iter().any(|(k, why)| k == "not_made" && why.contains("no tool before it")), "{found:?}");
+
+    run(&mut s, "cam.operation.move", json!({"operation": entry}));
+    assert_eq!(checked(&mut s).as_deref(), Some("T1"));
+
+    // A probe between them is passed over: the probe never goes to the tool setter (Vera on
+    // #604); the check still checks the face's tool.
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "before": entry, "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    );
+    assert_eq!(checked(&mut s).as_deref(), Some("T1"));
+}
+
 #[test]
 fn a_pocket_wall_is_read_where_a_step_elsewhere_lies_at_its_middle_height() {
     // George's comparison part 3 (2026-12-22): the pocket's walls run from 15 to 20, and a step
