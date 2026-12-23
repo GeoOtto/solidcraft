@@ -275,6 +275,12 @@ fn save_in_a_new_operations_form_keeps_its_toolpath() {
     };
     wait(&mut h, "made while open", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some_and(|(_, current)| current)));
     let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    // Enter with no box in hand saves the form the pointer is over.
+    let area = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(Form::Operation(f)) => f.area.expect("drawn"),
+        _ => panic!("the form is open"),
+    };
+    h.frame_with(vec![egui::Event::PointerMoved(area.center())]);
     h.frame_with(vec![enter(true)]);
     h.frame_with(vec![enter(false)]);
     wait(&mut h, "saved", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.form.is_none()));
