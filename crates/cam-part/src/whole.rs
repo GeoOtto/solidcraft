@@ -111,7 +111,7 @@ impl SurfaceBound {
         }
         match self {
             SurfaceBound::Plane { origin, normal } => plane_crossing(c, *origin, *normal),
-            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } => line_crossing(c, *origin, *axis, *r0, *slope),
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } => line_crossing(c, *origin, *axis, *r0, *slope, lo, hi),
             _ => Crossing::Unknown,
         }
     }
@@ -139,8 +139,8 @@ fn plane_crossing(c: &Cylinder, origin: Vec3, normal: Vec3) -> Crossing {
 }
 
 /// A cylinder (`slope` 0) or cone of radius `r0` + h × `slope` at height h along unit `axis`
-/// from `origin`.
-fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64) -> Crossing {
+/// from `origin`, inside the box `lo..hi`.
+fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64, lo: Vec3, hi: Vec3) -> Crossing {
     // A cylinder lying across the tool (a fillet along the top of a wall the tool runs beside).
     if slope == 0.0 && axis.dot(c.axis).abs() <= 1e-6 {
         return across_crossing(c, origin, axis, r0.abs());
@@ -160,10 +160,21 @@ fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64) ->
     let ((q0, h0), (q1, h1)) = (from_axis(c.p0), from_axis(c.p1));
     let (d_lo, d_hi) = (q0.len().min(q1.len()) - lean, q0.len().max(q1.len()) + lean);
     let (h_lo, h_hi) = (h0.min(h1) - lean, h0.max(h1) + lean);
-    // The surface's radii over those heights (both sheets of a cone: through its apex, 0).
+    // The surface's radii over heights `a` to `b` (both sheets of a cone: through its apex, 0).
+    let radii = |a: f64, b: f64| {
+        let (ra, rb) = (r0 + a * slope, r0 + b * slope);
+        (if (ra < 0.0) == (rb < 0.0) { ra.abs().min(rb.abs()) } else { 0.0 }, ra.abs().max(rb.abs()))
+    };
+    // Only what of it is in the box counts: a cone carried on below a hole's chamfer closes in on
+    // a tool that stands in the hole, where the face does not go.
+    let (mid, half) = ((lo + hi) * 0.5 - origin, (hi - lo) * 0.5);
+    let (at, reach) = (mid.dot(axis), half.x * axis.x.abs() + half.y * axis.y.abs() + half.z * axis.z.abs() + SPARE);
+    let (b_lo, b_hi) = (h_lo.max(at - reach), h_hi.min(at + reach));
+    if b_lo > b_hi {
+        return Crossing::Misses;
+    }
+    let (r_lo, r_hi) = radii(b_lo, b_hi);
     let (ra, rb) = (r0 + h_lo * slope, r0 + h_hi * slope);
-    let r_lo = if (ra < 0.0) == (rb < 0.0) { ra.abs().min(rb.abs()) } else { 0.0 };
-    let r_hi = ra.abs().max(rb.abs());
     if !(d_lo.is_finite() && d_hi.is_finite() && r_hi.is_finite()) {
         return Crossing::Unknown;
     }

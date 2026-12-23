@@ -78,13 +78,21 @@ pub(crate) fn ray_to_box(p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> f64 {
 /// The most control points one surface may expand to (beyond it the face is bounded by its box).
 const MAX_NET: usize = 200_000;
 
+/// How near its cone a cone's B-spline form must be proved to lie to be bounded as the cone (mm).
+const FORM_ON_CONE: f64 = 1e-9;
+/// The highest degree of a form [`strays`] is asked of (a cone's is 2 by 1).
+const MAX_FORM_DEGREE: usize = 6;
+
 impl SurfaceBound {
     /// The bound for a face on `surface`, or on `form` when the kernel parameterises the face on
     /// that B-spline. A plane, cylinder or sphere held as a rational B-spline is that surface
     /// exactly (the form only gives it the kernel's parameters), so it is bounded in closed form;
     /// a cone or torus that carries a form has the form as its geometry (the record's rule for a
     /// cone narrower than 10⁻¹² and a tube that reaches the axis), and so does every other
-    /// surface.
+    /// surface. A cone whose form is proved here to lie on it ([`strays`], within
+    /// [`FORM_ON_CONE`]) is bounded as the cone: the kernel holds every cone on a form, and a
+    /// bore with a chamfered mouth was never cleared whole for it (146 s for one bore of
+    /// George's comparison part 10).
     pub(crate) fn of(surface: &Surface, form: Option<&Surface>) -> SurfaceBound {
         let exact_held = matches!(
             surface,
@@ -93,9 +101,14 @@ impl SurfaceBound {
         if exact_held && let Some(b) = analytic(surface) {
             return b;
         }
-        if let Some(f) = form
-            && let Some(b) = spline_bound(f)
-        {
+        if let Some(b) = form.and_then(spline_bound) {
+            if matches!(surface, Surface::Cone { .. })
+                && let Some(cone) = analytic(surface)
+                && let SurfaceBound::Patches(patches) = &b
+                && strays(patches, &cone).is_some_and(|d| d <= FORM_ON_CONE)
+            {
+                return cone;
+            }
             return b;
         }
         if form.is_some() {
@@ -301,6 +314,71 @@ fn spline_bound(s: &Surface) -> Option<SurfaceBound> {
         }
     }
     (!patches.is_empty()).then_some(SurfaceBound::Patches(patches))
+}
+
+/// How far any point of `patches` can be from the whole of `cone` (or cylinder), proved: `None`
+/// where nothing is.
+///
+/// With (x, y, h) a point's place in the cone's frame and r = r0 + h·slope, x² + y² − r² is
+/// (ρ − |r|)(ρ + |r|), so the point is at most |x² + y² − r²| / |r| from the cone. Over a patch,
+/// that polynomial times the weight squared is again a Bézier net, which nowhere leaves the range
+/// of its control values: the most of them over the least weight squared bounds it at every point.
+/// A patch that reaches the apex (r through 0) is not said.
+fn strays(patches: &[Patch], cone: &SurfaceBound) -> Option<f64> {
+    let SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } = cone else { return None };
+    let e1 = if axis.x.abs() < 0.6 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+    let e1 = unit(e1 - *axis * e1.dot(*axis))?;
+    let e2 = axis.cross(e1);
+    let mut worst = 0.0_f64;
+    for patch in patches {
+        // The net's x·w, y·w and r·w.
+        let coordinate = |f: &dyn Fn(Vec3, f64) -> f64| -> Vec<Vec<f64>> {
+            patch.net.iter().map(|row| row.iter().map(|q| f(Vec3::new(q[0], q[1], q[2]) - *origin * q[3], q[3])).collect()).collect()
+        };
+        let x = coordinate(&|q, _| q.dot(e1));
+        let y = coordinate(&|q, _| q.dot(e2));
+        let r = coordinate(&|q, w| r0 * w + slope * q.dot(*axis));
+        let (xx, yy, rr) = (squared(&x)?, squared(&y)?, squared(&r)?);
+        let most = xx.iter().zip(&yy).zip(&rr).map(|((a, b), c)| (a + b - c).abs()).fold(0.0, f64::max);
+        let weights = || patch.net.iter().flatten().map(|q| q[3]);
+        let lightest = weights().fold(f64::INFINITY, f64::min);
+        // r at every point is a weighted mean of its control values.
+        let radii = || r.iter().flatten().zip(weights()).map(|(r, w)| r / w);
+        let (low, high) = (radii().fold(f64::INFINITY, f64::min), radii().fold(f64::NEG_INFINITY, f64::max));
+        let least = if low > 0.0 {
+            low
+        } else if high < 0.0 {
+            -high
+        } else {
+            return None;
+        };
+        worst = worst.max(most / (lightest * lightest) / least);
+    }
+    worst.is_finite().then_some(worst)
+}
+
+/// The control values of the square of the Bézier polynomial with control values `net`, row by
+/// row; `None` past [`MAX_FORM_DEGREE`].
+fn squared(net: &[Vec<f64>]) -> Option<Vec<f64>> {
+    let (pu, pv) = (net.len().checked_sub(1)?, net.first()?.len().checked_sub(1)?);
+    if pu > MAX_FORM_DEGREE || pv > MAX_FORM_DEGREE {
+        return None;
+    }
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let mut out = Vec::with_capacity((2 * pu + 1) * (2 * pv + 1));
+    for k in 0..=2 * pu {
+        for l in 0..=2 * pv {
+            let mut sum = 0.0;
+            for i in k.saturating_sub(pu)..=k.min(pu) {
+                for j in l.saturating_sub(pv)..=l.min(pv) {
+                    let (a, b) = (net.get(i)?.get(j)?, net.get(k - i)?.get(l - j)?);
+                    sum += choose(pu, i) * choose(pu, k - i) * choose(pv, j) * choose(pv, l - j) * a * b;
+                }
+            }
+            out.push(sum / (choose(2 * pu, k) * choose(2 * pv, l)));
+        }
+    }
+    Some(out)
 }
 
 fn sorted(k: &[f64]) -> bool {
@@ -637,5 +715,47 @@ mod tests {
         assert!((at(&cone, [6.0, 2.0, 3.0]) - 4.0 / 2.0_f64.sqrt()).abs() < 1e-12);
         let plane = Surface::Plane { origin: [0.0, 0.0, 1.0], u_axis: [1.0, 0.0, 0.0], v_axis: [0.0, 1.0, 0.0] };
         assert!((at(&plane, [7.0, -3.0, -2.0]) - 3.0).abs() < 1e-12);
+    }
+
+    /// A quarter of a cone's form as the kernel holds it: a rational arc at each of two heights
+    /// about the axis z through (30, 20), 6.35 across at z = 10, opening at 45°.
+    fn quarter_cone(nudge: f64) -> Surface {
+        let ring = |z: f64| {
+            let (r, w) = (6.35 + (z - 10.0), std::f64::consts::FRAC_1_SQRT_2);
+            [[30.0 + r, 20.0, 1.0], [30.0 + r, 20.0 + r, w], [30.0, 20.0 + r, 1.0]].map(|[x, y, w]| [x * w, y * w, z * w, w])
+        };
+        let (a, mut b) = (ring(10.0), ring(10.5));
+        b[1][0] += nudge;
+        let homogeneous = a.iter().zip(&b).map(|(a, b)| vec![*a, *b]).collect();
+        Surface::RationalSpline { u_knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], v_knots: vec![0.0, 0.0, 1.0, 1.0], homogeneous }
+    }
+
+    #[test]
+    fn a_cones_form_is_taken_for_the_cone_only_where_it_is_proved_to_lie_on_it() {
+        use solidcraft_kernel::api::record::brep::Frame;
+        let frame = |at: [f64; 3]| Frame { origin: at, x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] };
+        let cone = |at: [f64; 3], r: f64, half_angle: f64| Surface::Cone { frame: frame(at), radius_at_origin: r, half_angle };
+        let own = cone([30.0, 20.0, 10.0], 6.35, std::f64::consts::FRAC_PI_4);
+        let closed = |s: &Surface, form: &Surface| matches!(SurfaceBound::of(s, Some(form)), SurfaceBound::Revolved { .. });
+        assert!(closed(&own, &quarter_cone(0.0)));
+        // A form a hair off the cone, or a cone the form is not on, keeps the form.
+        assert!(!closed(&own, &quarter_cone(1e-6)));
+        assert!(!closed(&cone([30.0, 20.0, 10.0], 6.35 + 1e-6, std::f64::consts::FRAC_PI_4), &quarter_cone(0.0)));
+        assert!(!closed(&cone([30.0 + 1e-6, 20.0, 10.0], 6.35, std::f64::consts::FRAC_PI_4), &quarter_cone(0.0)));
+        assert!(!closed(&cone([30.0, 20.0, 10.0], 6.35, std::f64::consts::FRAC_PI_4 + 1e-5), &quarter_cone(0.0)));
+        // What is proved is never less than the form is really off: walked along the nudged ring.
+        let nudged = quarter_cone(1e-4);
+        let (Some(SurfaceBound::Patches(patches)), Some(whole)) = (spline_bound(&nudged), analytic(&own)) else { panic!("a spline and a cone") };
+        let proved = strays(&patches, &whole).unwrap();
+        let Surface::RationalSpline { homogeneous, .. } = &nudged else { panic!("a spline") };
+        let (lo, hi) = everywhere();
+        let mut off = 0.0_f64;
+        for k in 0..=100 {
+            let t = f64::from(k) / 100.0;
+            let b = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t];
+            let q = [0, 1, 2, 3].map(|c| (0..3).map(|i| b[i] * homogeneous[i][1][c]).sum::<f64>());
+            off = off.max(whole.lower(Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]), lo, hi, 0.01, 10));
+        }
+        assert!(off > 1e-6 && proved >= off, "{proved} proved, {off} off");
     }
 }

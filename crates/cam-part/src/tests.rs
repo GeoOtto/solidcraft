@@ -1369,3 +1369,71 @@ fn a_seam_is_measured_against_its_one_face() {
     let (o, sure) = off[seam];
     assert!(sure && (0.004 - 1e-9..0.004 + crate::whole::EDGE_CHORD).contains(&o), "{o} {sure}");
 }
+
+/// A helical finishing pass with a 1/4 flat down a half inch hole through a 3/4 plate, touching
+/// the wall and going down to the plate's bottom: turns of 0.05 in, then a full ring.
+fn down_the_bore(into: f64) -> Toolpath {
+    let r = 6.35 - 6.35 / 2.0 + into;
+    let (cx, cy, top) = (38.1, 25.4, 19.05);
+    let at = |quarter: i32, z: f64| {
+        let (c, s) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][(quarter % 4) as usize];
+        [cx + r * c, cy + r * s, z]
+    };
+    let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    let mut moves = vec![m(MoveKind::Rapid, at(0, top + 5.0)), m(MoveKind::Linear, at(0, top))];
+    for k in 1..=64 {
+        let (z0, z) = (top - f64::from(k - 1) * 1.27 / 4.0, top - f64::from(k) * 1.27 / 4.0);
+        moves.push(m(MoveKind::Arc { center: [cx, cy, z0.max(0.0)], normal: [0.0, 0.0, 1.0], ccw: true }, at(k, z.max(0.0))));
+    }
+    Toolpath { moves, ..wall_pass(0.0) }
+}
+
+#[test]
+fn a_bore_finished_to_size_is_cleared_whole_with_a_chamfered_mouth_too() {
+    // Comparison part 10 (2026-12-22): a bore op of 74 moves took 145.7 s and 3 M cells of the
+    // Post's 150 s. The kernel holds the chamfer's cone on a spline, so no pose of a tool standing
+    // in the hole (its flutes reach past the mouth) was cleared whole.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, 19.05)).unwrap();
+    let pin = cylinder(Vec3::new(38.1, 25.4, -1.0), Vec3::Z, 6.35, 21.05).unwrap();
+    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Difference).unwrap().unwrap();
+    let mouth = Vec3::new(38.1 + 6.35, 25.4, 19.05);
+    let chamfered = solidcraft_kernel::chamfer(&plain, &[mouth], 0.508).unwrap();
+    let tool = flat(6.35);
+    for (name, body) in [("plain", &plain), ("chamfered", &chamfered)] {
+        let part = PartSolid::new(vec![through_step(body, "0.01")]).unwrap();
+        let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+        let r = check_part(&down_the_bore(0.0), &tool, Some(&facets), None, &opts).unwrap();
+        assert!(r.events.is_empty(), "{name}: {:?}", r.events);
+        assert!(r.cells_searched < 50_000, "{name}: {} cells", r.cells_searched);
+        // 0.05 into the wall is still found, as the exact part finds it.
+        let mut into = down_the_bore(0.05);
+        into.moves.truncate(4);
+        let exact = PartSolid::new(vec![through_step(body, "0.01")]).unwrap();
+        let on = check_part(&into, &tool, Some(&facets), None, &opts).unwrap();
+        let want = check_part(&into, &tool, Some(&exact), None, &opts).unwrap();
+        let moves = |r: &solidcraft_cam_sim::PartReport| r.events.iter().map(|e| e.move_index).collect::<Vec<_>>();
+        assert!(!on.events.is_empty() && moves(&on) == moves(&want), "{name}: {:?} vs {:?}", on.events, want.events);
+    }
+}
+
+#[test]
+fn a_tool_in_a_chamfered_hole_too_low_or_too_wide_for_the_chamfer_is_not_cleared() {
+    use solidcraft_cam_sim::Obstacle;
+    let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, 19.05)).unwrap();
+    let pin = cylinder(Vec3::new(38.1, 25.4, -1.0), Vec3::Z, 6.35, 21.05).unwrap();
+    let plain = solidcraft_kernel::boolean(&plate, &pin, solidcraft_kernel::BoolOp::Difference).unwrap().unwrap();
+    let body = solidcraft_kernel::chamfer(&plain, &[Vec3::new(38.1 + 6.35, 25.4, 19.05)], 0.508).unwrap();
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![through_step(&body, "0.01")]).unwrap(), 0.00125, 0.01).unwrap();
+    // On the hole's axis: heights from the plate's bottom, a radius, whether the cylinder misses.
+    let says = |h0: f64, h1: f64, r: f64| part.misses_cylinder(Vec3::new(38.1, 25.4, 0.0), Vec3::Z, h0, h1, r).map(|x| x.unwrap());
+    // Standing in the hole through its mouth, 0.009 off the wall.
+    assert_eq!(says(1.0, 30.0, 6.35 - 0.009), Some(true));
+    // In the chamfer alone, off its cone; and a hair into it at its narrow end.
+    assert_eq!(says(18.8, 30.0, 6.35 + 0.258 - 0.05), Some(true));
+    assert_ne!(says(18.8, 30.0, 6.35 + 0.258 + 0.001), Some(true));
+    // Into the wall below the chamfer.
+    assert_ne!(says(1.0, 30.0, 6.35 + 0.001), Some(true));
+    assert_ne!(says(18.0, 30.0, 6.35 + 0.02), Some(true));
+}
