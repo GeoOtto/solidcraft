@@ -542,4 +542,24 @@ fn a_form_opened_on_a_finished_toolpath_and_left_alone_asks_for_the_same_one() {
     let read = |o: &Operation| serde_json::to_value(o).unwrap()["kind"]["passes"].clone();
     assert!((read(&typed)["stepover"].as_f64().unwrap() - 6.35).abs() < 1e-9 && (typed.cutting_feed - 1016.0).abs() < 1e-9);
     assert_eq!((&read(&typed)["top"], typed.spindle_rpm), (&read(&before)["top"], before.spindle_rpm));
+    // The three values that made a finished 3D Adaptive again each time its form was opened, and
+    // what the form made of them (ShopPC-01, 2026-12-23).
+    let tool = json!({
+        "id": "T2", "number": 2, "length_offset": 2, "diameter_offset": 2,
+        "kind": "flat_end_mill", "description": "2 in", "vendor": null, "product_id": null,
+        "diameter": 50.8, "corner_radius": 0.0, "tip_angle": null, "flute_length": 50.8,
+        "shoulder_length": 50.8, "body_length": 101.6, "overall_length": 127.0, "shaft_diameter": 38.1,
+        "flutes": 5, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 21.0, "bottom": -92.199_993_4, "stepdown": 12.7, "stepover": 38.099_999_999_999_994, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let kind =
+        json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "passes": passes, "optimal_load": 38.099_999_999_999_994, "rest": true});
+    let rough = json!({"setup": h.app.session.doc.manufacture.setups[0].id, "tool": "T2", "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    let id = h.app.run("cam.operation.create", rough).unwrap()["operation"].as_str().unwrap().to_string();
+    let before = h.app.session.doc.manufacture.setups[0].operations[1].clone();
+    let doc = h.app.session.doc.clone();
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    assert_eq!(OperationForm::edit(&doc, &program, &id).unwrap().draft(&doc, &program).unwrap().1, before);
 }
