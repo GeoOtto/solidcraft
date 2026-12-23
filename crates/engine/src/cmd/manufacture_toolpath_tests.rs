@@ -2078,7 +2078,7 @@ fn a_thread_mill_over_a_hole_not_open_yet_is_red_at_it() {
         let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
         // The lowest a rapid goes down to: the one back up out of the hole is in metal already cut.
         let (mut from, mut lowest) = (f64::INFINITY, f64::INFINITY);
-        for m in moves_of(s, &op).iter().filter(|m| !m.kind.is_marker()) {
+        for m in moves_of(s, &op).iter() {
             let z = m.to[2] / IN;
             if matches!(m.kind, MoveKind::Rapid) && z < from {
                 lowest = lowest.min(z);
