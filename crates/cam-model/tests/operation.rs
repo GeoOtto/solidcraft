@@ -224,9 +224,14 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
     "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
     let b: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"bore","holes":["part::f3"],{PASSES}}}"#)).unwrap();
-    let Strategy::Bore { internal, pitch, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
-    assert_eq!((*internal, *pitch, *finishing_passes, *spring_pass, *direction), (true, None, 1, false, CutDirection::Climb));
-    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    let Strategy::Bore { internal, pitch, radial_passes, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
+    assert_eq!((*internal, *pitch, *radial_passes, *finishing_passes, *spring_pass, *direction), (true, None, None, 1, false, CutDirection::Climb));
+    let json = serde_json::to_string(&b).unwrap();
+    assert!(!json.contains("radial_passes"), "left out of the file when not set: {json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), b);
+    let two: Strategy = serde_json::from_str(&json.replace(r#""pitch":null"#, r#""pitch":null,"radial_passes":2"#)).unwrap();
+    assert!(matches!(two, Strategy::Bore { radial_passes: Some(2), .. }), "{two:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&two).unwrap()).unwrap(), two);
     let t: Strategy =
         serde_json::from_str(&format!(r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#))
             .unwrap();

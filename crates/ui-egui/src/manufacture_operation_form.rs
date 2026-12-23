@@ -449,6 +449,9 @@ pub struct OperationForm {
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
     pub bore_finish: String,
+    /// A round hole's number of passes, kept as the operation has it until the form shows a row
+    /// for it (`None`: as many as clear the hole).
+    pub bore_radial_passes: Option<u32>,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
@@ -743,6 +746,7 @@ impl OperationForm {
             wall_cusp_typed: false,
             bore_pitch: String::new(),
             bore_finish: "1".into(),
+            bore_radial_passes: None,
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
@@ -953,11 +957,12 @@ impl OperationForm {
                 self.from_outside = *from_outside;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
             }
-            Strategy::Bore { holes, internal, passes, pitch, finishing_passes, spring_pass, direction } => {
+            Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction } => {
                 self.geometry = holes.clone();
                 self.internal = *internal;
                 self.read_passes(doc, passes);
                 self.bore_pitch = pitch.map(len).unwrap_or_default();
+                self.bore_radial_passes = *radial_passes;
                 self.bore_finish = finishing_passes.to_string();
                 self.spring_pass = *spring_pass;
                 self.bore_direction = BORE_DIRECTIONS.iter().position(|d| d == direction).unwrap_or(0);
@@ -1413,6 +1418,7 @@ impl OperationForm {
                     internal: self.internal,
                     passes: passes()?,
                     pitch,
+                    radial_passes: self.bore_radial_passes,
                     finishing_passes,
                     spring_pass: self.spring_pass,
                     direction: BORE_DIRECTIONS.get(self.bore_direction).copied().unwrap_or_default(),

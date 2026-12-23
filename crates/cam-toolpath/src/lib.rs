@@ -766,7 +766,7 @@ fn made<K: Regions>(
                 moves
             }
         }
-        Strategy::Bore { internal, passes, pitch, finishing_passes, spring_pass, direction, .. } => {
+        Strategy::Bore { internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction, .. } => {
             let climb = match direction {
                 CutDirection::Climb => true,
                 CutDirection::Conventional => false,
@@ -776,6 +776,7 @@ fn made<K: Regions>(
             let spec = bore::BoreSpec {
                 internal: *internal,
                 pitch: *pitch,
+                radial_passes: *radial_passes,
                 finishing_passes: *finishing_passes,
                 spring_pass: *spring_pass,
                 climb,
@@ -802,6 +803,20 @@ fn made<K: Regions>(
                 findings.extend(found);
                 moves
             };
+            if radial_passes.is_some()
+                && let Some(first) = geometry
+                    .wall_loops
+                    .first()
+                    .and_then(|w| w.outer.segs.first())
+                    .or_else(|| geometry.open_slots.first().and_then(|s| s.walls.first()))
+            {
+                use solidcraft_math::prelude::*;
+                let at = first.start();
+                findings.push(Finding {
+                    at: [at.x, at.y, passes.top],
+                    kind: FindingKind::note("The number of passes is for round holes: the slots and pockets are cleared whole", &[]),
+                });
+            }
             // Loops of walls (a slot, a pocket's outline), and slots open to the stock's edge
             // carried out past it, each kept only clear of the fixtures.
             let r = tool.diameter / 2.0;

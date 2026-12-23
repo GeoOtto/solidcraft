@@ -314,6 +314,7 @@ fn a_bore_and_a_trace_save_and_read_back() {
     bore.internal = false;
     bore.bore_pitch = "1.5 mm".into();
     bore.bore_finish = "2".into();
+    bore.bore_radial_passes = Some(2);
     bore.bore_direction = 1;
     bore.spring_pass = true;
     let (id, params) = bore.command(&app.session.doc).unwrap();
@@ -325,6 +326,7 @@ fn a_bore_and_a_trace_save_and_read_back() {
         (back.internal, back.bore_pitch.as_str(), back.bore_finish.as_str(), back.bore_direction, back.spring_pass),
         (false, "1.5 mm", "2", 1, true)
     );
+    assert_eq!(back.bore_radial_passes, Some(2), "a number of passes is kept through an edit");
     assert_eq!(back.geometry, holes);
 
     let mut trace = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Trace);

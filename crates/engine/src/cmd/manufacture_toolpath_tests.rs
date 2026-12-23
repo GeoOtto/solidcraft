@@ -523,7 +523,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     if !whys.is_empty() {
         return Err(whys.join("; "));
     }
-    bore_starts(s, &st, setup, oi, &frame, &mut g);
+    bore_starts(s, &st, setup, oi, &frame, strategy_of(o).unwrap(), &mut g);
     Ok(g)
 }
 
@@ -567,6 +567,7 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     assert!((b.at.x - 45.0).abs() < 1e-9 && (b.at.y - 20.0).abs() < 1e-9 && (b.diameter - 6.0).abs() < 1e-9, "{b:?}");
     assert!(b.full, "a whole drilled hole");
     assert_eq!((b.start_diameter, b.start_bottom), (None, None), "nothing before it: from solid");
+    assert!(b.floor, "the hole stops 10 mm down: part metal under it");
     // Generated: a toolpath that stays inside the 6 mm hole (the 3 mm tool's centre within 1.5).
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
@@ -637,6 +638,77 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     // Picked as a boss, the hole is refused by name.
     let wrong = bore(&mut s, false);
     assert!(geometry_of(&s, &wrong).unwrap_err().contains("is a hole"));
+}
+
+#[test]
+fn a_bore_starts_from_a_hole_an_earlier_setup_drilled_from_the_other_side() {
+    // An 8 mm hole through the 20 mm plate, drilled 6 mm from the top in setup 1; setup 2 is the
+    // plate turned over (its Z is the design's -Z, zero on the plate's bottom), its stock what
+    // setup 1 left, and bores the hole from there.
+    let (mut s, first) = plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 4, "height": 20, "base": [53, 33, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut point = tool_of("T4", 4, "drill", 6.0);
+    point["tip_angle"] = json!(118.0_f64.to_radians());
+    run(
+        &mut s,
+        "cam.tools.add",
+        json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "flat_end_mill", 6.0), point]}),
+    );
+    let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 4.0).abs() < 1e-9));
+    let drill = |s: &mut Session, tool: &str| {
+        add_op_with(s, &first, tool, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}))
+    };
+    let setup = |s: &mut Session, stock: Value| {
+        run(
+            s,
+            "cam.setup.create",
+            json!({"part_bodies": ["Part"], "stock": stock, "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]}}),
+        )["setup"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let second = setup(&mut s, json!({"kind": "from_setup", "setup": first}));
+    let mut kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": passes(0.0, -10.0), "radial_passes": 1});
+    let op = add_op_with(&mut s, &second, "T2", kind.clone());
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    assert_eq!((b.start_diameter, b.start_top, b.start_bottom), (None, None, None), "nothing drilled yet: solid");
+    assert!(!b.floor, "a through hole has no floor");
+    // Drilled with an end mill, full size to the plate's bottom: used, .010 in smaller all round,
+    // open below and up to the bore's top.
+    let key = key_of(&s, &op).unwrap();
+    let flat = drill(&mut s, "T3");
+    assert_ne!(key_of(&s, &op).unwrap(), key, "the earlier setup is in its key");
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    assert!(b.start_diameter.is_some_and(|d| (d - (6.0 - 0.508)).abs() < 1e-9), "{b:?}");
+    assert!(b.start_bottom.is_none() && b.start_top.is_some_and(|z| z.abs() < 1e-9), "{b:?}");
+    let found = findings_of(&mut s, &op);
+    assert!(!found.iter().any(|(k, _)| k == "core_left"), "open in the middle: {found:?}");
+    // Left out of the program, it made nothing: from solid, and one pass leaves a loose core.
+    run(&mut s, "cam.operation.update", json!({"operation": flat, "suppressed": true}));
+    assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, None);
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made["generated"][0]["findings"].to_string().contains("core_left"), "{made}");
+    // A drill whose point ends at the plate's bottom is full size only to 1.8 mm short of it.
+    drill(&mut s, "T4");
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    let short = 3.0 / 59.0_f64.to_radians().det_tan();
+    assert!(b.start_top.is_some_and(|z| (z + short).abs() < 1e-9), "{b:?} vs {short}");
+    // A narrower hole right through is used before that wider one that stops short.
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T5", 5, "flat_end_mill", 5.0)]}));
+    drill(&mut s, "T5");
+    let b = geometry_of(&s, &op).unwrap().bores[0];
+    assert!(b.start_diameter.is_some_and(|d| (d - (5.0 - 0.508)).abs() < 1e-9) && b.start_top.is_some_and(|z| z.abs() < 1e-9), "{b:?}");
+    // Stock that is not what the first setup left: its holes are not read.
+    run(&mut s, "cam.operation.update", json!({"operation": flat, "suppressed": false}));
+    let own = setup(&mut s, json!({"kind": "box", "min": [-1.0, -41.0, -21.0], "max": [61.0, 1.0, 0.0]}));
+    kind["radial_passes"] = Value::Null;
+    let alone = add_op_with(&mut s, &own, "T2", kind);
+    assert_eq!(geometry_of(&s, &alone).unwrap().bores[0].start_diameter, None);
 }
 
 #[test]
