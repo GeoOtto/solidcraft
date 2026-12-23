@@ -3649,10 +3649,8 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
     let plain =
         contour::contour(&K, &geo.regions, Cutter { radius: r, centre_cutting: None }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER)
             .unwrap();
-    // Its second depth comes down at rapid to just over the first: the tool has been there.
-    let plain =
-        solidcraft_cam_toolpath::entry::rapids_down(&plain, &solidcraft_cam_toolpath::entry::ClearEntry::of(&tool(), Some(1.0), 0.0, 0.0).unwrap());
-    assert!(plain.iter().any(|m| m.kind == MoveKind::Rapid && (m.to[2] + 2.5 - 0.508).abs() < 1e-9));
+    // With no lead its second depth starts on the wall it has just finished: fed the whole way.
+    assert!(!plain.iter().any(|m| m.kind == MoveKind::Rapid && m.to[2] < 0.0));
     assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
 }
 
@@ -5890,8 +5888,8 @@ fn a_descent_rapids_down_over_floor_already_cut_and_never_into_stock() {
 #[test]
 fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
     // Verify Vera, 2026-12-23. Four levels 4 deep, a contour with no lead: every descent is at
-    // one point on the wall it has just finished, so it is fed. With stock left on, with a lead,
-    // or on a rough pass the next one cuts past, it comes down at rapid.
+    // one point on the wall it has just finished, so it is fed. With stock left on, or with a
+    // lead, it comes down at rapid.
     let geo = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
     let rapids = |lead: f64, leave: f64, stepovers: u32, t: &Tool| {
         let s = Strategy::Contour2d {
@@ -5910,7 +5908,8 @@ fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
     assert_eq!(rapids(0.0, 0.0, 1, &tool()), 0);
     assert_eq!(rapids(0.0, 0.3, 1, &tool()), 3);
     assert_eq!(rapids(2.0, 0.0, 1, &tool()), 3);
-    assert_eq!(rapids(0.0, 0.0, 2, &tool()), 3);
+    // Two passes with no lead: the outer one runs against stock nothing takes away. Fed too.
+    assert_eq!(rapids(0.0, 0.0, 2, &tool()), 0);
     // Flutes shorter than a level leave metal over them: nothing it cut is open.
     let mut stub = tool();
     stub.flute_length = 3.0;
