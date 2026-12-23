@@ -31,7 +31,6 @@ use solidcraft_doc::manufacture::model::{
     Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Stock, Tool,
     Toolpath,
 };
-use solidcraft_geom::Seg2Geom as _;
 use solidcraft_kernel::Solidcore;
 
 use super::manufacture_ceiling::setup_ceiling;
