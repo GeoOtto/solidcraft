@@ -17,6 +17,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.section_part", "body"),
     ("ui.cam.section_stock", "cam_stock"),
     ("ui.cam.stock_type", "cam_stock"),
+    ("ui.cam.stock_proshop", "cam_stock"),
     ("ui.cam.stock_side", "offset_two_sides"),
     ("ui.cam.stock_top", "offset_face"),
     ("ui.cam.stock_bottom", "offset_face"),
