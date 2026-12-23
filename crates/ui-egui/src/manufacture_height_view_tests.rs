@@ -111,6 +111,7 @@ fn a_drag_on_a_height_or_an_engraving_draws_no_selection_box() {
         if let Some(Form::Operation(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
             f.text = "7312-07".into();
         }
+        h.app.home.open = false;
         h.frames(5);
         let at = h.at(&json!({"handle": handle})).unwrap_or_else(|e| panic!("{handle}: {e}"));
         let pos = |d: f32| egui::pos2(at[0] as f32 + 1.0 + d, at[1] as f32 - 1.0 - d);

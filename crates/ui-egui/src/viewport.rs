@@ -13468,7 +13468,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::shell::covered(app, a)
             && !axes.contains(a)
         {
-            let _ = crate::feature_dims::drag_start(app, &proj, a);
+            // So does an engraving's text.
+            let _ = crate::feature_dims::drag_start(app, &proj, a) || crate::manufacture_engrave_view::start_drag(app, &proj, a);
         }
         // In Assemble mode Alt + left drag on a free part turns it (Shift too: about the grabbed
         // face's axis); a part that can't turn says why, as a plain drag does. Either way a drag

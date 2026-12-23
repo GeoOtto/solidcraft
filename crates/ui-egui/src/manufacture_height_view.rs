@@ -336,7 +336,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
 }
 
 /// Text on a soft backing of the panel's colour, so it reads over the part and the toolpaths.
-fn halo_text(painter: &egui::Painter, at: Pos2, align: egui::Align2, text: String, colour: egui::Color32) {
+pub(crate) fn halo_text(painter: &egui::Painter, at: Pos2, align: egui::Align2, text: String, colour: egui::Color32) {
     let tk = Tokens::get();
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(tk.font_small), colour);
     let rect = align.anchor_size(at, galley.size());

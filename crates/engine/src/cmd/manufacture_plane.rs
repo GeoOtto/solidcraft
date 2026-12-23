@@ -85,7 +85,7 @@ fn tidy(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// The frame of `plane` in `setup` (design coordinates), or of the WCS for `None`.
-fn frame_of(setup: &Setup, plane: Option<&Plane>) -> Option<Frame> {
+pub(super) fn frame_of(setup: &Setup, plane: Option<&Plane>) -> Option<Frame> {
     let wcs = Frame::of_wcs(&setup.wcs).ok()?;
     match plane {
         Some((o, x, z)) => Frame::new(wcs.point_out(*o), wcs.dir_out(*x), wcs.dir_out(*z)).ok(),

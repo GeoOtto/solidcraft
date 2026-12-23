@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam_engrave_on_circle": "Center of the circle",
+    "ui.cam_engrave_on_corner": "Corner",
+    "ui.cam_engrave_on_edge": "Edge",
+    "ui.cam_engrave_on_edge_middle": "Middle of the edge",
+    "ui.cam_engrave_on_face_middle": "Middle of the face",
+    "ui.cam_engrave_on_shape": "Middle of the opening"
+  },
+  "ar": {
+    "ui.cam_engrave_on_circle": "مركز الدائرة",
+    "ui.cam_engrave_on_corner": "زاوية",
+    "ui.cam_engrave_on_edge": "حافة",
+    "ui.cam_engrave_on_edge_middle": "منتصف الحافة",
+    "ui.cam_engrave_on_face_middle": "منتصف الوجه",
+    "ui.cam_engrave_on_shape": "منتصف الفتحة"
+  },
+  "de": {
+    "ui.cam_engrave_on_circle": "Kreismitte",
+    "ui.cam_engrave_on_corner": "Ecke",
+    "ui.cam_engrave_on_edge": "Kante",
+    "ui.cam_engrave_on_edge_middle": "Kantenmitte",
+    "ui.cam_engrave_on_face_middle": "Mitte der Fläche",
+    "ui.cam_engrave_on_shape": "Mitte der Öffnung"
+  },
+  "he": {
+    "ui.cam_engrave_on_circle": "מרכז העיגול",
+    "ui.cam_engrave_on_corner": "פינה",
+    "ui.cam_engrave_on_edge": "קצה",
+    "ui.cam_engrave_on_edge_middle": "אמצע הקצה",
+    "ui.cam_engrave_on_face_middle": "אמצע הפאה",
+    "ui.cam_engrave_on_shape": "אמצע הפתח"
+  },
+  "ja": {
+    "ui.cam_engrave_on_circle": "円の中心",
+    "ui.cam_engrave_on_corner": "角",
+    "ui.cam_engrave_on_edge": "エッジ",
+    "ui.cam_engrave_on_edge_middle": "エッジの中点",
+    "ui.cam_engrave_on_face_middle": "面の中央",
+    "ui.cam_engrave_on_shape": "開口部の中央"
+  },
+  "ko": {
+    "ui.cam_engrave_on_circle": "원의 중심",
+    "ui.cam_engrave_on_corner": "모서리 점",
+    "ui.cam_engrave_on_edge": "모서리",
+    "ui.cam_engrave_on_edge_middle": "모서리의 중점",
+    "ui.cam_engrave_on_face_middle": "면의 중앙",
+    "ui.cam_engrave_on_shape": "구멍의 중앙"
+  },
+  "vi": {
+    "ui.cam_engrave_on_circle": "Tâm đường tròn",
+    "ui.cam_engrave_on_corner": "Góc",
+    "ui.cam_engrave_on_edge": "Cạnh",
+    "ui.cam_engrave_on_edge_middle": "Giữa cạnh",
+    "ui.cam_engrave_on_face_middle": "Giữa mặt",
+    "ui.cam_engrave_on_shape": "Giữa lỗ mở"
+  },
+  "zh": {
+    "ui.cam_engrave_on_circle": "圆心",
+    "ui.cam_engrave_on_corner": "角点",
+    "ui.cam_engrave_on_edge": "边",
+    "ui.cam_engrave_on_edge_middle": "边的中点",
+    "ui.cam_engrave_on_face_middle": "面的中点",
+    "ui.cam_engrave_on_shape": "开口的中点"
+  }
+}
