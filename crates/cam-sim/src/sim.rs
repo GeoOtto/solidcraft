@@ -240,7 +240,9 @@ pub(crate) fn simulate_eroded(
     let reach_y: Vec<(f64, f64)> = spans
         .iter()
         .map(|s| {
-            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            // Straight down, or straight up from below in a setup turned over.
+            let upright = (s.axis_from - Vec3::Z).len2() < 1e-18 || (s.axis_from + Vec3::Z).len2() < 1e-18;
+            let r = if s.fixed_axis() && upright { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         })
         .collect();
@@ -1087,7 +1089,19 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, flutes_on_feeds: options.flutes_on_feeds, spans, left_out })
+        Ok(PartPlan {
+            cutter,
+            by_part,
+            tol,
+            resolution,
+            limit,
+            radial,
+            axial,
+            cap: options.max_events,
+            flutes_on_feeds: options.flutes_on_feeds,
+            spans,
+            left_out,
+        })
     }
 
     /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper

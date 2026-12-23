@@ -58,6 +58,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(crate::schema::output_schema_for::<crate::schema::edit::AppBarResetResult>)
         .params("Reset the saved application bar layout in the connected app; returns {reset: true}. Headless sessions validate the request only; no dialog or design change"),
     CommandSpec::new("ui.key_tips", "Key Tips", crate::checked!("ui.key_tips", key_tips))
+        .icon("settings_keyboard")
         .any_part()
         .key("F7")
         .noundo()
