@@ -347,7 +347,10 @@ fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer(
 fn buttons(app: &mut SolveApp, setup: Option<&str>) -> Vec<(String, bool)> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, setup));
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        super::buttons(app, ui, setup);
+        show(app, ui, setup);
+    });
     out.textures_delta.clear();
     let Some(update) = out.platform_output.accesskit_update else { return Vec::new() };
     update
