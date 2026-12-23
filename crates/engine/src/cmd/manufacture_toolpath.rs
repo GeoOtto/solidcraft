@@ -2549,8 +2549,10 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
     let part: Vec<_> = bodies.iter().filter_map(|n| st.body(n)).map(|b| b.body.clone()).collect();
     let Ok(part) = solidcraft_cam_part::PartSolid::new(part) else { return };
     let Ok(part) = solidcraft_cam_part::FacetSolid::from_part(part, CONE_FACETS, CLEAR_WITHIN) else { return };
-    // What a touching wall may read under its true distance.
-    let under = part.under() + CLEAR_WITHIN;
+    // What a touching wall may read under its true distance. With a face that has no facets that
+    // is not known, and a clear cone could read as not clear: left to the part check.
+    let Some(under) = part.under() else { return };
+    let under = under + CLEAR_WITHIN;
     let part = super::manufacture_part_check::Framed { inner: &part, frame: *frame };
     let (r, Some(corner)) = (tool.diameter / 2.0, bore_cone::corner_of(tool)) else { return };
     let flat = (r - corner).max(0.0);

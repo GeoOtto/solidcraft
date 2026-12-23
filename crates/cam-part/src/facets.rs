@@ -245,10 +245,12 @@ impl FacetSolid {
     }
 
     /// How far (mm) a distance given may lie under the true one: never above it, so a test at
-    /// `want` less this passes everything that truly clears `want`.
+    /// `want` less this passes everything that truly clears `want`. `None` with a bare face:
+    /// beside one the exact part answers, which measures to a face's whole surface (a plate's top
+    /// runs on over a hole in it), so a distance may lie under the true one by any amount.
     #[must_use]
-    pub fn under(&self) -> f64 {
-        2.0 * self.slack()
+    pub fn under(&self) -> Option<f64> {
+        (self.bare_faces() == 0).then(|| 2.0 * self.slack())
     }
 
     /// How many triangles the part is measured on.
