@@ -976,6 +976,7 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Adaptive3d { .. } => "3D adaptive",
         Strategy::Parallel3d { .. } => "Parallel",
         Strategy::Flow3d { .. } => "Flow",
+        Strategy::Blend3d { .. } => "Blend",
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",

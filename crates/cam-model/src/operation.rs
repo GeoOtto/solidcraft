@@ -414,6 +414,30 @@ pub enum Strategy {
         #[serde(default)]
         direction: CutDirection,
     },
+    /// Blend finishing (Fusion's 3D Blend offsetting from the surface boundary; not the Blend band
+    /// inside Steep and Shallow): passes that follow the outline of the picked faces and step in
+    /// from it, no more than `passes.stepover` apart measured on the faces, each dropped onto the
+    /// whole part so nothing else is cut into. The faces are the boundary.
+    Blend3d {
+        faces: Vec<String>,
+        passes: Passes,
+        /// How far past the faces' outline the passes carry on, straight on in line with the faces
+        /// (mm; George, 2026-12-22: "adding the tanget extension in there on blend would be
+        /// fantastic"). 0 stops at the outline.
+        #[serde(default)]
+        extension: f64,
+        #[serde(default)]
+        order: BlendOrder,
+        /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
+    },
     /// Scallop finishing: passes `passes.stepover` apart measured along the surface.
     Scallop3d {
         faces: Vec<String>,
@@ -687,6 +711,16 @@ pub enum FlowLines {
     Longer,
     U,
     V,
+}
+
+/// Which of Blend's passes are cut first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendOrder {
+    /// From the faces' outline to the middle.
+    #[default]
+    OutsideIn,
+    InsideOut,
 }
 
 /// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads

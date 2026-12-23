@@ -17,6 +17,7 @@
 
 use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
+use solidcraft_cam_surface::blend::{self, Blend};
 use solidcraft_cam_surface::facets::{Facets, Mixed};
 use solidcraft_cam_surface::flow::{self, Flow, FlowAlong, FlowFace};
 use solidcraft_cam_surface::parallel::{self, Parallel};
@@ -29,7 +30,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
+    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool,
     Toolpath,
 };
 use solidcraft_kernel::Solidcore;
@@ -179,14 +180,21 @@ fn make_3d(
         | Strategy::Parallel3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::SteepShallow3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => (faces, passes, *tolerance, boundary, surfaces),
-        Strategy::Flow3d { faces, passes, tolerance, surfaces, .. } => (faces, passes, *tolerance, &Boundary3d::Part, surfaces),
+        Strategy::Flow3d { faces, passes, tolerance, surfaces, .. } | Strategy::Blend3d { faces, passes, tolerance, surfaces, .. } => {
+            (faces, passes, *tolerance, &Boundary3d::Part, surfaces)
+        }
         Strategy::Scallop3d { .. } => return Err("scallop finishing is not built yet".into()),
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
         _ => return Ok(None),
     };
-    let is_flow = matches!(strategy, Strategy::Flow3d { .. });
+    // Flow and Blend run on the picked faces and nowhere else.
+    let is_flow = matches!(strategy, Strategy::Flow3d { .. } | Strategy::Blend3d { .. });
     if is_flow && faces.is_empty() {
-        return Err("pick the faces for Flow to follow".into());
+        return Err(match strategy {
+            Strategy::Blend3d { .. } => "pick the faces for Blend to follow",
+            _ => "pick the faces for Flow to follow",
+        }
+        .into());
     }
     // Warnings about what was asked for and done another way.
     let mut asked = Vec::new();
@@ -463,6 +471,40 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
+        Strategy::Blend3d { extension, order, cusp, direction, .. } => {
+            let follow = flow_faces(st, setup, &used, faces, &exact)?;
+            let first = follow.first().ok_or("none of the faces picked for Blend could be read")?;
+            let group = exact.patches.iter().find(|p| p.face == first.face).map_or(0, |p| p.group);
+            let cutter = flow::cutter_of(&stack, group).ok_or("the tool has no cutting edges to follow the faces with")?;
+            let frame_in = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
+            let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
+            let smoothing = 0.5 * tolerance;
+            let s = Blend {
+                stepover: passes.stepover,
+                cusp: *cusp,
+                extension: *extension,
+                order: match order {
+                    BlendOrder::OutsideIn => blend::BlendOrder::OutsideIn,
+                    BlendOrder::InsideOut => blend::BlendOrder::InsideOut,
+                },
+                floor: passes.bottom,
+                tolerance: tolerance - smoothing,
+                link_z,
+                plunge_from: PLUNGE_FROM,
+                direction: *direction,
+                feed: feeds.cutting,
+                plunge_feed: feeds.plunge,
+                smoothing: Some(smoothing),
+            };
+            let got = blend::blend(part, &guide, &stack, &cutter, &s, stop).map_err(|e| e.to_string())?;
+            if follow.len() < faces.len() {
+                asked.push(format!("{} of the faces picked for Blend could not be read and were left out", faces.len() - follow.len()));
+            }
+            if cusp.is_some() && !(cutter.corner > 0.0) {
+                asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
+            }
+            (got.moves, got.findings)
+        }
         Strategy::Flow3d { along, cusp, direction, .. } => {
             let follow = flow_faces(st, setup, &used, faces, &exact)?;
             let first = follow.first().ok_or("none of the faces picked for Flow could be read")?;
@@ -720,6 +762,44 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
         if part.patches.iter().any(|p| p.face == face) && !out.iter().any(|f| f.face == face) {
             out.push(FlowFace { face, outward: outward.get(face).copied().unwrap_or(true) });
         }
+    }
+    Ok(out)
+}
+
+/// The facets of the faces `follow` names (numbered as [`flow_faces`] does), for Blend: each corner
+/// with its face's outward normal, no further than `bound` off the true faces.
+fn guide_facets(
+    st: &ModelState,
+    used: &[String],
+    follow: &[FlowFace],
+    frame: &SurfaceFrame,
+    bound: f64,
+) -> Result<Vec<blend::GuideFacet>, String> {
+    let mut out = Vec::new();
+    let mut base = 0;
+    for name in used {
+        let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
+        let faces = b.body.record().faces.len();
+        if follow.iter().any(|f| f.face >= base && f.face < base + faces) {
+            // The same facets the tool is dropped on, so where faces meet they share their points.
+            let mesh = b.body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+            let at = |i: u32| {
+                let (p, n) = (mesh.positions.get(i as usize)?, mesh.normals.get(i as usize)?);
+                let (p, n) = (frame.map([p.x, p.y, p.z, 1.0]), frame.map([n.x, n.y, n.z, 0.0]));
+                Some(([p[0], p[1], p[2]], [n[0], n[1], n[2]]))
+            };
+            for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+                let face = base + *face as usize;
+                if !follow.iter().any(|f| f.face == face) {
+                    continue;
+                }
+                let (Some(a), Some(b), Some(c)) = (at(t[0]), at(t[1]), at(t[2])) else {
+                    return Err("the mesher gave a triangle that names no corner".into());
+                };
+                out.push(blend::GuideFacet { face, p: [a.0, b.0, c.0], n: [a.1, b.1, c.1] });
+            }
+        }
+        base += faces;
     }
     Ok(out)
 }

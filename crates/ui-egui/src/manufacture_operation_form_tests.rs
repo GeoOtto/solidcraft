@@ -238,8 +238,8 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         form.geometry = match choice.geometry() {
             Geometry::None => Vec::new(),
             Geometry::Edges => edges.clone(),
-            // Flow follows picked faces: it needs some.
-            Geometry::Surfaces if choice == StrategyChoice::Flow => floors.clone(),
+            // Flow and Blend follow picked faces: they need some.
+            Geometry::Surfaces if matches!(choice, StrategyChoice::Flow | StrategyChoice::Blend) => floors.clone(),
             Geometry::Surface | Geometry::Surfaces => Vec::new(),
             Geometry::Floors => floors.clone(),
             Geometry::Holes => holes.clone(),
@@ -276,6 +276,7 @@ fn every_strategy_makes_an_operation_the_program_takes() {
             "adaptive3d",
             "parallel3d",
             "flow3d",
+            "blend3d",
             "steep_shallow3d",
             "contour3d"
         ]
@@ -313,6 +314,38 @@ fn a_flow_saves_and_reads_back() {
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.strategy, back.flow_along, back.cusp.as_str(), back.cusp_typed), (StrategyChoice::Flow, 2, "0.005 mm", true));
     assert_eq!(back.geometry, floors);
+}
+
+/// Blend (George, 2026-12-22: "I like to use the surface offset settings" and the tangent
+/// extension): the picked faces, the extension and the order save and read back; a new one stops
+/// at the faces' outline and has no ramp.
+#[test]
+fn a_blend_saves_and_reads_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Blend);
+    assert_eq!(form.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_need_blend_faces"));
+    let floors = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs
+    };
+    form.geometry = floors.clone();
+    form.bottom = "15 mm".into();
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert_eq!((kind["strategy"].as_str(), kind["order"].as_str(), kind["extension"].as_f64()), (Some("blend3d"), Some("outside_in"), Some(0.0)));
+    assert!(kind["passes"]["ramp_angle"].is_null(), "no ramp by default");
+    form.blend_extension = "0.25 in".into();
+    form.blend_order = 1;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["extension"], 6.35);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((back.strategy, back.blend_order), (StrategyChoice::Blend, 1));
+    assert_eq!(back.geometry, floors);
+    let (_, again) = back.command(&app.session.doc).unwrap();
+    assert_eq!(again["kind"]["extension"], 6.35);
 }
 
 /// Bore (holes or bosses, one way round) and Trace (edges, an optional chamfer with no tip offset)

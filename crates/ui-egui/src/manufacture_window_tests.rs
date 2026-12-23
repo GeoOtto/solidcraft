@@ -371,6 +371,7 @@ fn each_operation_type_button_opens_its_own_form() {
         ("cam.operation.adaptive3d", StrategyChoice::Adaptive3d),
         ("cam.operation.steep_shallow", StrategyChoice::SteepShallow),
         ("cam.operation.flow", StrategyChoice::Flow),
+        ("cam.operation.blend", StrategyChoice::Blend),
     ] {
         assert_eq!(operation_type(id), Some(strategy));
         h.app.start(id);

@@ -70,6 +70,7 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
         Strategy::Adaptive3d { .. }
             | Strategy::Parallel3d { .. }
             | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
@@ -89,7 +90,7 @@ pub(crate) fn proves_whole_tool(op: &Operation) -> bool {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
         OperationKind::MultiAxis(_) => return false,
     };
-    made_against_the_part(op) && matches!(st, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
+    made_against_the_part(op) && matches!(st, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
 }
 
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
@@ -178,6 +179,7 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             Strategy::Adaptive3d { passes, surfaces, .. }
             | Strategy::Parallel3d { passes, surfaces, .. }
             | Strategy::Flow3d { passes, surfaces, .. }
+            | Strategy::Blend3d { passes, surfaces, .. }
             | Strategy::Scallop3d { passes, surfaces, .. }
             | Strategy::Pencil3d { passes, surfaces, .. }
             | Strategy::Contour3d { passes, surfaces, .. }
@@ -226,6 +228,7 @@ pub(crate) fn path_tolerance(op: &Operation) -> f64 {
         Strategy::Adaptive3d { tolerance, .. }
         | Strategy::Parallel3d { tolerance, .. }
         | Strategy::Flow3d { tolerance, .. }
+        | Strategy::Blend3d { tolerance, .. }
         | Strategy::Scallop3d { tolerance, .. }
         | Strategy::Pencil3d { tolerance, .. }
         | Strategy::Contour3d { tolerance, .. }

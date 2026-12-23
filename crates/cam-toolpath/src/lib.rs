@@ -1023,6 +1023,7 @@ fn made<K: Regions>(
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
         | Strategy::Flow3d { .. }
+        | Strategy::Blend3d { .. }
         | Strategy::Scallop3d { .. }
         | Strategy::Pencil3d { .. }
         | Strategy::Contour3d { .. }

@@ -49,6 +49,7 @@ c_vertical	false
 cam	false
 cam_adaptive	false
 cam_adaptive_3d	false
+cam_blend	false
 cam_bore	false
 cam_chamfer	false
 cam_contour	false

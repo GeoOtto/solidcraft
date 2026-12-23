@@ -40,7 +40,7 @@ pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, Machi
 pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
-    Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, FeedsSource, FlowLines, HeavyBite,
+    BlendOrder, Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, FeedsSource, FlowLines, HeavyBite,
     HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath,
     MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs,
     ThreadDirection, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,

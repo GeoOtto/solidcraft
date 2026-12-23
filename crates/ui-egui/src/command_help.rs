@@ -30,6 +30,7 @@ pub const DOCUMENTED: &[&str] = &[
     "cam.inspect.min_radius",
     "cam.operation.adaptive",
     "cam.operation.adaptive3d",
+    "cam.operation.blend",
     "cam.operation.bore",
     "cam.operation.chamfer",
     "cam.operation.contour",

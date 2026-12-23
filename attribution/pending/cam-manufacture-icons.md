@@ -2,6 +2,7 @@
 |---|---|---|---|
 | crates/look/icons/design/svg/model/cam_adaptive.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
 | crates/look/icons/design/svg/model/cam_adaptive_3d.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
+| crates/look/icons/design/svg/model/cam_blend.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
 | crates/look/icons/design/svg/model/cam_bore.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
 | crates/look/icons/design/svg/model/cam_chamfer.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |
 | crates/look/icons/design/svg/model/cam_contour.svg | SolidCraft contributors | Manufacture icon master (64 grid), original SolidCraft artwork | SolidCraft Brand Licence (LICENSE-BRAND) |

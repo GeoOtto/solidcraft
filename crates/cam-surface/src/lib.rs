@@ -18,6 +18,7 @@
 
 pub mod band;
 pub mod bezier;
+pub mod blend;
 mod boxes;
 pub mod caps;
 mod cells;

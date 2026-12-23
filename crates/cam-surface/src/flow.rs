@@ -105,6 +105,46 @@ pub struct Flow {
     pub smoothing: Option<f64>,
 }
 
+impl Flow {
+    /// Whether the numbers asked for can be used.
+    pub(crate) fn check(&self) -> Result<(), SurfaceError> {
+        let s = self;
+        for (name, v) in [
+            ("stepover", s.stepover),
+            ("floor", s.floor),
+            ("tolerance", s.tolerance),
+            ("link height", s.link_z),
+            ("plunge height", s.plunge_from),
+            ("feed", s.feed),
+            ("plunge feed", s.plunge_feed),
+        ] {
+            if !v.is_finite() {
+                return Err(SurfaceError::Parameter { name, value: v });
+            }
+        }
+        if !(s.stepover > 0.0) {
+            return Err(SurfaceError::Parameter { name: "stepover", value: s.stepover });
+        }
+        if let Some(h) = s.cusp
+            && !(h.is_finite() && h > 0.0)
+        {
+            return Err(SurfaceError::Parameter { name: "scallop height", value: h });
+        }
+        if !(s.tolerance > 0.0) {
+            return Err(SurfaceError::Parameter { name: "tolerance", value: s.tolerance });
+        }
+        if s.plunge_from < 0.0 || s.feed <= 0.0 || s.plunge_feed <= 0.0 {
+            return Err(SurfaceError::Parameter { name: "feed or plunge height", value: s.feed.min(s.plunge_feed).min(s.plunge_from) });
+        }
+        if let Some(t) = s.smoothing
+            && !(t.is_finite() && t > 0.0 && t <= solidcraft_cam_smooth::MAX_TOLERANCE)
+        {
+            return Err(SurfaceError::Parameter { name: "smoothing tolerance", value: t });
+        }
+        Ok(())
+    }
+}
+
 /// The passes and what the strategy has to say about them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Planned {
@@ -118,16 +158,16 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
     Move { kind, to, axis: AXIS, feed, role: Default::default() }
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
-fn len(a: [f64; 3]) -> f64 {
+pub(crate) fn len(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
@@ -143,9 +183,9 @@ struct FaceView<'a> {
 /// A point of a face: where it is and its unit outward normal (`None` where the normal can't be
 /// told, at a pole).
 #[derive(Clone, Copy, Debug)]
-struct OnFace {
-    p: [f64; 3],
-    n: Option<[f64; 3]>,
+pub(crate) struct OnFace {
+    pub p: [f64; 3],
+    pub n: Option<[f64; 3]>,
 }
 
 impl<'a> FaceView<'a> {
@@ -253,7 +293,7 @@ impl<'a> FaceView<'a> {
 
 /// The spacing on a face that leaves a ridge `h` tall between two passes of a round end of
 /// radius `r` on a face curving `k` (1/mm, positive convex) across them.
-fn cusp_spacing(h: f64, r: f64, k: f64) -> f64 {
+pub(crate) fn cusp_spacing(h: f64, r: f64, k: f64) -> f64 {
     // A ridge can be no taller than the round end.
     let h = h.min(r);
     let flat = 2.0 * (h * (2.0 * r - h)).max(0.0).sqrt();
@@ -487,12 +527,74 @@ struct Notes {
 struct Spot {
     c: [f64; 2],
     tip: f64,
+    /// Laid past the faces: the tip keeps this height over open air instead of dropping.
+    hold: bool,
+}
+
+/// A pass to cut: its places on the faces, in order.
+pub(crate) struct Pass {
+    pub line: Vec<OnFace>,
+    /// Past the faces, in line with them: only a guide, with no metal of its own to leave.
+    pub guide_only: bool,
+}
+
+impl Pass {
+    /// The stretches of it the tool can be set on from above, and whether any of it faces away.
+    fn spots(&self, cutter: &Piece, clear: f64) -> (Vec<Vec<Spot>>, bool) {
+        let mut out = vec![Vec::new()];
+        let mut undercut = false;
+        for on in &self.line {
+            // At a pole the normal can't be told: the places either side say enough.
+            let Some(n) = on.n else { continue };
+            if n[2] < -crate::blend::UPRIGHT {
+                undercut = true;
+                if out.last().is_some_and(|l: &Vec<Spot>| !l.is_empty()) {
+                    out.push(Vec::new());
+                }
+            } else if let (Some(c), Some(tip), Some(run)) = (centre_of(*on, cutter, clear), tip_of(*on, cutter), out.last_mut()) {
+                run.push(Spot { c, tip, hold: self.guide_only });
+            }
+        }
+        out.retain(|l| l.len() >= 2);
+        (out, undercut)
+    }
+}
+
+/// `line` with the places left out that stand no more than `sag` off the straight between those
+/// kept: a pass over a flat then asks a few questions, not one for every facet it crosses.
+fn thinned(line: Vec<Spot>, sag: f64) -> Vec<Spot> {
+    let at = |s: &Spot| [s.c[0], s.c[1], s.tip];
+    let mut keep = vec![false; line.len()];
+    let (Some(k0), Some(k1)) = (keep.first().map(|_| 0), line.len().checked_sub(1)) else { return line };
+    keep[k0] = true;
+    keep[k1] = true;
+    let mut work = vec![(k0, k1)];
+    while let Some((i, j)) = work.pop() {
+        let (a, b) = (at(&line[i]), at(&line[j]));
+        let e = sub(b, a);
+        let ee = dot(e, e);
+        let (mut worst, mut most) = (0, sag);
+        for (k, s) in line.iter().enumerate().take(j).skip(i + 1) {
+            let q = sub(at(s), a);
+            let t = if ee > 0.0 { (dot(q, e) / ee).clamp(0.0, 1.0) } else { 0.0 };
+            let d = len([q[0] - t * e[0], q[1] - t * e[1], q[2] - t * e[2]]);
+            if d > most {
+                (worst, most) = (k, d);
+            }
+        }
+        if worst > 0 {
+            keep[worst] = true;
+            work.push((i, worst));
+            work.push((worst, j));
+        }
+    }
+    line.into_iter().zip(keep).filter(|(_, k)| *k).map(|(s, _)| s).collect()
 }
 
 /// The passes over the faces in cutting order (the module's rules).
 fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, cutter: &Piece, clear: f64) -> Vec<Vec<Spot>> {
     let spots = |st: &[OnFace]| -> Vec<Spot> {
-        st.iter().filter_map(|&on| Some(Spot { c: centre_of(on, cutter, clear)?, tip: tip_of(on, cutter)? })).collect()
+        st.iter().filter_map(|&on| Some(Spot { c: centre_of(on, cutter, clear)?, tip: tip_of(on, cutter)?, hold: false })).collect()
     };
     let off = |on: &OnFace, e: [f64; 2]| centre_of(*on, cutter, clear).map_or(f64::INFINITY, |c| (c[0] - e[0]).hypot(c[1] - e[1]));
     // How near a row's nearer end comes to `e`, and whether that is its last point.
@@ -567,38 +669,7 @@ pub fn flow(
     s: &Flow,
     stop: Stop,
 ) -> Result<Planned, SurfaceError> {
-    for (name, v) in [
-        ("stepover", s.stepover),
-        ("floor", s.floor),
-        ("tolerance", s.tolerance),
-        ("link height", s.link_z),
-        ("plunge height", s.plunge_from),
-        ("feed", s.feed),
-        ("plunge feed", s.plunge_feed),
-    ] {
-        if !v.is_finite() {
-            return Err(SurfaceError::Parameter { name, value: v });
-        }
-    }
-    if !(s.stepover > 0.0) {
-        return Err(SurfaceError::Parameter { name: "stepover", value: s.stepover });
-    }
-    if let Some(h) = s.cusp
-        && !(h.is_finite() && h > 0.0)
-    {
-        return Err(SurfaceError::Parameter { name: "scallop height", value: h });
-    }
-    if !(s.tolerance > 0.0) {
-        return Err(SurfaceError::Parameter { name: "tolerance", value: s.tolerance });
-    }
-    if s.plunge_from < 0.0 || s.feed <= 0.0 || s.plunge_feed <= 0.0 {
-        return Err(SurfaceError::Parameter { name: "feed or plunge height", value: s.feed.min(s.plunge_feed).min(s.plunge_from) });
-    }
-    if let Some(t) = s.smoothing
-        && !(t.is_finite() && t > 0.0 && t <= solidcraft_cam_smooth::MAX_TOLERANCE)
-    {
-        return Err(SurfaceError::Parameter { name: "smoothing tolerance", value: t });
-    }
+    s.check()?;
     stop.check()?;
     stop.report(0.0);
     let mut notes = Notes::default();
@@ -613,6 +684,46 @@ pub fn flow(
     let several = patches.len() > 1;
     let passes = passes_in_order(patches, s.direction, cutter, WALL_CLEAR * s.tolerance);
 
+    let mut out = follow_passes(part, stack, cutter, &passes, s, stop)?;
+    let first_cut = out.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)).map_or([0.0; 3], |m| m.to);
+    if notes.undercut {
+        out.findings.push(Finding { at: first_cut, kind: FindingKind::note(UNDERCUT_NOTE, &[]) });
+    }
+    if notes.too_many {
+        out.findings.push(Finding { at: first_cut, kind: FindingKind::note(TOO_MANY_NOTE, &[]) });
+    }
+    if several {
+        out.findings.push(Finding { at: first_cut, kind: FindingKind::note(SEAM_NOTE, &[]) });
+    }
+    Ok(out)
+}
+
+/// Passes laid on the faces some other way (Blend), cut as Flow cuts its own, in the order given.
+pub(crate) fn cut_passes(
+    part: &dyn Surface,
+    stack: &Stack,
+    cutter: &Piece,
+    passes: &[Pass],
+    s: &Flow,
+    stop: Stop,
+) -> Result<Planned, SurfaceError> {
+    let mut undercut = false;
+    let mut spots: Vec<Vec<Spot>> = Vec::with_capacity(passes.len());
+    for p in passes {
+        let (runs, under) = p.spots(cutter, WALL_CLEAR * s.tolerance);
+        undercut |= under && !p.guide_only;
+        spots.extend(runs.into_iter().map(|r| thinned(r, 0.25 * s.tolerance)));
+    }
+    let mut out = follow_passes(part, stack, cutter, &spots, s, stop)?;
+    if undercut {
+        let at = out.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)).map_or([0.0; 3], |m| m.to);
+        out.findings.push(Finding { at, kind: FindingKind::note(UNDERCUT_NOTE, &[]) });
+    }
+    Ok(out)
+}
+
+/// The passes dropped on the part, followed, linked, smoothed and checked.
+fn follow_passes(part: &dyn Surface, stack: &Stack, cutter: &Piece, passes: &[Vec<Spot>], s: &Flow, stop: Stop) -> Result<Planned, SurfaceError> {
     // Each pass followed over the part chord by chord: a pass's heights depend on nothing but the
     // pass, so they are followed on every core at once and joined in their order.
     let half = 0.5 * s.tolerance;
@@ -635,7 +746,7 @@ pub fn flow(
                 let d = part.drop_near(stack, p.c[0], p.c[1], p.tip, half, stop)?;
                 let z = d.z.unwrap_or(s.floor).max(s.floor);
                 let lift = z - p.tip.max(s.floor);
-                if lift > s.tolerance && lift > held {
+                if lift > s.tolerance && lift > held && !p.hold {
                     held = lift;
                     held_at = Some([p.c[0], p.c[1], z]);
                 }
@@ -654,7 +765,7 @@ pub fn flow(
                     let (mut good, mut bad) = if was_off { ((p, d), q) } else { ((q, dq), p) };
                     while (good.0.c[0] - bad.c[0]).hypot(good.0.c[1] - bad.c[1]) > s.tolerance {
                         let g = good.0;
-                        let m = Spot { c: [0.5 * (g.c[0] + bad.c[0]), 0.5 * (g.c[1] + bad.c[1])], tip: 0.5 * (g.tip + bad.tip) };
+                        let m = Spot { c: [0.5 * (g.c[0] + bad.c[0]), 0.5 * (g.c[1] + bad.c[1])], tip: 0.5 * (g.tip + bad.tip), hold: g.hold };
                         if m.c == g.c || m.c == bad.c {
                             break;
                         }
@@ -675,6 +786,10 @@ pub fn flow(
             for part_of in parts {
                 let mut points: Vec<[f64; 3]> = Vec::new();
                 for w in part_of.windows(2) {
+                    if w[0].0.hold {
+                        level(part, stack, w, s, &mut points, stop)?;
+                        continue;
+                    }
                     let known = Known { from: points.last().copied(), drops: Some([w[0].1, w[1].1]) };
                     let f = follow_known(part, stack, w[0].0.c, w[1].0.c, &known, s.floor, s.tolerance, stop)?;
                     if unsettled.is_none() {
@@ -741,22 +856,37 @@ pub fn flow(
         out.moves = smoothed.moves;
     }
     crate::verify::verify(part, stack, None, &out.moves, None, s.tolerance, stop)?;
-    let first_cut = out.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)).map_or([0.0; 3], |m| m.to);
     if let Some((q, h)) = most_held {
         out.findings.push(Finding { at: q, kind: FindingKind::note(HELD_NOTE, &[h]) });
-    }
-    if notes.undercut {
-        out.findings.push(Finding { at: first_cut, kind: FindingKind::note(UNDERCUT_NOTE, &[]) });
-    }
-    if notes.too_many {
-        out.findings.push(Finding { at: first_cut, kind: FindingKind::note(TOO_MANY_NOTE, &[]) });
-    }
-    if several {
-        out.findings.push(Finding { at: first_cut, kind: FindingKind::note(SEAM_NOTE, &[]) });
     }
     out.findings = crate::steep::held_once(std::mem::take(&mut out.findings));
     stop.report(1.0);
     Ok(out)
+}
+
+/// A chord past the faces, cut at the height laid: over open air the tool doesn't drop, and where
+/// the part stands higher it rides over it as anywhere else.
+fn level(part: &dyn Surface, stack: &Stack, w: &[(Spot, Drop)], s: &Flow, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
+    let half = 0.5 * s.tolerance;
+    let top = |p: &Spot, d: &Drop| [p.c[0], p.c[1], d.z.unwrap_or(s.floor).max(p.tip).max(s.floor) + half];
+    let (a, b) = (points.last().copied().unwrap_or(top(&w[0].0, &w[0].1)), top(&w[1].0, &w[1].1));
+    if part.check_move(stack, a, b, 0.5 * half, stop)? == MoveCheck::Clear {
+        if points.is_empty() {
+            points.push(a);
+        }
+        points.push(b);
+        return Ok(());
+    }
+    // Never under the lower end, so no lower than laid by more than the chord itself falls.
+    let floor = w[0].0.tip.min(w[1].0.tip).max(s.floor);
+    let known = Known { from: points.last().copied(), drops: None };
+    let f = follow_known(part, stack, w[0].0.c, w[1].0.c, &known, floor, s.tolerance, stop)?;
+    for q in f.points {
+        if points.last() != Some(&q) {
+            points.push(q);
+        }
+    }
+    Ok(())
 }
 
 /// From the last pass's end to the next pass's start: down along a proved-clear feed move when the
