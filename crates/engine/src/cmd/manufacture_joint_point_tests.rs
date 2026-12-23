@@ -42,13 +42,22 @@ fn a_click_on_a_plate_makes_a_joint_point_on_its_face_or_at_its_hole() {
     assert!(near(top.shown([0.0, 0.0]).unwrap(), design([30.0, 25.0, -30.0])));
     assert!(near(top.frame([10.0, 0.0]).origin, [10.0, 0.0, 1.5 * IN]), "{:?}", top.frame([10.0, 0.0]));
     assert!(near(top.frame([0.0; 2]).z_axis, [0.0, 0.0, 1.0]));
+    // The plate is 8 in square: 3.9 in from its middle is on it, 4.1 in is past its edge.
+    assert!(top.on_its_face(dir.path(), top.off) && top.on_its_face(dir.path(), [3.9 * IN, -3.9 * IN]));
+    assert!(!top.on_its_face(dir.path(), [4.1 * IN, 0.0]));
 
     // Up into a stud hole, onto its counterbore's wall: at the hole's middle, on the bottom face.
     let bottom = -30.0 - 1.5 * IN;
     let hole = click([30.0 + 48.0, 25.0 + 48.0, bottom - 1.0], [1.0, 0.0, 0.3]).unwrap().unwrap();
     assert!(hole.hole && hole.off == [0.0, 0.0], "{hole:?}");
     assert!(near(hole.shown([0.0; 2]).unwrap(), design([78.0, 73.0, bottom])), "{:?}", hole.shown([0.0; 2]));
-    assert!(near(hole.frame([0.0; 2]).z_axis, [0.0, 0.0, -1.0]));
+    assert!(near(hole.frame([0.0; 2]).z_axis, [0.0, 0.0, -1.0]) && hole.on_its_face(dir.path(), [0.0; 2]));
+    // Typed over a stud hole from beside it on the bottom face: nothing of that face is there.
+    let under = click([30.0, 25.0, bottom - 100.0], [0.0, 0.0, 1.0]).unwrap().unwrap();
+    assert!(!under.hole && under.on_its_face(dir.path(), under.off));
+    let (x, y) = (under.frame([1.0, 0.0]).origin, under.frame([0.0, 1.0]).origin);
+    let over = [48.0 * x[0].signum(), 48.0 * y[1].signum()];
+    assert!(!under.on_its_face(dir.path(), over), "{under:?}");
 
     // Straight down it, onto the counterbore's floor beside the smaller hole: the same hole.
     let floor = click([78.0 + 6.0, 73.0, bottom - 100.0], [0.0, 0.0, 1.0]).unwrap().unwrap();
