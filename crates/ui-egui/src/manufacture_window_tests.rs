@@ -99,7 +99,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
-    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form", "solidcraft.print_callouts"] {
         let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
         assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }

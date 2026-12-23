@@ -42,6 +42,9 @@ pub struct CalloutIn {
     pub bracketed: Option<f64>,
     #[serde(default)]
     pub deviations: Option<[f64; 2]>,
+    /// Tolerances printed in the callout that are not in `deviations`, as printed.
+    #[serde(default)]
+    pub tolerances_left: Vec<String>,
     #[serde(default)]
     pub diameter_sign: bool,
     #[serde(default)]
@@ -97,7 +100,8 @@ pub struct PrintMatch {
     /// The unit the values were read in: `in` or `mm`.
     pub units: String,
     /// Where the unit came from: `given`, `bracketed` (the values in brackets are the other
-    /// unit), `note` (the print's notes name it) or `default`.
+    /// unit), `note` (the print's notes name it), `model` (the print doesn't say, and the model's
+    /// sizes fit in mm) or `default` (inches).
     pub units_from: String,
     /// One row a callout, in the callouts' order.
     pub rows: Vec<MatchRow>,

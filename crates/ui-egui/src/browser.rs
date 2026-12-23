@@ -5144,10 +5144,14 @@ pub(crate) fn sketch_dims(
         let tolerance = c.tolerance.as_ref().map(|t| t.suffix(|v| if angle { v.to_degrees() } else { v * unit_scale })).unwrap_or_default();
         let label =
             crate::dim_view::frame_label(&frame, &c.kind, expr, reference, units, app.preferences.length_decimals, app.preferences.angle_decimals);
+        // A model dimension (PMI) also says its size in the other unit, as a shop print does:
+        // `2.387 [60.62]` (George, 2026-12-21).
+        let dual = if annotation { crate::dim_view::model_dual(&c.kind, units, app.preferences.dimension_dual_units) } else { String::new() };
         let galley = painter.layout_no_wrap(
             crate::dim_view::count_prefix(c.count, asme)
                 + crate::dim_view::canvas_label(label, units, app.ui.dimension_hide_design_unit).as_str()
-                + tolerance.as_str(),
+                + tolerance.as_str()
+                + dual.as_str(),
             crate::dim_view::model_value_font(app),
             col,
         );

@@ -100,8 +100,16 @@ mod holes;
 mod join_pieces;
 mod living_hinge;
 mod loft_handles;
+mod print_accept;
 mod print_features;
+mod print_find;
+mod print_list;
 mod print_match;
+mod print_read;
+mod print_rows;
+mod print_tagged;
+mod print_to_model;
+mod print_zero;
 mod tab_slot;
 mod thread_engagement;
 pub use annotation::PlaneNow;
@@ -393,6 +401,14 @@ pub(crate) use measure_sel::measure_items;
 pub(crate) use measure_sel::{face_surface_of, shape_of};
 pub(crate) use measure_shape::Shape;
 pub(crate) use point_cloud::filters as point_cloud_filters;
+#[doc(hidden)]
+pub use print_accept::fail_next_accept_after_dimension;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input, find_print as print_find_ahead};
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_read::read_ahead as print_read_ahead;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;
@@ -993,8 +1009,16 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(hole_stacks::COMMANDS.iter());
     v.extend(loft_handles::COMMANDS.iter());
     v.extend(holes::COMMANDS.iter());
+    v.extend(print_accept::COMMANDS.iter());
     v.extend(print_features::COMMANDS.iter());
+    v.extend(print_find::COMMANDS.iter());
+    v.extend(print_list::COMMANDS.iter());
     v.extend(print_match::COMMANDS.iter());
+    v.extend(print_read::COMMANDS.iter());
+    v.extend(print_rows::COMMANDS.iter());
+    v.extend(print_tagged::COMMANDS.iter());
+    v.extend(print_to_model::COMMANDS.iter());
+    v.extend(print_zero::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());
     v.extend(fastener_rationalize::COMMANDS.iter());
     v.extend(intended_contacts::COMMANDS.iter());
