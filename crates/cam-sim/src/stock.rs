@@ -750,7 +750,7 @@ impl Strip<'_> {
     /// Cuts the flutes swept along a feed span out of the strip; returns the length removed, summed
     /// over its columns, mm.
     pub(crate) fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
-        if span.fixed_axis() && cutter.flutes_widen() {
+        if span.fixed_axis() && cutter.bottom().widen {
             if (span.axis_from - Vec3::Z).len2() < 1e-18 {
                 return self.cut_vertical(cutter, span, false);
             }
@@ -805,7 +805,7 @@ impl Strip<'_> {
     /// from below with `from_below`. From below everything is worked out in a stock turned upside
     /// down (every height with its sign changed), where the tool points down.
     fn cut_vertical(&mut self, cutter: &Cutter, span: &Span, from_below: bool) -> f64 {
-        let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+        let crate::cutter::Bottom { radius, ref profile, .. } = *cutter.bottom();
         let flute = cutter.flute_length();
         let turned = |v: Vec3| if from_below { Vec3::new(v.x, v.y, -v.z) } else { v };
         let (a, b) = (turned(span.from), turned(span.to));
@@ -816,12 +816,22 @@ impl Strip<'_> {
         let l2 = dx * dx + dy * dy;
         let mut cut = Vec::with_capacity(1);
         let mut candidates = Vec::with_capacity(16);
-        let profile = cutter.bottom_profile();
+        let glide = crate::cutter::Glide::new(cutter.bottom(), a, b);
+        // A level move leaves alone all that lies no higher than its floor, wherever it stands.
+        let level = if a.z == b.z { a.z + cutter.bottom().lowest } else { f64::NEG_INFINITY };
         let mut removed = 0.0;
         for j in j0..=j1 {
             for i in i0..=i1 {
+                let Some(column) = self.column(i, j) else { continue };
+                let top = if from_below { column.first().map(|iv| -iv.0) } else { column.last().map(|iv| iv.1) };
+                let Some(top) = top.filter(|top| *top > level) else { continue };
                 let (x, y) = self.g.center(i, j);
                 let (ex, ey) = (a.x - x, a.y - y);
+                // Most columns a finishing move passes over are already lower than it reaches:
+                // told from a height it stays above, without finding its lowest.
+                if glide.as_ref().is_some_and(|g| top <= g.floor((-ex, -ey))) {
+                    continue;
+                }
                 // t where the column is within the flutes' reach: |e + t d|² ≤ R².
                 let (t0, t1) = if l2 < 1e-24 {
                     if ex * ex + ey * ey > radius * radius {
@@ -842,16 +852,13 @@ impl Strip<'_> {
                     continue;
                 }
                 let dist = |t: f64| (ex + t * dx).hypot(ey + t * dy);
-                let low = |t: f64| a.z + (b.z - a.z) * t + crate::cutter::bottom_in(&profile, dist(t).min(radius)).unwrap_or(flute);
+                let low = |t: f64| a.z + (b.z - a.z) * t + crate::cutter::bottom_in(profile, dist(t).min(radius)).unwrap_or(flute);
                 // Nothing to take from a column whose material is all below the lowest the flutes
                 // could reach over it: no lower than the span's lower end plus the flutes' bottom
                 // at the column's nearest distance (the profile widens, so its bottom only rises
                 // with distance). The answer is then the same as cutting it: nothing is removed.
-                let Some(column) = self.column(i, j) else { continue };
-                let top = if from_below { column.first().map(|iv| -iv.0) } else { column.last().map(|iv| iv.1) };
-                let Some(top) = top else { continue };
                 let nearest = if l2 < 1e-24 { t0 } else { (-(ex * dx + ey * dy) / l2).clamp(t0, t1) };
-                let floor = a.z.min(b.z) + crate::cutter::bottom_in(&profile, dist(nearest).min(radius)).unwrap_or(flute);
+                let floor = a.z.min(b.z) + crate::cutter::bottom_in(profile, dist(nearest).min(radius)).unwrap_or(flute);
                 if top <= floor {
                     continue;
                 }
@@ -865,7 +872,7 @@ impl Strip<'_> {
                     let nearest = -(ex * dx + ey * dy) / l2;
                     let (px, py) = (ex + nearest * dx, ey + nearest * dy);
                     candidates.clear();
-                    crate::cutter::sweep_low_candidates(&profile, px.hypot(py), (b.z - a.z) / length, &mut candidates);
+                    crate::cutter::sweep_low_candidates(profile, px.hypot(py), (b.z - a.z) / length, &mut candidates);
                     for &u in &candidates {
                         let t = nearest + u / length;
                         if t > t0 && t < t1 {
@@ -1406,7 +1413,8 @@ impl DexelStock {
                         }
                     }
                 }
-                let z_high = a.z.max(b.z) + flute;
+                // The flutes' top over this column, as the quick cut has it.
+                let z_high = (a.z + (b.z - a.z) * t0).max(a.z + (b.z - a.z) * t1) + flute;
                 if let Some(col) = self.columns.get_mut(j * self.nx + i) {
                     removed += subtract_plain(col, &mut [(z_low, z_high)]);
                 }
