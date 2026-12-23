@@ -4037,7 +4037,7 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
     crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
     // The in-process stock, under the toolpaths' lines (2026-12-23).
     crate::manufacture_stock_view::add_to_scene(app, &mut sc);
-    // The shown toolpaths' moves at feed, kept on the card while the camera moves (2026-12-17).
+    // The shown toolpaths' moves, kept on the card while the camera moves (2026-12-17).
     crate::manufacture_toolpath_view::add_to_scene(app, &mut sc);
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
     for (i, block) in draws.iter().enumerate() {

@@ -977,6 +977,9 @@ pub struct GpuScene {
     /// under the lines on top: one light layer over the model however the view turns, with
     /// nothing sorted (a CAM setup's stock). Never cut away by a section.
     pub skin: Vec<u8>,
+    /// Dashed lines drawn over everything, the dashes a fixed size on the screen
+    /// ([`GpuScene::dashed_line`]; a CAM toolpath's rapids).
+    pub dashed: Vec<u8>,
     /// Lines drawn first, under everything (the ground grid: the model hides it, it never
     /// hides the model).
     pub under: Vec<u8>,
@@ -1160,6 +1163,13 @@ pub struct LitEdges {
 /// The largest palette index a lit line can name: its style rides in the draw's first vertex,
 /// six vertices a style, within a `u32`.
 const LIT_LINE_MAX_PALETTE: u32 = (u32::MAX / 6) >> 8;
+
+/// A dashed line's width word (`vs_line_dashed`): its width, dash and gap in sixteenths of a
+/// pixel, 10 bits each from the lowest.
+fn dash_word(width: f32, on: f32, off: f32) -> u32 {
+    let sixteenths = |px: f32| if px.is_finite() { (px * 16.0).round().clamp(1.0, 1023.0) as u32 } else { 16 };
+    sixteenths(width) | (sixteenths(on) << 10) | (sixteenths(off) << 20)
+}
 
 /// How a lit line is drawn (`vs_line_lit`): its palette index, whether it is lifted toward the
 /// eye over the faces beside it (as [`GpuScene::lifted_line`] with no normals), and its width
@@ -1574,6 +1584,12 @@ impl GpuScene {
     pub fn line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32, on_top: bool) {
         let out = if on_top { &mut self.overlay } else { &mut self.lines };
         out.extend_from_slice(&line_record(a, b, c, width.to_bits()));
+    }
+
+    /// A dashed line over everything: `width` pixels wide, `on` pixels of line and `off` between,
+    /// from `a`, the same size at every zoom (each to 1/16 pixel, up to 63 pixels).
+    pub fn dashed_line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32, [on, off]: [f32; 2]) {
+        self.dashed.extend_from_slice(&line_record(a, b, c, dash_word(width, on, off)));
     }
 
     /// A round stroke path. Positive width is in pixels, negative width is projected at unit eye depth.
@@ -2794,6 +2810,7 @@ struct Batches {
     ghost: Option<Batch>,
     xray: Option<Batch>,
     skin: Option<Batch>,
+    dashed: Option<Batch>,
     under: Option<Batch>,
     guide_trans: Option<Batch>,
     guide_lines: Option<Batch>,
@@ -3096,6 +3113,7 @@ impl Batches {
             self.ghost = own("sc_ghost", &sc.ghost, TRI_SIZE);
             self.xray = own("sc_xray", &sc.xray, TRI_SIZE);
             self.skin = own("sc_skin", &sc.skin, TRI_SIZE);
+            self.dashed = own("sc_dashed", &sc.dashed, LINE_SIZE);
             self.under = own("sc_under", &sc.under, LINE_SIZE);
             self.guide_trans = own("sc_guide_trans", &sc.guide_trans, TRI_SIZE);
             self.guide_lines = own("sc_guide_lines", &sc.guide_lines, LINE_SIZE);
@@ -3796,6 +3814,8 @@ pub struct Renderer {
     /// behind an edge then leaves it alone instead of blending over it ([`EDGE_DEPTH_BIAS`]).
     line_depth: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
+    /// [`GpuScene::dashed`].
+    dashed: wgpu::RenderPipeline,
     ink: wgpu::RenderPipeline,
     ink_fractional: Option<wgpu::RenderPipeline>,
     /// Reference planes, axes and the ground shadow: as `trans` and `line`, but not cut by a section.
@@ -4893,6 +4913,7 @@ impl Renderer {
                     pipeline("sc_ink_fractional", "vs_ink", "fs_ink_fractional", line_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha)
                 }),
                 pipeline("sc_overlay", "vs_line", "fs_line_all", line_layout(), depth(wgpu::CompareFunction::Always, false), alpha),
+                pipeline("sc_dashed", "vs_line_dashed", "fs_line_dashed", line_layout(), depth(wgpu::CompareFunction::Always, false), alpha),
                 pipeline("sc_guide_lines", "vs_line", "fs_line_all", line_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha),
             )
         };
@@ -4995,7 +5016,7 @@ impl Renderer {
                     lit_hidden: pipe("sc_edges_inst_lit_hidden", "vs_edge_inst_lit_a", wgpu::CompareFunction::Greater),
                 }
             });
-            let (ink, ink_fractional, overlay, guide_line) = lines_all.join();
+            let (ink, ink_fractional, overlay, dashed, guide_line) = lines_all.join();
             let (ss_blit, copy_blit, ss_filter) = blits.join();
             let (depth_reset, section_stencil) = resets.join();
             let (pbr, pbr_palette, pbr_instanced) = pbr.join();
@@ -5087,6 +5108,7 @@ impl Renderer {
                 line_lit_hidden,
                 line_depth,
                 overlay,
+                dashed,
                 ink,
                 ink_fractional,
                 guide_trans: guide_trans.join(),
@@ -6556,6 +6578,7 @@ impl Renderer {
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
         tris(pass, &res.skin, &m.skin);
         lines(pass, &res.overlay, &m.overlays);
+        lines(pass, &res.dashed, &m.dashed);
         if let Some(mv) = moving {
             pass.set_bind_group(0, scene_bind(mv, &res.moving_bind), &[]);
             lines(pass, &res.overlay, &mv.overlays);
@@ -8853,6 +8876,42 @@ mod glass_tests {
             assert_eq!(pixel(&[false, true], false), near, "one layer, never a stack of both sides (oit {oit})");
             assert_eq!(pixel(&[true], true), pixel(&[], true), "a line on top stays clear of it (oit {oit})");
         }
+    }
+
+    /// A dashed line has gaps, the same dashes however large the model is drawn, and shows
+    /// through a body in front of it. Skipped without a GPU.
+    #[test]
+    fn a_dashed_line_keeps_its_dashes_at_every_zoom() {
+        // The row through the middle of 64 pixels: 8 on and 8 off, from the left.
+        let covered = |zoom: f32| -> Option<Vec<bool>> {
+            let (_, device, queue) = crate::open_headless(crate::test_env::policy()).ok()?;
+            let mut sc = GpuScene::default();
+            let (grey, red) = (sc.color([128, 128, 128, 255]), sc.color([255, 0, 0, 255]));
+            for p in [[-30.0, -30.0, 10.0], [30.0, -30.0, 10.0], [0.0, 60.0, 10.0]] {
+                sc.tri(p, [0.0, 0.0, 1.0], grey);
+            }
+            sc.dashed_line([-10.0 / zoom, 0.0, 0.0], [10.0 / zoom, 0.0, 0.0], red, 4.0, [8.0, 8.0]);
+            let mut frame = test_frame(sc, 1.0);
+            frame.view_proj[0][0] *= zoom;
+            frame.view_proj[1][1] *= zoom;
+            let depth = crate::depth_format(&device, true);
+            let target = GpuTarget { format: wgpu::TextureFormat::Rgba8Unorm, depth: Some(depth), samples: 1, tess: false, oit: false, edges: false };
+            let mut r = Renderer::new(&device, target, None);
+            let picture = render_frame(&mut r, &device, &queue, &frame, true);
+            let at = |x: usize| picture.get((32 * 64 + x) * 4..).and_then(|p| p.first_chunk::<4>().copied()).unwrap_or_default();
+            Some((0..64).map(at).map(|p| p[0] > 200 && p[1] < 60).collect())
+        };
+        let Some(row) = covered(1.0) else {
+            crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+            return;
+        };
+        for (x, on) in row.iter().enumerate() {
+            // Each end of a dash is within a pixel of its place.
+            if !matches!(x % 8, 0 | 7) {
+                assert_eq!(*on, (x / 8) % 2 == 0, "pixel {x} of {row:?}");
+            }
+        }
+        assert_eq!(covered(2.0), Some(row), "the same dashes twice as close");
     }
 
     /// The sketch an Extrude grows from, drawn on top (its lines in `overlay`), stays over the
