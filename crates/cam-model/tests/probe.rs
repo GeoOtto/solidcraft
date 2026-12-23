@@ -350,6 +350,18 @@ fn the_update_is_left_out_of_the_file_when_it_is_the_work_offset() {
     assert_eq!(p.update, ProbeUpdate::ToolOffset { tool: "t6".into(), null_band: 0.0, limit: DEFAULT_CORRECTION_LIMIT });
     let text = serde_json::to_string(&p).unwrap();
     assert!(text.contains(r#""update":{"set":"tool_offset","tool":"t6","null_band":0.0,"limit":0.254}"#), "{text}");
+    // A null band saved before the limit existed may reach the built-in limit: the limit is then
+    // just past it, so the operation is not refused. A limit in the file is kept as it is.
+    for (saved, limit) in
+        [(r#""null_band":0.1"#, 0.254), (r#""null_band":0.254"#, 0.2794), (r#""null_band":0.5"#, 0.5254), (r#""null_band":0.1,"limit":0.2"#, 0.2)]
+    {
+        let p: Probe =
+            serde_json::from_str(&format!(r#"{{"probe":"bore","target":["part::hole"],"update":{{"set":"tool_offset","tool":"t6",{saved}}}}}"#))
+                .unwrap();
+        let ProbeUpdate::ToolOffset { limit: got, .. } = p.update else { panic!("{:?}", p.update) };
+        assert!((got - limit).abs() < 1e-9, "{saved}: {got}");
+        p.update.check(p.probe).unwrap();
+    }
     // The same on a toolpath's probe move.
     let old = r#"{"kind":"probe","cycle":{"cycle":"bore","diameter":20.0},"overtravel":10.16,"clearance":5.08,"stylus_radius":3.0}"#;
     let k: MoveKind = serde_json::from_str(old).unwrap();
