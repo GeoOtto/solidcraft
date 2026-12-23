@@ -1632,7 +1632,7 @@ const UNDER_FLOOR: f64 = 0.01;
 fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool, bottom: f64) -> std::result::Result<BoreHole, String> {
     let (h, diameter, cone) = match cone_of(frame, b, face, reference)? {
         Some((at, cone)) => {
-            (Hole { at, top: cone.top, depth: cone.top - cone.bottom, diameter: Some(cone.top_diameter) }, cone.top_diameter, Some(cone))
+            (Hole { at, top: cone.top, depth: cone.top - cone.bottom, diameter: Some(cone.top_diameter), open_depth: 0.0, standing: None }, cone.top_diameter, Some(cone))
         }
         None => {
             let (h, diameter) = hole(frame, b, face, reference)?;
@@ -1724,7 +1724,7 @@ const CLEAR_WITHIN: f64 = 1e-4;
 /// rest of it (the ball or corner, the flat, the side of the flutes) in the part. Read at 16 places
 /// round the hole; the part check looks at every move after. A part that can't be measured is left
 /// to that check, which says so.
-fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, passes: &solidcraft_doc::manufacture::model::Passes, stop: Stop<'_'>, g: &mut Geometry) {
+fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, passes: &solidcraft_doc::manufacture::model::Passes, stop: Stop<'_>, g: &mut Geometry) {
     use solidcraft_cam_sim::Obstacle;
     if g.bores.iter().all(|h| h.cone.is_none()) {
         return;
@@ -1870,7 +1870,7 @@ const PICKED_UP_AGAIN: f64 = 0.254;
 const SAME_AXIS: f64 = 1e-6;
 
 /// A hole a drilling cycle made, in the frame of the bore that reads it.
-struct Made {
+struct HoleMade {
     at: Vec2,
     diameter: f64,
     /// Where its full diameter ends, below and above; `None`: open that way.
@@ -1953,7 +1953,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
     }
     let program = &s.doc.manufacture;
     let cones = g.bores.iter().any(|b| b.cone.is_some());
-    let mut made: Vec<Made> = Vec::new();
+    let mut made: Vec<HoleMade> = Vec::new();
     let here = setup.operations.iter().take(oi).map(|o| (setup, o));
     let before = setups_before(program, setup);
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
@@ -1990,17 +1990,17 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         };
         for (end, diameter) in feet {
             made.push(if same_setup {
-                Made { at: Vec2::new(end[0], end[1]), diameter, bottom: Some(end[2]), top: None }
+                HoleMade { at: Vec2::new(end[0], end[1]), diameter, bottom: Some(end[2]), top: None }
             } else {
                 let end = frame.point_in(f.point_out(end));
                 // Cut from the other side, the hole is open below and ends above.
                 let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
-                Made { at: Vec2::new(end[0], end[1]), diameter: diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
+                HoleMade { at: Vec2::new(end[0], end[1]), diameter: diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
             });
         }
     }
     let (top, bottom) = (passes.top, passes.bottom + passes.axial_stock_to_leave);
-    let through = |m: &Made| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
+    let through = |m: &HoleMade| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
         let there = made
             .iter()

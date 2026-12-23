@@ -924,8 +924,8 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)",
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
-            "A core 1.476 mm (0.0581\") across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000: it can come loose",
-            "A core 25.400 mm (1.0000\") across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000",
+            "A core 1.476 mm [0.0581\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000: it can come loose",
+            "A core 25.400 mm [1.0000\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);
