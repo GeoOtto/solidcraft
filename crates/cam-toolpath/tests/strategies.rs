@@ -4731,6 +4731,79 @@ fn a_floor_left_uncut_is_seen_whole_or_in_part_and_a_cut_one_is_not() {
     assert_eq!(seen(&tight, &pocket(&tight)), None);
 }
 
+/// A 100 x 50 part, 5 mm over `floor` where `walls` stand, in its stock (3 mm round it).
+fn open_floor(floor: Region2, walls: Vec<Region2>) -> (Setup, Geometry) {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let mut setup = setup();
+    setup.stock = Stock::Box { min: [-3.0, -3.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+    let part = |regions, bottom, top| Obstacle { kind: ObstacleKind::Part, name: "Part".into(), regions, bottom, top };
+    let whole = region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
+    let obstacles = vec![part(vec![whole], -20.0, -5.0), part(walls, -5.0, 0.0)];
+    (setup, Geometry { regions: vec![floor], floors: vec![solidcraft_cam_toolpath::FloorSides::Open], obstacles, ..Default::default() })
+}
+
+#[test]
+fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
+    // George's SurfCAM bar (2026-12-22). Three floors 5 mm down: a slot right across the part, a
+    // ledge narrower than the tool along one wall (2D Pocket said the tool doesn't fit), and a
+    // corner floor against an L of walls, the part's own corner rounded. Pocket and Adaptive cut
+    // each whole, the tool never nearer a wall than its radius, and Adaptive comes down only
+    // beside the stock, whether From outside is on or not.
+    let r = tool().diameter / 2.0;
+    let across =
+        (region(rect(30.0, 0.0, 60.0, 50.0), vec![]), vec![region(rect(0.0, 0.0, 30.0, 50.0), vec![]), region(rect(60.0, 0.0, 100.0, 50.0), vec![])]);
+    let ledge = (region(rect(0.0, 0.0, 100.0, 7.0), vec![]), vec![region(rect(0.0, 7.0, 100.0, 50.0), vec![])]);
+    let l = Loop2::polygon(&[(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (100.0, 20.0), (100.0, 50.0), (0.0, 50.0)].map(|(x, y)| Vec2::new(x, y)));
+    let mut corner = Loop2::polygon(&[(40.0, 0.0), (94.0, 0.0), (100.0, 6.0), (100.0, 20.0), (40.0, 20.0)].map(|(x, y)| Vec2::new(x, y)));
+    corner.segs[1] = Seg2::Arc { center: Vec2::new(94.0, 6.0), radius: 6.0, start: -std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::FRAC_PI_2 };
+    let corner = (region(corner, vec![]), vec![region(l, vec![])]);
+    let p = || passes(0.0, -5.0, 5.0, 4.0);
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p(),
+        optimal_load: 2.0,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    let cases = [
+        ("slot", across, vec![[0.0, 0.0, 30.0, 50.0], [60.0, 0.0, 100.0, 50.0]]),
+        ("ledge", ledge, vec![[0.0, 7.0, 100.0, 50.0]]),
+        ("corner", corner, vec![[0.0, 0.0, 40.0, 50.0], [0.0, 20.0, 100.0, 50.0]]),
+    ];
+    for (name, (floor, walls), boxes) in cases {
+        let (setup, geo) = open_floor(floor.clone(), walls);
+        for s in [Strategy::Pocket2d { faces: vec![], passes: p(), rest: false }, adaptive(true), adaptive(false)] {
+            let is_adaptive = matches!(s, Strategy::Adaptive2d { .. });
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{name}: {:?}", tp.findings);
+            assert_eq!(uncut(&K, &floor, &tp.moves, r, -5.0), None, "{name}");
+            // No vise in the setup: one red line about the open sides.
+            assert_eq!(tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count(), 1, "{name}: {:?}", tp.findings);
+            // Arcs sampled as well: the tool's center never nearer a wall than its radius.
+            for w in &boxes {
+                let near = nearest_below(&tp, [w[0], w[1], -5.0], [w[2], w[3], 0.0]);
+                assert!(near >= r - 0.02, "{name}: {near} from {w:?}");
+            }
+            let mut at = [0.0, 0.0, 50.0];
+            for m in &tp.moves {
+                let down = at[2] > m.to[2] + 1e-6 && m.to[2] < -0.01;
+                if is_adaptive && down {
+                    let beside = m.to[0] < -3.0 - r || m.to[0] > 103.0 + r || m.to[1] < -3.0 - r || m.to[1] > 53.0 + r;
+                    assert!(beside, "{name}: comes down in the stock, {m:?}");
+                }
+                at = m.to;
+            }
+        }
+    }
+    // The same slot with the part standing on the pick (its floor is higher): cut as picked.
+    let (setup, mut geo) = open_floor(region(rect(30.0, 0.0, 60.0, 50.0), vec![]), vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])]);
+    let pocket = op(Strategy::Pocket2d { faces: vec![], passes: p(), rest: false });
+    let stood_on = generate(&K, &setup, &pocket, &tool(), &geo).unwrap();
+    geo.floors.clear();
+    assert_eq!(stood_on, generate(&K, &setup, &pocket, &tool(), &geo).unwrap());
+}
+
 #[test]
 fn a_contour_keeps_out_of_the_picked_part_standing_over_its_edges() {
     // George's comparison part 8 (2026-12-22): a floor's outline followed all the way round runs
