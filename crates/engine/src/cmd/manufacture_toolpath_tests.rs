@@ -1766,11 +1766,11 @@ fn a_contour_of_edges_at_two_heights_keeps_out_of_the_step_beside_the_lower_one(
 
 #[test]
 fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
-    // Verify Vera, 2026-12-23: two steps side by side, .25 and .75, both front edges picked. All
-    // the way round the higher one, down its wall to the lower one's top, is cut: with no stock
-    // left, and with .01 cut past the wall on purpose.
+    // Verify Vera, 2026-12-23: steps at .25 and .75 with a floor at .1 between them, both front
+    // edges picked. All the way round the higher one, down its wall to the lower one's top, is
+    // cut: with no stock left, and with .01 cut past the wall on purpose.
     let (mut s, setup) = plate();
-    stepped(&mut s, &setup, &[(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)]);
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)]);
     let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
     for stock in [0.0, -0.01] {
         let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, stock);
@@ -1786,14 +1786,43 @@ fn a_contour_at_two_heights_cuts_the_higher_picks_wall_whole() {
 }
 
 #[test]
-fn a_contour_of_two_top_edges_cut_below_both_is_a_gouge_simulate_names() {
-    // Verify Vera, 2026-12-23: nothing stands over the lower edge there, so the pass round the
-    // higher one still cuts the lower step's top down to .1. The part check has to say it.
+fn a_contour_of_touching_outlines_says_the_wall_between_them_is_not_cut() {
+    // Verify Vera, 2026-12-23: steps at .25 and .75. Side by side, the wall between them is
+    // picked but the two are cut round as one; with a floor between them wider than the tool each
+    // is cut; with one narrower they are one again.
+    let said = |floors: &[(f64, f64, f64)], x: f64, picks: &[(Option<f64>, f64, f64)]| {
+        let (mut s, setup) = plate();
+        stepped(&mut s, &setup, floors);
+        let edges: Vec<String> = picks.iter().map(|(x, z, at)| step_edge(&s, *x, *z, *at)).collect();
+        let (found, _) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0);
+        let notes: Vec<(String, bool)> = found
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } if text.contains("cut round as one") => Some((text.clone(), (f.at[0] / 25.4 - x).abs() < 1e-3)),
+                _ => None,
+            })
+            .collect();
+        notes
+    };
+    let (front, high, wall) = ((None, 0.25, 0.5), (None, 0.75, 3.5), (Some(2.0), 0.75, 1.0));
+    let side_by_side = [(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)];
+    let touch = said(&side_by_side, 2.0, &[front, wall]);
+    assert!(touch.len() == 1 && touch[0].1 && touch[0].0.contains("touch"), "{touch:?}");
+    assert!(said(&side_by_side, 2.0, &[front, high]).is_empty(), "the wall itself is not picked");
+    assert!(said(&[(0.0, 1.0, 0.25), (1.0, 2.0, 0.1), (2.0, 4.0, 0.75)], 2.0, &[front, wall]).is_empty());
+    let near = said(&[(0.0, 1.7, 0.25), (1.7, 2.0, 0.1), (2.0, 4.0, 0.75)], 2.0, &[front, wall]);
+    assert!(near.len() == 1 && near[0].1 && near[0].0.contains("closer together than the tool"), "{near:?}");
+}
+
+#[test]
+fn a_contour_cut_below_both_picks_into_a_shelf_is_a_gouge_simulate_names() {
+    // Verify Vera, 2026-12-23: a shelf at .2 beside the higher pick stands over neither, so the
+    // pass round that pick still cuts it down to .1. The part check has to say it.
     let (mut s, setup) = plate();
-    stepped(&mut s, &setup, &[(0.0, 2.0, 0.25), (2.0, 4.0, 0.75)]);
+    stepped(&mut s, &setup, &[(0.0, 1.0, 0.25), (1.0, 2.0, 0.2), (2.0, 4.0, 0.75)]);
     let edges = [step_edge(&s, None, 0.25, 0.5), step_edge(&s, None, 0.75, 3.0)];
     let (_, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.1, 0.0);
-    assert!(into_steps(&cuts, &[(0.0, 2.0, 0.25)]) > 0.1, "the lower step is cut into");
+    assert!(into_steps(&cuts, &[(1.0, 2.0, 0.2)]) > 0.1, "the shelf is cut into");
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert!(r["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "gouge"), "{r}");
 }
