@@ -129,6 +129,26 @@ pub struct CastingChanges {
     /// The bodies the copies were made from.
     pub part: Vec<String>,
     pub changes: Vec<CastingChange>,
+    /// Where the part stands out of the casting: there is no material there to machine.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub short: Vec<ShortFace>,
+}
+
+/// A face of the casting that is short of the finished part.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ShortFace {
+    /// The copy's face, `<body>::<face>`.
+    pub face: String,
+    /// `flat`, `hole` or `boss`.
+    pub kind: String,
+    /// The side a flat face looks to, `+X` to `-Z`; none when it is slanted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    /// The diameter of the part's hole or boss, mm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diameter: Option<f64>,
+    /// How far the part stands out there, mm; per side on a hole or boss.
+    pub by: f64,
 }
 
 /// The changes to take back.

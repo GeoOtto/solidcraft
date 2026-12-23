@@ -39,9 +39,14 @@
     "ui.cam.casting_remove_tip": "Take this change back.",
     "ui.cam.casting_same_size": "Every hole this size",
     "ui.cam.casting_same_size_tip": "Fill every hole with the same diameter as the one clicked.",
+    "ui.cam.casting_short_boss": "The casting's boss is {by} per side smaller than the finished {size} boss.",
+    "ui.cam.casting_short_flat": "The casting is {by} short of the finished part on a flat face on the {side} side.",
+    "ui.cam.casting_short_hole": "The casting's hole is {by} per side bigger than the finished {size} hole.",
+    "ui.cam.casting_short_slanted": "The casting is {by} short of the finished part on a slanted face.",
     "ui.cam.casting_start_over": "Start Over",
     "ui.cam.casting_start_over_tip": "Take back every change, so the copy matches the part again.",
     "ui.cam.casting_working": "Working on the copy…",
+    "ui.cam.finding.stock_change_broken": "{setup}'s stock: “{change}” no longer works, so the stock may be smaller than the casting. Open {setup}, remove that change and make it again.",
     "ui.cam.stock_casting": "Casting or weldment"
   },
   "ar": {
@@ -84,9 +89,14 @@
     "ui.cam.casting_remove_tip": "التراجع عن هذا التغيير.",
     "ui.cam.casting_same_size": "كل الثقوب بهذا القياس",
     "ui.cam.casting_same_size_tip": "يملأ كل الثقوب التي لها قطر الثقب المنقور نفسه.",
+    "ui.cam.casting_short_boss": "بروز المسبوكة أصغر بمقدار {by} لكل جانب من البروز النهائي {size}.",
+    "ui.cam.casting_short_flat": "المسبوكة أقصر من الجزء النهائي بمقدار {by} على وجه مسطح في جهة {side}.",
+    "ui.cam.casting_short_hole": "ثقب المسبوكة أكبر بمقدار {by} لكل جانب من الثقب النهائي {size}.",
+    "ui.cam.casting_short_slanted": "المسبوكة أقصر من الجزء النهائي بمقدار {by} على وجه مائل.",
     "ui.cam.casting_start_over": "البدء من جديد",
     "ui.cam.casting_start_over_tip": "يتراجع عن كل التغييرات لتطابق النسخة الجزء مجددًا.",
     "ui.cam.casting_working": "جارٍ العمل على النسخة…",
+    "ui.cam.finding.stock_change_broken": "خام {setup}: لم يعد «{change}» يعمل، لذا قد يكون الخام أصغر من المسبوكة. افتح {setup} واحذف هذا التغيير وأعد إجراءه.",
     "ui.cam.stock_casting": "صب أو تجميع ملحوم"
   },
   "de": {
@@ -129,9 +139,14 @@
     "ui.cam.casting_remove_tip": "Diese Änderung zurücknehmen.",
     "ui.cam.casting_same_size": "Alle Bohrungen dieser Größe",
     "ui.cam.casting_same_size_tip": "Füllt alle Bohrungen mit dem Durchmesser der angeklickten.",
+    "ui.cam.casting_short_boss": "Der Zapfen am Gussteil ist je Seite {by} kleiner als der fertige Zapfen {size}.",
+    "ui.cam.casting_short_flat": "Dem Gussteil fehlen {by} zum Fertigteil an einer ebenen Fläche auf der Seite {side}.",
+    "ui.cam.casting_short_hole": "Die Bohrung im Gussteil ist je Seite {by} größer als die fertige Bohrung {size}.",
+    "ui.cam.casting_short_slanted": "Dem Gussteil fehlen {by} zum Fertigteil an einer schrägen Fläche.",
     "ui.cam.casting_start_over": "Neu beginnen",
     "ui.cam.casting_start_over_tip": "Nimmt alle Änderungen zurück; die Kopie entspricht wieder dem Teil.",
     "ui.cam.casting_working": "Kopie wird bearbeitet…",
+    "ui.cam.finding.stock_change_broken": "Rohteil von {setup}: „{change}“ funktioniert nicht mehr, das Rohteil ist daher möglicherweise kleiner als das Gussteil. {setup} öffnen, diese Änderung entfernen und neu machen.",
     "ui.cam.stock_casting": "Guss- oder Schweißteil"
   },
   "he": {
@@ -174,9 +189,14 @@
     "ui.cam.casting_remove_tip": "בטל שינוי זה.",
     "ui.cam.casting_same_size": "כל החורים בגודל זה",
     "ui.cam.casting_same_size_tip": "ממלא את כל החורים בקוטר של החור שנלחץ.",
+    "ui.cam.casting_short_boss": "הבליטה ביציקה קטנה ב־{by} לכל צד מהבליטה המוגמרת {size}.",
+    "ui.cam.casting_short_flat": "ליציקה חסרים {by} ביחס לחלק המוגמר, במשטח ישר בצד {side}.",
+    "ui.cam.casting_short_hole": "הקדח ביציקה גדול ב־{by} לכל צד מהקדח המוגמר {size}.",
+    "ui.cam.casting_short_slanted": "ליציקה חסרים {by} ביחס לחלק המוגמר, במשטח משופע.",
     "ui.cam.casting_start_over": "התחל מחדש",
     "ui.cam.casting_start_over_tip": "מבטל את כל השינויים, כך שהעותק שוב תואם לחלק.",
     "ui.cam.casting_working": "עובד על העותק…",
+    "ui.cam.finding.stock_change_broken": "חומר הגלם של {setup}: „{change}” כבר לא עובד, ולכן ייתכן שחומר הגלם קטן מהיציקה. פתחו את {setup}, הסירו את השינוי ובצעו אותו מחדש.",
     "ui.cam.stock_casting": "יציקה או ריתוך"
   },
   "ja": {
@@ -219,9 +239,14 @@
     "ui.cam.casting_remove_tip": "この変更を取り消します。",
     "ui.cam.casting_same_size": "このサイズの穴すべて",
     "ui.cam.casting_same_size_tip": "クリックした穴と同じ直径の穴をすべて埋めます。",
+    "ui.cam.casting_short_boss": "鋳物のボスは、完成時の {size} のボスより片側 {by} 小さくなっています。",
+    "ui.cam.casting_short_flat": "{side} 側の平面で、鋳物が完成部品より {by} 不足しています。",
+    "ui.cam.casting_short_hole": "鋳物の穴は、完成時の {size} の穴より片側 {by} 大きくなっています。",
+    "ui.cam.casting_short_slanted": "傾斜面で、鋳物が完成部品より {by} 不足しています。",
     "ui.cam.casting_start_over": "最初からやり直す",
     "ui.cam.casting_start_over_tip": "すべての変更を取り消し、コピーを部品と同じに戻します。",
     "ui.cam.casting_working": "コピーを処理中…",
+    "ui.cam.finding.stock_change_broken": "{setup} の素材: 「{change}」が機能しなくなったため、素材が鋳物より小さい可能性があります。{setup} を開き、この変更を削除してやり直してください。",
     "ui.cam.stock_casting": "鋳物または溶接品"
   },
   "ko": {
@@ -264,9 +289,14 @@
     "ui.cam.casting_remove_tip": "이 변경을 되돌립니다.",
     "ui.cam.casting_same_size": "이 크기의 모든 구멍",
     "ui.cam.casting_same_size_tip": "클릭한 구멍과 지름이 같은 구멍을 모두 메웁니다.",
+    "ui.cam.casting_short_boss": "주물의 보스가 완성 보스 {size}보다 한쪽당 {by} 작습니다.",
+    "ui.cam.casting_short_flat": "{side} 쪽 평면에서 주물이 완성 부품보다 {by} 모자랍니다.",
+    "ui.cam.casting_short_hole": "주물의 구멍이 완성 구멍 {size}보다 한쪽당 {by} 큽니다.",
+    "ui.cam.casting_short_slanted": "경사면에서 주물이 완성 부품보다 {by} 모자랍니다.",
     "ui.cam.casting_start_over": "처음부터 다시",
     "ui.cam.casting_start_over_tip": "모든 변경을 되돌려 복사본을 부품과 같게 합니다.",
     "ui.cam.casting_working": "복사본 작업 중…",
+    "ui.cam.finding.stock_change_broken": "{setup}의 소재: “{change}”이(가) 더 이상 작동하지 않아 소재가 주물보다 작을 수 있습니다. {setup}을(를) 열어 이 변경을 삭제하고 다시 하세요.",
     "ui.cam.stock_casting": "주물 또는 용접물"
   },
   "vi": {
@@ -309,9 +339,14 @@
     "ui.cam.casting_remove_tip": "Hoàn lại thay đổi này.",
     "ui.cam.casting_same_size": "Mọi lỗ cỡ này",
     "ui.cam.casting_same_size_tip": "Lấp mọi lỗ có cùng đường kính với lỗ đã nhấp.",
+    "ui.cam.casting_short_boss": "Vấu trên vật đúc nhỏ hơn vấu hoàn thiện {size} là {by} mỗi bên.",
+    "ui.cam.casting_short_flat": "Vật đúc thiếu {by} so với chi tiết hoàn thiện ở một mặt phẳng phía {side}.",
+    "ui.cam.casting_short_hole": "Lỗ trên vật đúc lớn hơn lỗ hoàn thiện {size} là {by} mỗi bên.",
+    "ui.cam.casting_short_slanted": "Vật đúc thiếu {by} so với chi tiết hoàn thiện ở một mặt nghiêng.",
     "ui.cam.casting_start_over": "Làm lại từ đầu",
     "ui.cam.casting_start_over_tip": "Hoàn lại mọi thay đổi để bản sao lại khớp với chi tiết.",
     "ui.cam.casting_working": "Đang xử lý bản sao…",
+    "ui.cam.finding.stock_change_broken": "Phôi của {setup}: “{change}” không còn hiệu lực, nên phôi có thể nhỏ hơn vật đúc. Mở {setup}, xóa thay đổi đó và làm lại.",
     "ui.cam.stock_casting": "Phôi đúc hoặc hàn"
   },
   "zh": {
@@ -354,9 +389,14 @@
     "ui.cam.casting_remove_tip": "撤回此更改。",
     "ui.cam.casting_same_size": "所有此尺寸的孔",
     "ui.cam.casting_same_size_tip": "填充与所点击的孔直径相同的所有孔。",
+    "ui.cam.casting_short_boss": "铸件的凸台比成品 {size} 凸台单边小 {by}。",
+    "ui.cam.casting_short_flat": "铸件在 {side} 侧的平面上比成品零件少 {by}。",
+    "ui.cam.casting_short_hole": "铸件的孔比成品 {size} 孔单边大 {by}。",
+    "ui.cam.casting_short_slanted": "铸件在斜面上比成品零件少 {by}。",
     "ui.cam.casting_start_over": "重新开始",
     "ui.cam.casting_start_over_tip": "撤回所有更改,使副本恢复与零件一致。",
     "ui.cam.casting_working": "正在处理副本…",
+    "ui.cam.finding.stock_change_broken": "{setup} 的毛坯：“{change}”不再有效，因此毛坯可能比铸件小。请打开 {setup}，删除此更改后重做。",
     "ui.cam.stock_casting": "铸件或焊接件"
   }
 }

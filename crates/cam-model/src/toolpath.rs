@@ -164,6 +164,14 @@ pub enum FindingKind {
     /// until the zero is set again or the picks are dropped (Verify Vera, 2026-12-07; plan "Zero
     /// from picks on part, stock and fixture"). `at` is the origin of the toolpath that carries it.
     ZeroPicksMoved { by: f64, why: String },
+    /// The stock of setup `setup` (its name) is a copy of the part changed to match a casting or
+    /// weldment, and one of those changes (`change`, as the setup form lists it) no longer works
+    /// since the part changed: a hole that was filled is open again, a face is back where the part
+    /// has it. The stock may be smaller than the real casting, so a rapid can meet metal the
+    /// checks take for air. `setup` is the toolpath's own, or an earlier one its stock comes from.
+    /// Red on every operation of it; it still posts (Verify Vera, 2026-12-23). `at` is the
+    /// toolpath's first point.
+    StockChangeBroken { setup: String, change: String },
     /// An imported (locked) toolpath that has not passed the part check under its current key
     /// ([`crate::LockedCheckKey`]): never checked, or the moves, model, tool, WCS, stock or
     /// fixtures changed since. Shown red; it still posts (George, 2026-12-08: the programmer takes
@@ -263,6 +271,7 @@ impl FindingKind {
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
+            | Self::StockChangeBroken { .. }
             // Imported toolpaths: shown red at the top until checked as the design is now. Under
             // George's rule (2026-12-08) they still post; the programmer takes the responsibility.
             | Self::LockedNotChecked
@@ -285,6 +294,13 @@ impl FindingKind {
             | Self::HolderLimited { .. } => false,
         }
     }
+}
+
+/// A [`FindingKind::StockChangeBroken`] in one sentence, the same on Generate, the setup sheet,
+/// Simulate and Post.
+#[must_use]
+pub fn stock_change_broken_text(setup: &str, change: &str) -> String {
+    format!("{setup}'s stock: \"{change}\" no longer works, so the stock may be smaller than the casting. Open {setup}, remove that change and make it again")
 }
 
 /// One character an engraving left out: `character`, at `place` in the text as typed (counted
