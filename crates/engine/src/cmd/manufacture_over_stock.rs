@@ -184,9 +184,13 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
     let mut last: Option<[f64; 3]> = None;
     let mut highest: Option<(f64, [f64; 3])> = None;
     let mut low = false;
+    let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) <= SAME;
+    // A way straight down stops at the operation's own feed height, which may be typed closer
+    // than a move across may run: there it only has to be clear of the stock.
+    let clear_down = |from: [f64; 3], to: [f64; 3], top: f64| flat(from, to) && to[2] < from[2] && to[2] >= top + LEAST_OVER;
     let mut read = |from: [f64; 3], to: [f64; 3]| {
         if let Some((top, at)) = over.under(from, to) {
-            low |= to[2] + SAME < over.least(top);
+            low |= to[2] + SAME < over.least(top) && !clear_down(from, to, top);
             if highest.is_none_or(|(h, _)| top > h) {
                 highest = Some((top, at));
             }
@@ -210,9 +214,10 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
     }
     let lifted = highest.filter(|_| low).map(|(top, at)| (retract_over(top), at));
     let (z, at) = lifted?;
-    let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) <= SAME;
     let mut out: Vec<Move> = Vec::with_capacity(moves.len() + 16);
     let mut now: Option<[f64; 3]> = None;
+    // Where the move before went to as it was made.
+    let mut made_to: Option<[f64; 3]> = None;
     let mut compensated = false;
     let mut left = std::mem::take(moves).into_iter().peekable();
     // What follows a move, past the marks between them.
@@ -231,12 +236,13 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
         // red line stays.
         if m.kind.is_marker() || compensated || !is_link(&m) {
             if !m.kind.is_marker() {
-                now = Some(m.to);
+                (now, made_to) = (Some(m.to), Some(m.to));
             }
             out.push(m);
             continue;
         }
         let was = m.to;
+        let from = made_to.replace(was).unwrap_or(was);
         if let Some(p) = now.filter(|p| !flat(*p, was) && p[2] < z - SAME) {
             out.push(Move { to: [p[0], p[1], z], ..m.clone() });
         }
@@ -257,7 +263,10 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
         let Some(next) = next.filter(|n| !is_link(n) && matches!(n.kind, MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. })) else {
             continue;
         };
-        let start = if over.blind { None } else { over.under(was, was) }.map_or(was[2], |(top, _)| was[2].max(top + PLUNGE_FROM));
+        let start = match over.under(was, was) {
+            Some((top, _)) if !over.blind && !clear_down(from, was, top) => was[2].max(top + PLUNGE_FROM),
+            _ => was[2],
+        };
         if start < m.to[2] - SAME {
             out.push(Move { to: [was[0], was[1], start], ..m.clone() });
             now = Some([was[0], was[1], start]);

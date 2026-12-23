@@ -4289,6 +4289,7 @@ fn strategy_toolpath(
             (t, used)
         })
     };
+    let mut heights_said = false;
     let (mut raw, mut used) =
         match made_3d {
             Some(mut made) => {
@@ -4359,10 +4360,12 @@ fn strategy_toolpath(
                 {
                     use super::manufacture_over_stock::{deep_first_cut, lift};
                     let floor = geometry.threads.iter().map(|t| t.top).reduce(f64::min).map_or(links.floor, |t| links.floor.max(t));
-                    let over = standing_stock(left.as_ref(), 0.5 * tool.diameter.max(0.0), &raw.moves, hi[2], (si, oi) != (0, 0));
+                    let cut_before = oi > 0 || matches!(setup.stock, Stock::FromSetup { .. });
+                    let over = standing_stock(left.as_ref(), 0.5 * tool.diameter.max(0.0), &raw.moves, hi[2], cut_before);
                     let deep = super::manufacture_heights::passes_of(&op.kind).and_then(|p| deep_first_cut(p, &raw.moves, &over));
-                    raw.findings.extend(deep);
-                    raw.findings.extend(lift(&mut raw.moves, &over, floor, feeds.plunge));
+                    let lifted = lift(&mut raw.moves, &over, floor, feeds.plunge);
+                    heights_said = deep.is_some() || lifted.is_some();
+                    raw.findings.extend(deep.into_iter().chain(lifted));
                 }
                 if let Some(tops) = tops
                     && !matches!(strategy, Strategy::Drill { .. })
@@ -4386,8 +4389,9 @@ fn strategy_toolpath(
         None => {}
     }
     let first = raw.moves.first().map_or([0.0; 3], |m| m.to);
-    // One that only checks its heights over the stock rests on nothing: more stock lifts it more.
-    let skipped = if lifts && !trims && !over_stock { Vec::new() } else { skipped };
+    // One that only checks its heights over the stock rests on nothing, and more stock lifts it
+    // more: an operation before that could not be read is named only when it did.
+    let skipped = if lifts && !trims && !over_stock && !heights_said { Vec::new() } else { skipped };
     raw.findings.extend(skipped.into_iter().map(|(operation, why)| Finding { at: first, kind: FindingKind::RestSkipped { operation, why } }));
     // A rest toolpath also depends on the bodies the setups before it cut and start from.
     for k in chain.iter().flatten() {
