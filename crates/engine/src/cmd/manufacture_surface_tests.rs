@@ -776,7 +776,8 @@ fn finishing_plunges_feed_from_above_the_stock_left_not_rapid_into_it() {
                     checked += 1;
                 }
                 stop = None;
-            } else {
+            } else if !(m.kind == MoveKind::Linear && stop == Some(m.to[2])) {
+                // Fed across onto the start from a column beside it, the descent goes on.
                 stop = None;
             }
         }
@@ -875,6 +876,16 @@ fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
     assert_eq!(fed.changed, 1, "{moves:?}");
     assert!(moves[3].kind == MoveKind::Rapid && moves[3].to[0] > 1.0 && moves[3].to[2] == 3.0, "{moves:?}");
     assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, 3.0]) && moves[4].feed == 300.0, "{moves:?}");
+    // A floor the roughing left (at 2) under the start as well: the column goes down to over that
+    // floor, not over the wall, and the rest is fed at the start.
+    let on_floor = |reach: f64| move |x: f64, _y: f64, r: f64| Some(Some(if x - reach * r <= 0.0 { 10.0 } else { 2.0 }));
+    let tops = StockTops::GivenWhole(Box::new(on_floor(0.5)), Box::new(on_floor(1.0)));
+    let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([0.8, 0.0, 1.0]), line([4.0, 0.0, 1.0])];
+    feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    let over = 2.0 + 2.54 + OVER_FLOOR;
+    assert!(moves[3].kind == MoveKind::Rapid && near(moves[3].to, [1.05, 0.0, over]), "{moves:?}");
+    assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, over]) && moves[4].feed == 300.0, "{moves:?}");
+    assert!(moves[5].kind == MoveKind::Linear && near(moves[5].to, [0.8, 0.0, 3.0]) && moves[5].feed == 300.0, "{moves:?}");
     // Stock all round but where the start stands: nowhere clear, so it feeds from over the stock
     // and never rapids down beside it.
     let hole = StockTops::GivenWhole(Box::new(|_, _, _| Some(Some(0.0))), Box::new(|_, _, _| Some(Some(10.0))));
