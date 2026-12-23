@@ -93,14 +93,15 @@ pub struct TableTop {
 }
 
 impl TableTop {
-    /// Why this table cannot be used, if it cannot.
+    /// Why this table cannot be used, if it cannot. Nothing checks a table when a design is
+    /// opened, so whoever uses one asks this first and takes a bad one as not known.
     #[must_use]
     pub fn problem(&self) -> Option<&'static str> {
         if !self.middle.iter().all(|v| v.is_finite() && v.abs() <= TABLE_TOP_MAX) {
-            return Some("the middle of the table must be within 10 000 mm of home");
+            return Some("the middle of the table must be within 393 in (10 000 mm) of home");
         }
         if !self.size.iter().all(|v| v.is_finite() && *v > 0.0 && *v <= TABLE_TOP_MAX) {
-            return Some("the table's size must be more than 0 and at most 10 000 mm");
+            return Some("the table's size must be more than 0 and at most 393 in (10 000 mm)");
         }
         None
     }
