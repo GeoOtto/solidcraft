@@ -328,9 +328,12 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             };
             // A fitted set from its own file stands in for the bodies it replaces.
             let replaced = |b: &String| sets[i].is_some_and(|s| s.replaces.contains(b));
-            bodies.extend(
-                part.bodies.iter().filter(|b| !replaced(b)).map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&at), model: None }),
-            );
+            bodies.extend(part.bodies.iter().filter(|b| !replaced(b)).map(|b| PlacedBody {
+                fixture: u.use_id().to_string(),
+                body: b.clone(),
+                frame: frame_of(&at),
+                model: None,
+            }));
         }
         if let Some(set) = sets[i] {
             // The set's own file sits at `set.frame` in the fixture model's frame.
@@ -340,7 +343,12 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             };
             let at = |jaw: &Rigid3| own.map_or(*jaw, |o| o.then(jaw));
             let (fx_set, mv_set) = (at(&fx), at(&mv));
-            let body = |b: &String, frame: &Rigid3| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(frame), model: set.model.clone() };
+            let body = |b: &String, frame: &Rigid3| PlacedBody {
+                fixture: u.use_id().to_string(),
+                body: b.clone(),
+                frame: frame_of(frame),
+                model: set.model.clone(),
+            };
             bodies.extend(set.fixed_bodies.iter().map(|b| body(b, &fx_set)));
             bodies.extend(set.moving_bodies.iter().map(|b| body(b, &mv_set)));
         }
@@ -389,7 +397,11 @@ fn stock_joint(workholding: &[FixtureUse], i: usize) -> Result<Rigid3, PlaceErro
 fn beside_it(def: &FixtureDef, beside: &FixtureDef) -> Rigid3 {
     let first = |d: &FixtureDef| d.stations.first().map_or([0.0; 3], |s| s.origin);
     let ends = |d: &FixtureDef| {
-        d.stations.iter().map(|s| s.origin[0]).fold(None, |e: Option<(f64, f64)>, x| Some(e.map_or((x, x), |(a, b)| (a.min(x), b.max(x))))).unwrap_or_default()
+        d.stations
+            .iter()
+            .map(|s| s.origin[0])
+            .fold(None, |e: Option<(f64, f64)>, x| Some(e.map_or((x, x), |(a, b)| (a.min(x), b.max(x)))))
+            .unwrap_or_default()
     };
     let (a, b) = (first(beside), first(def));
     Rigid3 { shift: v3([ends(beside).1 + 2.0 * BESIDE - ends(def).0, a[1] - b[1], a[2] - b[2]]), ..Rigid3::IDENTITY }
@@ -679,16 +691,44 @@ fn check_joint(id: &str, j: &StockJoint) -> Result<(), PlaceError> {
     Ok(())
 }
 
+/// The seat fixture `use_id` holds the stock in, and where it is in the setup's WCS as placed.
+fn seat_now(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Option<(solidcraft_cam_model::Seat, Rigid3)> {
+    let u = workholding.iter().find(|u| u.use_id() == use_id)?;
+    let placed = placement.fixtures.iter().find(|f| f.id == use_id)?;
+    let set = placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
+    let seat = set.and_then(|s| s.seat).or(u.def.seat)?;
+    let at = rigid(&seat.frame, "seat").ok()?.then(&rigid(&placed.frame, "place").ok()?);
+    Some((seat, at))
+}
+
+/// The line fixture `use_id` slides on along its jaws, in the setup's WCS as it is placed: the
+/// middle of the jaws' top, and the direction its joint's distance along them counts in.
+#[must_use]
+pub fn jaw_line(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Option<([f64; 3], [f64; 3])> {
+    let (seat, at) = seat_now(workholding, placement, use_id)?;
+    let p = at.shift + at.z * seat.jaw_height;
+    Some(([p.x, p.y, p.z], [at.x.x, at.x.y, at.x.z]))
+}
+
+/// How far along the line through `point` in the unit direction `along` the ray from `origin`
+/// toward `direction` passes nearest it, mm. `None` when they run too near the same way to tell.
+#[must_use]
+pub fn along_line((point, along): ([f64; 3], [f64; 3]), origin: [f64; 3], direction: [f64; 3]) -> Option<f64> {
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let (a, d, w) = (v(along), v(direction), v(origin) - v(point));
+    let (dd, ad) = (d.dot(d), a.dot(d));
+    // The sine of the angle between them, squared, times `dd`.
+    let apart = dd - ad * ad;
+    let s = (w.dot(a) * dd - w.dot(d) * ad) / apart;
+    (apart > 1e-4 * dd && s.is_finite()).then_some(s)
+}
+
 /// Every point of the jaws of fixture `use_id` it can be joined to the stock by, in the setup's WCS
 /// as it is placed: the jaws' top and floor, each at the middle and both ends.
 #[must_use]
 pub fn jaw_points(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Vec<(JawPoint, [f64; 3])> {
     let found = || {
-        let u = workholding.iter().find(|u| u.use_id() == use_id)?;
-        let placed = placement.fixtures.iter().find(|f| f.id == use_id)?;
-        let set = placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
-        let seat = set.and_then(|s| s.seat).or(u.def.seat)?;
-        let at = rigid(&seat.frame, "seat").ok()?.then(&rigid(&placed.frame, "place").ok()?);
+        let (seat, at) = seat_now(workholding, placement, use_id)?;
         let half = seat.jaw_width.filter(|w| w.is_finite() && *w > 0.0).map(|w| w / 2.0);
         let ends: &[i8] = if half.is_some() { &[0, -1, 1] } else { &[0] };
         let mut out = Vec::new();

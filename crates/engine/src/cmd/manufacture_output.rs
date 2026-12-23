@@ -675,6 +675,7 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     let m = &s.doc.manufacture;
     m.setup(id)
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
+        .map(|x| super::manufacture_stock_joint::with_misses(s, x))
         .ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
@@ -812,14 +813,15 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
 /// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
-/// does not hold the stock). Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
+/// does not hold the stock), each fixture by its own name. On the screen lengths are in the
+/// design's unit alone; the sheet has both. Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
 /// stock is a plain sheet line, never red on every post.
 pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
     let mut out: Vec<String> = Vec::new();
     let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).map(|p| p.findings).unwrap_or_default();
     for f in setup.findings.iter().chain(&placed).filter(|f| f.is_red()) {
-        let line = sheet::setup_finding(f, units).text;
+        let line = sheet::setup_finding(&sheet::by_name(f, &setup.workholding), units).text;
         if !line.is_empty() && !out.contains(&line) {
             out.push(line);
         }
@@ -1035,7 +1037,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, units));
-    let setup_own = setup_lines(&setup, units);
+    let setup_own = setup_lines(&setup, units.first);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
     let holds = finding_holds_of(&setup, &shared, units);
@@ -1306,7 +1308,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, units));
-    unchecked.extend(setup_lines(&setup, units));
+    unchecked.extend(setup_lines(&setup, units.first));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))

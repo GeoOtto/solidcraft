@@ -4,7 +4,7 @@
 //! and typed distances move it from that point. Several vises can be joined to one long part.
 
 use egui::{Pos2, Stroke};
-use solidcraft_engine::cmd::manufacture_stock_joint::{Click, JointTarget, jaw_points, joined_at, joint_target};
+use solidcraft_engine::cmd::manufacture_stock_joint::{Click, JointTarget, at_a_height_that_holds, jaw_points, joined_at, joint_target};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{JawPoint, JointMiss, SetupFinding, StockJoint, ZeroPick};
@@ -27,6 +27,7 @@ pub struct Joined {
     pub point: JawPoint,
     pub to: ZeroPick,
     pub at: [f64; 3],
+    pub near: Option<[f64; 3]>,
     pub along: String,
     pub up: String,
     pub keep_grip: bool,
@@ -35,7 +36,7 @@ pub struct Joined {
 impl Joined {
     pub(crate) fn of(doc: &Document, j: StockJoint) -> Self {
         let [along, up] = j.offset.map(|mm| length_input::shown(doc, mm));
-        Self { point: j.point, to: j.to, at: j.at, along, up, keep_grip: j.keep_grip }
+        Self { point: j.point, to: j.to, at: j.at, near: j.near, along, up, keep_grip: j.keep_grip }
     }
 
     /// The joint the rows make.
@@ -45,7 +46,7 @@ impl Joined {
     pub(crate) fn read(&self, doc: &Document) -> Result<StockJoint, String> {
         let mm = |text: &str, label: &str| length_input::eval(doc, text, Kind::Length).map_err(|e| format!("{label}: {e}"));
         let offset = [mm(&self.along, tr!("ui.cam.fix_join_along"))?, mm(&self.up, tr!("ui.cam.fix_join_up"))?];
-        Ok(StockJoint { point: self.point, to: self.to.clone(), at: self.at, offset, keep_grip: self.keep_grip })
+        Ok(StockJoint { point: self.point, to: self.to.clone(), at: self.at, near: self.near, offset, keep_grip: self.keep_grip })
     }
 }
 
@@ -113,7 +114,7 @@ pub(crate) fn join(doc: &Document, f: &mut WorkholdingFields, id: &str, point: J
     let before = holder_of(f).map(|(id, _)| id);
     let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == id) else { return };
     let zero = length_input::shown(doc, 0.0);
-    u.joined = Some(Joined { point, to: to.to, at: to.at, along: zero.clone(), up: zero, keep_grip: to.keep_grip });
+    u.joined = Some(Joined { point, to: to.to, at: to.at, near: Some(to.near), along: zero.clone(), up: zero, keep_grip: to.keep_grip });
     // Where it stood on the table stays typed, for when it is taken off the part again.
     (u.idle, u.table, u.place_beside, u.at) = (false, false, None, None);
     f.build.joining = None;
@@ -191,9 +192,13 @@ pub(crate) fn joining(app: &SolveApp) -> Option<&Joining> {
     }
 }
 
-/// Esc puts down a vise being joined, or a joint point being made, and nothing else: called before
-/// a panel reads the key, so the open form is not lost with it.
+/// Esc puts down a vise being joined, or a joint point being made, or puts back one being slid,
+/// and nothing else: called before a panel reads the key, so the open form is not lost with it.
 pub(crate) fn escape(app: &mut SolveApp, ctx: &egui::Context) {
+    if crate::manufacture_vise_slide::sliding(app) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        crate::manufacture_vise_slide::put_back(app);
+        return;
+    }
     if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut())
         && (f.workholding.build.joining.is_some() || f.workholding.build.joint.is_some())
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -203,7 +208,7 @@ pub(crate) fn escape(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 /// The setup as the open form last made it.
-fn made(app: &SolveApp) -> Option<Made> {
+pub(crate) fn made(app: &SolveApp) -> Option<Made> {
     match app.manufacture.as_ref()?.form.as_ref()? {
         Form::Setup(f) => f.preview.as_ref()?.1.as_ref()?.made.clone(),
         _ => None,
@@ -211,7 +216,8 @@ fn made(app: &SolveApp) -> Option<Made> {
 }
 
 /// A setup and its stock's box, as the preview keeps them.
-type Made = std::sync::Arc<(solidcraft_engine::doc::manufacture::model::Setup, Option<solidcraft_engine::cmd::manufacture_fixture_solids::StockBox>)>;
+pub(crate) type Made =
+    std::sync::Arc<(solidcraft_engine::doc::manufacture::model::Setup, Option<solidcraft_engine::cmd::manufacture_fixture_solids::StockBox>)>;
 
 /// The points of the jaws to click, on the screen.
 fn dots(app: &SolveApp, proj: &Proj) -> Vec<(JawPoint, Pos2)> {
@@ -279,7 +285,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             }
             let at = spot.clicked().then(|| spot.interact_pointer_pos()).flatten().filter(|p| !crate::shell::covered(app, *p));
             let Some(p) = at else { return true };
-            match target(app, proj, p) {
+            match target(app, proj, p, (&j.id, point)) {
                 Ok(to) => {
                     if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
                         join(&app.session.doc, &mut f.workholding, &j.id, point, to);
@@ -300,14 +306,15 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     true
 }
 
-/// What a click at `p` on the part or stock joins to, or why it can't.
-fn target(app: &SolveApp, proj: &Proj, p: Pos2) -> Result<JointTarget, String> {
+/// What a click at `p` on the part or stock joins `point` of the jaws of vise `id` to, or why it
+/// can't.
+fn target(app: &SolveApp, proj: &Proj, p: Pos2, (id, point): (&str, JawPoint)) -> Result<JointTarget, String> {
     let made = made(app).ok_or_else(|| tr!("ui.cam.fix_join_wait").to_string())?;
     let (o, d) = proj.ray(p);
     let near = |q: [f64; 3]| proj.to_screen(q.into()).is_some_and(|s| s.distance(p) <= GRAB_RADIUS);
     let click = Click { origin: [o.x, o.y, o.z], direction: [d.x, d.y, d.z], near: &near };
     match joint_target(&app.session, &made.0, &click) {
-        Ok(Some(to)) => Ok(to),
+        Ok(Some(to)) => Ok(at_a_height_that_holds(&made.0, made.1, id, point, to)),
         Ok(None) => Err(tr!("ui.cam.fix_join_missed").to_string()),
         Err(why) => Err(shop_error(&why).to_string()),
     }
