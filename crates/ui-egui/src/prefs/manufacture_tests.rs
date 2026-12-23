@@ -198,6 +198,7 @@ fn a_cut_is_called_a_toolpath_or_an_operation_as_preferences_say() {
     h.frames(2);
     assert_eq!(tr!("cmd.cam.operation.create"), "New Operation");
     assert_eq!(solidcraft_ui_text::tr_by_id("ui.cam.operation_title"), "Operation");
+    assert_eq!(tr!("prefs.manufacture.mine_every"), "Every operation");
     assert_eq!(solidcraft_ui_text::tr_command("cam.operation.delete", "Delete Toolpath"), "Delete Operation");
     assert_eq!(tr!("ui.cam.setup_line", name = "Setup 1", offset = "G54", count = "3"), "Setup 1 · G54 · 3 operations");
     // A language with the word its own way, and one with neither, which reads as English.
