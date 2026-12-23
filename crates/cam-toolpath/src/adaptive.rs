@@ -1072,6 +1072,9 @@ fn long_axis(g: &Region2) -> Axis {
 /// How many places along a narrow region [`open_sided`] looks beside.
 const SIDE_STATIONS: usize = 9;
 
+/// The fewest of those places that can say: with only one or two in the stock it stays a slot.
+const SIDE_LOOKED: usize = 3;
+
 /// How much of a narrow region's length has air along one side of it before it is no slot.
 const SIDE_OPEN: f64 = 0.8;
 
@@ -1101,7 +1104,7 @@ fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2])
             }
         }
     }
-    Ok(looked > 0 && open.iter().any(|n| *n as f64 >= SIDE_OPEN * looked as f64))
+    Ok(looked >= SIDE_LOOKED && open.iter().any(|n| *n as f64 >= SIDE_OPEN * looked as f64))
 }
 
 /// `piece` cut like Fusion where it has narrow straight channels (George 2026-12-16): the fronts
@@ -4456,6 +4459,9 @@ mod tests {
         assert!(!open(&[below(-1.0, 25.0)]), "one wall ends part way");
         assert!(!open(&[below(-1.0, 21.0), above(19.0, 41.0)]), "half on either side");
         assert!(!open(&[]));
+        // The axis in the stock at two of the places only: too few to say.
+        let ring = Region2 { outer: rect(0.0, 0.0, 40.0, 2.0), holes: vec![rect(10.0, 0.5, 38.0, 1.5).reversed()] };
+        assert!(!open_sided(&solidcraft_kernel::backend::Solidcore, &ring, &axis, &[below(-1.0, 41.0)]).unwrap());
     }
 
     /// A way round an island between its ends and middle can cross a strip of stock not cut yet:
