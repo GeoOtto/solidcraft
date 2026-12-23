@@ -43,6 +43,28 @@ pub struct PrintRecord {
     /// The print's views laid over the model (`print.lay_views`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub laid: Vec<LaidView>,
+    /// How those units were told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_from: Option<UnitsFrom>,
+}
+
+/// How a print's units were told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitsFrom {
+    /// A person said.
+    Given,
+    /// Its values carry the other unit in brackets.
+    Bracketed,
+    /// Its notes name the unit.
+    Note,
+    /// It doesn't say, and the model's sizes fit in mm.
+    Model,
+    /// It doesn't say: inches.
+    Default,
+    /// A word a newer build saved: as when nothing was kept.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One view of the print laid over the side of the model it shows, as a canvas: the piece of the
@@ -122,6 +144,10 @@ pub struct PrintRow {
     /// value are filled in when the list is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<Box<Feature>>,
+    /// The units `listed` is in when they are not the record's: a row accepted or left off before
+    /// the print was read again in the other unit (Verify Vera, 2026-12-23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_units: Option<PrintUnits>,
 }
 
 /// The op that checks a print row: a setup (a ProShop op) or final inspection.
@@ -397,9 +423,12 @@ mod tests {
         }))
         .expect("a feature");
         let row = PrintRow { number: 3, listed: Some(Box::new(listed.clone())), ..PrintRow::default() };
-        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units: Some(PrintUnits::Inches), ..PrintRecord::default() };
+        let (units, units_from) = (Some(PrintUnits::Inches), Some(UnitsFrom::Default));
+        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units, units_from, ..PrintRecord::default() };
         let text = serde_json::to_string(&record).expect("written");
-        assert!(text.contains(r#""units":"in""#), "{text}");
+        assert!(text.contains(r#""units":"in","units_from":"default""#), "{text}");
+        let newer: PrintRecord = serde_json::from_str(&text.replace("\"default\"", "\"guessed\"")).expect("a newer build's word opens");
+        assert_eq!(newer.units_from, Some(UnitsFrom::Unknown));
         let back: PrintRecord = serde_json::from_str(&text).expect("read");
         assert_eq!(back, record);
         let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1,"rows":[{"number":3}]}"#).expect("read");

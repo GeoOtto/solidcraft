@@ -131,7 +131,7 @@ fn a_stop_in_a_3d_toolpath_is_an_error_not_a_finished_toolpath() {
         let (setup, op) = (&mfg.setups[si], &mfg.setups[si].operations[oi]);
         let make = |ask: bool| {
             let f = StopAtFixtures { ask, flag: std::sync::atomic::AtomicBool::new(false) };
-            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, Some(&f), Stop::on(&f.flag));
+            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, Some(&f), None, Stop::on(&f.flag));
             (got, f.flag.load(std::sync::atomic::Ordering::Relaxed))
         };
         let (whole, _) = make(false);
@@ -879,6 +879,98 @@ fn finishing_rides_over_a_capped_hole_instead_of_dropping_in() {
     assert!(in_hole(&t) >= 10.0 - 1e-6, "capped, nothing goes below the top over the hole: lowest {}", in_hole(&t));
     let said = t.findings.iter().any(|f| format!("{:?}", f.kind).contains("Rode over 1 opening"));
     assert!(said, "{:?}", t.findings);
+}
+
+/// A hole the stock still fills is passed over, and cut as the part shows it once it is drilled
+/// (part 7312-07, 2026-12-23): a 14 mm hole through a 40 mm plate, a 10 mm tool. A command that
+/// leaves the option out has it on, one that says no goes down the hole, and a round pocket too
+/// shallow for a hole is cut either way.
+#[test]
+fn finishing_passes_over_a_hole_until_it_is_drilled() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let mut cut = |x: f64, r: f64, deep: f64| {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": r, "height": deep, "base": [x, 20, 10], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        )
+    };
+    cut(15.0, 7.0, 10.0);
+    cut(42.0, 10.0, 3.0);
+    let mut drill = end_mill();
+    for (key, value) in
+        [("id", json!("T2")), ("number", json!(2)), ("kind", json!("drill")), ("diameter", json!(14.0)), ("shaft_diameter", json!(14.0))]
+    {
+        drill[key] = value;
+    }
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill(), drill]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let mut kind = json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "angle": 0.0, "tolerance": 0.1, "surfaces": [],
+        "boundary": {"boundary": "stock"},
+        "passes": {"top": 11.0, "bottom": 0.0, "stepdown": 2.0, "stepover": 3.0, "radial_stock_to_leave": 0.0,
+                   "axial_stock_to_leave": 0.0, "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0}});
+    let covered = add_op(&mut s, &setup, kind.clone());
+    kind["cover_undrilled"] = json!(false);
+    let open = add_op(&mut s, &setup, kind.clone());
+    let wall = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let i = (0..names.len())
+            .find(
+                |i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Cylinder { radius, .. }) if (radius - 7.0).abs() < 1e-9),
+            )
+            .unwrap();
+        format_geometry_ref("Part", &names[i])
+    };
+    kind["cover_undrilled"] = json!(true);
+    kind["surfaces"] = json!([{"faces": [wall], "role": {"role": "cut", "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0}}]);
+    let picked = add_op(&mut s, &setup, kind);
+    // The lowest cut near the hole's middle, near the shallow pocket's, and whether it was said.
+    let read = |s: &Session, op: &str| {
+        let (t, _, _) = toolpath_of(s, &s.world_state().unwrap(), op).unwrap();
+        let low = |x: f64| {
+            // Along each cut, not at its ends alone: one across a flat floor is a single long move.
+            t.moves
+                .windows(2)
+                .filter(|w| w[1].kind == MoveKind::Linear)
+                .flat_map(|w| {
+                    (0..=100).map(move |k| {
+                        let f = k as f64 / 100.0;
+                        [0, 1, 2].map(|c| w[0].to[c] + f * (w[1].to[c] - w[0].to[c]))
+                    })
+                })
+                .filter(|p| (p[0] - x).hypot(p[1] - 20.0) < 1.9)
+                .map(|p| p[2])
+                .fold(f64::INFINITY, f64::min)
+        };
+        let said = t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("1 hole(s) not drilled yet")));
+        (low(15.0), low(42.0), said)
+    };
+    let (hole, pocket, said) = read(&s, &covered);
+    assert!((10.0 - 1e-6..10.2).contains(&hole) && said, "still full: passed over and said ({hole}, {said})");
+    assert!((pocket - 7.0).abs() < 0.2, "a shallow round pocket is cut to its floor: {pocket}");
+    let (hole, _, said) = read(&s, &open);
+    assert!(hole < 9.0 && !said, "with the option off it goes in ({hole}, {said})");
+    let (hole, _, said) = read(&s, &picked);
+    assert!(hole < 9.0 && !said, "its own wall was picked: cut ({hole}, {said})");
+
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "before": covered, "spindle_rpm": 800.0, "cutting_feed": 80.0, "plunge_feed": 80.0,
+               "kind": {"kind": "three_axis", "strategy": "drill", "holes": [wall], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
+    );
+    let (hole, _, said) = read(&s, &covered);
+    assert!(hole < 9.0 && !said, "drilled: cut as the part shows it ({hole}, {said})");
 }
 
 /// Flats (George, 2026-12-10: "I also want it to detect where flats are"): the boss's top at 20

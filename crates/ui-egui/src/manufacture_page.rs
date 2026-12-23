@@ -12,10 +12,11 @@ use crate::ui_kit::BackingTooltipExt as _;
 /// Narrowest a picture button gets, points.
 const TILE: f32 = 70.0;
 
-/// What a picture button shows: an icon by name.
+/// What a picture button shows: an icon by name, or a small drawing of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Art<'a> {
     Icon(&'a str),
+    Drawn(fn(&egui::Painter, Rect)),
 }
 
 /// A picture button: its picture over its name.
@@ -66,8 +67,10 @@ fn tile(ui: &mut egui::Ui, tile: &Tile<'_>) -> bool {
     let line = if on || response.has_focus() { t.form_primary } else { t.control_border };
     ui.painter().rect(rect, t.control_radius, fill, t.control_border_stroke(line), egui::StrokeKind::Inside);
     let at = Rect::from_center_size(pos2(rect.center().x, rect.top() + t.space_6 + icon / 2.0), vec2(icon, icon));
-    let Art::Icon(icon) = tile.art;
-    solidcraft_ui_kit::tint::icon(ui.painter(), at, icon, 1.0);
+    match tile.art {
+        Art::Icon(icon) => solidcraft_ui_kit::tint::icon(ui.painter(), at, icon, 1.0),
+        Art::Drawn(draw) => draw(ui.painter(), at),
+    }
     let words = Rect::from_min_max(pos2(rect.left() + t.space_2, at.bottom()), rect.right_bottom() - vec2(t.space_2, t.space_2));
     let ink = if on { t.selected_ink } else { t.form_ink };
     // One line where it fits, else two smaller ones.
@@ -87,16 +90,18 @@ fn tile(ui: &mut egui::Ui, tile: &Tile<'_>) -> bool {
 }
 
 /// A form's head: its picture, then what `add` draws beside it (the name to type over, and a line
-/// under it).
+/// under it). What `add` draws has its own fixed id, so a line that comes and goes above the form
+/// leaves the cursor in the name.
 pub(crate) fn head<R>(ui: &mut egui::Ui, icon: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let t = Tokens::get();
     let side = ui_kit::row_height() * 2.0;
+    let known_by = ui.scope_id().with("cam_form_head");
     let out = ui
         .horizontal_top(|ui| {
             let (at, _) = ui.allocate_exact_size(vec2(side * 0.8, side), egui::Sense::hover());
             let shown = Rect::from_center_size(at.center(), vec2(side * 0.75, side * 0.75));
             solidcraft_ui_kit::tint::icon(ui.painter(), shown, icon, 1.0);
-            ui.vertical(add).inner
+            ui.vertical(|ui| ui.scope_builder(egui::UiBuilder::new().scope_id(known_by), add).inner).inner
         })
         .inner;
     ui.add_space(t.space_2);
@@ -140,6 +145,42 @@ pub(crate) fn section_with_tip(ui: &mut egui::Ui, words: &str, tip: &str) {
         ui.interact(at, ui.scope_id().with(("cam_section_tip", words)), egui::Sense::hover()).on_hover_text(tip);
     }
     crate::scenario::publish_target(&format!("cam:op-section:{words}"), at);
+}
+
+/// A row's control with small picture buttons at its end: `add` draws the control in the room left.
+/// Each button is its picture, its name and words, and whether it is lit; the place of the one
+/// pressed.
+pub(crate) fn with_ends<R>(ui: &mut egui::Ui, ends: &[End<'_>], add: impl FnOnce(&mut egui::Ui) -> R) -> (R, Option<usize>) {
+    let t = Tokens::get();
+    let all = ui.max_rect();
+    let side = all.height().min(all.width() / (ends.len() as f32 + 1.0));
+    let room = (side + t.space_4) * ends.len() as f32;
+    let field = Rect::from_min_max(all.min, pos2((all.right() - room).max(all.left()), all.bottom()));
+    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(field), add).inner;
+    let mut pressed = None;
+    for (i, end) in ends.iter().enumerate() {
+        let left = field.right() + t.space_4 + (side + t.space_4) * i as f32;
+        let at = Rect::from_min_size(pos2(left, all.top()), vec2(side, side));
+        if end.on {
+            ui.painter().rect_filled(at, t.control_radius, t.selected_bg);
+        }
+        let ink = end.on.then_some(t.selected_ink);
+        let button = ui.push_id(("row_end", end.target), |ui| ui_kit::icon_button_colored(ui, at, end.icon, end.help, ink)).inner;
+        crate::scenario::publish_target(end.target, at);
+        if button.clicked() {
+            pressed = Some(i);
+        }
+    }
+    (out, pressed)
+}
+
+/// A small picture button at a row's end ([`with_ends`]).
+pub(crate) struct End<'a> {
+    pub icon: &'a str,
+    pub help: &'a str,
+    pub on: bool,
+    /// Its name for the control channel.
+    pub target: &'a str,
 }
 
 /// Two boxes side by side, each label over its box.
@@ -216,6 +257,11 @@ pub(crate) fn picture_choice(ui: &mut egui::Ui, label: &str, options: &[&str], i
     ui_kit::with_labels_above(ui, |ui| {
         ui_kit::row(ui, label, |ui| ui_kit::segmented(ui, at, options, ui_kit::Segments { icons, proportional: false, ..Default::default() }));
     });
+}
+
+/// The mark on a box that follows the part, the stock or the fixture until it is typed in.
+pub(crate) fn follows(tip: &str) -> ui_kit::RowMark<'_> {
+    ui_kit::RowMark { icon: "link", tip, button: false }
 }
 
 /// A closed fold's line: the settings most often looked for in it, with their values.

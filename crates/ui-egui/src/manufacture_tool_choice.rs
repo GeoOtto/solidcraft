@@ -4,6 +4,7 @@
 //! 2026-12-23).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_engine::doc::Document;
@@ -33,6 +34,58 @@ pub(crate) struct ToolRow {
     pub(crate) find: String,
     /// Whether the list was open last frame: the find box takes the keyboard as it opens.
     open: bool,
+    /// The shop tools found last, kept until something they depend on changes.
+    found: Option<Found>,
+}
+
+/// The shop tools the open list shows: looking through every library each frame is slow on a
+/// laptop.
+#[derive(Clone, Debug)]
+struct Found {
+    /// What was looked through and for.
+    shop: Arc<Vec<ShopTool>>,
+    find: String,
+    unit: String,
+    strategy: StrategyChoice,
+    machine: Option<String>,
+    job: Vec<String>,
+    /// The first [`LISTED`], with their [`shelf::rank`], and how many more there are.
+    tools: Vec<(u8, ShopTool)>,
+    left: usize,
+}
+
+impl Found {
+    fn look(shop: &Arc<Vec<ShopTool>>, find: &str, doc: &Document, p: &Manufacture, machine: Option<&Machine>, strategy: StrategyChoice) -> Found {
+        let all = offered(shop, p, machine, strategy, |record| list::finds(doc, record, find));
+        Found {
+            left: all.len().saturating_sub(LISTED),
+            tools: all.into_iter().take(LISTED).map(|(rank, t)| (rank, t.clone())).collect(),
+            shop: Arc::clone(shop),
+            find: find.to_string(),
+            unit: crate::length_input::unit(doc).to_string(),
+            strategy,
+            machine: machine.map(|m| m.id.clone()),
+            job: p.tools.iter().map(|t| t.id.clone()).collect(),
+        }
+    }
+
+    /// Whether looking again would find the same.
+    fn holds(
+        &self,
+        shop: &Arc<Vec<ShopTool>>,
+        find: &str,
+        doc: &Document,
+        p: &Manufacture,
+        machine: Option<&Machine>,
+        strategy: StrategyChoice,
+    ) -> bool {
+        Arc::ptr_eq(&self.shop, shop)
+            && self.find == find
+            && self.unit == crate::length_input::unit(doc)
+            && self.strategy == strategy
+            && self.machine.as_deref() == machine.map(|m| m.id.as_str())
+            && self.job.iter().map(String::as_str).eq(p.tools.iter().map(|t| t.id.as_str()))
+    }
 }
 
 /// The shop tools `strategy` may use that are not in the job, with their [`shelf::rank`]: the
@@ -105,11 +158,12 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     let rows = tools.iter().filter(|t| found(t)).map(|t| (*t, tool_label(doc, t), None, Picked::Job(t.id.clone()))).collect();
                     group(ui, heading, id, rows);
                 }
-                let shop = offered(&tools, p, machine, strategy, |record| list::finds(doc, record, &state.find));
-                let left = shop.len().saturating_sub(LISTED);
-                let (its, rest): (Vec<_>, Vec<_>) = shop.into_iter().take(LISTED).partition(|(rank, _)| *rank != shelf::OTHER);
-                let rows = |tools: Vec<(u8, &'_ ShopTool)>| {
-                    let row = |(_, t): (u8, &ShopTool)| {
+                let kept = state.found.take().filter(|f| f.holds(&tools, &state.find, doc, p, machine, strategy));
+                let shop = kept.unwrap_or_else(|| Found::look(&tools, &state.find, doc, p, machine, strategy));
+                let left = shop.left;
+                let (its, rest): (Vec<_>, Vec<_>) = shop.tools.iter().partition(|(rank, _)| *rank != shelf::OTHER);
+                let rows = |tools: Vec<&(u8, ShopTool)>| {
+                    let row = |(_, t): &(u8, ShopTool)| {
                         let hover = format!("{}\n{}", list::name_of(&t.record), t.shown);
                         let linked = crate::manufacture_tool_picker::linked(&t.record, &t.library);
                         (t.tool.clone(), format!("{}  ({})", tool_label(doc, &t.tool), t.shown), hover, linked)
@@ -123,6 +177,7 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     let rows = tools.iter().map(|(t, label, hover, v)| (t, label.clone(), Some(hover.clone()), Picked::Shop(v.clone()))).collect();
                     group(ui, heading, id, rows);
                 }
+                state.found = Some(shop);
                 if left > 0 {
                     ui_kit::text(ui, &tr!("ui.cam_op_tools_more", count = &left.to_string()), ui_kit::Text::Note("cam_op_tools_more"));
                 }

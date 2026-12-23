@@ -287,6 +287,9 @@ impl LibraryPicker {
         if self.waiting.is_some() {
             return;
         }
+        if self.reload {
+            shelf::look_again(ctx);
+        }
         let from = shelf::ReadFrom { jobs: self.jobs.clone(), ..shelf::place(app, ctx) };
         let moved = self.folder.as_deref() != Some(from.folder.as_str());
         if !self.reload && !moved {
@@ -462,8 +465,8 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
     }
     ui_kit::search_field(ui, egui::Id::unique("cam_tools_pick_find"), &mut p.filter, tr!("ui.cam_tools_find_hint"));
     groups(ui, p);
-    range(ui, p);
     let doc = &app.session.doc;
+    range(ui, doc, p);
     let total = p.shown().len();
     let shown = p.found(doc);
     let count = shown.len();
@@ -614,8 +617,8 @@ fn groups(ui: &mut egui::Ui, p: &mut LibraryPicker) {
     });
 }
 
-/// "Diameter from __ to __".
-fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
+/// "Diameter from __ to __ in".
+fn range(ui: &mut egui::Ui, doc: &Document, p: &mut LibraryPicker) {
     let t = Tokens::get();
     line(ui, |ui| {
         for (label, value, help) in [
@@ -627,6 +630,7 @@ fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
                 ui.allocate_ui(egui::vec2(t.control_height * 2.6, ui_kit::row_height()), |ui| ui_kit::text_field_tip(ui, value, "", help));
             });
         }
+        ui.label(egui::RichText::new(crate::length_input::unit(doc)).size(t.font_label).color(t.form_dim));
     });
 }
 
@@ -635,13 +639,20 @@ fn range(ui: &mut egui::Ui, p: &mut LibraryPicker) {
 fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &mut LibraryPicker) {
     let t = Tokens::get();
     let side = ui_kit::row_height();
-    let columns = [
+    // A narrow panel keeps the tool's name: its library and stick-out wait in the hover.
+    let narrow = ui.available_width() < side * 14.0;
+    // The range above says the unit already where the heading has no room for it.
+    let diameter = if narrow { tr!("ui.cam_tools_column_diameter").to_owned() } else { list::diameter_heading(doc) };
+    let mut columns = vec![
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_add"), 0.1).icon_only().min_content_width(side * 0.8),
         ui_kit::Column::new(tr!("ui.cam_tools_column_name"), 1.0).flex().min_content_width(side * 3.0),
-        ui_kit::Column::new(tr!("ui.cam_tools_column_diameter"), 0.1).min_content_width(side * 1.9),
+        ui_kit::Column::new(&diameter, 0.1).min_content_width(side * 1.9),
         ui_kit::Column::new(tr!("ui.cam_tools_column_stick_out"), 0.1).min_content_width(side * 1.9),
         ui_kit::Column::new(tr!("ui.cam_tools_pick_column_t"), 0.1).min_content_width(side * 2.2),
     ];
+    if narrow {
+        columns.remove(3);
+    }
     let job_t: BTreeMap<&str, u32> = job.iter().filter_map(|t| Some((t["id"].as_str()?, number(t)?))).collect();
     let words = |ui: &mut egui::Ui, text: &str, ink: egui::Color32| {
         let rect = ui.available_rect_before_wrap();
@@ -668,11 +679,13 @@ fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &m
                     ui_kit::checkbox_at(ui, rect, &list::name_of(tool), &mut on);
                 });
                 cells.cell(|ui| {
-                    let from = (*one == 0 && !library.is_empty()).then_some((library, t.form_dim));
+                    let from = (*one == 0 && !narrow && !library.is_empty()).then_some((library, t.form_dim));
                     list::name_cell(ui, kind, &list::name_of(tool), was, from, false);
                 });
                 cells.cell(|ui| words(ui, &list::size_text(doc, &tool["diameter"]), t.form_ink));
-                cells.cell(|ui| words(ui, &list::size_text(doc, &tool["body_length"]), t.form_ink));
+                if !narrow {
+                    cells.cell(|ui| words(ui, &list::size_text(doc, &tool["body_length"]), t.form_ink));
+                }
                 cells.cell(|ui| {
                     if was {
                         ui_kit::text_field_tip(ui, pockets.entry(key.clone()).or_default(), "T", tr!("ui.cam_tools_pick_pocket_help"));
@@ -685,7 +698,8 @@ fn rows(ui: &mut egui::Ui, doc: &Document, job: &[Value], shown: &[usize], p: &m
             });
             // The hover says what a narrow panel cuts short.
             if line.hovered() {
-                tip(line.clone(), &format!("{} ({})\n{library}", list::name_of(tool), kind_label(kind)));
+                let reach = format!("{} {}", tr!("ui.cam_tools_column_stick_out"), list::size_text(doc, &tool["body_length"]));
+                tip(line.clone(), &format!("{} ({})\n{reach}\n{library}", list::name_of(tool), kind_label(kind)));
             }
             if line.clicked() {
                 on = !was;

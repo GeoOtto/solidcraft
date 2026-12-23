@@ -28,7 +28,6 @@
     "ui.cam.tenon_along": "Tenon runs along",
     "ui.cam.tenon_angle": "Flank angle from vertical",
     "ui.cam.tenon_height": "Tenon height",
-    "ui.cam.tenon_note": "Dovetail tenon under the blank:",
     "ui.cam.tenon_width": "Tenon width at the top"
   },
   "ar": {
@@ -60,7 +59,6 @@
     "ui.cam.tenon_along": "اتجاه اللسان على طول",
     "ui.cam.tenon_angle": "زاوية الجانب عن الرأسي",
     "ui.cam.tenon_height": "ارتفاع اللسان",
-    "ui.cam.tenon_note": "لسان ذيل الحمامة أسفل الخامة:",
     "ui.cam.tenon_width": "عرض اللسان من الأعلى"
   },
   "de": {
@@ -92,7 +90,6 @@
     "ui.cam.tenon_along": "Zapfen verläuft entlang",
     "ui.cam.tenon_angle": "Flankenwinkel zur Senkrechten",
     "ui.cam.tenon_height": "Zapfenhöhe",
-    "ui.cam.tenon_note": "Schwalbenschwanzzapfen unter dem Rohteil:",
     "ui.cam.tenon_width": "Zapfenbreite oben"
   },
   "he": {
@@ -124,7 +121,6 @@
     "ui.cam.tenon_along": "הזיז לאורך",
     "ui.cam.tenon_angle": "זווית הדופן מהאנך",
     "ui.cam.tenon_height": "גובה הזיז",
-    "ui.cam.tenon_note": "זיז זנב יונה מתחת לגלם:",
     "ui.cam.tenon_width": "רוחב הזיז למעלה"
   },
   "ja": {
@@ -156,7 +152,6 @@
     "ui.cam.tenon_along": "ほぞの方向",
     "ui.cam.tenon_angle": "垂直からの側面角度",
     "ui.cam.tenon_height": "ほぞの高さ",
-    "ui.cam.tenon_note": "素材下面のアリほぞ:",
     "ui.cam.tenon_width": "ほぞの上部幅"
   },
   "ko": {
@@ -188,7 +183,6 @@
     "ui.cam.tenon_along": "장부 방향",
     "ui.cam.tenon_angle": "수직 기준 측면 각도",
     "ui.cam.tenon_height": "장부 높이",
-    "ui.cam.tenon_note": "소재 아래의 도브테일 장부:",
     "ui.cam.tenon_width": "장부 상단 너비"
   },
   "vi": {
@@ -220,7 +214,6 @@
     "ui.cam.tenon_along": "Mộng chạy dọc theo",
     "ui.cam.tenon_angle": "Góc sườn so với phương đứng",
     "ui.cam.tenon_height": "Chiều cao mộng",
-    "ui.cam.tenon_note": "Mộng đuôi én dưới phôi:",
     "ui.cam.tenon_width": "Chiều rộng mộng ở đỉnh"
   },
   "zh": {
@@ -252,7 +245,6 @@
     "ui.cam.tenon_along": "榫的方向",
     "ui.cam.tenon_angle": "侧面与竖直方向夹角",
     "ui.cam.tenon_height": "榫高度",
-    "ui.cam.tenon_note": "毛坯底部的燕尾榫:",
     "ui.cam.tenon_width": "榫顶部宽度"
   }
 }

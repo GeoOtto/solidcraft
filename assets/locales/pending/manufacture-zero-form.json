@@ -16,7 +16,6 @@
     "ui.cam.zero_pick_remove_tip": "Takes this pick out of the list.",
     "ui.cam.zero_picks_full": "A zero takes at most {most} picks. Remove one first.",
     "ui.cam.zero_picks_none": "Pick what zero sits on: faces, edges, a corner, a side of the stock, or a fixture's own places.",
-    "ui.cam.zero_pinned": "These picks pin zero.",
     "ui.cam.zero_stock_add": "From the stock",
     "ui.cam.zero_stock_add_button": "Add this side of the stock",
     "ui.cam.zero_stock_back": "Stock: back side",

@@ -1,7 +1,7 @@
 //! Quick measurement (#7000): what the selection measures, in the view's bottom right corner above
 //! History, so a simple size needs no Measure tool. One item gives the Measure tool's rows (an
-//! edge's length, Ø and R for a round one, a face's area and perimeter, a point's position); two
-//! give their distance and angle, two edges or sketch curves their total length as well (#6560);
+//! edge's length, Ø and R for a round one, a face's area and perimeter, a point's position), a
+//! cylindrical face just its Ø and length; two give their distance and angle, two edges or sketch curves their total length as well (#6560);
 //! several edges or several faces their count and total length or area. A whole circle picked as
 //! the pieces of its rim is one edge.
 //! Computed off the window thread from a copy of the session ([`Session::measure_items`]) whenever
@@ -25,7 +25,7 @@ const MAX_SUMMED: usize = 200;
 pub struct QuickMeasure {
     /// The selection and design the measurement is for.
     key: Option<Key>,
-    job: Option<std::sync::mpsc::Receiver<Option<Value>>>,
+    job: Option<Job>,
     result: Option<Value>,
     /// The X, Y and Z distances are open (a click on the readout of a distance opens them).
     details: bool,
@@ -33,12 +33,34 @@ pub struct QuickMeasure {
     pub(crate) labels: crate::canvas::MeasureLabels,
 }
 
-#[derive(Clone, PartialEq)]
+/// A measurement under way. Dropped (the selection changed, or was cleared) it stops, so picking
+/// one thing after another never leaves old measurements running beside the new one.
+struct Job {
+    result: std::sync::mpsc::Receiver<Option<Value>>,
+    stop: solidcraft_kernel::Stop,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
+}
+
 struct Key {
     selection: Vec<Sel>,
     document_id: String,
     doc: usize,
     model_revision: u64,
+}
+
+impl Key {
+    /// Is this the selection and design now? Asked every frame, so it copies nothing.
+    fn is_now(&self, app: &SolveApp) -> bool {
+        self.model_revision == app.session.model_revision()
+            && self.doc == std::sync::Arc::as_ptr(&app.session.doc) as usize
+            && self.document_id == app.session.document_id
+            && self.selection == app.session.selection
+    }
 }
 
 impl QuickMeasure {
@@ -101,22 +123,23 @@ fn measurable(sel: &Sel) -> bool {
 
 /// Each frame: start measuring a selection that changed, take a measurement that is in.
 pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
-    let selection: Vec<Sel> = app.session.selection.iter().filter(|s| measurable(s)).cloned().collect();
-    if !wanted(app) || selection.is_empty() || selection.len() != app.session.selection.len() {
+    let selection = &app.session.selection;
+    // A selection too big to measure is not looked through either: this runs every frame.
+    if !wanted(app) || selection.is_empty() || selection.len() > MAX_SUMMED || !selection.iter().all(measurable) {
         app.quick_measure = QuickMeasure::default();
         return;
     }
-    let key = Key {
-        selection,
-        document_id: app.session.document_id.clone(),
-        doc: std::sync::Arc::as_ptr(&app.session.doc) as usize,
-        model_revision: app.session.model_revision(),
-    };
-    if app.quick_measure.key.as_ref() != Some(&key) {
+    if !app.quick_measure.key.as_ref().is_some_and(|key| key.is_now(app)) {
+        let key = Key {
+            selection: selection.clone(),
+            document_id: app.session.document_id.clone(),
+            doc: std::sync::Arc::as_ptr(&app.session.doc) as usize,
+            model_revision: app.session.model_revision(),
+        };
         app.quick_measure = QuickMeasure { job: start(app, &key.selection), key: Some(key), ..QuickMeasure::default() };
     }
     if let Some(job) = &app.quick_measure.job {
-        match job.try_recv() {
+        match job.result.try_recv() {
             Ok(result) => {
                 app.quick_measure.result = result;
                 app.quick_measure.job = None;
@@ -128,12 +151,14 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 /// Measure `selection` on a copy of the session, off the window thread.
-fn start(app: &SolveApp, selection: &[Sel]) -> Option<std::sync::mpsc::Receiver<Option<Value>>> {
-    let session = app.session.scratch();
+fn start(app: &SolveApp, selection: &[Sel]) -> Option<Job> {
+    let stop = solidcraft_kernel::Stop::new();
+    let session = app.session.scratch_until(stop.clone());
     let selection = selection.to_vec();
     let (tx, rx) = std::sync::mpsc::channel();
+    let stopped = stop.clone();
     let measure = move || {
-        let _ = tx.send(measure(&session, &selection));
+        let _ = tx.send(stopped.within(|| measure(&session, &selection, &stopped)));
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -141,7 +166,7 @@ fn start(app: &SolveApp, selection: &[Sel]) -> Option<std::sync::mpsc::Receiver<
     }
     #[cfg(target_arch = "wasm32")]
     measure();
-    Some(rx)
+    Some(Job { result: rx, stop })
 }
 
 /// One or two items as the Measure tool measures them; more, their count and total length (edges
@@ -149,11 +174,11 @@ fn start(app: &SolveApp, selection: &[Sel]) -> Option<std::sync::mpsc::Receiver<
 /// their total length, beside their distance and angle (#6560). A whole circle picked as the
 /// pieces of its rim is one edge: alone it measures as that circle, among others it counts once.
 /// `None`: nothing to show.
-fn measure(session: &solidcraft_engine::Session, selection: &[Sel]) -> Option<Value> {
+fn measure(session: &solidcraft_engine::Session, selection: &[Sel], stop: &solidcraft_kernel::Stop) -> Option<Value> {
     let lengths = selection.iter().all(|s| matches!(s, Sel::Edge { .. } | Sel::SketchCurve { .. } | Sel::ExternalSketchCurve { .. }));
     if selection.len() <= 2 {
         if selection.len() == 2 && lengths {
-            let edges = distinct_edges(session, selection)?;
+            let edges = distinct_edges(session, selection, stop)?;
             if let [(only, _)] = edges.as_slice() {
                 // Both halves of one circle's rim: the circle itself.
                 let r = session.measure_items(std::slice::from_ref(*only));
@@ -175,11 +200,14 @@ fn measure(session: &solidcraft_engine::Session, selection: &[Sel]) -> Option<Va
         return None;
     }
     if lengths {
-        let edges = distinct_edges(session, selection)?;
+        let edges = distinct_edges(session, selection, stop)?;
         return Some(json!({"count": edges.len(), "total_length_mm": edges.iter().map(|(_, length)| length).sum::<f64>()}));
     }
     let mut total = 0.0;
     for sel in selection {
+        if stop.is_stopped() {
+            return None;
+        }
         let r = session.measure_items(std::slice::from_ref(sel));
         total += r.get("items").and_then(|items| items.get(0))?["area_mm2"].as_f64()?;
     }
@@ -191,10 +219,13 @@ fn measure(session: &solidcraft_engine::Session, selection: &[Sel]) -> Option<Va
 /// the whole circle). Two picks are the
 /// same circle when they are whole circles of one body with the same centre, axis and radius, as
 /// the engine measures them: exact geometry, not the display mesh.
-fn distinct_edges<'a>(session: &solidcraft_engine::Session, selection: &'a [Sel]) -> Option<Vec<(&'a Sel, f64)>> {
+fn distinct_edges<'a>(session: &solidcraft_engine::Session, selection: &'a [Sel], stop: &solidcraft_kernel::Stop) -> Option<Vec<(&'a Sel, f64)>> {
     let mut circles: Vec<(Option<&str>, [f64; 3], [f64; 3], f64)> = Vec::new();
     let mut edges = Vec::new();
     for sel in selection {
+        if stop.is_stopped() {
+            return None;
+        }
         let r = session.measure_items(std::slice::from_ref(sel));
         let it = r.get("items").and_then(|items| items.get(0))?;
         let length = it["length_mm"].as_f64().or_else(|| it["circumference"].as_f64()).or_else(|| it["arc_length"].as_f64())?;
@@ -233,8 +264,8 @@ fn triple(v: &Value) -> Option<[f64; 3]> {
 }
 
 /// One measured item's rows, each "label  value": Ø, R and the length of a round one (its
-/// circumference, or an arc's length and angle), a slot's sizes, a straight edge's length, a face's
-/// area and perimeter, a point's position. The Measure tool lists the same.
+/// circumference, or an arc's length and angle), a cylinder's length along its axis, a slot's sizes,
+/// a straight edge's length, a face's area and perimeter, a point's position. The Measure tool lists the same.
 pub(crate) fn item_lines(app: &SolveApp, it: &Value) -> Vec<String> {
     item_lines_with_units(app, it, false)
 }
@@ -247,6 +278,9 @@ pub(crate) fn item_lines_with_units(app: &SolveApp, it: &Value, dual: bool) -> V
     if it.get("diameter").is_some() {
         lines.push(format!("Ø  {}", mm(&it["diameter"])));
         lines.push(format!("R  {}", mm(&it["radius"])));
+        if is_cylinder(it) && it.get("length_mm").is_some() {
+            lines.push(format!("{}  {}", tr!("Length"), mm(&it["length_mm"])));
+        }
         if it.get("circumference").is_some() {
             lines.push(format!("{}  {}", tr!("Circumference"), mm(&it["circumference"])));
         } else if let Some(a) = it["angle_deg"].as_f64() {
@@ -295,6 +329,31 @@ pub(crate) fn item_lines_with_units(app: &SolveApp, it: &Value, dual: bool) -> V
     lines
 }
 
+/// Is a measured item a cylindrical face (a hole, a boss, a fillet along a straight edge)?
+fn is_cylinder(it: &Value) -> bool {
+    it["type"].as_str() == Some("face") && it["round"].as_str() == Some("cylinder")
+}
+
+/// A cylindrical face's rows in the corner: its diameter and length, which is what a hole or a
+/// boss is known by. One that does not go all the way round (a fillet, a slot's end) keeps its
+/// radius too, and a slot its sizes. The Measure tool lists the rest.
+fn cylinder_lines(app: &SolveApp, it: &Value) -> Vec<(String, String)> {
+    let row = |label: &str, v: &Value| v.as_f64().map(|x| (label.to_string(), crate::prefs::show_mm(app, x, 1)));
+    let part_way = it.get("circumference").is_none();
+    let slot = it.get("slot").unwrap_or(&Value::Null);
+    [
+        row("Ø", &it["diameter"]),
+        row("R", &it["radius"]).filter(|_| part_way),
+        row(tr!("Length"), &it["length_mm"]),
+        row(tr!("Slot width"), &slot["width"]),
+        row(tr!("Centre to centre"), &slot["center_distance"]),
+        row(tr!("Overall length"), &slot["overall_length"]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The label of a pair's centre distance: from a straight edge to a circle's centre, or
 /// centre to centre.
 pub(crate) fn centre_distance_label(r: &Value) -> &'static str {
@@ -322,6 +381,9 @@ fn lines(app: &SolveApp, r: &Value) -> Vec<(String, String)> {
     }
     let items = r["items"].as_array().map(Vec::as_slice).unwrap_or_default();
     if let [one] = items {
+        if is_cylinder(one) {
+            return cylinder_lines(app, one);
+        }
         return item_lines(app, one).into_iter().map(split).collect();
     }
     let mut rows = Vec::new();

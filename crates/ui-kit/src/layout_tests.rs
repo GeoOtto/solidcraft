@@ -996,3 +996,29 @@ fn a_box_keeps_the_cursor_when_its_mark_arrives() {
     }
     assert_eq!(frame(None, vec![]).matches('5').count(), 4);
 }
+
+/// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
+/// side by side; outside it nothing changes.
+#[test]
+fn labels_above_give_the_control_the_rows_whole_width() {
+    let ctx = context();
+    let control = |above: bool| {
+        let (mut width, mut top) = (0.0, 0.0);
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                let start = ui.next_widget_position().y;
+                let mut add = |ui: &mut egui::Ui| {
+                    row(ui, "Spindle (rpm)", |ui| {
+                        (width, top) = (ui.max_rect().width(), ui.max_rect().top() - start);
+                    })
+                };
+                if above { with_labels_above(ui, add) } else { add(ui) }
+            })
+        });
+        (width, top)
+    };
+    let (beside, over) = (control(false), control(true));
+    assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
+    assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
+}

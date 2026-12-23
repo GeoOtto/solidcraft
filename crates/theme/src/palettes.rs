@@ -542,7 +542,7 @@ impl Tokens {
         t.form_success_fill = Color32::from_rgb(44, 74, 51);
         t.card_fill = Color32::from_rgba_unmultiplied_const(255, 255, 255, 14);
         t.toolpath_moves = [
-            Color32::from_rgb(80, 150, 255),
+            Color32::from_rgb(20, 105, 255),
             Color32::from_rgb(255, 90, 90),
             Color32::from_rgb(185, 130, 255),
             Color32::from_rgb(70, 210, 110),

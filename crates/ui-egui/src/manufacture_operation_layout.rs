@@ -115,13 +115,9 @@ pub(crate) fn pick_type(ui: &mut egui::Ui, now: Option<StrategyChoice>, find: &m
 pub(crate) fn header(ui: &mut egui::Ui, form: &mut OperationForm) -> bool {
     page::head(ui, picture(form.strategy), |ui| {
         let help = tr!("ui.cam_op_tip_name");
-        // Its own fixed id, so a line that comes and goes above the form leaves the cursor in it.
-        let known_by = egui::UiBuilder::new().scope_id(ui.scope_id().with("cam_op_name"));
-        ui.scope_builder(known_by, |ui| {
-            ui_kit::named_control(ui, tr!("ui.cam_op_name"), |ui| {
-                ui.spacing_mut().text_edit_width = ui.available_width();
-                ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
-            })
+        ui_kit::named_control(ui, tr!("ui.cam_op_name"), |ui| {
+            ui.spacing_mut().text_edit_width = ui.available_width();
+            ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
         });
         page::head_line(ui, form.strategy.label(), tr!("ui.cam_op_change_type"), "swap", tr!("ui.cam_op_tip_change_type"), "cam:op-change-type")
     })
@@ -302,7 +298,6 @@ fn take_chip(doc: &Document, form: &mut OperationForm, size: ToolSize) {
     form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
 }
 
-/// A linked box, marked while it doesn't read. True while the keyboard is in it.
 /// The word in an empty box that a tool sets: George, 2026-12-23: "nothing is blank by default".
 pub(crate) fn empty_word(doc: &Document, form: &OperationForm) -> &'static str {
     if doc.manufacture.tool(&form.tool).is_none() { tr!("ui.cam_op_tool_none") } else { tr!("ui.cam_op_no_value") }
@@ -313,6 +308,7 @@ fn no_size_word(doc: &Document, form: &OperationForm) -> &'static str {
     if doc.manufacture.tool(&form.tool).is_none() { tr!("ui.cam_op_tool_none") } else { tr!("ui.cam_feeds_unavailable") }
 }
 
+/// A linked box, marked while it doesn't read. True while the keyboard is in it.
 fn linked_box(ui: &mut egui::Ui, label: &str, help: &str, text: &mut String, reads: bool) -> bool {
     let flagged = !reads && !text.trim().is_empty();
     tip(ui, help, |ui| page::typed_in(ui, |ui| ui_kit::checked_expr_row(ui, label, text, tr!("ui.cam_op_no_value"), flagged)))

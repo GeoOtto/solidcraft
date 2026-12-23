@@ -408,16 +408,18 @@ fn faded(c: Color32) -> Color32 {
     c.gamma_multiply(0.35)
 }
 
-/// Points the model scene holds for all toolpaths' moves at feed at most; past it the rest is
+/// Points the model scene holds for all toolpaths' moves at most; past it the rest is
 /// left out (64 MB of lines on the graphics card).
 const MAX_SCENE_POINTS: usize = 2_000_000;
 
-/// What the model scene draws of the toolpaths: their moves at feed, as lines on the graphics
+/// What the model scene draws of the toolpaths: their moves, as lines on the graphics
 /// card, kept while the camera moves. Before 2026-12-17 every point of every shown toolpath was
 /// projected and its line re-made on the processor on every frame, so a 3D toolpath of a few
 /// hundred thousand points made each frame of an orbit, pan or zoom crawl (George, on
 /// 102936-3262-0002: "this is really choppy ... when trying to move the part around and zoom in
-/// and out"). Rapids (dashed), finding marks and the tool axis stay in [`paint`]: they are few.
+/// and out"). Rapids, dashed, went the same way on
+/// 2026-12-23: a finishing toolpath has thousands. Finding marks and the tool axis stay in
+/// [`paint`]: they are few.
 #[derive(Clone, Default)]
 struct ScenePlan {
     /// The design the plan was made for.
@@ -436,7 +438,7 @@ thread_local! {
     static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Whether the model scene on the graphics card draws the toolpaths' moves at feed (without a
+/// Whether the model scene on the graphics card draws the toolpaths' moves (without a
 /// card, as in tests, [`paint`] draws them all).
 fn drawn_on_card(app: &SolveApp) -> bool {
     app.viewport.gpu.is_some()
@@ -481,7 +483,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> u64 {
     SCENE_PLAN.with_borrow(|plan| plan.as_ref().filter(|p| p.document == app.session.document_id).map_or(0, |p| p.key))
 }
 
-/// The shown toolpaths' moves at feed into the model scene, drawn over everything as they were
+/// The shown toolpaths' moves into the model scene, drawn over everything as they were
 /// when drawn on the processor ([`prepare`] says which and how).
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     let Some(plan) = SCENE_PLAN.with_borrow(|plan| plan.clone()).filter(|p| p.document == app.session.document_id) else { return };
@@ -490,7 +492,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     for (paths, look) in &plan.drawn {
         let shade = |c: Color32| if look.faded { faded(c) } else { c };
         let width = look.cut * plan.ppp;
-        for path in paths.iter().filter(|p| !p.rapid) {
+        for path in paths.iter() {
             if budget < path.points.len() {
                 return;
             }
@@ -502,7 +504,11 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
             let c = sc.color(crate::viewport::c4(shade(colour)));
             for w in path.points.windows(2) {
                 if let [a, b] = w {
-                    sc.line(a.to_f32(), b.to_f32(), c, width, true);
+                    if path.rapid {
+                        sc.dashed_line(a.to_f32(), b.to_f32(), c, look.rapid * plan.ppp, RAPID_DASH.map(|l| l * plan.ppp));
+                    } else {
+                        sc.line(a.to_f32(), b.to_f32(), c, width, true);
+                    }
                 }
             }
         }
@@ -530,7 +536,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     // The open form's toolpath while a newer one is being made: faded, as out of date.
     let stale = draft_shown(app).filter(|(_, current)| !current).map(|(d, _)| d.operation);
     // Saved operations' out-of-date toolpaths: faded, under the current ones, until made again.
-    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()).filter(|p| !on_card || p.rapid) {
+    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()).filter(|_| !on_card) {
         if budget < path.points.len() {
             return;
         }
@@ -542,7 +548,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         let mut look = look(picked.as_deref(), &tp.operation);
         look.faded |= stale.as_deref() == Some(tp.operation.as_str());
         let shade = |c: Color32| if look.faded { faded(c) } else { c };
-        for path in tp.paths.iter().filter(|p| !on_card || p.rapid) {
+        for path in tp.paths.iter().filter(|_| !on_card) {
             if budget < path.points.len() {
                 return;
             }
@@ -672,6 +678,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::DeepFirstCut { over, depth } => tr!("ui.cam.finding.deep_first_cut", depth = &write(*depth), over = &write(*over)).to_string(),
         FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {
             tr!("ui.cam.finding.import_cuts_deeper", by = &write(*by), cell = &write(*cell)).to_string()
         }
@@ -725,7 +732,7 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
         return r.interact(egui::Sense::click()).clicked();
     }
     let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
-    crate::manufacture_warnings::summary_line(app, ui, of, &warning_lines(app, operation))
+    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings_of(app, operation)))
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's
@@ -785,13 +792,16 @@ fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::V
     painter.arrow(a, v * (AXIS_ARROW / l), stroke);
 }
 
+/// A rapid's dash and the gap after it, points.
+const RAPID_DASH: [f32; 2] = [6.0, 4.0];
+
 fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, stroke: Stroke) {
     // A point behind the eye breaks the line there.
     let mut run: Vec<Pos2> = Vec::with_capacity(path.points.len());
     let flush = |run: &mut Vec<Pos2>| {
         if run.len() >= 2 {
             if path.rapid {
-                painter.extend(egui::Shape::dashed_line(run, stroke, 6.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(run, stroke, RAPID_DASH[0], RAPID_DASH[1]));
             } else {
                 painter.add(egui::Shape::line(std::mem::take(run), stroke));
             }

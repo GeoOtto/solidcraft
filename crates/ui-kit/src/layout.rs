@@ -29,13 +29,6 @@ pub fn with_label_icons<R>(ui: &mut Ui, icons: fn(&str) -> Option<&'static str>,
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_ICONS, LabelIcons(icons))), add).inner
 }
 
-/// Within `add`, every labelled row stacks: its label is a small line over a control the full
-/// width of the row, so two or more rows fit side by side in a narrow panel. Handles, label
-/// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
-pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
-}
-
 /// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
 const STEADY_ROWS: &str = "sc_steady_rows";
 
@@ -62,6 +55,13 @@ fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
         *count - 1
     });
     Some(row.with(before))
+}
+
+/// Within `add`, every labelled row stacks: its label is a small line over a control the full
+/// width of the row, so two or more rows fit side by side in a narrow panel. Handles, label
+/// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
+pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
 }
 
 /// Whether rows here are inside [`with_label_icons`].

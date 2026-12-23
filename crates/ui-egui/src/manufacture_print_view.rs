@@ -412,7 +412,7 @@ fn page_with_tags(
         let fill = if shine { *colour } else { t.paper_white };
         let ink = if shine { t.paper_white } else { t.paper_ink };
         painter.circle(*centre, TAG_RADIUS, fill, egui::Stroke::new(if shine { 2.5 } else { 1.5 }, *colour));
-        painter.text(*centre, egui::Align2::CENTER_CENTER, number.to_string(), egui::FontId::proportional(TAG_RADIUS * 1.1), ink);
+        painter.text(*centre, egui::Align2::CENTER_CENTER, number.to_string(), egui::FontId::proportional(t.font_badge), ink);
     }
     if linked.hovered.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

@@ -30,6 +30,11 @@ use crate::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, ToolpathError};
 /// and straightened inside them ([`waterline::level`]), so it steps in and out by up to a cell's
 /// diagonal. The fit may leave out that much more.
 const STEPS: f64 = 1.5;
+/// Cells more than this many tolerances wide are said.
+const COARSE_CELL: f64 = 1.5;
+/// Said where a very big area is read in cells that coarse.
+pub const COARSE_NOTE: &str =
+    "This area is very big, so its walls may keep up to {} more stock than asked, and slots less than {} wider than the tool are left";
 
 /// Most levels one operation may make.
 pub const MAX_LEVELS: usize = 2000;
@@ -500,7 +505,7 @@ fn rough_with<K: Regions + Sync>(
     // What a job on another thread is given: the flag without the progress report, which stays on
     // this thread.
     let flag = surface_stop.flag();
-    let outlines = Outlines::default();
+    let outlines = Outlines::new();
     let sums = Sums::default();
     let rests = Rests::default();
     let job =
@@ -797,19 +802,59 @@ impl Sums {
 /// The tool-fit outlines worked out so far in one roughing, by height, slack and area, shared by
 /// the levels' threads. An outline is the same whoever works it out, so which thread's is kept
 /// changes nothing.
-#[derive(Default)]
-struct Outlines(std::sync::Mutex<std::collections::HashMap<[u64; 6], std::sync::Arc<waterline::Level>>>);
+struct Outlines {
+    held: std::sync::Mutex<std::collections::HashMap<[u64; 6], std::sync::Arc<waterline::Level>>>,
+    /// The cells of the grids being read now, and the bell for a level waiting to read its own.
+    reading: std::sync::Mutex<f64>,
+    done: std::sync::Condvar,
+    /// The cores the whole roughing has.
+    cores: usize,
+}
+
+/// Most grid cells read at the same time over all the levels, some 5 bytes each: about 200 MB
+/// (George, 2026-12-23: a 30 in part on an 8 GB laptop took it to 90% of its memory). A level
+/// whose grid would go over it waits, and its reading then has the cores of those that wait; one
+/// on its own is read however big it is.
+const CELLS_AT_ONCE: f64 = 40.0e6;
 
 impl Outlines {
+    /// For a roughing with the cores a call made now, on this thread, would use.
+    fn new() -> Outlines {
+        let cores = solidcraft_cam_par::threads();
+        Outlines { held: Default::default(), reading: Default::default(), done: Default::default(), cores }
+    }
     fn get(&self, key: [u64; 6]) -> Option<std::sync::Arc<waterline::Level>> {
-        self.0.lock().ok()?.get(&key).cloned()
+        self.held.lock().ok()?.get(&key).cloned()
     }
     fn keep(&self, key: [u64; 6], level: waterline::Level) -> std::sync::Arc<waterline::Level> {
         let level = std::sync::Arc::new(level);
-        if let Ok(mut held) = self.0.lock() {
+        if let Ok(mut held) = self.held.lock() {
             held.insert(key, level.clone());
         }
         level
+    }
+    /// Runs `read`, which reads a grid of `cells`, once there is room for it ([`CELLS_AT_ONCE`]).
+    /// What it reads is the same however long it waits.
+    fn read<R>(&self, cells: f64, read: impl FnOnce() -> R) -> R {
+        /// Gives the cells back, also when the reading panics.
+        struct Room<'a>(&'a Outlines, f64);
+        impl Drop for Room<'_> {
+            fn drop(&mut self) {
+                let mut reading = self.0.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                *reading = (*reading - self.1).max(0.0);
+                self.0.done.notify_all();
+            }
+        }
+        let cells = if cells.is_finite() { cells.max(1.0).ceil() } else { 1.0 };
+        let mut reading = self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *reading > 0.0 && *reading + cells > CELLS_AT_ONCE {
+            reading = self.done.wait(reading).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *reading += cells;
+        drop(reading);
+        let _room = Room(self, cells);
+        let at_once = (CELLS_AT_ONCE / cells).max(1.0) as usize;
+        solidcraft_cam_par::with_threads((self.cores / at_once).max(solidcraft_cam_par::threads()), read)
     }
 }
 
@@ -1053,6 +1098,12 @@ impl<K: Regions + Sync> Job<'_, K> {
         let reach = if outside.is_some() { 2.0 * cutter.radius + 2.0 * TOL_LINK } else { 0.0 };
         let (at_lo, at_hi) = extent_of(bounds).unwrap_or((lo, hi));
         let (at_lo, at_hi) = ([at_lo[0] - reach, at_lo[1] - reach], [at_hi[0] + reach, at_hi[1] + reach]);
+        let cell = waterline::cell_for(at_lo, at_hi, cell);
+        if cell > COARSE_CELL * s.tolerance {
+            // The outline stands in from the exact one by up to a cell and its diagonal.
+            let more = cell * (1.0 + std::f64::consts::SQRT_2);
+            out.findings.push(Finding { at: [at_lo[0], at_lo[1], z], kind: FindingKind::note(COARSE_NOTE, &[more, 2.0 * more]) });
+        }
         let entry = Entry {
             from,
             ramp_angle: s.ramp_angle,
@@ -1074,7 +1125,11 @@ impl<K: Regions + Sync> Job<'_, K> {
             let key = [z, slack, at_lo[0], at_lo[1], at_hi[0], at_hi[1]].map(f64::to_bits);
             let level = match outlines.get(key) {
                 Some(level) => level,
-                None => outlines.keep(key, waterline::level_quick(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?),
+                None => {
+                    let cells = (at_hi[0] - at_lo[0]) / cell * ((at_hi[1] - at_lo[1]) / cell);
+                    let read = || waterline::level_quick(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop);
+                    outlines.keep(key, outlines.read(cells, read)?)
+                }
             };
             sums.lap(&mut t, if k == 0 { "part outline at the level" } else { "part outline, coarser try" });
             if k == 0
@@ -1677,5 +1732,39 @@ impl<K: Regions + Sync> Job<'_, K> {
             bounds.to_vec()
         };
         Ok(Some(Beside { cover, fixture_cover, near, checked }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Big grids are read a few at a time however many levels ask at once, one over the bound on
+    /// its own, and a reading that panics gives its room back.
+    #[test]
+    fn big_grids_wait_for_room() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        let outlines = Outlines::new();
+        let (now, most) = (AtomicU64::new(0), AtomicU64::new(0));
+        let read = |cells: f64| {
+            outlines.read(cells, || {
+                let all = now.fetch_add(cells as u64, SeqCst) + cells as u64;
+                most.fetch_max(all, SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                now.fetch_sub(cells as u64, SeqCst);
+                all
+            })
+        };
+        std::thread::scope(|sc| {
+            for k in 0..12 {
+                sc.spawn(move || read([15.0e6, 24.0e6, 3.0e6][k % 3]));
+            }
+        });
+        assert!(most.load(SeqCst) <= CELLS_AT_ONCE as u64, "{most:?}");
+        assert_eq!(read(3.0 * CELLS_AT_ONCE), 3 * CELLS_AT_ONCE as u64);
+        let fell = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outlines.read(CELLS_AT_ONCE, || panic!("a reading that fails"))));
+        assert!(fell.is_err());
+        assert_eq!(read(CELLS_AT_ONCE), CELLS_AT_ONCE as u64);
+        read(f64::NAN);
     }
 }

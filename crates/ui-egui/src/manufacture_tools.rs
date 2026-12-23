@@ -514,6 +514,8 @@ pub struct ToolsWindow {
     /// it was read for (the folder and the job's tools), so it is read again only when they change,
     /// when the panel opens and when asked.
     pub drift: Option<(u64, std::collections::BTreeMap<String, Value>)>,
+    /// The next `drift`, being read.
+    pub(crate) drift_wait: Option<DriftWait>,
     /// The shared libraries' names, read with `drift`: a job tool can be saved into one.
     pub libraries: Vec<String>,
 }
@@ -532,7 +534,16 @@ impl ToolsWindow {
             to_library: false,
             error: None,
             drift: None,
+            drift_wait: None,
             libraries: Vec::new(),
+        }
+    }
+
+    /// Compare the job's tools with their libraries again.
+    pub(crate) fn check_libraries(&mut self) {
+        self.drift = None;
+        if let Some(wait) = &mut self.drift_wait {
+            wait.again = true;
         }
     }
 
@@ -559,9 +570,10 @@ pub fn open(app: &mut crate::SolveApp) {
     if let Some(w) = app.manufacture_tools.as_mut().filter(|w| w.document == app.session.document_id) {
         // A library may have changed while the panel was closed.
         if !w.open {
-            w.drift = None;
+            w.check_libraries();
         }
         w.open = true;
+        crate::panel_runtime::bring_to_front(app, "manufacture-tools");
         return;
     }
     app.manufacture_tools = Some(ToolsWindow::new(app));
@@ -800,41 +812,92 @@ pub fn drift_lines(entry: &Value) -> (Vec<String>, bool, bool) {
     (lines, take, send)
 }
 
-/// Read how the linked tools stand against their libraries, when the folder or the job's tools
-/// changed since the last read. Libraries are files on the shop's shared drive, so never every
-/// frame.
-fn read_drift(app: &mut crate::SolveApp, w: &mut ToolsWindow, tools: &[Value]) {
-    use std::hash::{Hash, Hasher};
-    let folder = app.preferences.cam_tool_library.trim().to_string();
-    let linked: Vec<&Value> = tools.iter().filter(|t| t.get("source").is_some_and(|s| !s.is_null())).collect();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    folder.hash(&mut h);
-    for t in &linked {
-        t.to_string().hash(&mut h);
-    }
-    let key = h.finish();
-    if w.drift.as_ref().is_some_and(|(k, _)| *k == key) {
-        return;
-    }
-    let mut by_tool = std::collections::BTreeMap::new();
-    w.libraries = if folder.is_empty() {
-        Vec::new()
-    } else {
-        app.session
-            .execute("cam.tools.library", &json!({ "folder": folder }))
-            .map(|v| v["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
-            .unwrap_or_default()
-    };
-    if !linked.is_empty()
-        && let Ok(v) = app.session.execute("cam.tools.drift", &json!({ "folder": folder }))
+/// How the job's linked tools stand against their libraries, as a thread read it.
+#[derive(Clone, Debug, Default)]
+struct DriftRead {
+    libraries: Vec<String>,
+    by_tool: std::collections::BTreeMap<String, Value>,
+}
+
+/// A read on its way.
+#[derive(Clone, Debug)]
+pub(crate) struct DriftWait {
+    /// What it reads for, as [`ToolsWindow::drift`] keeps it.
+    key: u64,
+    /// The folder it reads. One stuck on a drive that doesn't answer never holds up another folder's.
+    folder: String,
+    slot: std::sync::Arc<std::sync::OnceLock<DriftRead>>,
+    /// Asked again since it started (a library file was written): its answer may be old.
+    again: bool,
+}
+
+/// Compare `tools` with their libraries. Needs no design, only where the open one is.
+fn compare(folder: &str, design: Option<String>, tools: Vec<solidcraft_engine::doc::manufacture::model::Tool>) -> DriftRead {
+    let mut session = solidcraft_engine::Session::default();
+    session.path = design;
+    let mut out = DriftRead::default();
+    if !folder.is_empty()
+        && let Ok(v) = session.execute("cam.tools.library", &json!({ "folder": folder }))
     {
+        out.libraries = v["libraries"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
+    }
+    if tools.is_empty() {
+        return out;
+    }
+    let doc = std::sync::Arc::make_mut(&mut session.doc);
+    std::sync::Arc::make_mut(&mut doc.manufacture).tools = tools;
+    if let Ok(v) = session.execute("cam.tools.drift", &json!({ "folder": folder })) {
         for e in v["tools"].as_array().into_iter().flatten() {
             if let Some(id) = e["tool"].as_str() {
-                by_tool.insert(id.to_string(), e.clone());
+                out.by_tool.insert(id.to_string(), e.clone());
             }
         }
     }
-    w.drift = Some((key, by_tool));
+    out
+}
+
+/// Read how the linked tools stand against their libraries, when the folder or the job's tools
+/// changed since the last read. Libraries are files on the shop's shared drive, which may not
+/// answer (a laptop away from the shop): a thread reads them, one at a time, and the panel shows
+/// what it knows meanwhile.
+fn read_drift(app: &crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) {
+    use std::hash::{Hash, Hasher};
+    let folder = app.preferences.cam_tool_library.trim().to_string();
+    let linked: Vec<_> = app.session.doc.manufacture.tools.iter().filter(|t| t.source.is_some()).cloned().collect();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    folder.hash(&mut h);
+    app.session.path.hash(&mut h);
+    for t in &linked {
+        serde_json::to_string(t).unwrap_or_default().hash(&mut h);
+    }
+    let key = h.finish();
+    if let Some(wait) = w.drift_wait.as_ref().filter(|wait| wait.folder == folder) {
+        let Some(read) = wait.slot.get().cloned() else { return };
+        if !wait.again && wait.key == key {
+            w.libraries = read.libraries;
+            w.drift = Some((key, read.by_tool));
+        }
+    }
+    // Read, or for a folder no longer picked: let go of it.
+    w.drift_wait = None;
+    if w.drift.as_ref().is_some_and(|(k, _)| *k == key) {
+        return;
+    }
+    let slot = std::sync::Arc::new(std::sync::OnceLock::new());
+    let (put, wake) = (std::sync::Arc::clone(&slot), ctx.clone());
+    let (from, design, tools) = (folder.clone(), app.session.path.clone(), linked.clone());
+    let started = crate::worker::spawn("tool library check", move || {
+        // A panic is an answer with nothing in it, never a check that is waited for for ever.
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compare(&from, design, tools)));
+        let _ = put.set(read.unwrap_or_default());
+        wake.request_repaint();
+    });
+    if started.is_err() {
+        // No threads (the browser): read here.
+        let _ = slot.set(compare(&folder, app.session.path.clone(), linked));
+        ctx.request_repaint();
+    }
+    w.drift_wait = Some(DriftWait { key, folder, slot, again: false });
 }
 
 /// What one frame of the list works from, and what its clicks asked for.
@@ -860,7 +923,7 @@ fn prepare(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) 
     {
         w.pick = None;
     }
-    read_drift(app, w, &tools);
+    read_drift(app, ctx, w);
     Pass { program, tools, used, order, order_before: order, run: None, import: false, open_picker: false }
 }
 
@@ -923,7 +986,7 @@ fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, p
             Ok(_) if id == "cam.tools.library_copy" => {
                 // The picker stays open on the libraries as they are now.
                 w.error = None;
-                w.drift = None;
+                w.check_libraries();
                 if let Some(p) = w.picker.as_mut() {
                     p.untick();
                     p.reload = true;
@@ -939,7 +1002,7 @@ fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, p
                 }
                 w.park_picker();
                 // A library file may have changed with the job (a send): read them again.
-                w.drift = None;
+                w.check_libraries();
                 if id == "cam.tools.add" {
                     w.pick = params["tools"][0]["id"].as_str().map(str::to_string);
                 }
