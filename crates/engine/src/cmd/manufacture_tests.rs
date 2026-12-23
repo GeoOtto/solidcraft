@@ -440,9 +440,9 @@ fn a_stock_of_several_bodies_is_all_of_them() {
     assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [80.0, 50.0, 30.0]), "{min:?} {max:?}");
     let st = s.world_state().unwrap();
     let solid = |stock: &solidcraft_doc::manufacture::model::Stock| crate::cmd::manufacture_stock_check::stock_solid(&st, stock);
-    let (name, both) = solid(&setup.stock).unwrap().unwrap();
-    assert_eq!(name, "Blank\nTab");
-    let (lo, hi) = solidcraft_cam_sim::Obstacle::bounds(&*both);
+    let both = solid(&setup.stock).unwrap().unwrap();
+    assert_eq!((both.name.as_str(), &both.note), ("Blank\nTab", &None));
+    let (lo, hi) = solidcraft_cam_sim::Obstacle::bounds(&*both.solid);
     assert!((hi.x - lo.x - 80.0).abs() < 1e-6, "{lo:?} {hi:?}");
     // One gone from the design is named.
     let mut gone = setup.stock;
