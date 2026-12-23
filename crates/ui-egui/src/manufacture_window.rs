@@ -1996,7 +1996,10 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
     if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }
-    let mut made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
+    let preview = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params);
+    // Why no fixture is drawn, for the Fixture section to say.
+    f.workholding.build.not_drawn = preview.as_ref().err().filter(|_| !f.workholding.uses.is_empty()).map(|e| shop_error(e).to_string());
+    let mut made = preview.ok();
     if made.is_none()
         && probe.place.zero_picks().is_some()
         && let Some(bare) = params_without_picks(&app.session.doc, &probe)

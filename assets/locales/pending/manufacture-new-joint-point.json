@@ -10,7 +10,8 @@
     "ui.cam.fix_joint_new": "New joint point",
     "ui.cam.fix_joint_not_kept": "The joint point is in this setup only: {name} has other joint points in the library now.",
     "ui.cam.fix_joint_x": "X from the middle",
-    "ui.cam.fix_joint_y": "Y from the middle"
+    "ui.cam.fix_joint_y": "Y from the middle",
+    "ui.cam.fix_not_drawn": "The fixtures are not drawn: {why}"
   },
   "ar": {
     "ui.cam.fix_joint_add": "أضف نقطة الوصل",
@@ -23,7 +24,8 @@
     "ui.cam.fix_joint_new": "نقطة وصل جديدة",
     "ui.cam.fix_joint_not_kept": "نقطة الوصل في هذا الإعداد فقط: لدى {name} نقاط وصل أخرى في المكتبة الآن.",
     "ui.cam.fix_joint_x": "X من المنتصف",
-    "ui.cam.fix_joint_y": "Y من المنتصف"
+    "ui.cam.fix_joint_y": "Y من المنتصف",
+    "ui.cam.fix_not_drawn": "لم تُرسم المثبتات: {why}"
   },
   "de": {
     "ui.cam.fix_joint_add": "Fügepunkt hinzufügen",
@@ -36,7 +38,8 @@
     "ui.cam.fix_joint_new": "Neuer Fügepunkt",
     "ui.cam.fix_joint_not_kept": "Der Fügepunkt ist nur in dieser Aufspannung: {name} hat in der Bibliothek jetzt andere Fügepunkte.",
     "ui.cam.fix_joint_x": "X von der Mitte",
-    "ui.cam.fix_joint_y": "Y von der Mitte"
+    "ui.cam.fix_joint_y": "Y von der Mitte",
+    "ui.cam.fix_not_drawn": "Die Vorrichtungen werden nicht gezeichnet: {why}"
   },
   "he": {
     "ui.cam.fix_joint_add": "הוסף נקודת חיבור",
@@ -49,7 +52,8 @@
     "ui.cam.fix_joint_new": "נקודת חיבור חדשה",
     "ui.cam.fix_joint_not_kept": "נקודת החיבור נמצאת בהגדרה זו בלבד: ל-{name} יש כעת נקודות חיבור אחרות בספרייה.",
     "ui.cam.fix_joint_x": "X מהאמצע",
-    "ui.cam.fix_joint_y": "Y מהאמצע"
+    "ui.cam.fix_joint_y": "Y מהאמצע",
+    "ui.cam.fix_not_drawn": "המתקנים אינם מצוירים: {why}"
   },
   "ja": {
     "ui.cam.fix_joint_add": "ジョイント点を追加",
@@ -62,7 +66,8 @@
     "ui.cam.fix_joint_new": "新しいジョイント点",
     "ui.cam.fix_joint_not_kept": "ジョイント点はこのセットアップだけにあります。ライブラリの {name} のジョイント点は変更されています。",
     "ui.cam.fix_joint_x": "中央からの X",
-    "ui.cam.fix_joint_y": "中央からの Y"
+    "ui.cam.fix_joint_y": "中央からの Y",
+    "ui.cam.fix_not_drawn": "治具を表示できません: {why}"
   },
   "ko": {
     "ui.cam.fix_joint_add": "조인트 점 추가",
@@ -75,7 +80,8 @@
     "ui.cam.fix_joint_new": "새 조인트 점",
     "ui.cam.fix_joint_not_kept": "조인트 점은 이 셋업에만 있습니다. 라이브러리의 {name}은(는) 이제 조인트 점이 다릅니다.",
     "ui.cam.fix_joint_x": "가운데에서 X",
-    "ui.cam.fix_joint_y": "가운데에서 Y"
+    "ui.cam.fix_joint_y": "가운데에서 Y",
+    "ui.cam.fix_not_drawn": "고정구를 표시할 수 없습니다: {why}"
   },
   "vi": {
     "ui.cam.fix_joint_add": "Thêm điểm nối",
@@ -88,7 +94,8 @@
     "ui.cam.fix_joint_new": "Điểm nối mới",
     "ui.cam.fix_joint_not_kept": "Điểm nối chỉ có trong lần gá này: {name} trong thư viện hiện có các điểm nối khác.",
     "ui.cam.fix_joint_x": "X từ giữa",
-    "ui.cam.fix_joint_y": "Y từ giữa"
+    "ui.cam.fix_joint_y": "Y từ giữa",
+    "ui.cam.fix_not_drawn": "Không vẽ được đồ gá: {why}"
   },
   "zh": {
     "ui.cam.fix_joint_add": "添加连接点",
@@ -101,6 +108,7 @@
     "ui.cam.fix_joint_new": "新建连接点",
     "ui.cam.fix_joint_not_kept": "连接点仅在此设置中：库中的 {name} 现在有不同的连接点。",
     "ui.cam.fix_joint_x": "距中心 X",
-    "ui.cam.fix_joint_y": "距中心 Y"
+    "ui.cam.fix_joint_y": "距中心 Y",
+    "ui.cam.fix_not_drawn": "夹具未绘出：{why}"
   }
 }

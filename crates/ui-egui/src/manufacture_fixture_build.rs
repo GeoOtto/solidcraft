@@ -52,6 +52,8 @@ pub struct Build {
     pub saved: Vec<Saved>,
     /// What a saved fixture came in with that differs from how it was saved, or why it did not.
     pub notes: Vec<String>,
+    /// Why the setup as the form stands is not drawn, when it is not.
+    pub not_drawn: Option<String>,
     /// The name to save the pieces as one fixture under.
     pub name: String,
     /// Save was pressed: done once the setup the form makes is worked out.
@@ -455,6 +457,9 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         && let Some(name) = guessed(f)
     {
         ui_kit::status_line(ui, &tr!("ui.cam.fix_place_guessed", name = name), ui_kit::StatusTone::Warning);
+    }
+    if let Some(why) = &f.build.not_drawn {
+        ui_kit::text(ui, &tr!("ui.cam.fix_not_drawn", why = why.as_str()), ui_kit::Text::Error("cam_fix_not_drawn"));
     }
     let Some(kind) = f.build.kind.checked_sub(1) else {
         show_notes(ui, f);
