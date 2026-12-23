@@ -279,6 +279,21 @@ pub struct GroupForm {
     pub second: String,
 }
 
+impl GroupForm {
+    /// Go from the role `old` to the one now chosen. A box nobody typed in takes what the new role
+    /// starts with: `cut_stock` (walls, floors) for `Cut`, else `zero`, so a roughing toolpath's
+    /// stock never turns into a clearance, nor the other way round.
+    fn role_changed(&mut self, old: usize, cut_stock: [&str; 2], zero: &str) {
+        let starts = |role: usize| if ROLES.get(role) == Some(&"cut") { cut_stock } else { [zero; 2] };
+        let (was, now) = (starts(old), starts(self.role));
+        for (i, text) in [&mut self.first, &mut self.second].into_iter().enumerate() {
+            if text.trim().is_empty() || text.as_str() == was[i] {
+                *text = now[i].to_string();
+            }
+        }
+    }
+}
+
 /// The probe types, in the Type list's order: the shop's, most used first (the model's order).
 const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::SurfaceZ,
@@ -329,6 +344,14 @@ const ADAPTIVE_LOAD: f64 = 0.1;
 /// A bore's pitch when none is typed: 10% of the tool's diameter a turn, the bore strategy's own
 /// default (cam-toolpath `bore::default_pitch`).
 const BORE_PITCH_SHARE: f64 = 0.1;
+
+/// How deep a thread mill cuts a 60° thread when no depth is typed, in pitches: inside, and
+/// outside (cam-toolpath `thread::INTERNAL_DEPTH_PER_PITCH` and `EXTERNAL_DEPTH_PER_PITCH`).
+const THREAD_DEPTHS: [f64; 2] = [0.5413, 0.6134];
+
+/// How far from 60° a thread mill may be ground, in degrees, and still take those depths
+/// (cam-toolpath `thread::PROFILE_ANGLE_TOLERANCE_DEG`).
+const THREAD_ANGLE_TOLERANCE: f64 = 0.5;
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
 
@@ -468,6 +491,9 @@ pub struct OperationForm {
     pub(crate) focus: Option<egui::Id>,
     /// Each picked hole's diameter, mm, as `cam.geometry.measure` last answered.
     pub(crate) diameters: Vec<(String, f64)>,
+    /// Top, bottom and diameter of each picked round wall (mm); empty when one of the picks is
+    /// not a wall, so its heights are only known once the toolpath is made.
+    pub(crate) walls: Vec<[f64; 3]>,
     pub strategy: StrategyChoice,
     pub name: String,
     /// The tool's id in the program's tool list ("" for none chosen).
@@ -725,6 +751,13 @@ pub struct Filled {
     /// Wall and floor stock, of a new operation only.
     pub radial_stock: Option<String>,
     pub axial_stock: Option<String>,
+    /// A thread mill's: shown in the boxes, saved as automatic while they still hold them.
+    pub pitch: Option<String>,
+    pub major: Option<String>,
+    pub thread_depth: Option<String>,
+    pub thread_top: Option<String>,
+    pub thread_bottom: Option<String>,
+    pub teeth_per_step: Option<String>,
 }
 
 /// Put `value` in `field` when the person has not typed over what the form put there last.
@@ -745,9 +778,22 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: b
     }
 }
 
+/// [`drive`] with a source that may have nothing to say: then a box the form filled goes blank, so
+/// its hint says what it waits for.
+fn drive_known(field: &mut String, last: &mut Option<String>, value: Option<String>, typing: bool) {
+    match value {
+        Some(value) => drive(field, last, value, typing),
+        None if last.as_deref() == Some(field.as_str()) => {
+            field.clear();
+            *last = None;
+        }
+        None => {}
+    }
+}
+
 /// The stock a new roughing operation leaves on walls and floors, as a share of its tool's
-/// diameter: what the shop's Fusion jobs leave (.020 in with a .500 cutter, .010 with a .250,
-/// .008 with a .200).
+/// diameter. The shop's jobs leave .010, .020 and .008 in most often (survey, 2026-12-05); tying
+/// that to the tool's size is our rule: .020 with a .500 cutter, .010 with a .250.
 pub(crate) const ROUGH_LEAVES_OF_DIAMETER: f64 = 0.04;
 /// The most a new roughing operation leaves by itself (mm, .020 in), however big its tool.
 pub(crate) const ROUGH_LEAVES_MOST: f64 = 0.508;
@@ -907,6 +953,7 @@ impl OperationForm {
             modelled_chamfer_angle: None,
             focus: None,
             diameters: Vec::new(),
+            walls: Vec::new(),
             strategy,
             name: String::new(),
             tool: String::new(),
@@ -1054,6 +1101,7 @@ impl OperationForm {
             // The form's own zeros, so a roughing type's amount takes their place.
             radial_stock: Some(form.radial_stock.clone()),
             axial_stock: Some(form.axial_stock.clone()),
+            pitch: Some(form.pitch.clone()),
             ..Filled::default()
         };
         let (suited, others) = tools_for(&p, strategy);
@@ -1286,7 +1334,9 @@ impl OperationForm {
                     self.thread_series = thread_series(*internal).iter().position(|(item, _)| *item == t.series).unwrap_or(0);
                 }
                 self.pitch = len(*pitch);
-                self.major = some(major_diameter);
+                // The named thread's own is automatic, so another thread brings its own.
+                let own = named_thread(&self.thread).map(|t| t.major_diameter);
+                self.major = some(&major_diameter.filter(|d| own.is_none_or(|own| (d - own).abs() > 1e-9)));
                 self.thread_depth = some(thread_depth);
                 self.thread_top = some(top);
                 self.thread_bottom = some(bottom);
@@ -1719,6 +1769,7 @@ impl OperationForm {
     /// 2026-12-17): a contour's stepdown is the full depth (one pass) unless the tool gives one, a
     /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
     /// person typed in stays; one still holding the driven value follows its source.
+    #[cfg(test)]
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
     }
@@ -1742,6 +1793,9 @@ impl OperationForm {
                 drive(&mut self.stepdown, &mut self.filled.stepdown, shown((t - b).max(0.0)), typing);
             }
         }
+        if self.strategy == StrategyChoice::ThreadMill {
+            self.follow_thread(doc, typing);
+        }
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE), typing);
@@ -1750,6 +1804,44 @@ impl OperationForm {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
             drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d), typing);
         }
+    }
+
+    /// A thread mill's boxes show what the toolpath will use (George, 2026-12-23: nothing blank):
+    /// the depth from the pitch, the major diameter from the thread or the hole, the heights from
+    /// the holes, the teeth from the tool. They are saved as automatic until typed over.
+    fn follow_thread(&mut self, doc: &Document, typing: bool) {
+        let shown = |mm: f64| length_input::shown(doc, mm);
+        let tool = doc.manufacture.tool(&self.tool);
+        if self.editing.is_none()
+            && let Some(own) = tool.and_then(|t| t.thread_pitch).filter(|p| *p > 0.0)
+        {
+            drive(&mut self.pitch, &mut self.filled.pitch, shown(own), typing);
+        }
+        let named = named_thread(&self.thread);
+        let pitch = named.as_ref().map(|t| t.pitch).or_else(|| self.eval(doc, &self.pitch, ValueKind::Length).ok()).filter(|p| *p > 0.0);
+        let sixty = tool.and_then(|t| t.profile_angle).is_none_or(|a| (a.to_degrees() - 60.0).abs() <= THREAD_ANGLE_TOLERANCE);
+        let [inside, outside] = THREAD_DEPTHS;
+        let depth = pitch.filter(|_| sixty).map(|p| p * if self.internal { inside } else { outside });
+        drive_known(&mut self.thread_depth, &mut self.filled.thread_depth, depth.map(shown), typing);
+
+        // Holes of one operation may differ: only what they share can be shown as one number.
+        let shared = |i: usize| {
+            let first = self.walls.first()?[i];
+            self.walls.iter().all(|w| (w[i] - first).abs() < 1e-6).then_some(first)
+        };
+        let (top, bottom, hole) = (shared(0), shared(1), shared(2));
+        let deep = self.eval(doc, &self.thread_depth, ValueKind::Length).ok();
+        let major = match (&named, self.internal) {
+            (Some(t), _) => Some(t.major_diameter),
+            (None, true) => hole.zip(deep).map(|(d, deep)| d + 2.0 * deep),
+            (None, false) => hole,
+        };
+        drive_known(&mut self.major, &mut self.filled.major, major.map(shown), typing);
+        drive_known(&mut self.thread_top, &mut self.filled.thread_top, top.map(shown), typing);
+        drive_known(&mut self.thread_bottom, &mut self.filled.thread_bottom, bottom.map(shown), typing);
+        // A tool that doesn't say how many teeth it has cuts as if it had one.
+        let teeth = tool.map(|t| t.thread_teeth.unwrap_or(1).to_string());
+        drive_known(&mut self.teeth_per_step, &mut self.filled.teeth_per_step, teeth, typing);
     }
 
     /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
@@ -2303,6 +2395,11 @@ impl OperationForm {
         let whole = |text: &str, label: &str| -> Result<u32, String> {
             text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
         };
+        // A box still holding what the form put there is saved as automatic: blank.
+        fn typed<'a>(text: &'a str, filled: &Option<String>) -> &'a str {
+            if filled.as_deref() == Some(text) { "" } else { text }
+        }
+        let filled = &self.filled;
         let name = self.thread.trim();
         let named = named_thread(name);
         if !name.is_empty() && named.is_none() {
@@ -2317,7 +2414,7 @@ impl OperationForm {
                 tr!("ui.cam_op_thread_not_shaft", thread = name)
             });
         }
-        let major = maybe(&self.major, tr!("ui.cam_op_major"))?;
+        let major = maybe(typed(&self.major, &filled.major), tr!("ui.cam_op_major"))?;
         let (pitch, starts, hand, major) = match &named {
             Some(t) => (t.pitch, t.starts, if t.left_hand { ThreadHand::Left } else { ThreadHand::Right }, major.or(Some(t.major_diameter))),
             None => (
@@ -2327,8 +2424,8 @@ impl OperationForm {
                 major,
             ),
         };
-        let teeth_per_step =
-            if self.teeth_per_step.trim().is_empty() { None } else { Some(whole(&self.teeth_per_step, tr!("ui.cam_op_teeth_per_step"))?) };
+        let teeth_per_step = Some(typed(&self.teeth_per_step, &filled.teeth_per_step)).filter(|t| !t.trim().is_empty());
+        let teeth_per_step = teeth_per_step.map(|t| whole(t, tr!("ui.cam_op_teeth_per_step"))).transpose()?;
         Ok(Strategy::ThreadMill {
             holes,
             internal: self.internal,
@@ -2337,9 +2434,9 @@ impl OperationForm {
             hand,
             starts,
             major_diameter: major,
-            thread_depth: maybe(&self.thread_depth, tr!("ui.cam_op_thread_depth"))?,
-            top: maybe(&self.thread_top, tr!("ui.cam_op_thread_top"))?,
-            bottom: maybe(&self.thread_bottom, tr!("ui.cam_op_thread_bottom"))?,
+            thread_depth: maybe(typed(&self.thread_depth, &filled.thread_depth), tr!("ui.cam_op_thread_depth"))?,
+            top: maybe(typed(&self.thread_top, &filled.thread_top), tr!("ui.cam_op_thread_top"))?,
+            bottom: maybe(typed(&self.thread_bottom, &filled.thread_bottom), tr!("ui.cam_op_thread_bottom"))?,
             teeth_per_step,
             radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
             spring_pass: self.spring_pass,
@@ -4301,6 +4398,12 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     }
     if let Ok(answer) = app.run("cam.geometry.measure", params) {
         let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
+        let walls = items.clone().map(|i| {
+            let z = |key: &str| i.get(key).and_then(Value::as_f64);
+            let round = i.get("kind").and_then(Value::as_str) == Some("cylinder");
+            Some([z("z_max")?, z("z_min")?, z("diameter")?]).filter(|_| round)
+        });
+        form.walls = walls.collect::<Option<Vec<_>>>().unwrap_or_default();
         form.diameters = items.filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect();
         if heights {
             form.take_heights(&app.session.doc, &answer);
@@ -5003,7 +5106,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             draw_thread_more(ui, form, &off);
         }
         if form.strategy.is_3d() {
-            let more = draw_3d_more(ui, form, &off);
+            let more = draw_3d_more(&app.session.doc, ui, form, &off);
             if !matches!(more, Press::None) {
                 press = more;
             }
@@ -5449,7 +5552,7 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
 /// A 3D operation's rarely changed rows: the tolerance, the finishing direction, where the tool
 /// may go (the boundary) and the faces it treats its own way (surface groups), each group's faces
 /// picked in the view like the operation's.
-fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) -> Press {
+fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) -> Press {
     let mut press = Press::None;
     tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance));
     shop_note(ui, off, Rare::Tolerance);
@@ -5500,15 +5603,22 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, Strin
     }
 
     let roles = [tr!("ui.cam_op_group_avoid"), tr!("ui.cam_op_group_cut"), tr!("ui.cam_op_group_ride")];
+    let zero = length_input::shown(doc, 0.0);
+    // Faces cut on a roughing toolpath leave what the rest of it leaves (Verify Vera, 2026-12-23).
+    let cut_stock = if form.strategy.roughs() { [form.radial_stock.clone(), form.axial_stock.clone()] } else { [zero.clone(), zero.clone()] };
     for (i, g) in form.groups.iter_mut().enumerate() {
         let number = (i + 1).to_string();
         let title = tr!("ui.cam_op_group", group = &number, count = &g.faces.len().to_string());
         if ui_kit::row(ui, &title, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_group_remove"))).clicked() {
             press = Press::RemoveGroup(i);
         }
+        let old = g.role;
         tip(ui, tr!("ui.cam_op_tip_group_role"), |ui| {
             ui_kit::choice_row(ui, tr!("ui.cam_op_group_role"), &format!("cam_op_group_role_{i}"), &mut g.role, &roles)
         });
+        if g.role != old {
+            g.role_changed(old, [&cut_stock[0], &cut_stock[1]], &zero);
+        }
         match ROLES.get(g.role).copied() {
             Some("cut") => {
                 tip(ui, tr!("ui.cam_op_tip_group_stock"), |ui| {
@@ -5542,7 +5652,8 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, Strin
 /// the hole; a named thread gives its own hand and starts.
 fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {
     let named = named_thread(&form.thread);
-    let auto = tr!("ui.cam_op_auto_hint");
+    // A box is blank only while what it follows is not known: its hint says what is missing.
+    let holes = if form.geometry.is_empty() { tr!("ui.cam_op_hint_pick_holes") } else { tr!("ui.cam_op_hint_each_hole") };
     match &named {
         Some(t) => {
             let hand = if t.left_hand { tr!("ui.cam_op_hand_left") } else { tr!("ui.cam_op_hand_right") };
@@ -5563,11 +5674,15 @@ fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, S
     tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
     shop_note(ui, off, Rare::RadialPasses);
     tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
-    tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));
-    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, auto));
-    tip(ui, tr!("ui.cam_op_tip_thread_depth"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_depth"), &mut form.thread_depth, auto));
-    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, auto));
-    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, auto));
+    tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| {
+        ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, tr!("ui.cam_op_hint_pick_tool"))
+    });
+    tip(ui, tr!("ui.cam_op_tip_major"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_major"), &mut form.major, holes));
+    tip(ui, tr!("ui.cam_op_tip_thread_depth"), |ui| {
+        ui_kit::text_row(ui, tr!("ui.cam_op_thread_depth"), &mut form.thread_depth, tr!("ui.cam_op_hint_set_depth"))
+    });
+    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, holes));
+    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, holes));
 }
 
 /// The characters in `text` the engraving cycle has no letter for, spaced, or `None`.
