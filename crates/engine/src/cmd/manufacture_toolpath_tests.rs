@@ -1801,6 +1801,8 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
         tip_through: false,
         break_through: 0.0,
+        to_stock_bottom: false,
+        feed_height: None,
     };
     let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
     let (g, used, left) = geometry(&st, su, &frame, &strategy, &tool)?;
@@ -1862,7 +1864,15 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     let st = s.world_state().unwrap();
     let su = &s.doc.manufacture.setups[0];
     let frame = Frame::of_wcs(&su.wcs).unwrap();
-    let strategy = Strategy::Drill { holes, cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 1.0 };
+    let strategy = Strategy::Drill {
+        holes,
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: false,
+        break_through: 1.0,
+        to_stock_bottom: false,
+        feed_height: None,
+    };
     let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
     let (g, _, left) = geometry(&st, su, &frame, &strategy, &tool).unwrap();
     assert!(left.is_empty(), "{left:?}");
