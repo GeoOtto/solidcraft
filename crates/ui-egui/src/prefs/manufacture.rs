@@ -149,6 +149,8 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_section(ui, "cam_2d", tr!(app, "prefs.manufacture.cutting"), |ui| {
                 ui_kit::settings_form(ui, labels, |ui| {
                     length_row(ui, app, "prefs.manufacture.finish_stepover", "cam_finish_stepover", |d| &mut d.finish_stepover);
+                    length_row(ui, app, "prefs.manufacture.face_run_out", "cam_face_run_out", |d| &mut d.face_run_out);
+                    percent_row(ui, app, "prefs.manufacture.face_arc", "cam_face_arc", |d| &mut d.face_arc_of_diameter, 0.0..=100.0);
                     length_row(ui, app, "prefs.manufacture.chamfer_tip_offset", "cam_chamfer_tip_offset", |d| &mut d.chamfer_tip_offset);
                     length_row(ui, app, "prefs.manufacture.drill_feed_above", "cam_drill_feed_above", |d| &mut d.drill_feed_above);
                     number_row(ui, app, "prefs.manufacture.drill_dwell", "cam_drill_dwell", |d| &mut d.drill_dwell, ("s", 0.0..=60.0));

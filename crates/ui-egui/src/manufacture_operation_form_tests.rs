@@ -2425,6 +2425,52 @@ fn a_typed_speed_moves_the_feeds_nobody_typed() {
     assert!(!why_text(doc, &own).contains("8000"));
 }
 
+/// Face's two end boxes are never blank: they follow the tool by the shop's starting values until
+/// typed, are saved as shown, and an operation saved without them stays without them.
+#[test]
+fn a_faces_ends_follow_its_tool_until_typed() {
+    let (mut app, setup) = job();
+    let mut wide = end_mill();
+    (wide["id"], wide["number"], wide["diameter"]) = (json!("wide"), json!(9), json!(50.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [wide]}));
+    let p = program(&mut app);
+    let ends = |params: &Value| params["kind"]["ends"].clone();
+    let doc = &app.session.doc;
+    let shop = ShopDefaults { face_run_out: 3.0, face_arc_of_diameter: 0.2, ..ShopDefaults::default() };
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Face).seeded(doc, &p, Some(shop));
+    form.drive_defaults(doc);
+    assert_eq!((form.face_extension.as_str(), form.face_arc.as_str()), ("8 mm", "2 mm"), "the 10 mm end mill");
+    form.take_tool(doc, doc.manufacture.tool("wide").unwrap());
+    form.drive_defaults(doc);
+    assert_eq!((form.face_extension.as_str(), form.face_arc.as_str()), ("28 mm", "10 mm"));
+    form.face_arc = "0".into();
+    form.drive_defaults(doc);
+    let (id, params) = form.command(doc).unwrap();
+    assert_eq!(ends(&params), json!({"extension": 28.0, "arc_radius": 0.0}));
+    form.face_extension = "-1 mm".into();
+    assert!(form.command(doc).is_err());
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut back = OperationForm::edit(doc, &p, &op).unwrap();
+    back.drive_defaults(doc);
+    assert_eq!((back.face_extension.as_str(), back.face_arc.as_str()), ("28 mm", "0 mm"));
+
+    // An older operation holds neither: shown worked out from the tool, saved as it was.
+    let mut old = p["setups"][0]["operations"][0]["kind"].clone();
+    old["ends"] = Value::Null;
+    run(&mut app, "cam.operation.update", json!({"operation": op, "kind": old}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut old = OperationForm::edit(doc, &p, &op).unwrap();
+    old.drive_defaults(doc);
+    assert_eq!((old.face_extension.as_str(), old.face_arc.as_str()), ("27 mm", "5 mm"));
+    assert!(ends(&old.command(doc).unwrap().1).is_null());
+    old.face_extension = "30 mm".into();
+    assert_eq!(ends(&old.command(doc).unwrap().1), json!({"extension": 30.0, "arc_radius": 5.0}));
+}
+
 /// A tap's program feeds one pitch a turn: another feed typed is said not to be used, and a tap
 /// with no pitch asks for one.
 #[test]

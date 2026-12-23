@@ -26,7 +26,7 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
-    Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side,
+    Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side,
     Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -512,6 +512,13 @@ pub struct OperationForm {
     /// form shows them (Fern).
     pub chamfer_profile: EdgeProfile,
     pub chamfer_cusp: f64,
+    /// Face: how far the passes run past the stock and the arcs at their ends; from the tool and
+    /// the shop's starting values until typed.
+    pub face_extension: String,
+    pub face_arc: String,
+    /// Face: the saved operation held neither (an older file): they follow the tool by the
+    /// built-in rule, and unchanged it is saved the same way.
+    pub(crate) face_ends_unset: bool,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -681,6 +688,8 @@ pub struct Filled {
     pub bore_pitch: Option<String>,
     pub hole_from: Option<String>,
     pub hole_to: Option<String>,
+    pub face_extension: Option<String>,
+    pub face_arc: Option<String>,
 }
 
 /// Put `value` in `field` when the person has not typed over what the form put there last.
@@ -698,6 +707,14 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String) {
         field.clone_from(&value);
         *last = Some(value);
     }
+}
+
+/// [`drive`] for a box a saved operation filled: one still at the driven value follows it too.
+fn drive_saved(field: &mut String, last: &mut Option<String>, value: String) {
+    if last.is_none() && *field == value {
+        *last = Some(value.clone());
+    }
+    drive(field, last, value);
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -895,6 +912,9 @@ impl OperationForm {
             tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
+            face_extension: String::new(),
+            face_arc: String::new(),
+            face_ends_unset: false,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -1110,7 +1130,14 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes } => self.read_passes(doc, passes),
+            Strategy::Face { passes, ends } => {
+                self.face_ends_unset = ends.is_none();
+                if let Some(ends) = ends {
+                    self.face_extension = len(ends.extension);
+                    self.face_arc = len(ends.arc_radius);
+                }
+                self.read_passes(doc, passes);
+            }
             Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
@@ -1614,6 +1641,11 @@ impl OperationForm {
             }
         }
         let Some(d) = diameter else { return };
+        if self.strategy == StrategyChoice::Face {
+            let ends = self.driven_ends(d);
+            drive_saved(&mut self.face_extension, &mut self.filled.face_extension, shown(ends.extension));
+            drive_saved(&mut self.face_arc, &mut self.filled.face_arc, shown(ends.arc_radius));
+        }
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE));
         }
@@ -1621,6 +1653,35 @@ impl OperationForm {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d));
             drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d));
         }
+    }
+
+    /// Face: what the ends of the passes are for a tool this wide until typed: by the shop's
+    /// starting values, or the built-in ones for an operation saved without them.
+    fn driven_ends(&self, diameter: f64) -> FaceEnds {
+        match &self.shop {
+            Some(d) if !self.face_ends_unset => FaceEnds::of(diameter, d.face_run_out, d.face_arc_of_diameter),
+            _ => FaceEnds::for_tool(diameter),
+        }
+    }
+
+    /// Face: the ends of the passes to save. A box left blank is what its row would show, and an
+    /// older operation's stay worked out from the tool until one is typed.
+    fn face_ends(&self, doc: &Document) -> Result<Option<FaceEnds>, String> {
+        let diameter = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
+        let driven = self.driven_ends(diameter);
+        let read = |text: &str, label: &str, blank: f64| {
+            if text.trim().is_empty() || text == length_input::shown(doc, blank) {
+                return Ok(blank);
+            }
+            let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
+            let v = self.eval(doc, text, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
+            if v >= 0.0 { Ok(v) } else { Err(bad(text.trim())) }
+        };
+        let ends = FaceEnds {
+            extension: read(&self.face_extension, tr!("ui.cam_op_face_extension"), driven.extension)?,
+            arc_radius: read(&self.face_arc, tr!("ui.cam_op_face_arc"), driven.arc_radius)?,
+        };
+        Ok((!(self.face_ends_unset && ends == driven)).then_some(ends))
     }
 
     /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
@@ -1790,7 +1851,7 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()? },
+            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.face_ends(doc)? },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
@@ -4510,6 +4571,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
             _ => {
                 tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_stepover"), ""));
+                if form.strategy == StrategyChoice::Face {
+                    tip(ui, tr!("ui.cam_op_tip_face_extension"), |ui| {
+                        ui_kit::expr_row(ui, tr!("ui.cam_op_face_extension"), &mut form.face_extension)
+                    });
+                    tip(ui, tr!("ui.cam_op_tip_face_arc"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_face_arc"), &mut form.face_arc));
+                }
             }
         }
         tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock));

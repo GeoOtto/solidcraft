@@ -380,7 +380,7 @@ fn machine() -> Machine {
 /// A setup with a face (T1), a pocket (T2), a contour (T2 again) and an op not generated yet.
 fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
     let ops = vec![
-        op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
+        op("face", "Face top", "t1", Strategy::Face { passes: passes(), ends: None }),
         op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
         op(
             "contour",
