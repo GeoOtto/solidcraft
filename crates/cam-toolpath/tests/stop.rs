@@ -209,6 +209,10 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
         match made {
             // What a stopped boolean answers is the caller's to drop: the stop is what it asks.
             Err(_) if flag.load(Ordering::Relaxed) => {}
+            // An empty path handed back after the stop is a stopped run: how long it took counts.
+            Ok(t) if !waited.is_zero() => {
+                println!("{name} clamps {clamped}: stop at {after} s answered with {} moves after {waited:.2?}", t.moves.len());
+            }
             Ok(t) => {
                 println!(
                     "{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}",
