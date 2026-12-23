@@ -1455,3 +1455,45 @@ fn rest_roughing_round_a_part_in_a_round_bar_ends() {
         }
     }
 }
+
+/// A floor left high is found from the moves and the part alone, whatever the reason: here its
+/// level is taken out of a roughing that cut it, and one is made that never knew of the floor (a
+/// picked floor missing from its list, Bill's run, 2026-12-23).
+#[test]
+fn a_floor_left_high_is_found_from_the_moves() {
+    use solidcraft_cam_toolpath::floor_left::floor_left;
+    struct Block(f64);
+    impl Remaining for Block {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(if low < self.0 { vec![square(40.0)] } else { Vec::new() })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(self.0)
+        }
+    }
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 4.0)));
+    let part = Part3d::read(&[plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&flat_tool(10.0), 0.0).unwrap();
+    let left = |s: &Rough3d, moves: &[solidcraft_cam_model::Move], stock: f64, flats: bool| {
+        floor_left(&K, &part, &stack, 5.0, &[square(30.0)], &Block(stock), s, flats, moves, Stop::NEVER).unwrap()
+    };
+    let s = Rough3d { floors: vec![[4.0, 4.0]], ..settings() };
+    let good = rough_with(&part, &s);
+    assert_eq!(left(&s, &good.moves, s.top, true), None);
+    // Its last level taken out: the level above (8) stands 4 over the floor.
+    let high: Vec<_> = good.moves.iter().filter(|m| m.to[2] > 5.0).cloned().collect();
+    let f = left(&s, &high, s.top, true).expect("the floor is left high");
+    assert!((f.at[2] - 4.0).abs() < 0.02 && (f.left - 4.0).abs() < 0.02, "{f:?}");
+    // At the bottom height it is said with flats off too, and not where no stock stands.
+    assert!(left(&s, &high, s.top, false).is_some());
+    assert_eq!(left(&s, &high, 4.1, true), None);
+    // The floor missing from the list: its level is dropped, and that is found.
+    let s = settings();
+    let got = rough_with(&part, &s);
+    assert!(left(&s, &got.moves, s.top, true).is_some());
+    // Between two levels with flats off, up to a stepdown stays as asked.
+    let s = Rough3d { bottom: 2.0, stepdown: 7.0, floors: vec![[4.0, 4.0]], ..settings() };
+    let got = rough_with(&part, &s);
+    assert_eq!(left(&s, &got.moves, s.top, false), None);
+    assert!(left(&s, &got.moves, s.top, true).is_some());
+}

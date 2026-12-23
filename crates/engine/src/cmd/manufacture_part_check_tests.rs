@@ -246,7 +246,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         parallels: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None });
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None });
     // Placed on the table (it has no seat), so what stops the check is the missing folder.
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
     // No library folder: the vise can't be read, which is said (never taken as clear).
@@ -409,7 +409,7 @@ fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
     );
     assert!(super::workholding_notes(&su).is_empty());
     // Two Kurt vises, neither with a place on the table: the second is named.
-    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None });
+    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None, idle: false, group: None });
     let notes = super::workholding_notes(&su);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
@@ -483,6 +483,48 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     let adaptive = found(&s, &adaptive);
     assert!(super::made_against_the_part(&adaptive) && !super::proves_whole_tool(&adaptive));
     assert!(!super::proves_whole_tool(&found(&s, &pocket)));
+}
+
+/// One edge chamfered alone (Open chain): clean as asked, and .010 in deeper a gouge (Verify Vera,
+/// 2026-12-23).
+#[test]
+fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
+    const INCH: f64 = 25.4;
+    let (mut s, setup) = plate();
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let front = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).unwrap();
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])
+    };
+    let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.02 * INCH, "open_chain": true});
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.01 * INCH;
+    }
+    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    assert!(gouges(&check) > 0, "{check:?}");
 }
 
 /// A 2D chamfer on sharp edges cuts the corner off on purpose (the coordinator, 2026-12-22,

@@ -338,6 +338,25 @@ pub struct Mount {
     /// The turn of this fixture on the station, about the station's Z through its origin.
     #[serde(default)]
     pub turn: QuarterTurn,
+    /// A free place on the other fixture, in its model's frame (a clamp set down anywhere on a
+    /// riser's top): used in place of the station, whose number then says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Frame>,
+}
+
+/// The built fixture ([`FixtureUse::group`]) a use came in with. Only names it: the use is placed,
+/// drawn and checked like any other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixtureGroup {
+    /// This pick's own id in the setup, the same on every use that came with it, so one built
+    /// fixture can stand in a setup twice.
+    pub id: String,
+    /// The built fixture's id in the library.
+    pub assembly: String,
+    pub name: String,
+    /// Its record page in ProShop, as [`FixtureDef::proshop`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proshop: Option<String>,
 }
 
 /// A fixture in a setup: a copy of its definition and how it is set up.
@@ -368,14 +387,21 @@ pub struct FixtureUse {
     /// Two fixtures in one setup never share one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<crate::WorkOffset>,
+    /// It holds no stock, and stands on what [`FixtureConfig::on`] names: the second vise on a
+    /// riser. A fixture with a place of its own (`at`) holds none either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
+    /// The built fixture it came in with, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<FixtureGroup>,
 }
 
-/// The fixture that holds the setup's stock: the first with a seat and no place on the table
-/// (at most one holds it; a second is [`SetupFinding::StockHeldTwice`]). `None` when none does
+/// The fixture that holds the setup's stock: the first with a seat, no place on the table and not
+/// idle (at most one holds it; a second is [`SetupFinding::StockHeldTwice`]). `None` when none does
 /// (a base plate alone, or every vise standing idle).
 #[must_use]
 pub fn holding_use(workholding: &[FixtureUse]) -> Option<&FixtureUse> {
-    workholding.iter().find(|u| u.def.seat.is_some() && u.at.is_none())
+    workholding.iter().find(|u| u.def.seat.is_some() && u.at.is_none() && !u.idle)
 }
 
 impl FixtureUse {

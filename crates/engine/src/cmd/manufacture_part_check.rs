@@ -69,6 +69,8 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
         st,
         Strategy::Adaptive3d { .. }
             | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
@@ -79,7 +81,7 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
 
 /// Whether `op`'s strategy proves every move it hands on with the whole tool (flutes, shank where
 /// wider, holder) against every face of the setup's part bodies: `cam_surface::verify`, run by
-/// Parallel (`parallel.rs`), Steep and Shallow and 3D Contour (`steep.rs`, its steep side alone),
+/// Parallel (`parallel.rs`), Flow (`flow.rs`), Steep and Shallow and 3D Contour (`steep.rs`, its steep side alone),
 /// whose failing moves are never handed on. On its cuts Simulate then leaves out the shank and holder too (Vera, 2026-12-20:
 /// keyed per strategy, only those that run the proof). Add a strategy here only when it runs
 /// `verify` on every cutting move it makes.
@@ -88,7 +90,7 @@ pub(crate) fn proves_whole_tool(op: &Operation) -> bool {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => st,
         OperationKind::MultiAxis(_) => return false,
     };
-    made_against_the_part(op) && matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
+    made_against_the_part(op) && matches!(st, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. })
 }
 
 /// A solid placed in a toolpath's frame: `inner` is in design coordinates, and `frame` maps the
@@ -193,6 +195,8 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Trace { passes, .. } => Some((passes, &[])),
             Strategy::Adaptive3d { passes, surfaces, .. }
             | Strategy::Parallel3d { passes, surfaces, .. }
+            | Strategy::Flow3d { passes, surfaces, .. }
+            | Strategy::Blend3d { passes, surfaces, .. }
             | Strategy::Scallop3d { passes, surfaces, .. }
             | Strategy::Pencil3d { passes, surfaces, .. }
             | Strategy::Contour3d { passes, surfaces, .. }
@@ -240,6 +244,8 @@ pub(crate) fn path_tolerance(op: &Operation) -> f64 {
     let t = match st {
         Strategy::Adaptive3d { tolerance, .. }
         | Strategy::Parallel3d { tolerance, .. }
+        | Strategy::Flow3d { tolerance, .. }
+        | Strategy::Blend3d { tolerance, .. }
         | Strategy::Scallop3d { tolerance, .. }
         | Strategy::Pencil3d { tolerance, .. }
         | Strategy::Contour3d { tolerance, .. }

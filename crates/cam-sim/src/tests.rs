@@ -496,7 +496,17 @@ fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
                     let mid = (a + b) / 2.0;
                     assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
                 }
+                // The tool's pieces that meet (the ball and the side above it) are one length of
+                // tool on the line.
+                cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut whole: Vec<(f64, f64)> = Vec::new();
                 for &(p, q) in &cut {
+                    match whole.last_mut() {
+                        Some(w) if p <= w.1 + 1e-6 => w.1 = w.1.max(q),
+                        _ => whole.push((p, q)),
+                    }
+                }
+                for &(p, q) in &whole {
                     for &(a, b) in before.column(i, j) {
                         most = most.max(q.min(b) - p.max(a));
                     }
@@ -4225,6 +4235,38 @@ fn a_chamfer_on_a_sharp_edge_is_a_gouge_only_past_the_chamfer_asked_for() {
     assert!(!gouges(&r).is_empty());
 }
 
+/// Verify Vera, 2026-12-23: a chamfer on one picked edge asks for that edge alone, not its whole
+/// loop.
+#[test]
+fn a_chamfer_along_one_edge_exempts_only_that_edge() {
+    let opts = PartCheckOptions::default();
+    let block = part_block();
+    let outline = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    let front = |x0: f64, x1: f64| Seg2::Line { a: Vec2::new(x0, 0.0), b: Vec2::new(x1, 0.0) };
+    let along = |run: &[Seg2]| EdgeChamfer::along(&outline, run, true, 20.0, CHAMFER_W, CHAMFER_W, false).unwrap();
+    let asked = along(&[front(0.0, 50.0)]);
+    let less = Less { solid: &block, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    let r = check_part(&chamfer_pass(0.1), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.1 / std::f64::consts::SQRT_2, 0.01)), "{:?}", r.events);
+    // The other edges are not asked for: the back one's corner is part still, and so is the front
+    // edge past a run that stops half way.
+    let (w, q) = (CHAMFER_W, CHAMFER_W / 4.0);
+    let at = |c: &EdgeChamfer, x: f64, y: f64| c.signed_distance(Vec3::new(x, y, 20.0 - q)).unwrap();
+    assert!(near(at(&asked, 25.0, q), -q, 1e-9) && at(&asked, 25.0, 30.0 - q) > 0.0);
+    let half = along(&[front(0.0, 25.0)]);
+    assert!(at(&half, 24.0, q) < 0.0 && near(at(&half, 25.0 + w, q), w, 1e-9));
+    let less = Less { solid: &block, cut: &half };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty(), "the unpicked half");
+    // Past an open corner the face runs on until it leaves the part: a side leaning 45 degrees out.
+    let pts = [(0.0, 0.0), (50.0, 0.0), (70.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
+    let leaning = Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect() }, holes: vec![] };
+    let c = EdgeChamfer::along(&leaning, &[front(0.0, 50.0)], true, 20.0, w, w, false).unwrap();
+    assert!(at(&c, 50.0 + 1.5 * q, 2.0 * q) < 0.0 && at(&c, 50.0 + 1.1 * w, w * 1.05) > 0.0);
+}
+
 #[test]
 fn a_chamfer_tip_on_a_floor_beside_the_wall_is_still_a_gouge() {
     let opts = PartCheckOptions::default();
@@ -4276,4 +4318,81 @@ fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactl
     assert!(gouges(&report).is_empty(), "{:?}", report.events);
     let report = check_part(&path(moves), &chamfer_mill(), Some(&plate), None, &opts).unwrap();
     assert!(!gouges(&report).is_empty());
+}
+
+fn plate() -> SetupStockKind {
+    SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: None }
+}
+
+fn named(op: &str, moves: Vec<Move>) -> Toolpath {
+    Toolpath { operation: op.into(), ..path(moves) }
+}
+
+#[test]
+fn a_drills_point_counts_in_how_deep_it_goes() {
+    // The home PC, 2026-12-22 (SurfCAM row 196): a drill rapid .2559 below the plate's top read
+    // .1495 deep, short by the length of its point: the point and the body were measured apart
+    // and only the longer one was said.
+    let drill = tool(ToolKind::Drill, 6.75, 0.0, 40.0, 60.0, 6.75);
+    let d = named("drill", vec![rapid([50.4, 20.4, 5.0]), rapid([50.4, 20.4, -6.5])]);
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &d, tool: &drill }] };
+    let options = ProcessOptions { cell: Some(1.0), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let p = process::run(&[run], &[], &options, &|| false).unwrap();
+    let deep = p.operation("op1", "drill").unwrap().report.as_ref().unwrap().events[0].depth;
+    // Within what the point rises over half a cell's diagonal (118 degrees: 0.6 per mm).
+    assert!(deep <= 6.5 + 1e-9 && deep > 6.5 - 0.71 * 0.61, "{deep}");
+}
+
+#[test]
+fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
+    // Verify Vera (2026-12-23): facing lowers every column, so a rapid down into stock below it
+    // read as brushing a cut's skin and was only a plain note.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 1.0).unwrap();
+    let erode = crate::sim::Erosion { across: 0.7072, all_round: 0.0 };
+    let mut moves = vec![rapid([-10.0, 0.0, 25.0]), rapid([-10.0, 0.0, 19.0])];
+    for k in 0..=5 {
+        let (y, far) = (8.0 * f64::from(k), if k % 2 == 0 { 110.0 } else { -10.0 });
+        moves.push(line([-far + 100.0, y, 19.0]));
+        moves.push(line([far, y, 19.0]));
+    }
+    moves.push(rapid([-4.4, 20.0, 25.0]));
+    // 0.6 mm into the plate's side, 10 mm down from the faced top: within the erosion.
+    let down = moves.len();
+    moves.push(rapid([-4.4, 20.0, 9.0]));
+    moves.push(rapid([-4.4, 20.0, 25.0]));
+    // Back down onto the faced top is no hit but the skin at most.
+    moves.push(rapid([50.0, 20.0, 19.0]));
+    let mut stock = first.clone();
+    let r = crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first)).unwrap();
+    let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
+    assert!(hit.within_erosion && !hit.in_cut_skin, "{hit:?}");
+    assert!(r.events.iter().filter(|e| e.move_index == down + 2).all(|e| e.in_cut_skin), "{:?}", r.events);
+}
+
+#[test]
+fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
+    use solidcraft_cam_par::with_threads;
+    // A slot, 1200 rapids back and forth along its floor (each in the skin the cut left), then a
+    // rapid 6 mm into solid stock beside it.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 1.0).unwrap();
+    let mut moves = vec![rapid([-10.0, 10.0, 30.0]), rapid([-10.0, 10.0, 15.0]), line([60.0, 10.0, 15.0])];
+    moves.extend((0..1200).map(|k| rapid([if k % 2 == 0 { 58.0 } else { 60.0 }, 10.0, 15.0])));
+    moves.push(rapid([60.0, 10.0, 30.0]));
+    moves.push(rapid([50.0, 30.0, 30.0]));
+    let last = moves.len();
+    moves.push(rapid([50.0, 30.0, 14.0]));
+    let t = path(moves);
+    let run = |cores: usize| {
+        let mut stock = first.clone();
+        let erode = crate::sim::Erosion::round(0.7072);
+        with_threads(cores, || crate::sim::simulate_eroded_from(&t, &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first))).unwrap()
+    };
+    let one = run(1);
+    assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
+    let plain: Vec<&SimEvent> = one.events.iter().filter(|e| !e.within_erosion).collect();
+    assert!(plain.len() == 1 && plain[0].move_index == last && near(plain[0].depth, 6.0, 1e-6), "{plain:?}");
+    for cores in [4, 8] {
+        assert_eq!(run(cores), one, "{cores} cores");
+    }
 }

@@ -249,6 +249,8 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
         "cam.operation.probe" => S::Probe,
         "cam.operation.adaptive3d" => S::Adaptive3d,
         "cam.operation.parallel" => S::Parallel,
+        "cam.operation.flow" => S::Flow,
+        "cam.operation.blend" => S::Blend,
         "cam.operation.steep_shallow" => S::SteepShallow,
         _ => return None,
     })
@@ -517,6 +519,8 @@ pub(crate) fn strategy_icon(tag: &str) -> &'static str {
         "trace" => "cam_trace",
         "adaptive3d" => "cam_adaptive_3d",
         "parallel3d" => "cam_parallel",
+        "flow3d" => "cam_flow",
+        "blend3d" => "cam_blend",
         "scallop3d" => "cam_scallop",
         "pencil3d" => "cam_pencil",
         "contour3d" => "cam_contour_3d",
@@ -2115,6 +2119,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     });
     refresh_preview(app, f, shown);
+    // Saved as one fixture from the setup as it now stands.
+    let made = f.preview.as_ref().filter(|(_, p)| p.is_some()).map(|(params, _)| params.clone());
+    crate::manufacture_fixture_build::settle_save(app, &mut f.workholding, made.as_ref());
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
         ui,
@@ -2211,7 +2218,7 @@ pub(crate) fn form_buttons(
         None => ui,
     };
     ui.horizontal(|ui| {
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "check", true, false).clicked() {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "save", true, false).clicked() {
             match params() {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),
