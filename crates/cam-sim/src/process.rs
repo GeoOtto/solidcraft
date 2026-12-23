@@ -512,9 +512,9 @@ impl Obstacle for Grown<'_> {
 ///
 /// Only what can be certain is answered, by operation in program order; the rest is left as the
 /// Conservative run has it. Nothing is answered for a setup that starts from an earlier setup's
-/// stock, and the run ends at the first operation that is tilted (its cuts are sampled, which can
-/// leave material the tool really took), that cannot be simulated or that has a move that could
-/// not be followed. `None` when `cancel` answered.
+/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that is
+/// tilted (its cuts are sampled, which can leave material the tool really took) or that cannot be
+/// simulated, and at the first move that could not be followed. `None` when `cancel` answered.
 ///
 /// # Errors
 /// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
@@ -531,11 +531,24 @@ pub fn sure_hits(
     let Some(last) = setup.operations.iter().rposition(|o| asked.get(&o.toolpath.operation).is_some_and(|m| !m.is_empty())) else {
         return Ok(Some(out));
     };
-    if matches!(setup.setup.stock, Stock::FromSetup { .. }) {
-        return Ok(Some(out));
+    let mut from = setup.setup.clone();
+    match &mut from.stock {
+        Stock::FromSetup { .. } => return Ok(Some(out)),
+        // [`start_stock`] keeps the wedges beside a dovetail tenon as material, and they are air:
+        // only the block above the tenon is certain, so only that is looked at.
+        Stock::Box { min, max, tenon } => {
+            if let Some(t) = tenon.take() {
+                min[2] += t.height;
+                // Also for a height that is no number.
+                if !(min[2] < max[2]) {
+                    return Ok(Some(out));
+                }
+            }
+        }
+        _ => {}
     }
     let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
-    let Some(mut stock) = start_stock(setup.setup, &|_| None, bodies, &options, cancel)? else { return Ok(None) };
+    let Some(mut stock) = start_stock(&from, &|_| None, bodies, &options, cancel)? else { return Ok(None) };
     let none = BTreeSet::new();
     for op in setup.operations.iter().take(last + 1) {
         if cancel() {
@@ -549,11 +562,14 @@ pub fn sure_hits(
         let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
         let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }));
         let Ok(report) = run else { break };
-        let whole = report.left_out.is_empty();
-        if !report.events.is_empty() {
-            out.push((op.toolpath.operation.clone(), report.events));
+        // A move that could not be followed cut nothing here: what comes after it may meet
+        // material that move takes away.
+        let lost = report.left_out.iter().map(|l| l.move_index).min();
+        let events: Vec<SimEvent> = report.events.into_iter().filter(|e| lost.is_none_or(|m| e.move_index < m)).collect();
+        if !events.is_empty() {
+            out.push((op.toolpath.operation.clone(), events));
         }
-        if !whole {
+        if lost.is_some() {
             break;
         }
     }

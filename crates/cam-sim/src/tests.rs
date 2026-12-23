@@ -4341,3 +4341,37 @@ fn a_drills_point_counts_in_how_deep_it_goes() {
     // Within what the point rises over half a cell's diagonal (118 degrees: 0.6 per mm).
     assert!(deep <= 6.5 + 1e-9 && deep > 6.5 - 0.71 * 0.61, "{deep}");
 }
+
+
+#[test]
+fn a_hit_beside_a_dovetail_tenon_is_not_sure_and_one_in_the_block_above_it_is() {
+    // A 100 x 40 block, its bottom 4 a tenon 20 wide along X: beside it is air.
+    let tenon = solidcraft_cam_model::Tenon { width: 20.0, height: 4.0, angle: 0.26, along: solidcraft_cam_model::StockAxis::X };
+    let stock = || SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: Some(tenon) };
+    // Into the side face at the tenon's heights from outside, never above its top.
+    let wedge = named("wedge", vec![rapid([50.0, -20.0, -30.0]), rapid([50.0, -20.0, -26.5]), rapid([50.0, -4.0, -26.5])]);
+    // The flutes are 20 long: their top at Z -6.5, under the block at Z -6.
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 20.0, 10.0);
+    assert!(sure_in_a_plate(stock(), 1.0, &[(wedge.clone(), short.clone())]).is_empty());
+    assert_eq!(sure_in_a_plate(plate(), 1.0, &[(wedge, short)]).len(), 1, "with no tenon it is metal");
+    let above = named("above", vec![rapid([50.0, -4.0, 5.0]), rapid([50.0, -4.0, -5.0])]);
+    assert_eq!(sure_in_a_plate(stock(), 1.0, &[(above, flat(10.0))]).len(), 1);
+}
+
+#[test]
+fn nothing_is_sure_after_a_move_that_could_not_be_followed() {
+    let lost = [f64::NAN, 20.0, -5.0];
+    let slot = |first: Vec<Move>| {
+        let mut moves = first;
+        moves.extend([rapid([-10.0, 20.0, 5.0]), rapid([-10.0, 20.0, -5.0]), line(lost), line([60.0, 20.0, 5.0]), rapid([50.0, 20.0, 5.0])]);
+        moves.push(rapid([50.0, 20.0, -5.0]));
+        named("slot", moves)
+    };
+    let sure = sure_in_a_plate(plate(), 1.0, &[(slot(Vec::new()), flat(10.0))]);
+    assert!(sure.is_empty(), "{sure:?}");
+    // One before it still counts, and a later operation is not looked at.
+    let into = vec![rapid([80.0, 20.0, 5.0]), rapid([80.0, 20.0, -3.0]), line([80.0, 20.0, 5.0])];
+    let next = named("next", vec![rapid([20.0, 20.0, 5.0]), rapid([20.0, 20.0, -4.0])]);
+    let sure = sure_in_a_plate(plate(), 1.0, &[(slot(into), flat(10.0)), (next, flat(10.0))]);
+    assert!(sure.len() == 1 && sure[0].1.iter().map(|e| e.move_index).eq([1]), "{sure:?}");
+}
