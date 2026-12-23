@@ -21,6 +21,7 @@ use solidcraft_doc::manufacture_print::{CheckOp, PrintAnnotation, PrintCandidate
 use super::CommandSpec;
 use super::manufacture_toolpath::{RefKind, locate};
 use super::print_accept::{limits_hold, standing};
+use super::print_features::tidy;
 use super::print_match::MM_PER_INCH;
 use crate::params::bad;
 use crate::schema::print_features::{PrintCheckOpParams, PrintCheckOpSet, PrintFeaturesSaveParams, PrintFeaturesSaved, PrintOpListed};
@@ -253,6 +254,20 @@ fn check_op(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
+/// A row's lengths from the unit it was read in to the list's; angles stay degrees.
+fn in_units(f: &mut Feature, from: PrintUnits, to: PrintUnits) {
+    let scale = |u| if u == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
+    let by = scale(from) / scale(to);
+    let gdt = f.gdt.as_mut().map(|g| &mut g.tolerance);
+    let lengths = [&mut f.nominal, &mut f.upper, &mut f.lower, &mut f.default_upper, &mut f.default_lower];
+    let lengths = lengths.into_iter().filter(|_| f.kind != FeatureKind::Angle);
+    for v in lengths.chain(gdt).flatten() {
+        *v = tidy(*v * by);
+    }
+    // The places were the other unit's: as many as tell the same size.
+    f.places = f.places.map(|p| if to == PrintUnits::Inches { p + 1 } else { p.saturating_sub(1) });
+}
+
 /// The list of one print as the model has it now.
 pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>) -> (FeatureList, usize, usize) {
     let units = record.units.unwrap_or(PrintUnits::Inches);
@@ -278,6 +293,11 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
             continue;
         };
         let mut f: Feature = read.clone();
+        if let Some(own) = row.listed_units.filter(|own| *own != units) {
+            in_units(&mut f, own, units);
+            let (own, units) = if own == PrintUnits::Inches { ("inches", "mm") } else { ("mm", "inches") };
+            list.warnings.push(format!("F{n}: read in {own} before the print was read in {units}, its numbers turned into {units}: check it"));
+        }
         f.number = n;
         let accepted = row.accepted && standing(s, row);
         f.accepted_by_person = accepted;

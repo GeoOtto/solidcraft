@@ -274,6 +274,11 @@ pub struct PrintRowListed {
     pub number: u32,
     /// The callout as printed.
     pub text: String,
+    /// The unit it was read in, `in` or `mm`, when not the print's: accepted or left off before
+    /// the print was read again in the other unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub read_in: Option<PrintUnits>,
     /// `waiting` (a note on the model), `accepted`, `left_off` (a person's choice) or
     /// `not_on_model` (with `why`).
     pub state: String,

@@ -8,7 +8,7 @@
 //! never the picture); the op a person picked to check it (`check_op`: `{"kind": "setup", "id": ...}`
 //! or `{"kind": "final_inspection"}`), and the row as the feature list wrote it when the print was
 //! read (`listed`, a `solidcraft-feature-list` v1 feature, in the print's `units`, saved on the
-//! print as `"in"` or `"mm"`, with how they were told in `units_from`); an accepted row's annotation may be its own note reworded as OK'd
+//! print as `"in"` or `"mm"`, with how they were told in `units_from`; a row kept from a reading in the other unit saves its own, `listed_units`); an accepted row's annotation may be its own note reworded as OK'd
 //! (`{"kind": "note", "id": ...}`; a kind this build does not know is read as nothing on the
 //! model, so the row asks to be accepted again: never a failed open), and a note on the print sits on the print's top view plane; a face a person pointed a row's
 //! note at (`pointed`: body, index, name); plus any planes made for

@@ -264,6 +264,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push(PrintRow { number, note: Some(id), size, text: printed, why: Some(why), pointed, ..PrintRow::default() });
         }
     }
+    // A row kept from a reading in the other unit says so: its numbers stay in that unit.
+    let before = found.map_or(list.units, |i| s.doc.manufacture.prints[i].units.unwrap_or(PrintUnits::Inches));
+    for row in rows.iter_mut().filter(|r| r.accepted || r.left_off) {
+        let own = row.listed_units.unwrap_or(before);
+        row.listed_units = (own != list.units).then_some(own);
+    }
     // Where each new row sits on the print, and whether it was read off a scan.
     for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
         if let Some(f) = list.features.iter().find(|f| f.number == row.number) {

@@ -66,6 +66,8 @@
     "ui.print_rows.typed_tip": "No tolerance on the print or its title block. Type the plus and minus (one number, the same both ways).",
     "ui.print_rows.units_default": "Read in inches: the print doesn't say which unit it is in.",
     "ui.print_rows.units_in": "Read in inches.",
+    "ui.print_rows.units_kept_in": "Accepted when the print was read in inches: {count}. Check them.",
+    "ui.print_rows.units_kept_mm": "Accepted when the print was read in mm: {count}. Check them.",
     "ui.print_rows.units_mm": "Read in mm.",
     "ui.print_rows.units_model": "Read in mm: the print doesn't say, and the part's sizes fit in mm.",
     "ui.print_rows.zero": "The print's zero is not the model's origin: it is at {at}.",
