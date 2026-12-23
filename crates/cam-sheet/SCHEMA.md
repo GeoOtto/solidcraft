@@ -16,6 +16,7 @@ are the definition.
 - `dual_units` true (or missing) means the printed sheet says every dimension in both units,
   `display_units` first and the other in brackets: `0.4724" [12.000 mm]`, 4 places in inches and
   3 in millimetres. That is lengths, diameters, stock and part sizes, depths and stick-outs.
+  An axis's travel limit in a finding (`goes past its travel`) is a length too, so it says both.
   Positions in a finding's text (`X0.5000`), feeds and speeds stay in `display_units` alone, as
   the control shows them. The text in `findings`, `warnings` and `before_loading` is already
   written that way: print it as it is.
