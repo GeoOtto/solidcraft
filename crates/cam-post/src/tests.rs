@@ -47,6 +47,7 @@ fn vf2() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -1077,6 +1078,10 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
     assert_eq!(lines.get(g68[0] - 2..g68[0]), Some(&["G90 G54", "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"][..]), "{text}");
     assert_eq!(lines.get(g68[1] - 1), Some(&"IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)"), "{text}");
     assert!(!text.contains("PROBE THE ANGLE FIRST"), "{text}");
+    // The operator reads the first run's single-block rule in the program, once, before the
+    // first G68 (Iggy, 2026-12-21).
+    assert_eq!(lines.get(g68[0] - 3), Some(&"(SINGLE BLOCK THE FIRST RUN - G68 TURNS BY THE PROBED ANGLE)"), "{text}");
+    assert_eq!(text.matches("SINGLE BLOCK THE FIRST RUN").count(), 1, "{text}");
     assert!(g68[0] < g69[0] && g69[0] < at("(BORE CHECK)") && at("G65 P9814 D0.75 Q0.4 S1.") < g68[1], "{text}");
     // After the setup's last operation the angle is cleared, so no later program turns by it.
     assert!(g68[1] < g69[1] && g69[1] < at("#520=#0") && at("#520=#0") < at("M30"), "{text}");
@@ -1231,6 +1236,44 @@ fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
     ];
     let r = post_probe(54, probe_path("Check top", surface), PostOptions::default());
     assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("bore or a boss")), "{r:?}");
+}
+
+/// The shop's bore checks that correct a tool print the result too: `G65 P9814 D0.6016 Q0.4 T4.
+/// V0. W2.` (Bill's read-only search of the shop's programs, 2026-12-20). The operation's print
+/// setting is the manual's W (p. 3-3): W1. next feature, W2. next component; off writes none.
+#[test]
+fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
+    use solidcraft_cam_model::{Probe, ProbeCycle, ProbeKind, ProbePrint, ProbeUpdate};
+    let moves = vec![
+        rapid(p(2.0, 1.0, 1.0)),
+        guarded(p(2.0, 1.0, -0.25)),
+        probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+        guarded(p(2.0, 1.0, 1.0)),
+    ];
+    let posted = |print: ProbePrint| {
+        let mut s = setup(54);
+        let mut op = operation("Check bore", Compensation::Computer);
+        op.name = "Check bore".into();
+        op.kind = OperationKind::ThreeAxis(Strategy::Probe(Probe {
+            probe: ProbeKind::Bore,
+            target: vec!["part::bore".into()],
+            overtravel: 10.16,
+            feed: 1016.0,
+            clearance: 5.08,
+            from_stock: false,
+            update: ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 },
+            angle: Default::default(),
+            print,
+        }));
+        s.operations.push(op);
+        run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Check bore", moves.clone())], PostOptions::default(), None)
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert_block(&posted(ProbePrint::NextComponent), &["G65 P9814 D0.75 Q0.4 T1. V0. W2."]);
+    assert_block(&posted(ProbePrint::NextFeature), &["G65 P9814 D0.75 Q0.4 T1. V0. W1."]);
+    let off = posted(ProbePrint::Off);
+    assert_block(&off, &["G65 P9814 D0.75 Q0.4 T1. V0."]);
+    assert!(!off.contains(" W"), "{off}");
 }
 
 #[test]

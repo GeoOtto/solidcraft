@@ -46,7 +46,7 @@ use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, ProbeAxis,
-    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -258,7 +258,8 @@ fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
     })
 }
 
-fn program_name(comment: &str, hand: Option<u32>) -> String {
+/// The name of one program of a split job: the job's `comment`, with the hand-loaded tool's number.
+pub fn program_name(comment: &str, hand: Option<u32>) -> String {
     match hand {
         Some(n) if comment.trim().is_empty() => format!("T{n} BY HAND"),
         Some(n) => format!("{comment} - T{n} BY HAND"),
@@ -410,6 +411,8 @@ struct Haas<'a> {
     rotate: bool,
     /// `G68` is in force (cancelled by `G69`).
     g68: bool,
+    /// The single-block line before the first `G68` is written (once a program).
+    g68_said: bool,
     /// What this program of a split job knows of the others.
     carry: Carry,
     /// The tolerance (degrees) of the angle that turns the current setup, if one does, measured
@@ -464,6 +467,7 @@ impl<'a> Haas<'a> {
             spindle_off: true,
             rotate: false,
             g68: false,
+            g68_said: false,
             carry: Carry::default(),
             turn_tolerance: None,
             check_vacant: false,
@@ -898,6 +902,10 @@ impl<'a> Haas<'a> {
     /// goes first, so X0. Y0. is its zero even at the top of a program.
     fn rotation_on(&mut self, offset: &[String]) {
         if self.rotate && !self.g68 {
+            // Said in the program itself, once, where the operator reads it at the control.
+            if !std::mem::replace(&mut self.g68_said, true) {
+                self.w.comment(ROTATE_FIRST_RUN_LINE);
+            }
             let mut words = vec!["G90".to_string()];
             words.extend(offset.iter().cloned());
             self.w.block(&words);
@@ -1587,6 +1595,11 @@ impl<'a> Haas<'a> {
             }
         }
         let s = probe_offset_word(offset).map_err(err)?;
+        // Printing the result is the operation's setting, written after each cycle's update.
+        let print = match self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).map(|o| &o.kind) {
+            Some(OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. }) => p.print,
+            _ => ProbePrint::Off,
+        };
         // What each cycle updates is checked before any line is written.
         for (i, m) in tp.moves.iter().enumerate() {
             if let MoveKind::Probe { cycle, update, .. } = &m.kind {
@@ -1687,7 +1700,15 @@ impl<'a> Haas<'a> {
                     if self.pos.is_none_or(|p| (p - to).len() > 1.0e-6) {
                         self.protected(to, m.feed);
                     }
-                    let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    let mut updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    // The manual's W (p. 3-3, "Print data"; each cycle's page, e.g. p. 7-15):
+                    // W1. feature number +1, W2. component number +1 and feature number 1. The
+                    // shop's bore checks end `T4. V0. W2.`.
+                    match print {
+                        ProbePrint::Off => {}
+                        ProbePrint::NextFeature => updates.push("W1.".into()),
+                        ProbePrint::NextComponent => updates.push("W2.".into()),
+                    }
                     let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates).map_err(err)?;
                     self.w.block(&words);
                     self.after_macro();
@@ -2341,6 +2362,10 @@ pub(crate) const ANGLE_VAR: &str = "#520";
 const TOUCH_OFF_LIMIT: f64 = 0.0127;
 
 /// The first-run check for a program that turns by a measured angle.
+/// The program comment before the first `G68` from an angle probe (Iggy, 2026-12-21: the first
+/// real-machine run single-blocks, said in the program).
+pub(crate) const ROTATE_FIRST_RUN_LINE: &str = "SINGLE BLOCK THE FIRST RUN - G68 TURNS BY THE PROBED ANGLE";
+
 pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
