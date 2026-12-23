@@ -1492,6 +1492,7 @@ fn base_scene_key_with_names(
     // A CAM setup's fixtures and a library fixture being edited are model-scene triangles.
     crate::manufacture_fixture_view::scene_key(app).hash(&mut h);
     crate::manufacture_fixture_library::scene_key(app).hash(&mut h);
+    crate::manufacture_stock_view::scene_key(app).hash(&mut h);
     crate::manufacture_toolpath_view::scene_key(app).hash(&mut h);
     // A reset palette arena (another design) invalidates every cached block's indices.
     app.viewport.palette.lock().map_or(0, |a| a.generation()).hash(&mut h);
@@ -4034,7 +4035,9 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
     // 2026-12-09: "the framerate in millmold has tanked").
     crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
     crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
-    // The shown toolpaths' moves at feed, kept on the card while the camera moves (2026-12-17).
+    // The in-process stock, under the toolpaths' lines (2026-12-23).
+    crate::manufacture_stock_view::add_to_scene(app, &mut sc);
+    // The shown toolpaths' moves, kept on the card while the camera moves (2026-12-17).
     crate::manufacture_toolpath_view::add_to_scene(app, &mut sc);
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
     for (i, block) in draws.iter().enumerate() {
@@ -12279,6 +12282,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     crate::frame_watch::step(app, "display refinement");
+    crate::manufacture_stock_view::prepare(app, ui.ctx());
     crate::manufacture_toolpath_view::prepare(app, ui.ctx());
     let key = scene_key(app);
     let t0 = crate::now_ms();

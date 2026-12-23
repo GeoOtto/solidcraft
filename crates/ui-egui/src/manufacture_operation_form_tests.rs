@@ -699,18 +699,24 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     probe["id"] = json!("lib-probe");
     probe["number"] = json!(40);
     probe["kind"] = json!("probe");
-    form.library = Some(("K".into(), vec![drill, same, probe]));
+    form.library = crate::manufacture_tool_shelf::Shelf::of("K", &[drill, same, probe]);
+    let offered = |app: &SolveApp, form: &OperationForm| -> Vec<Value> {
+        let job = &app.session.doc.manufacture;
+        let shop = crate::manufacture_tool_choice::offered(&form.library.tools, job, None, StrategyChoice::Drill, |_| true);
+        shop.into_iter().map(|(_, t)| crate::manufacture_tool_picker::linked(&t.record, &t.library)).collect()
+    };
     // The job's em10 is not offered again; a probe is not offered to a drilling.
-    let ids: Vec<String> = library_tools(&p, &form, StrategyChoice::Drill).into_iter().map(|t| t.id).collect();
-    assert_eq!(ids, vec!["lib-dr8".to_string()]);
-    let tool = form.library.as_ref().unwrap().1[0].clone();
+    let mut tools = offered(&app, &form);
+    assert_eq!(tools.iter().map(|t| t["id"].clone()).collect::<Vec<_>>(), [json!("lib-dr8")]);
+    let tool = tools.remove(0);
     take_library_tool(&mut app, &p, &mut form, tool);
     let p2 = program(&mut app);
     let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "lib-dr8").cloned().expect("in the job");
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
     assert_eq!((&added["length_offset"], &added["diameter_offset"]), (&json!(4), &json!(4)), "H and D go with the T number");
     assert_eq!(form.tool, "lib-dr8");
-    assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
+    assert_eq!(added["source"]["library"], "K", "linked to its library, as one added in the Tools panel");
+    assert!(offered(&app, &form).is_empty(), "now a job tool");
 }
 
 #[test]
@@ -1417,11 +1423,13 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
     form.from_stock = true;
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
+    assert!(form.stock_alone(), "and the form says so, not that nothing is picked");
     let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
     form.probe_kind = kind(ProbeKind::WebX);
     assert!(form.command(&app.session.doc).is_ok(), "nor does its width");
     form.probe_kind = kind(ProbeKind::SurfaceX);
     assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
+    assert!(!form.stock_alone());
     form.probe_kind = kind(ProbeKind::SurfaceZ);
     form.from_stock = false;
     let st = app.session.world_state().unwrap();
@@ -3103,4 +3111,121 @@ fn one_click_takes_a_round_face_that_came_in_as_two_halves() {
     // Holes found by size: the hole once, not once a half.
     let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     assert_eq!(all_holes(&mut app, &form).len(), 1);
+}
+
+/// George (2026-12-23): "i keep getting kicked out of the text boxes while i am trying to change
+/// these". Every box of every form keeps the cursor while its toolpath starts and stops being
+/// made and while a line above the form comes and goes, and takes what is typed meanwhile.
+#[test]
+fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let mut kinds: Vec<Option<StrategyChoice>> = StrategyChoice::ALL.iter().copied().map(Some).collect();
+    kinds.push(None);
+    for kind in kinds {
+        app.start("cam.setup.create");
+        if let Some(choice) = kind {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+        }
+        let ctx = egui::Context::default();
+        let mut frame = |app: &mut SolveApp, generating: bool, extra: bool, events: Vec<egui::Event>| {
+            app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                if extra {
+                    ui.label("a line that comes and goes");
+                }
+                form_content(app, ui);
+            });
+            out.textures_delta.clear();
+            let focused = ctx.memory(|m| m.focused());
+            focused.filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some())
+        };
+        frame(&mut app, false, false, vec![]);
+        frame(&mut app, false, false, vec![]);
+        let mut boxes: Vec<egui::Id> = Vec::new();
+        for _ in 0..120 {
+            let tab = vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)];
+            frame(&mut app, false, false, tab);
+            let Some(at) = frame(&mut app, false, false, vec![]) else { continue };
+            if boxes.contains(&at) {
+                break;
+            }
+            boxes.push(at);
+            for (generating, extra) in [(true, false), (false, false), (true, true), (false, true), (false, false)] {
+                let now = frame(&mut app, generating, extra, vec![egui::Event::Text("1".into())]);
+                assert_eq!(now, Some(at), "{kind:?}, box {}, generating {generating}, a line above {extra}", boxes.len());
+            }
+        }
+        assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+    }
+}
+
+/// George's screenshot (2026-12-23): "Add tools first" stayed under a form that had its tool.
+#[test]
+fn a_form_opens_without_what_was_said_before_it() {
+    let (mut app, _) = job();
+    crate::manufacture_window::open(&mut app);
+    for command in ["cam.operation.adaptive3d", "cam.setup.create", "cam.operation.manual_nc"] {
+        let w = app.manufacture.as_mut().unwrap();
+        (w.form, w.error) = (None, Some("Add tools first".into()));
+        app.start(command);
+        let w = app.manufacture.as_ref().unwrap();
+        assert!(w.form.is_some(), "{command}: {:?}", w.error);
+        assert_eq!(w.error, None, "{command}");
+    }
+}
+
+/// A box emptied to type a new number in stays empty while the cursor is in it, and has its
+/// default again once it is left.
+#[test]
+fn a_cleared_box_is_not_filled_again_until_it_is_left() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        let (mut run, mut error) = (None, None);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            show(&mut app, ui, &p, form, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+    };
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    let filled = form.stepdown.clone();
+    assert!(!filled.is_empty());
+    // The cursor in a box of the form, by Tab.
+    let mut focused = None;
+    for _ in 0..60 {
+        let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut form, vec![tab(true), tab(false)]);
+        frame(&mut form, vec![]);
+        focused = ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some());
+        if focused.is_some() {
+            break;
+        }
+    }
+    let at = focused.expect("a box of the form has the cursor");
+    // A box that follows another keeps following while that one is typed in.
+    form.bottom = "12.5 mm".into();
+    frame(&mut form, vec![]);
+    let follows = form.stepdown.clone();
+    assert_ne!(follows, filled);
+    form.bottom = form.filled.bottom.clone().unwrap();
+    frame(&mut form, vec![]);
+    assert_eq!(form.stepdown, filled);
+    form.stepdown.clear();
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    assert_eq!(form.stepdown, "");
+    ctx.memory_mut(|m| m.surrender_focus(at));
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    assert_eq!(form.stepdown, filled);
 }

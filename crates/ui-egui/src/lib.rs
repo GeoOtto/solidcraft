@@ -246,12 +246,15 @@ mod manufacture_shop_feeds;
 mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;
+mod manufacture_tool_choice;
 mod manufacture_tool_figure;
 mod manufacture_tool_offsets;
 mod manufacture_tool_picker;
+mod manufacture_tool_shelf;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
+mod manufacture_warnings;
 pub mod manufacture_window;
 pub mod manufacture_workholding;
 mod material_card_review;
@@ -6711,6 +6714,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_warnings::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]

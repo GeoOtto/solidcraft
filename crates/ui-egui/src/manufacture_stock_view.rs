@@ -1,5 +1,5 @@
 //! The stock left after the operation picked in the Manufacture window, drawn see-through over
-//! the model in the viewport's overlay pass (George, 2026-12-07: "is in process stock not working
+//! the model, from the model scene on the graphics card (George, 2026-12-07: "is in process stock not working
 //! still?"). The engine works the stock out (`manufacture_stock_view`) on a thread of its own
 //! from a copy of the session; a new pick or an edit starts it again and stops the old run.
 //! Display only: nothing here measures or decides geometry.
@@ -311,17 +311,96 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
     mesh
 }
 
-/// Draws the stock see-through, its faces shaded by how squarely they face the eye, back to
-/// front, and its creases as lines.
+/// The width of the stock's creases, points.
+const EDGE_WIDTH: f32 = 1.2;
+
+/// What the model scene draws of the stock, kept on the graphics card while the camera moves.
+/// Before 2026-12-23 every face toward the eye and every crease was projected and made again on
+/// the processor in each frame of an orbit, pan or zoom (George: "showing in process stock
+/// noticeably slows down the 3d nav").
+struct ScenePlan {
+    /// The design the plan was made for.
+    document: String,
+    /// Changes whenever anything drawn changes; part of the model scene's key.
+    key: u64,
+    /// Kept, so that no other stock can take its address while the key is by it.
+    stock: Arc<ShownStock>,
+    colour: Color32,
+    /// Physical pixels per egui point (the card's line widths are in pixels).
+    ppp: f32,
+}
+
+thread_local! {
+    /// The window thread's plan: the frame that prepares it builds the model scene on it.
+    static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The still stock to draw now: none with the Manufacture window closed, or while the playback
+/// draws its own stock, as cut so far.
+fn still(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
+    app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
+    if crate::manufacture_playback_view::active(ctx) {
+        return None;
+    }
+    current(ctx)
+}
+
+/// Works out which stock this frame's model scene draws ([`add_to_scene`]); call it before the
+/// model scene's key is taken.
+pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
+    use std::hash::{Hash, Hasher};
+    let plan = still(app, ctx).map(|stock| {
+        let (colour, ppp) = (crate::prefs::cam_stock_colour(&app.preferences), ctx.pixels_per_point());
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (Arc::as_ptr(&stock) as usize, colour, ppp.to_bits()).hash(&mut h);
+        ScenePlan { document: app.session.document_id.clone(), key: h.finish(), stock, colour, ppp }
+    });
+    SCENE_PLAN.set(plan);
+}
+
+/// What [`add_to_scene`] draws, as one number, for the model scene's key.
+pub(crate) fn scene_key(app: &SolveApp) -> u64 {
+    SCENE_PLAN.with_borrow(|plan| plan.as_ref().filter(|p| p.document == app.session.document_id).map_or(0, |p| p.key))
+}
+
+/// The stock into the model scene: its faces toward the eye see-through over everything, and its
+/// creases as lines ([`prepare`] says which stock).
+pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
+    SCENE_PLAN.with_borrow(|plan| {
+        if let Some(p) = plan.as_ref().filter(|p| p.document == app.session.document_id) {
+            scene_stock(sc, &p.stock, p.colour, EDGE_WIDTH * p.ppp);
+        }
+    });
+}
+
+fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, colour: Color32, width: f32) {
+    let [r, g, b, _] = colour.to_array();
+    let face = sc.color([r, g, b, FACE_ALPHA]);
+    let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
+    for tri in stock.triangles.iter() {
+        let [a, b, c] = tri.map(point);
+        let n = (b - a).cross(c - a);
+        let l = n.len();
+        if l <= 0.0 {
+            continue;
+        }
+        let n = (n * (1.0 / l)).to_f32();
+        for p in [a, b, c] {
+            sc.skin_tri(p.to_f32(), n, face);
+        }
+    }
+    let edge = sc.color(crate::viewport::c4(colour));
+    for [a, b] in stock.edges.iter() {
+        sc.line(v(*a).to_f32(), v(*b).to_f32(), edge, width, true);
+    }
+}
+
+/// Draws the stock where there is no graphics card to ([`add_to_scene`]), as in tests.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if app.manufacture.as_ref().is_none_or(|w| !w.is_on(&app.session.document_id)) {
+    if app.viewport.gpu.is_some() {
         return;
     }
-    // The playback draws its own stock, as cut so far.
-    if crate::manufacture_playback_view::active(painter.ctx()) {
-        return;
-    }
-    let Some(stock) = current(painter.ctx()) else { return };
+    let Some(stock) = still(app, painter.ctx()) else { return };
     paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
 }
 
@@ -337,7 +416,7 @@ pub(crate) fn paint_stock(painter: &egui::Painter, proj: &Proj, stock: &ShownSto
             painter.add(egui::Shape::mesh(mesh));
         }
     }
-    let edge = Stroke::new(1.2, colour);
+    let edge = Stroke::new(EDGE_WIDTH, colour);
     for [a, b] in stock.edges.iter() {
         if let (Some(a), Some(b)) = (proj.to_screen(v(*a)), proj.to_screen(v(*b))) {
             painter.line_segment([a, b], edge);

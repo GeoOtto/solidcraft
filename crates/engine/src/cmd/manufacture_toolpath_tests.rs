@@ -1884,6 +1884,16 @@ fn the_rest_roughing_after_an_operation_depends_on_it_and_is_made_with_it() {
     assert_eq!(ops.first().copied(), Some(first.as_str()));
     assert!(ops.contains(&rest.as_str()), "{made}");
     run(&mut s, "cam.toolpath", json!({"operation": rest}));
+    // Several asked for together are made in the program's order, each once, whatever order they
+    // were picked in; a failure among them is listed, and a wrong id makes nothing.
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": rest, "also": [first, rest], "dependents": true}));
+    let ops: Vec<&str> = made["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
+    let expected: Vec<&str> = [first.as_str(), rest.as_str()].into_iter().chain(later.as_deref()).collect();
+    assert_eq!(ops, expected);
+    let e = s.execute("cam.operation.generate", &json!({"operation": first, "also": ["nope"]})).unwrap_err().to_string();
+    assert!(e.contains("nope"), "{e}");
+    let e = s.execute("cam.operation.generate", &json!({"setup": setup, "also": [first]})).unwrap_err().to_string();
+    assert!(e.contains("not `setup`"), "{e}");
 }
 
 #[test]

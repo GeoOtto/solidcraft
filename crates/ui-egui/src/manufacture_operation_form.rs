@@ -394,9 +394,10 @@ pub struct OperationForm {
     pub(crate) shop: Option<ShopDefaults>,
     /// The More fold was opened once because a row in it is not at the shop default.
     pub(crate) more_opened: bool,
-    /// The setup's machine's library tools (`cam.tools.library`), read once for each folder and
-    /// library name (it reads the shared drive), so the tool list can offer them under the job's.
-    pub(crate) library: Option<(String, Vec<Value>)>,
+    /// The shop's library tools, offered in the tool list under the job's.
+    pub(crate) library: crate::manufacture_tool_shelf::Shelf,
+    /// The tool list's find box.
+    pub(crate) tool_row: crate::manufacture_tool_choice::ToolRow,
     /// The setup the operation is (or goes) in.
     pub setup: String,
     /// The operation being edited; `None` makes a new one.
@@ -725,9 +726,10 @@ fn refill(field: &mut String, last: &mut Option<String>, value: String) {
 }
 
 /// Put `value` in `field` when the field is blank or still holds what the form put there last
-/// (George, 2026-12-17: "Nothing should default to be blank"); a typed value stays.
-fn drive(field: &mut String, last: &mut Option<String>, value: String) {
-    if field.trim().is_empty() || last.as_deref() == Some(field.as_str()) {
+/// (George, 2026-12-17: "Nothing should default to be blank"); a typed value stays. While someone
+/// is `typing`, a blank field is left blank: it may be the one being typed in.
+fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: bool) {
+    if (field.trim().is_empty() && !typing) || last.as_deref() == Some(field.as_str()) {
         field.clone_from(&value);
         *last = Some(value);
     }
@@ -842,7 +844,8 @@ impl OperationForm {
         let mut form = OperationForm {
             shop: None,
             more_opened: false,
-            library: None,
+            library: Default::default(),
+            tool_row: Default::default(),
             setup: setup.to_string(),
             editing: None,
             kept_kind: None,
@@ -1666,22 +1669,28 @@ impl OperationForm {
     /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
     /// person typed in stays; one still holding the driven value follows its source.
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
+        self.follow_values(doc, false);
+    }
+
+    /// [`Self::drive_defaults`], with a box left blank while someone is `typing`; the boxes that
+    /// follow the typed one still do.
+    fn follow_values(&mut self, doc: &Document, typing: bool) {
         let diameter = doc.manufacture.tool(&self.tool).map(|t| t.diameter).filter(|d| *d > 0.0);
         let shown = |mm: f64| length_input::shown(doc, mm);
         if self.strategy == StrategyChoice::Contour {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
             if let (Ok(t), Ok(b)) = (top, bottom) {
-                drive(&mut self.stepdown, &mut self.filled.stepdown, shown((t - b).max(0.0)));
+                drive(&mut self.stepdown, &mut self.filled.stepdown, shown((t - b).max(0.0)), typing);
             }
         }
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
-            drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE));
+            drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE), typing);
         }
         if self.strategy.geometry() == Geometry::Holes {
-            drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d));
-            drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d));
+            drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
+            drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d), typing);
         }
     }
 
@@ -1809,6 +1818,11 @@ impl OperationForm {
         }
     }
 
+    /// Whether the probe measures the stock with nothing to pick (`ProbeKind::found_on_stock`).
+    pub(crate) fn stock_alone(&self) -> bool {
+        self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock())
+    }
+
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
         if let Some(kept) = &self.kept_kind {
             return serde_json::to_value(kept).map_err(|e| e.to_string());
@@ -1816,8 +1830,7 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        let alone = self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
-        if self.strategy == StrategyChoice::Probe && !alone && self.geometry.is_empty() {
+        if self.strategy == StrategyChoice::Probe && !self.stock_alone() && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
@@ -2986,17 +2999,6 @@ fn default_name(doc: &Document, tool: Option<&Tool>, choice: StrategyChoice, sta
     (1..).map(|n| format!("{base} {n}")).find(|name| !taken.contains(&name.as_str())).unwrap_or(base)
 }
 
-/// The setup's machine's tool library, as Preferences' library folder and the machine's library
-/// name give it; `None` when either is blank.
-fn library_key(app: &SolveApp, form: &OperationForm) -> Option<String> {
-    let folder = app.preferences.cam_tool_library.trim();
-    let m = &app.session.doc.manufacture;
-    let machine = m.setup(&form.setup)?.machine.clone()?;
-    let name = m.machines.iter().find(|x| x.id == machine)?.tool_library.clone()?;
-    let name = name.trim();
-    (!folder.is_empty() && !name.is_empty()).then(|| format!("{folder}\n{name}"))
-}
-
 /// Ask the shop's table for this tool, material and type, and fill the untouched boxes from a
 /// new answer. A probe has no speeds, and an engraving keeps the shop's own engraving feeds.
 pub(crate) fn read_shop_feeds(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
@@ -3008,38 +3010,6 @@ pub(crate) fn read_shop_feeds(app: &SolveApp, ctx: Option<&egui::Context>, form:
     if crate::manufacture_shop_feeds::read_once(app, ctx, &mut form.shop_feeds, &form.setup, Some(word), &tool) {
         form.take_shop(&app.session.doc);
     }
-}
-
-/// Read the machine's library once each time its folder or name changes (it reads the shared
-/// drive): never every frame. A library that can't be read offers nothing.
-pub(crate) fn read_library(app: &mut SolveApp, form: &mut OperationForm) {
-    let Some(key) = library_key(app, form) else {
-        form.library = None;
-        return;
-    };
-    if form.library.as_ref().is_some_and(|(k, _)| *k == key) {
-        return;
-    }
-    let (folder, name) = key.split_once('\n').unwrap_or_default();
-    let tools = app
-        .session
-        .execute("cam.tools.library", &json!({ "folder": folder, "name": name }))
-        .ok()
-        .and_then(|v| v["library"]["tools"].as_array().cloned())
-        .unwrap_or_default();
-    form.library = Some((key, tools));
-}
-
-/// The library tools not in the job yet that `strategy` may use, in T order.
-pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: StrategyChoice) -> Vec<Tool> {
-    let Some((_, lib)) = &form.library else { return Vec::new() };
-    let job: Vec<Value> = program["tools"].as_array().cloned().unwrap_or_default();
-    crate::manufacture_tools::job_then_library(&job, lib)
-        .into_iter()
-        .filter(|c| !c.in_job)
-        .filter_map(|c| serde_json::from_value::<Tool>(c.tool).ok())
-        .filter(|t| strategy.takes_tool(t))
-        .collect()
 }
 
 /// A library tool into the job at its library number, or the next free one, and into the form.
@@ -3060,20 +3030,23 @@ pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut 
 
 /// The program's tools a strategy may use, split into those suited to it and the rest, each in
 /// the program's order.
-fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Tool>) {
+pub(crate) fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool>, Vec<&Tool>) {
     p.tools.iter().filter(|t| strategy.takes_tool(t)).partition(|t| strategy.suits(t))
 }
 
 /// One tool in the op form's tool list: its type's drawing, then its label (George 2026-12-20:
 /// tool types get icons showing what they are).
-fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) -> egui::Response {
-    ui.horizontal(|ui| {
-        let size = ui.text_style_height(&egui::TextStyle::Body);
-        let (icon, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
-        ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), &label, selected)
-    })
-    .inner
+pub(crate) fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) -> egui::Response {
+    let t = solidcraft_theme::Tokens::get();
+    let line = ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), "", selected);
+    let room = line.rect.shrink2(egui::vec2(t.space_4, 0.0));
+    let icon = egui::Rect::from_min_size(room.min, egui::Vec2::splat(room.height()));
+    solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(room.height() * 0.12), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
+    let words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, room.top()), room.max);
+    let ink = if selected { t.selected_ink } else { t.form_ink };
+    ui_kit::paint_text(ui, words, &label, egui::FontId::proportional(t.font_label), ink, false);
+    line.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &label));
+    line
 }
 
 /// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool
@@ -3083,7 +3056,7 @@ pub(crate) fn tool_label(doc: &Document, tool: &Tool) -> String {
 }
 
 /// A fresh press of Enter alone this frame, taken so nothing else acts on it too.
-fn enter_pressed(ui: &mut egui::Ui) -> bool {
+pub(crate) fn enter_pressed(ui: &mut egui::Ui) -> bool {
     ui.input_mut(|i| {
         let fresh = i.raw.events.iter().any(|e| {
             matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if *modifiers == egui::Modifiers::NONE)
@@ -3146,9 +3119,11 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     form.name_by_default(&app.session.doc, program);
-    form.drive_defaults(&app.session.doc);
+    // A box cleared to type a new number in stays clear until the person leaves it.
+    let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
+    form.follow_values(&app.session.doc, typing);
     read_shop_feeds(app, Some(ui.ctx()), form);
-    read_library(app, form);
+    form.library.refresh(app, ui.ctx());
     holes_for_tool(app, form);
     refresh_shown(app, form);
     let alone_now = ui.input(|i| i.modifiers.alt);
@@ -4485,7 +4460,7 @@ enum Press {
     DiameterRange,
     PickInto(PickInto),
     Tool(String),
-    /// A tool from the setup's machine's library, to bring into the job and use.
+    /// A tool from one of the shop's libraries, to bring into the job and use.
     LibraryTool(Value),
     Strategy(StrategyChoice),
     AddGroup,
@@ -4564,65 +4539,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     // Tool: probes for probing, anything else for cutting.
     let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
-    // The ones suited to the strategy first, under their own heading; the rest below.
-    let (suited, others) = tools_for(&p, strategy);
-    // Then the setup's machine's library tools not in the job yet (Tess's job tool list, George
-    // 2026-12-07: get the tools ready first, or pick one as you go), suited ones first.
-    let library: Vec<Tool> = library_tools(program, form, strategy);
-    let (lib_suited, lib_others): (Vec<&Tool>, Vec<&Tool>) = library.iter().partition(|t| strategy.suits(t));
-    let lib_all: Vec<&Tool> = lib_suited.into_iter().chain(lib_others).collect();
-    if suited.is_empty() && others.is_empty() && lib_all.is_empty() {
-        let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
-        ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
-    } else {
-        let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
-        let shown = current.map(|t| tool_label(doc, t)).unwrap_or_default();
-        let mut picked = None;
-        let mut from_library = None;
-        tip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
-            ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
-                ui_kit::dropdown_menu(ui, "cam_op_tool", &shown, |ui| {
-                    let groups = [
-                        (tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", &suited),
-                        (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", &others),
-                    ];
-                    for (heading, id, group) in groups {
-                        if group.is_empty() {
-                            continue;
-                        }
-                        if !suited.is_empty() && (!others.is_empty() || !lib_all.is_empty()) {
-                            ui_kit::text(ui, heading, ui_kit::Text::Note(id));
-                        }
-                        for t in group.iter() {
-                            if tool_choice(ui, t.id == form.tool, t, tool_label(doc, t)).clicked() {
-                                picked = Some(t.id.clone());
-                            }
-                        }
-                    }
-                    if !lib_all.is_empty() {
-                        ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
-                        for t in &lib_all {
-                            if tool_choice(ui, false, t, tool_label(doc, t)).clicked() {
-                                from_library = serde_json::to_value(t).ok();
-                            }
-                        }
-                    }
-                })
-            })
-        });
-        let first = suited.first().or(others.first());
-        if let Some(t) = from_library {
-            press = Press::LibraryTool(t);
-        }
-        match picked {
-            Some(id) if id != form.tool => press = Press::Tool(id),
-            _ if current.is_none() => {
-                if let Some(t) = first {
-                    press = Press::Tool(t.id.clone());
-                }
-            }
-            _ => {}
-        }
+    match crate::manufacture_tool_choice::row(ui, doc, &p, form, strategy) {
+        Some(crate::manufacture_tool_choice::Picked::Job(id)) => press = Press::Tool(id),
+        Some(crate::manufacture_tool_choice::Picked::Shop(tool)) => press = Press::LibraryTool(tool),
+        None => {}
     }
 
     if form.kept_kind.is_some() {
@@ -4656,6 +4576,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
+            // "Nothing picked yet" over a ticked stock box read as broken (George, 2026-12-23).
+            Geometry::Surfaces if form.strategy == StrategyChoice::Probe && form.stock_alone() => tr!("ui.cam_op_probe_from_stock_whole").to_string(),
             Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => {
                 tr!("ui.cam_op_probe_none_picked").to_string()
             }
@@ -4673,10 +4595,14 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tr!("ui.cam_op_pick_elsewhere")
         } else if geometry == Geometry::Edges {
             tr!("ui.cam_op_pick_edges_how")
+        } else if form.strategy == StrategyChoice::Probe && form.from_stock {
+            tr!("ui.cam_op_probe_from_stock_pick")
         } else {
             tr!("ui.cam_op_pick_how")
         };
-        ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
+        if !(form.strategy == StrategyChoice::Probe && form.stock_alone()) {
+            ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
+        }
         if geometry == Geometry::Edges {
             tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
         }

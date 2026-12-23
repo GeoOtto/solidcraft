@@ -301,16 +301,6 @@ pub(crate) struct Hit {
     pub(crate) may_touch: bool,
 }
 
-/// The hits listed under the buttons; the rest are counted.
-pub(crate) const SHOWN_HITS: usize = 5;
-
-/// The warnings listed under the buttons; the rest are counted.
-pub(crate) const SHOWN_NOTES: usize = 3;
-
-/// The red lines listed above the answer; the rest are counted. There is one for each operation
-/// with a hit, and the panel scrolls, so a whole program's are shown.
-pub(crate) const SHOWN_ALERTS: usize = 40;
-
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
 
@@ -1036,20 +1026,18 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
-    // The lines below the buttons scroll in a box of their own: a long list of problems ran off
-    // the panel and hid everything under it (George, 2026-12-22).
-    let room = ui_kit::row_height() * OUTPUT_ROWS;
-    egui::ScrollArea::vertical().id_salt("cam_output_lines").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
-        let shown = check_lines(app, ui, setup);
-        if let Some(last) = app.manufacture_actions.last.clone().filter(|o| o.setup == setup) {
-            // A post that carried the check's lines says them once, under the check.
-            outcome_lines(app, ui, &without(last, shown.as_ref()));
+    // One line for each answer and one for all the problems: the list itself is in a pop-up. A
+    // long one here ran off the panel and hid everything under it (George, 2026-12-22 and 23).
+    check_lines(app, ui, setup);
+    if let Some(last) = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup) {
+        answer_line(ui, last);
+        if let Some(time) = &last.time {
+            time_lines(app, ui, setup, time);
         }
-    });
+    }
+    let found = found_lines(app, setup);
+    crate::manufacture_warnings::summary_line(app, ui, crate::manufacture_warnings::Of::Output(setup.to_string()), &found);
 }
-
-/// How many rows the lines under Simulate and Post take before they scroll.
-const OUTPUT_ROWS: f32 = 14.0;
 
 /// `last` without the red lines and hits `shown` already says.
 fn without(mut last: Outcome, shown: Option<&Outcome>) -> Outcome {
@@ -1087,8 +1075,8 @@ pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str
 }
 
 /// The background check's switch and its lines for `setup`: running (with Stop), what it found,
-/// or that it waits for the next quiet moment. Returns what it found when that was shown.
-fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) -> Option<Outcome> {
+/// or that it waits for the next quiet moment.
+fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     let mut on = !app.manufacture_actions.check.off;
     if ui_kit::checkbox(ui, tr!("manufacture.output.check_background"), &mut on)
         .on_hover_text(tr!("manufacture.output.check_background_hover").to_string())
@@ -1096,7 +1084,6 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) -> Option<Out
     {
         app.manufacture_actions.check.off = !on;
     }
-    let at = revision(app);
     let c = &app.manufacture_actions.check;
     if let Some(r) = c.running.as_ref().map(|r| &r.run).filter(|r| r.setup == setup) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -1112,11 +1099,11 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) -> Option<Out
         if stop {
             check_stopped(app);
         }
-        return None;
+        return;
     }
-    if let Some(done) = c.done.clone().filter(|d| is_current(d, setup, at, &c.now, app.preferences.cam_check_every_operation)) {
-        outcome_lines(app, ui, &done.outcome);
-        return Some(done.outcome);
+    if let Some(done) = checked_now(app, setup) {
+        answer_line(ui, done);
+        return;
     }
     let (off, all_made) = (c.off, c.all_made);
     let mut now = false;
@@ -1133,7 +1120,6 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) -> Option<Out
     if now {
         check_now(app, ui.ctx(), setup);
     }
-    None
 }
 
 /// A posted program's time: one total, what it does not count, and each operation's behind a fold.
@@ -1157,49 +1143,51 @@ fn time_lines(app: &SolveApp, ui: &mut egui::Ui, setup: &str, time: &PostedTime)
     });
 }
 
-/// An answer's lines: its red lines at the top, its words, its warnings and where a tool meets
-/// the part or a fixture.
-fn outcome_lines(app: &mut SolveApp, ui: &mut egui::Ui, last: &Outcome) {
-    let tone = match last.tone {
-        Tone::Done => ui_kit::StatusTone::Dim,
-        Tone::Warning => ui_kit::StatusTone::Warning,
-        Tone::Error => ui_kit::StatusTone::Error,
+/// What the background check found in `setup`, while it holds for the design and toolpaths as
+/// they are now.
+fn checked_now<'a>(app: &'a SolveApp, setup: &str) -> Option<&'a Outcome> {
+    let c = &app.manufacture_actions.check;
+    if c.running.as_ref().is_some_and(|r| r.run.setup == setup) {
+        return None;
+    }
+    c.done.as_ref().filter(|d| is_current(d, setup, revision(app), &c.now, app.preferences.cam_check_every_operation)).map(|d| &d.outcome)
+}
+
+/// An answer in one line: the cycle time, the program written, or why it failed.
+fn answer_line(ui: &mut egui::Ui, answer: &Outcome) {
+    let tone = match answer.tone {
+        // What was found is said by the red line under it.
+        Tone::Error if answer.alerts.is_empty() && answer.hits.is_empty() => ui_kit::StatusTone::Error,
+        _ => ui_kit::StatusTone::Dim,
     };
-    let more = last.hits.len().saturating_sub(SHOWN_HITS);
-    let more_alerts = last.alerts.len().saturating_sub(SHOWN_ALERTS);
-    let more_notes = last.notes.len().saturating_sub(SHOWN_NOTES);
-    let note_tone = ui_kit::StatusTone::Warning;
-    // What once held a post, in red at the top (George, 2026-12-08).
-    for alert in last.alerts.iter().take(SHOWN_ALERTS) {
-        ui_kit::status_line(ui, alert, ui_kit::StatusTone::Error);
+    ui_kit::status_line(ui, &answer.text, tone);
+}
+
+/// Everything the background check and the last Post found in `setup`, each thing once.
+pub(crate) fn found_lines(app: &SolveApp, setup: &str) -> Vec<crate::manufacture_warnings::Line> {
+    let unit = crate::length_input::unit(&app.session.doc);
+    let checked = checked_now(app, setup);
+    let mut lines = checked.map(|o| lines_of(o, unit)).unwrap_or_default();
+    if let Some(last) = app.manufacture_actions.last.clone().filter(|o| o.setup == setup) {
+        // A post that carried the check's lines says them once.
+        lines.extend(lines_of(&without(last, checked), unit));
     }
-    if more_alerts > 0 {
-        ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_alerts.to_string()), ui_kit::StatusTone::Error);
+    lines
+}
+
+/// An answer's red lines, its hits and its warnings, as the lines of the list. The red line of an
+/// operation is its worst hit with the count of the others, so it stands in for that hit.
+fn lines_of(o: &Outcome, unit: &str) -> Vec<crate::manufacture_warnings::Line> {
+    use crate::manufacture_warnings::Line;
+    let mut hits: Vec<&Hit> = o.hits.iter().collect();
+    let mut lines = Vec::with_capacity(o.alerts.len() + hits.len() + o.notes.len());
+    for alert in &o.alerts {
+        let worst = hits.iter().position(|h| !h.what.is_empty() && alert.starts_with(h.what.as_str())).map(|i| hits.remove(i));
+        lines.push(Line { at: worst.and_then(|h| h.design_at), ..Line::words(alert, true) });
     }
-    ui_kit::status_line(ui, &last.text, tone);
-    if let Some(time) = &last.time {
-        time_lines(app, ui, &last.setup, time);
-    }
-    for note in last.notes.iter().take(SHOWN_NOTES) {
-        ui_kit::status_line(ui, note, note_tone);
-    }
-    if more_notes > 0 {
-        ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_notes.to_string()), note_tone);
-    }
-    let unit = crate::length_input::unit(&app.session.doc).to_string();
-    for hit in last.hits.iter().take(SHOWN_HITS) {
-        ui.horizontal(|ui| {
-            if let Some(at) = hit.design_at
-                && ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small).clicked()
-            {
-                app.frame_bounds(hit_view(at));
-            }
-            ui_kit::status_line(ui, &hit_line(hit, &unit), ui_kit::StatusTone::Error);
-        });
-    }
-    if more > 0 {
-        ui_kit::status_line(ui, &tr!("manufacture.output.more_hits", count = &more.to_string()), ui_kit::StatusTone::Error);
-    }
+    lines.extend(hits.into_iter().map(|h| Line { text: hit_line(h, unit), red: true, size: h.depth, at: h.design_at }));
+    lines.extend(o.notes.iter().map(|n| Line::words(n, false)));
+    lines
 }
 
 #[cfg(test)]

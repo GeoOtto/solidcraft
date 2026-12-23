@@ -107,14 +107,33 @@ pub struct ManufactureWindow {
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
     /// "moving an operation up in the setup should just be dragging").
     pub drag: Option<Vec<String>>,
+    /// The drag that picks several operations in the tree, while the button is held (George,
+    /// 2026-12-23: "i cant drag select toolpaths").
+    pub(crate) sweep: Option<Sweep>,
     /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
     pub folded: Vec<String>,
+}
+
+/// A drag over the tree that picks every operation it crosses.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Sweep {
+    /// Where it started, from the tree's top left corner, so the tree can scroll under it.
+    from: egui::Vec2,
+    /// What was picked before it: added to with Ctrl or Shift held, and put back by Esc.
+    before: (Option<Pick>, Vec<String>),
+    adding: bool,
 }
 
 impl ManufactureWindow {
     /// Whether the window is on the design `document`.
     pub(crate) fn is_on(&self, document: &str) -> bool {
         self.document == document
+    }
+
+    /// Open `form`. What was said before it opened (no tools yet, no setup) is not about it.
+    fn open_form(&mut self, form: Form) {
+        self.error = None;
+        self.form = Some(form);
     }
 }
 
@@ -146,6 +165,7 @@ pub fn open(app: &mut SolveApp) {
         feed_colours: false,
         also: Vec::new(),
         drag: None,
+        sweep: None,
         generating: None,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
@@ -198,7 +218,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Setup(Box::new(form)));
+                w.open_form(Form::Setup(Box::new(form)));
             }
         }
         // A Manual NC entry goes right after the picked operation (plan "Manual NC finish").
@@ -207,7 +227,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             let form = new_manual_form(app, &p);
             if let Some(w) = &mut app.manufacture {
                 match form {
-                    Ok(f) => w.form = Some(Form::Manual(Box::new(f))),
+                    Ok(f) => w.open_form(Form::Manual(Box::new(f))),
                     Err(e) => w.error = Some(e),
                 }
             }
@@ -217,16 +237,16 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             let form = new_operation_form(app, &p, operation_type(id));
             if let Some(w) = &mut app.manufacture {
                 match form {
-                    Ok(f) => w.form = Some(Form::Operation(Box::new(f))),
+                    Ok(f) => w.open_form(Form::Operation(Box::new(f))),
                     Err(e) => w.error = Some(e),
                 }
             }
         }
         "cam.tools.import" => import_tools(app),
-        "cam.tools.library" => crate::manufacture_tools::open(app),
+        "cam.tools.library" => crate::manufacture_tools::open_library(app),
         "cam.fixtures.library" => {
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Fixtures(Box::default()));
+                w.open_form(Form::Fixtures(Box::default()));
             }
         }
         _ => {}
@@ -259,8 +279,22 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
     })
 }
 
+/// The machine of the setup being worked on: the picked setup's (or the picked operation's), else
+/// the last setup's.
+pub(crate) fn setup_machine(app: &SolveApp) -> Option<solidcraft_engine::doc::manufacture::model::Machine> {
+    let m = &app.session.doc.manufacture;
+    let setup = match app.manufacture.as_ref().and_then(|w| w.pick.as_ref()) {
+        Some(Pick::Setup(id)) => m.setups.iter().find(|s| s.id == *id),
+        Some(Pick::Operation(id)) => m.setups.iter().find(|s| s.operations.iter().any(|o| o.id == *id)),
+        None => None,
+    };
+    let machine = setup.or(m.setups.last())?.machine.as_ref()?;
+    m.machines.iter().find(|x| x.id == *machine).cloned()
+}
+
 /// A new operation's form from the ribbon: in the picked setup (or the picked operation's, or the
-/// last one), of `strategy` (Face when `None`). The reason when there is no setup or no tool yet.
+/// last one), of `strategy` (Face when `None`). The reason when there is no setup yet. The job needs
+/// no tool first: the form offers the shop's (George, 2026-12-23).
 pub(crate) fn new_operation_form(
     app: &mut SolveApp,
     program: &Value,
@@ -275,9 +309,6 @@ pub(crate) fn new_operation_form(
     }
     .or_else(|| setups.last().map(|s| text(&s["id"]).to_string()))
     .ok_or_else(|| tr!("ui.cam.no_setup").to_string())?;
-    if program["tools"].as_array().is_none_or(Vec::is_empty) {
-        return Err(tr!("ui.cam.no_tools").to_string());
-    }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
     let shop = shop_defaults(app);
     let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
@@ -839,7 +870,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
     // for the one being made.
-    if w.queued_generate.is_some() && w.live_generating
+    if w.queued_generate.is_some()
+        && w.live_generating
         && let Some(job) = &w.generating
     {
         job.stop();
@@ -950,6 +982,7 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
+    crate::manufacture_warnings::escape(ui.ctx());
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
 }
 
@@ -983,36 +1016,47 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let error = w.error.clone();
     with_pinned_buttons(ui, "cam_form", error.as_deref().map(shop_error), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
-        ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| {
-            match w.form.take() {
-                Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
-                Some(Form::Operation(mut f)) => {
-                    // How far the form's toolpath has got, or why it could not be made.
-                    if let Some((line, bad)) = w.live.status() {
-                        let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
-                        ui.horizontal(|ui| {
-                            ui_kit::text(ui, &line, kind);
-                            // Stop beside it, as for Generate: a slow toolpath need not be waited for.
-                            if w.live.generating() {
-                                let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
-                                crate::scenario::publish_target("cam:draft-stop", stop.rect);
-                                if stop.clicked() {
-                                    w.live.stop();
+        let icons = crate::manufacture_label_icons::for_label;
+        // A box keeps the cursor and what is typed in it until the person leaves it, whatever
+        // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
+        ui_kit::with_label_icons(ui, icons, |ui| {
+            ui_kit::with_steady_rows(ui, |ui| {
+                match w.form.take() {
+                    Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+                    Some(Form::Operation(mut f)) => {
+                        // How far the form's toolpath has got, or why it could not be made. Its line is
+                        // kept while there is nothing to say, so the form does not jump under the
+                        // pointer each time a typed value starts the toolpath again.
+                        let status = w.live.status();
+                        if w.live_on || status.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(ui_kit::row_height());
+                                let Some((line, bad)) = status else { return };
+                                let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
+                                ui_kit::text(ui, &line, kind);
+                                // Stop beside it, as for Generate: a slow toolpath need not be waited for.
+                                if w.live.generating() {
+                                    let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
+                                    crate::scenario::publish_target("cam:draft-stop", stop.rect);
+                                    if stop.clicked() {
+                                        w.live.stop();
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
+                        w.form =
+                            crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
                     }
-                    w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+                    Some(Form::SaveTemplate(mut f)) => {
+                        w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+                    }
+                    Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
+                    Some(Form::Manual(mut f)) => {
+                        w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
+                    }
+                    None => {}
                 }
-                Some(Form::SaveTemplate(mut f)) => {
-                    w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
-                }
-                Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
-                Some(Form::Manual(mut f)) => {
-                    w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
-                }
-                None => {}
-            }
+            })
         });
     });
     if w.form.is_none() {
@@ -1039,7 +1083,12 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    side_room(ui, |ui| in_shop_unit(app, |app| panel_content_in_unit(app, ui)));
+    crate::manufacture_warnings::escape(ui.ctx());
+    // The whole panel scrolls, so nothing in it can push the rest out of reach (George,
+    // 2026-12-23: "i still cant scroll when all of these errors pile up").
+    egui::ScrollArea::vertical().id_salt("cam_panel").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+        side_room(ui, |ui| in_shop_unit(app, |app| panel_content_in_unit(app, ui)));
+    });
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1158,7 +1207,10 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
     let end = full.right() - end_space;
     let eye_rect = egui::Rect::from_min_max(egui::pos2(end - side, full.top()), egui::pos2(end, full.bottom()));
     let rect = if eye.is_some() { full.with_max_x(eye_rect.left()) } else { full };
-    solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), rect.center());
+    let name = name_part(ui, label, rect, indent);
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), name.center());
+    // Beside the name, where a drag picks instead of moving.
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}:beside"), egui::pos2(rect.left() + indent * 0.5, rect.center().y));
     let row = ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag());
     if let Some(shown) = eye {
         solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), eye_rect.center());
@@ -1170,6 +1222,17 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
         }
     }
     row
+}
+
+/// The part of an operation's row its picture and name take, where a drag moves the operation;
+/// beside it a drag picks. A long name takes the row up to its end.
+fn name_part(ui: &egui::Ui, label: &str, row: egui::Rect, indent: f32) -> egui::Rect {
+    let t = solidcraft_theme::Tokens::get();
+    let font = ui_kit::type_face::semibold(t.font_label);
+    let text = ui.painter().layout_no_wrap(label.to_string(), font, t.form_ink).size().x;
+    let left = row.left() + indent;
+    let right = left + ui_kit::row_height() * 0.8 + ui.spacing().item_spacing.x + text;
+    egui::Rect::from_x_y_ranges(left..=right.min(row.right()).max(left), row.y_range())
 }
 
 /// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
@@ -1239,7 +1302,10 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
-        (ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"), RowAction::NewManual { setup: id.into(), after: None }),
+        (
+            ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"),
+            RowAction::NewManual { setup: id.into(), after: None },
+        ),
         (
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "cam_generate"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
@@ -1300,8 +1366,47 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
     menu
 }
 
+/// The right-click menu of an operation picked with others: what can be done to all of them at
+/// once, the number of them beside each. `picked` is the picked operations;
+/// `setup` is the right-clicked one's and `first` the first of them in it, where Simulate starts.
+pub(crate) fn several_menu(picked: &[String], setup: &str, first: &str, suppressed: bool, shown: bool) -> Vec<(ui_kit::Item, SeveralAction)> {
+    let Some((one, also)) = picked.split_first() else { return Vec::new() };
+    let counted = |words: &str| format!("{words} ({})", picked.len());
+    let run = |id, params| SeveralAction::Row(RowAction::Run(id, params));
+    let (eye, eye_icon) = if shown { (tr!("ui.cam.hide_toolpaths"), "suppress") } else { (tr!("ui.cam.show_toolpaths"), "eye") };
+    let suppress = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
+    vec![
+        (
+            ui_kit::Item::action("cam:generate", &counted(tr!("ui.cam.generate")), "cam_generate"),
+            run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": one, "also": also, "dependents": true })),
+        ),
+        // One playback runs through the setup, so it starts at the first of them.
+        (
+            ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
+            SeveralAction::Row(RowAction::Simulate { setup: setup.into(), operation: Some(first.into()) }),
+        ),
+        (ui_kit::Item::action("cam:eyes", &counted(eye), eye_icon), SeveralAction::Eyes(!shown)),
+        (
+            ui_kit::Item::action("cam:suppress", &counted(suppress), "suppress"),
+            run("cam.operation.update", json!({ "operation": one, "also": also, "suppressed": !suppressed })),
+        ),
+        (
+            ui_kit::Item::action("cam:delete", &counted(tr!("ui.cam.delete")), "delete"),
+            run("cam.operation.delete", json!({ "operation": one, "also": also })),
+        ),
+    ]
+}
+
+/// What the menu of several picked operations asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SeveralAction {
+    Row(RowAction),
+    /// Show or hide all their toolpaths.
+    Eyes(bool),
+}
+
 /// The row's menu, when it is open: what was picked in it.
-fn row_menu(response: &egui::Response, menu: Vec<(ui_kit::Item, RowAction)>) -> Option<RowAction> {
+fn row_menu<A>(response: &egui::Response, menu: Vec<(ui_kit::Item, A)>) -> Option<A> {
     if !ui_kit::Menu::context_active(response) {
         return None;
     }
@@ -1317,24 +1422,15 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
                 let shop = shop_defaults(app);
-                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
+                w.open_form(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
         RowAction::NewOperation(setup) => {
             w.pick = Some(Pick::Setup(setup.clone()));
-            if program["tools"].as_array().is_none_or(Vec::is_empty) {
-                w.error = Some(tr!("ui.cam.no_tools").to_string());
-            } else {
-                let shop = shop_defaults(app);
-                let form = crate::manufacture_operation_form::OperationForm::new(
-                    &app.session.doc,
-                    program,
-                    &setup,
-                    crate::manufacture_operation_form::StrategyChoice::Face,
-                )
-                .seeded(&app.session.doc, program, shop);
-                w.form = Some(Form::Operation(Box::new(form)));
-            }
+            let shop = shop_defaults(app);
+            let face = crate::manufacture_operation_form::StrategyChoice::Face;
+            let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &setup, face);
+            w.open_form(Form::Operation(Box::new(form.seeded(&app.session.doc, program, shop))));
         }
         RowAction::SaveTemplate(setup) => {
             let name = program["setups"]
@@ -1344,18 +1440,19 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 .find(|s| s["id"] == *setup)
                 .map(|s| text(&s["name"]).to_string())
                 .unwrap_or_default();
-            w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
+            w.open_form(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::NewManual { setup, after } => {
             w.pick = Some(match &after {
                 Some(op) => Pick::Operation(op.clone()),
                 None => Pick::Setup(setup.clone()),
             });
-            w.form =
-                Some(Form::Manual(Box::new(crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref()))));
+            let form = crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref());
+            w.open_form(Form::Manual(Box::new(form)));
         }
         RowAction::EditOperation(id) => {
             let shop = shop_defaults(app);
+            w.error = None;
             // A Manual NC entry has its own short form.
             w.form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
                 Some(f) => Some(Form::Manual(Box::new(f))),
@@ -1391,11 +1488,17 @@ fn program_view(
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let mut asked = None;
+    // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
+    let mut sweep_from = false;
+    let mut rows: Vec<(String, egui::Rect)> = Vec::new();
     // Every row's place for a drop: (rect, setup, slot above it, slot below it).
     let mut drops: Vec<DropRow> = Vec::new();
     let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
     // Picks of operations that are gone (deleted, undone) are let go.
     w.also.retain(|o| order.contains(&o.as_str()));
+    if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
+        w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
+    }
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
@@ -1429,6 +1532,10 @@ fn program_view(
             w.pick = Some(Pick::Setup(id.clone()));
             w.also.clear();
         }
+        // A setup is not dragged anywhere, so a drag from its row picks operations.
+        if row.drag_started_by(egui::PointerButton::Primary) {
+            sweep_from = true;
+        }
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
         }
@@ -1457,11 +1564,12 @@ fn program_view(
         drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
+            let label = operation_line(program, op);
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
-            let row = tree_row(ui, &oid, operation_icon(op), &operation_line(program, op), picked, suppressed, indent * 2.0, Some(&mut eye));
+            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
             if !suppressed {
                 check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
             }
@@ -1469,12 +1577,18 @@ fn program_view(
                 Some(took) => row.on_hover_text(took),
                 None => row,
             };
+            // One of several picked: its eye and its menu are for all of them.
+            let together = picked_operations(w);
+            let several = together.len() > 1 && together.contains(&oid);
             if eye != was {
-                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], eye);
+                let ops: Vec<&str> = if several { together.iter().map(String::as_str).collect() } else { vec![oid.as_str()] };
+                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
             }
             drops.push((row.rect, (si, oi), (si, oi + 1)));
-            if row.clicked() || row.secondary_clicked() {
-                // A right-click acts on the row it is on, alone, and shows that by picking it.
+            rows.push((oid.clone(), row.rect));
+            if row.clicked() || (row.secondary_clicked() && !several) {
+                // A right-click on a row that is not picked acts on it alone, and shows that by
+                // picking it.
                 let how = match ui.input(|i| (i.modifiers.command, i.modifiers.shift)) {
                     _ if row.secondary_clicked() => PickHow::One,
                     (_, true) => PickHow::Range,
@@ -1483,7 +1597,18 @@ fn program_view(
                 };
                 pick_operation(w, &oid, how, &order);
             }
-            if row.drag_started() {
+            let name = name_part(ui, &label, row.rect, indent * 2.0);
+            let on_name = |p: Option<egui::Pos2>| p.is_some_and(|p| name.contains(p));
+            if w.drag.is_none() && w.sweep.is_none() && row.hovered() && on_name(ui.input(|i| i.pointer.hover_pos())) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            // A drag that starts on the name moves the operation; beside it, or with Ctrl or Shift
+            // held, it picks every operation it crosses.
+            let started = row.drag_started_by(egui::PointerButton::Primary);
+            let picks = started && (ui.input(|i| i.modifiers.command || i.modifiers.shift) || !on_name(ui.input(|i| i.pointer.press_origin())));
+            if picks {
+                sweep_from = true;
+            } else if started {
                 let picked = picked_operations(w);
                 let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
                 moving.sort_by_key(|id| order.iter().position(|o| o == id));
@@ -1492,7 +1617,17 @@ fn program_view(
             if row.double_clicked() {
                 asked = Some(RowAction::EditOperation(oid.clone()));
             }
-            if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
+            if several {
+                let first = ops.iter().find(|o| together.iter().any(|t| t == *o)).copied().unwrap_or(&oid);
+                match row_menu(&row, several_menu(&together, &id, first, suppressed, was)) {
+                    Some(SeveralAction::Row(a)) => asked = Some(a),
+                    Some(SeveralAction::Eyes(shown)) => {
+                        let ops: Vec<&str> = together.iter().map(String::as_str).collect();
+                        crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, shown);
+                    }
+                    None => {}
+                }
+            } else if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
                 asked = Some(a);
             }
             // What the background check found in it, counted under the operation.
@@ -1504,6 +1639,7 @@ fn program_view(
                     let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
                     if r.interact(egui::Sense::click()).clicked() {
                         w.pick = Some(Pick::Operation(oid.clone()));
+                        crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
                     }
                 });
             }
@@ -1528,14 +1664,25 @@ fn program_view(
             }
         }
     }
+    // The space under the last row, where a drag up over the rows can start.
+    if !rows.is_empty() {
+        let (under, space) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ui_kit::row_height()), egui::Sense::drag());
+        solidcraft_ui_registry::publish_handle("cam:under", under.center());
+        sweep_from |= space.drag_started_by(egui::PointerButton::Primary);
+    }
     drag_operations(ui, &setups, &drops, w, run);
+    let top = drops.first().map(|d| d.0.left_top());
+    if let (true, Some(top), Some(from)) = (sweep_from, top, ui.input(|i| i.pointer.press_origin())) {
+        let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+        w.sweep = Some(Sweep { from: from - top, before: (w.pick.clone(), w.also.clone()), adding });
+    }
+    sweep_operations(ui, top, &rows, w);
     let picked_operation = match &w.pick {
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
     };
     if let Some(op) = &picked_operation {
         crate::manufacture_toolpath_view::generate_time_line(app, ui, op);
-        crate::manufacture_toolpath_view::findings_list(app, ui, op);
     }
     // The stock is shown after the picked operation; with a setup picked, after its last
     // operation; with nothing picked, after the last operation of the program. So the stock
@@ -1549,7 +1696,10 @@ fn program_view(
         _ => setups.iter().rev().find_map(last_live),
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
-    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
+    // Not while a drag is still picking: each row it crosses would start the stock over.
+    if w.sweep.is_none() {
+        crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
+    }
     // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
     let selected: Vec<String> = match &w.pick {
         Some(Pick::Setup(id)) => setups
@@ -1613,7 +1763,7 @@ fn program_view(
     crate::manufacture_print_rows::panel_section(app, ui);
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
-            ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
+            ui_kit::text(ui, tr!("ui.cam_tools_none_yet"), ui_kit::Text::Note("cam_no_tools"));
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
@@ -1640,7 +1790,7 @@ fn program_view(
         });
         ui.horizontal_wrapped(|ui| {
             if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_open"), "list", true, false).clicked() {
-                crate::manufacture_tools::open(app);
+                crate::manufacture_tools::open_library(app);
             }
             if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
                 *import = true;
@@ -1701,6 +1851,61 @@ fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
         _ => None,
     };
     first.into_iter().chain(w.also.iter().cloned()).collect()
+}
+
+/// The operations a drag from `a` to `b` crosses, of the tree's `rows`, in its order.
+pub(crate) fn swept(rows: &[(String, egui::Rect)], a: f32, b: f32) -> Vec<String> {
+    let (top, bottom) = (a.min(b), a.max(b));
+    rows.iter().filter(|(_, r)| r.top() <= bottom && top < r.bottom()).map(|(id, _)| id.clone()).collect()
+}
+
+/// While a drag picks operations: every row between where it started and the pointer is picked
+/// (and what was picked before, with Ctrl or Shift). Esc puts the picks back as they were.
+/// `top` is the tree's top left corner this frame.
+fn sweep_operations(ui: &mut egui::Ui, top: Option<egui::Pos2>, rows: &[(String, egui::Rect)], w: &mut ManufactureWindow) {
+    let Some(sweep) = w.sweep.clone() else { return };
+    let (Some(top), false) = (top, ui.input(|i| i.key_pressed(egui::Key::Escape))) else {
+        (w.pick, w.also) = sweep.before;
+        w.sweep = None;
+        return;
+    };
+    let from = top + sweep.from;
+    if let Some(to) = ui.input(|i| i.pointer.interact_pos()) {
+        let mut picks = Vec::new();
+        if sweep.adding {
+            if let Some(Pick::Operation(id)) = &sweep.before.0 {
+                picks.push(id.clone());
+            }
+            picks.extend(sweep.before.1.iter().cloned());
+        }
+        for id in swept(rows, from.y, to.y) {
+            if !picks.contains(&id) {
+                picks.push(id);
+            }
+        }
+        let mut picks = picks.into_iter();
+        w.pick = picks.next().map(Pick::Operation);
+        w.also = picks.collect();
+        let t = solidcraft_theme::Tokens::get();
+        ui.painter().rect(
+            egui::Rect::from_two_pos(from, to),
+            0.0,
+            t.accent.gamma_multiply(0.12),
+            egui::Stroke::new(1.0, t.accent),
+            egui::StrokeKind::Inside,
+        );
+        // Past the panel's edge the tree scrolls on under the drag.
+        if !ui.clip_rect().y_range().contains(to.y) {
+            ui.scroll_to_rect(egui::Rect::from_min_size(egui::pos2(from.x, to.y), egui::Vec2::splat(1.0)), None);
+        }
+    }
+    // Ended by the button being up, so a release that never came (another window took the pointer)
+    // ends it too.
+    if !ui.input(|i| i.pointer.primary_down()) {
+        w.sweep = None;
+    } else {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// While operations are dragged: a line where they would land; on release, one
@@ -1822,12 +2027,8 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// A sketch point or curve under the pointer, naming its sketch.
 fn sketch_sel(hit: &crate::viewport::Hit) -> Option<solidcraft_engine::Sel> {
     match hit {
-        crate::viewport::Hit::SketchPoint { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() })
-        }
-        crate::viewport::Hit::SketchCurve { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() })
-        }
+        crate::viewport::Hit::SketchPoint { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() }),
+        crate::viewport::Hit::SketchCurve { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }),
         _ => None,
     }
 }
@@ -2236,7 +2437,8 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        let lines =
+            ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
         // The red box's own margins (`Text::Error`), and the gap over and under it.
         (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });
