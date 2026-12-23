@@ -735,16 +735,10 @@ impl EdgeChamfer {
                 p.ends.push((from, out));
             }
         }
-        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
-        for b in pieces.iter().map(|p| p.seg.bounds()) {
-            lo = Vec2::new(lo.x.min(b.min.x - across), lo.y.min(b.min.y - across));
-            hi = Vec2::new(hi.x.max(b.max.x + across), hi.y.max(b.max.y + across));
-        }
-        (made.lo, made.hi) = (Vec3::new(lo.x, lo.y, made.lo.z), Vec3::new(hi.x, hi.y, made.hi.z));
         for l in &mut made.levels {
             l.run.clone_from(&pieces);
         }
-        Ok(made)
+        EdgeChamfer::of(made.levels)
     }
 
     /// Both chamfers as one: each takes off its own material.
@@ -762,6 +756,14 @@ impl EdgeChamfer {
         let (mut lo, mut hi) =
             (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
         for l in &levels {
+            // A run's material is within `across` of its pieces.
+            for b in l.run.iter().map(|p| p.seg.bounds()) {
+                lo = lo.min(Vec3::new(b.min.x - l.across, b.min.y - l.across, l.top - l.down));
+                hi = hi.max(Vec3::new(b.max.x + l.across, b.max.y + l.across, l.top));
+            }
+            if !l.run.is_empty() {
+                continue;
+            }
             // A hole's material reaches `across` past its loops; a profile's stays inside them.
             let (a, b) = l.outline.bounds();
             let grow = if l.material_inside { 0.0 } else { l.across };
