@@ -443,7 +443,11 @@ fn make_3d(
     // And over the fixtures by the axial avoid distance (George, 2026-12-16: fixtures avoided
     // by default by the setup's avoid distances).
     let link_z = match fixtures {
-        Some(f) => solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, link_z),
+        // Those the operation ignores too: its cuts are not kept off them, its links go over them.
+        Some(f) => {
+            let over = |f, z| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, z);
+            f.ignored().map_or(over(f, link_z), |i| over(i, over(f, link_z)))
+        }
         None => link_z,
     };
     clock.lap("link height (over stock and fixtures)");
@@ -728,7 +732,7 @@ fn make_3d(
             let (kept, taken) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge)
                 .map_err(|e| e.to_string())?;
             findings.extend(taken);
-            kept
+            solidcraft_cam_toolpath::keep_clear::raise_low_hops(&Solidcore, f, tool, kept, link_z).map_err(|e| e.to_string())?
         }
         _ => moves,
     };

@@ -1278,6 +1278,62 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for Jaws {
     }
 }
 
+/// No fixture to keep the cuts off, but one the operation ignores, and one not read when `unread`.
+struct Ignoring {
+    ignored: Jaws,
+    unread: bool,
+}
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Ignoring {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(Vec::new())
+    }
+    fn top(&self) -> Option<f64> {
+        None
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        if self.unread { vec![("clamp".to_string(), "its model is missing".to_string())] } else { Vec::new() }
+    }
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn ignored(&self) -> Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures> {
+        Some(&self.ignored)
+    }
+}
+
+/// A hop that stays low goes up to the link height where it would come near a fixture the
+/// operation ignores, and always when a fixture could not be read (Verify Vera, 2026-12-23).
+#[test]
+fn a_low_hop_goes_over_a_fixture_the_passes_are_not_kept_off() {
+    use solidcraft_cam_model::{Move, MoveRole};
+    let tool = flat_tool(10.0);
+    let hop = |to: [f64; 3]| Move { role: MoveRole::Link, ..Move::rapid(to) };
+    // Two hops at z 8: one 60 across the jaw (y -40 to -25), one clear of it.
+    let moves = vec![
+        Move::rapid([0.0, 0.0, 20.0]),
+        Move::linear([0.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        hop([0.0, 0.0, 8.0]),
+        hop([5.0, 0.0, 8.0]),
+        Move::linear([5.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        hop([5.0, 0.0, 8.0]),
+        hop([5.0, -60.0, 8.0]),
+        Move::linear([5.0, -60.0, 5.0], 300.0, MoveRole::Plunge),
+    ];
+    let low = |unread: bool, jaws: Vec<([f64; 3], [f64; 3])>| {
+        let f = Ignoring { ignored: Jaws(jaws), unread };
+        let got = solidcraft_cam_toolpath::keep_clear::raise_low_hops(&K, &f, &tool, moves.clone(), 15.0).unwrap();
+        // Same cuts, and what is taken up is no link to be fed.
+        assert_eq!(got.iter().filter(|m| m.role == MoveRole::Plunge).count(), 3);
+        let across = |w: &&[Move]| (w[0].to[0] - w[1].to[0]).hypot(w[0].to[1] - w[1].to[1]) > 1e-9;
+        got.windows(2).filter(across).map(|w| (w[0].to[2].min(w[1].to[2]), w[1].role == MoveRole::Link)).collect::<Vec<_>>()
+    };
+    let jaw = || vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0])];
+    assert_eq!(low(false, jaw()), [(8.0, true), (15.0, false)]);
+    assert_eq!(low(true, jaw()), [(15.0, false), (15.0, false)]);
+    assert_eq!(low(false, Vec::new()), [(8.0, true), (8.0, true)]);
+}
+
 #[test]
 fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
     // The open-level stock (50 x 50, top 16) held by jaws on its -Y and +Y sides up to z 10: the
