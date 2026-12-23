@@ -57,6 +57,14 @@ fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
     Some(row.with(before))
 }
 
+/// How the controls labelled `text` are known: by the label alone inside [`with_steady_rows`].
+fn known_by(ui: &Ui, text: &str) -> egui::UiBuilder {
+    match steady_row_id(ui, text) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(text),
+    }
+}
+
 /// Within `add`, every labelled row stacks: its label is a small line over a control the full
 /// width of the row, so two or more rows fit side by side in a narrow panel. Handles, label
 /// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
@@ -626,10 +634,7 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
     let control_min = if above { label_rect.left_bottom() } else { egui::pos2((label_rect.right() + gutter).min(rect.right()), rect.top()) };
     let control_rect = egui::Rect::from_min_max(control_min, rect.max);
-    let known_by = match steady_row_id(ui, text) {
-        Some(id) => egui::UiBuilder::new().scope_id(id),
-        None => egui::UiBuilder::new().id_salt(text),
-    };
+    let known_by = known_by(ui, text);
     let result = ui
         .scope_builder(
             known_by
@@ -1297,11 +1302,11 @@ pub fn divider(ui: &mut Ui, key: &str) {
     solidcraft_ui_registry::publish_rect(&format!("dialog:divider:{key}"), rect);
 }
 
-/// Give a compound row's subfield its accessible name without allocating layout space.
-/// Name a subfield without allocating another row. Tokens: `none`.
+/// Give a compound row's subfield, or a box in no row, its accessible name without allocating
+/// layout space. Inside [`with_steady_rows`] it keeps the cursor as a row does. Tokens: `none`.
 pub fn named_control<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().id_salt(label).ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add)
-        .inner
+    let known_by = known_by(ui, label);
+    ui.scope_builder(known_by.ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add).inner
 }
 
 /// Publish geometry without replacing native accessibility. Tokens: `none`.

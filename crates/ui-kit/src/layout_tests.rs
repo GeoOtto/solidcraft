@@ -947,6 +947,34 @@ fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
     assert_eq!(&typed[..2], ["a", "b"]);
 }
 
+/// A named box in no row, as a form's name in its head, keeps the cursor as a row's box does.
+#[test]
+fn a_named_box_keeps_the_cursor_when_a_line_above_the_form_comes_and_goes() {
+    let ctx = crate::test_support::context();
+    let mut name = String::from("OP50");
+    let mut frame = |line: bool| {
+        let mut id = egui::Id::NULL;
+        crate::test_support::raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            if line {
+                ui.label("a line that comes and goes");
+            }
+            with_steady_rows(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| id = named_control(ui, "Name", |ui| ui.add(egui::TextEdit::singleline(&mut name)).id));
+                });
+            });
+        });
+        id
+    };
+    let id = frame(false);
+    assert_ne!(id, egui::Id::NULL);
+    ctx.memory_mut(|m| m.request_focus(id));
+    for line in [true, false, true] {
+        assert_eq!(frame(line), id, "a line above: {line}");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id), "a line above: {line}");
+    }
+}
+
 /// A mark that arrives beside a box while it is typed in leaves the cursor in the box.
 #[test]
 fn a_box_keeps_the_cursor_when_its_mark_arrives() {
