@@ -36,6 +36,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, toolpaths_made};
+use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
 
@@ -525,6 +527,12 @@ pub struct OperationForm {
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
     pub bore_finish: String,
+    /// A round hole's number of passes counted in from the wall, or the word All (or blank): as
+    /// many as clear the hole.
+    pub bore_passes: String,
+    /// What clearing the picked holes takes, read again when the model or the form's values
+    /// change ([`refresh_bore_count`]).
+    pub(crate) bore_count: BoreCount,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
@@ -873,6 +881,8 @@ impl OperationForm {
             wall_cusp_typed: false,
             bore_pitch: String::new(),
             bore_finish: "1".into(),
+            bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
+            bore_count: BoreCount::default(),
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
@@ -1141,11 +1151,12 @@ impl OperationForm {
                 self.from_outside = *from_outside;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
             }
-            Strategy::Bore { holes, internal, passes, pitch, finishing_passes, spring_pass, direction } => {
+            Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction } => {
                 self.geometry = holes.clone();
                 self.internal = *internal;
                 self.read_passes(doc, passes);
                 self.bore_pitch = pitch.map(len).unwrap_or_default();
+                self.bore_passes = radial_passes.map_or_else(|| tr!("ui.cam_op_bore_passes_all").to_string(), |n| n.to_string());
                 self.bore_finish = finishing_passes.to_string();
                 self.spring_pass = *spring_pass;
                 self.bore_direction = BORE_DIRECTIONS.iter().position(|d| d == direction).unwrap_or(0);
@@ -1682,6 +1693,20 @@ impl OperationForm {
         eval_with_tool(doc, doc.manufacture.tool(&self.tool), text, kind)
     }
 
+    /// The number of passes the Passes box asks for; `None`: as many as clear the hole. A boss
+    /// has no such row, so what is left in the box never stops its Save.
+    fn bore_passes_wanted(&self) -> Result<Option<u32>, String> {
+        let text = self.bore_passes.trim();
+        if text.is_empty() || text.to_lowercase() == tr!("ui.cam_op_bore_passes_all").to_lowercase() {
+            return Ok(None);
+        }
+        match text.parse::<u32>().ok().filter(|n| (1..=MAX_BORE_PASSES).contains(n)) {
+            Some(n) => Ok(Some(n)),
+            None if !self.internal => Ok(None),
+            None => Err(tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_passes"), reason = text)),
+        }
+    }
+
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
         if let Some(kept) = &self.kept_kind {
             return serde_json::to_value(kept).map_err(|e| e.to_string());
@@ -1789,6 +1814,7 @@ impl OperationForm {
                     internal: self.internal,
                     passes: passes()?,
                     pitch,
+                    radial_passes: self.bore_passes_wanted()?,
                     finishing_passes,
                     spring_pass: self.spring_pass,
                     direction: BORE_DIRECTIONS.get(self.bore_direction).copied().unwrap_or_default(),
@@ -2951,6 +2977,7 @@ pub(crate) fn show(
     refresh_shown(app, form);
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
+    refresh_bore_count(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_)) {
@@ -3606,6 +3633,50 @@ fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
         set_open_chain(form, open);
         form.open_chain_set = true;
     }
+}
+
+/// A round hole's number of passes, and how many All takes.
+fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    tip(ui, tr!("ui.cam_op_tip_bore_passes"), |ui| {
+        ui_kit::text_row(ui, tr!("ui.cam_op_bore_passes"), &mut form.bore_passes, tr!("ui.cam_op_bore_passes_all"))
+    });
+    if let Some((few, many)) = form.bore_count.read.and_then(|c| c.all) {
+        let count = if few == many { few.to_string() } else { format!("{few}-{many}") };
+        ui_kit::status_line(ui, &tr!("ui.cam_op_bore_passes_count", count = &count), ui_kit::StatusTone::Dim);
+    }
+}
+
+/// How many passes clear a bore's picked holes, and what it was read from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BoreCount {
+    pub(crate) read: Option<BorePasses>,
+    /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
+    /// landed), the tool and the operation as the form had it.
+    built_from: Option<(u64, u64, u64, String, Value)>,
+}
+
+/// Count a bore's passes again when the design, a toolpath or the form's values changed. While a value can't
+/// be read, only the row stays as it was: a count of the old values would be wrong.
+pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
+    if form.strategy != StrategyChoice::Bore || form.kept_kind.is_some() {
+        return;
+    }
+    let Ok(kind) = form.kind(&app.session.doc) else {
+        if let Some(read) = &mut form.bore_count.read {
+            read.all = None;
+            read.applies |= form.geometry.is_empty();
+        }
+        form.bore_count.built_from = None;
+        return;
+    };
+    let key = (app.session.uid, app.session.revision, toolpaths_made(), form.tool.clone(), kind);
+    if form.bore_count.built_from.as_ref() == Some(&key) {
+        return;
+    }
+    form.bore_count.read = serde_json::from_value::<OperationKind>(key.4.clone())
+        .ok()
+        .and_then(|k| bore_passes(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
+    form.bore_count.built_from = Some(key);
 }
 
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
@@ -4635,6 +4706,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
             _ => {
                 tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_stepover"), ""));
+                if form.strategy == StrategyChoice::Bore && form.internal && form.bore_count.read.is_none_or(|c| c.applies) {
+                    bore_passes_row(ui, form);
+                }
             }
         }
         tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock));

@@ -401,7 +401,16 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
     use solidcraft_cam_model::{CutDirection, ShownMove};
     use solidcraft_cam_toolpath::bore::BoreHole;
     let geo = Geometry {
-        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        bores: vec![BoreHole {
+            at: Vec2::new(30.0, 20.0),
+            diameter: 20.0,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+            cone: None,
+        }],
         ..Default::default()
     };
     let s = Strategy::Bore {
@@ -409,6 +418,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
@@ -4728,7 +4738,16 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
     let geo = Geometry {
-        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        bores: vec![BoreHole {
+            at: Vec2::new(30.0, 20.0),
+            diameter: 20.0,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+            cone: None,
+        }],
         ..Default::default()
     };
     let bore = |direction| Strategy::Bore {
@@ -4736,6 +4755,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction,
@@ -4993,6 +5013,65 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     )
     .unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+}
+
+/// A bore rapids down to the feed height over the material and feeds only from there (SurfCAM row
+/// 196, 2026-12-22: retract 5.9 in up, fed all the way, 5.8 minutes over 10 holes), whether it
+/// goes round a hole or a slot's walls.
+#[test]
+fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
+    let hole = solidcraft_cam_toolpath::bore::BoreHole {
+        at: Vec2::new(20.0, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: true,
+        full: true,
+        cone: None,
+    };
+    let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
+    let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
+    // The stock's top is 1 over the bore's top; the heights the feed down must start at.
+    let cases = [
+        (&round, None, None, 1.0 + 5.08),
+        (&round, Some(2.0), None, 3.0),
+        (&slot, None, None, 1.0 + 5.08),
+        // Down in a counterbore already cut: over what stands there, never under the bore's top.
+        (&round, Some(2.0), Some(f64::NEG_INFINITY), 2.0),
+        (&round, Some(2.0), Some(-4.0), 2.0),
+        (&round, Some(2.0), Some(7.0), 9.0),
+        // Over the retract height: fed from there, as before.
+        (&round, Some(200.0), None, 150.0),
+    ];
+    for (geo, feed_height, over, from) in cases {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 150.0;
+        p.clearance_height = 160.0;
+        p.feed_height = feed_height;
+        let bore = Strategy::Bore {
+            holes: vec![],
+            internal: true,
+            passes: p,
+            pitch: Some(1.0),
+            radial_passes: None,
+            finishing_passes: 1,
+            spring_pass: false,
+            direction: solidcraft_cam_model::CutDirection::Climb,
+        };
+        let geo = Geometry { bore_material_top: over, ..geo.clone() };
+        let tp = generate(&K, &setup(), &op(bore), &tool(), &geo).unwrap();
+        let mut at = [f64::NAN; 3];
+        let mut downs = 0;
+        for m in tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            if matches!(m.kind, MoveKind::Linear) && m.to[2] < at[2] - 1e-9 && m.to[0] == at[0] && m.to[1] == at[1] {
+                assert!((at[2] - from).abs() < 1e-9, "fed down from {} not {from} ({feed_height:?} {over:?})", at[2]);
+                downs += 1;
+            }
+            at = m.to;
+        }
+        assert!(downs >= 1, "{feed_height:?} {over:?}: {:?}", tp.findings);
+    }
 }
 
 #[test]
@@ -5331,7 +5410,16 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
     // within the tool's radius plus the clearance of the clamp: it is skipped whole and named.
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
-    let hole = |x: f64| BoreHole { at: Vec2::new(x, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let hole = |x: f64| BoreHole {
+        at: Vec2::new(x, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        cone: None,
+    };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
     let fx = Boxes(vec![clamp], vec![]);
@@ -5340,6 +5428,7 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
@@ -5724,7 +5813,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
@@ -5772,6 +5861,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
                 internal: true,
                 passes: p.clone(),
                 pitch: None,
+                radial_passes: None,
                 finishing_passes: 1,
                 spring_pass: false,
                 direction: CutDirection::Climb,
@@ -5814,6 +5904,7 @@ fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
         internal: true,
         passes: passes(0.0, -5.0, 5.0, 4.0),
         pitch: Some(2.0),
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: solidcraft_cam_model::CutDirection::Climb,

@@ -419,9 +419,50 @@ fn a_bore_and_a_trace_save_and_read_back() {
     assert!(bore.command(&app.session.doc).is_ok());
     bore.bore_finish = "0".into();
     assert!(bore.command(&app.session.doc).unwrap_err().starts_with(tr!("ui.cam_op_bore_finish")));
+    bore.bore_finish = "1".into();
+    // Passes: All clears the hole and saves no number; 1 to 100, else named.
+    assert_eq!(bore.bore_passes, tr!("ui.cam_op_bore_passes_all"));
+    for (text, wanted) in [("", None), ("all", None), (" ALL ", None), ("1", Some(1)), ("100", Some(100))] {
+        bore.bore_passes = text.into();
+        assert_eq!(bore.command(&app.session.doc).unwrap().1["kind"]["radial_passes"].as_u64(), wanted, "{text:?}");
+    }
+    for text in ["0", "101", "1.5", "two"] {
+        bore.bore_passes = text.into();
+        assert!(bore.command(&app.session.doc).unwrap_err().starts_with(tr!("ui.cam_op_bore_passes")), "{text}");
+    }
+    // The number All takes is read for the picked holes, whatever number is typed, and only holes
+    // have the row.
+    refresh_bore_count(&app, &mut bore);
+    assert_eq!(bore.bore_count.read.unwrap().all, None, "a 10 mm tool in the 8 mm hole");
+    let mut small = end_mill();
+    small["id"] = json!("em4");
+    small["number"] = json!(4);
+    small["diameter"] = json!(4.0);
+    small["shaft_diameter"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [small]}));
+    bore.tool = "em4".into();
+    bore.bore_passes = "1".into();
+    refresh_bore_count(&app, &mut bore);
+    let one = bore.bore_count.read.unwrap();
+    assert!(one.applies && one.all.is_some_and(|(few, many)| few >= 1 && many >= few), "{one:?}");
+    bore.bore_finish = "3".into();
+    refresh_bore_count(&app, &mut bore);
+    assert!(bore.bore_count.read.unwrap().all.unwrap().1 > one.all.unwrap().1, "more finishing passes, more passes in all");
+    // A saved operation that clears the hole still does when saved untouched.
+    bore.bore_passes = tr!("ui.cam_op_bore_passes_all").into();
+    let (id, params) = bore.command(&app.session.doc).unwrap();
+    let whole = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let now = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &now, &whole).unwrap();
+    assert!(back.command(&app.session.doc).unwrap().1["kind"]["radial_passes"].is_null());
     bore.internal = false;
+    bore.bore_passes = "two".into();
+    assert!(bore.command(&app.session.doc).is_ok(), "a boss has no Passes row, so it never stops Save");
+    refresh_bore_count(&app, &mut bore);
+    assert!(!bore.bore_count.read.unwrap().applies);
     bore.bore_pitch = "1.5 mm".into();
     bore.bore_finish = "2".into();
+    bore.bore_passes = "2".into();
     bore.bore_direction = 1;
     bore.spring_pass = true;
     let (id, params) = bore.command(&app.session.doc).unwrap();
@@ -433,6 +474,7 @@ fn a_bore_and_a_trace_save_and_read_back() {
         (back.internal, back.bore_pitch.as_str(), back.bore_finish.as_str(), back.bore_direction, back.spring_pass),
         (false, "1.5 mm", "2", 1, true)
     );
+    assert_eq!(back.bore_passes, "2", "a number of passes is kept through an edit");
     assert_eq!(back.geometry, holes);
 
     let mut trace = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Trace);
