@@ -160,7 +160,7 @@ fn nothing_cut(quiet: &[Quiet], levels: usize) -> String {
     let (none, room, out) = (count(Quiet::NoMaterial), count(Quiet::NoRoom), count(Quiet::OutsideBoundary));
     let mut why = Vec::new();
     if none > 0 {
-        why.push(format!("at {none} of {levels} levels the earlier operations left nothing this tool can reach"));
+        why.push(format!("at {none} of {levels} levels the earlier toolpaths left nothing this tool can reach"));
     }
     if room > 0 {
         why.push(format!("at {room} of {levels} levels the tool, with its stock to leave, has no room beside the part"));

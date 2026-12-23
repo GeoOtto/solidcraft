@@ -179,3 +179,58 @@ fn my_defaults_are_listed_changed_and_reset() {
     press(&mut h, "prefs:cam_mine_put_back");
     assert_eq!(h.app.preferences.cam_my_defaults.len(), 3);
 }
+
+/// What Manufacture calls one cut of a setup is the shop's choice (George, 2026-12-23): a
+/// toolpath unless Preferences says operation, in the panel, the commands and every language that
+/// has the words. Restore Defaults goes back to toolpath.
+#[test]
+fn a_cut_is_called_a_toolpath_or_an_operation_as_preferences_say() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.frames(2);
+    assert_eq!(tr!("cmd.cam.operation.create"), "New Toolpath");
+    assert_eq!(solidcraft_ui_text::tr_by_id("ui.cam.operation_title"), "Toolpath");
+    assert_eq!(solidcraft_ui_text::tr_command("cam.operation.delete", "Delete Toolpath"), "Delete Toolpath");
+    open_at(&mut h.app, PAGE_MANUFACTURE);
+    h.frames(4);
+    assert!(crate::scenario::rect_of("prefs:cam_say_operation").is_some(), "the choice is on the page");
+    h.app.preferences.cam_say_operation = true;
+    h.frames(2);
+    assert_eq!(tr!("cmd.cam.operation.create"), "New Operation");
+    assert_eq!(solidcraft_ui_text::tr_by_id("ui.cam.operation_title"), "Operation");
+    assert_eq!(solidcraft_ui_text::tr_command("cam.operation.delete", "Delete Toolpath"), "Delete Operation");
+    assert_eq!(tr!("ui.cam.setup_line", name = "Setup 1", offset = "G54", count = "3"), "Setup 1 · G54 · 3 operations");
+    // A language with the word its own way, and one with neither, which reads as English.
+    {
+        let _german = solidcraft_ui_text::scope("de");
+        assert_eq!(tr!("ui.cam.setup_line", name = "A", offset = "G54", count = "3"), "A · G54 · 3 Operationen");
+        let _french = solidcraft_ui_text::scope("fr");
+        assert_eq!(tr!("cmd.cam.operation.create"), "New Operation");
+    }
+    defaults(&mut h.app, PAGE_MANUFACTURE);
+    h.frames(2);
+    assert_eq!(tr!("cmd.cam.operation.create"), "New Toolpath");
+}
+
+/// No Manufacture message says "operation" for a cut by default, and each that says it on request
+/// says "toolpath" otherwise.
+#[test]
+fn manufacture_says_operation_only_when_asked() {
+    let says = |text: &str| text.split(|c: char| !c.is_alphabetic()).any(|w| matches!(w.to_lowercase().as_str(), "operation" | "operations"));
+    let the_setting = "prefs.manufacture.toolpath_word";
+    let mut wrong = Vec::new();
+    solidcraft_ui_text::each_english_message(|id, text| {
+        let filled: String = text.split('{').map(|part| part.split_once('}').map_or(part, |(_, after)| after)).collect();
+        if let Some(said) = id.strip_prefix("operation_word.") {
+            if !says(&filled) || said.starts_with("operation_word.") {
+                wrong.push(format!("{id}: {text}"));
+            }
+        } else if ["cmd.cam.", "help.cam.", "manufacture.", "prefs.manufacture.", "ui.cam.", "ui.cam_"].iter().any(|p| id.starts_with(p))
+            && !id.starts_with(the_setting)
+            && says(&filled)
+        {
+            wrong.push(format!("{id}: {text}"));
+        }
+    });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

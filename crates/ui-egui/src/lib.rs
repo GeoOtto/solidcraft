@@ -252,8 +252,8 @@ mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 mod manufacture_setup_art;
 mod manufacture_setup_figure;
-pub mod manufacture_stock;
 mod manufacture_shop_feeds;
+pub mod manufacture_stock;
 mod manufacture_stock_view;
 mod manufacture_table_view;
 pub mod manufacture_templates;
@@ -4163,7 +4163,14 @@ impl SolveApp {
         }
         if matches!(
             id,
-            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.tools.library" | "cam.fixtures.library"
+            "cam.program"
+                | "cam.setup.create"
+                | "cam.setup.from_template"
+                | "cam.operation.create"
+                | "cam.operation.manual_nc"
+                | "cam.tools.import"
+                | "cam.tools.library"
+                | "cam.fixtures.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
@@ -6479,6 +6486,7 @@ impl SolveApp {
                 &self.preferences.ui_font,
             );
         }
+        solidcraft_ui_text::say_operation(self.preferences.cam_say_operation);
         solidcraft_ui_text::scope(&self.preferences.language)
     }
 

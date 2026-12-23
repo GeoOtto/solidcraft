@@ -65,6 +65,10 @@ macro_rules! unpaged_preferences {
             /// The user pulled the Manufacture panels that shared one spot apart: they are left where they
             /// were put, however small the window. Reset Layout clears it.
             cam_panels_apart: bool = false;
+            /// What Manufacture calls one cut of a setup: an operation when on, else a toolpath
+            /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
+            /// commands and saved files keep their names.
+            cam_say_operation: bool = false;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.

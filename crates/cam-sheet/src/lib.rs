@@ -730,7 +730,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))
         }
         SetupFinding::OperationsNotFollowed { operations, why } => {
-            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+            ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
         SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
@@ -937,7 +937,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("rest_skipped", format!("Rest roughing does not count what {operation} cuts ({why}): it may cut air {place}"))
         }
         FindingKind::HeightUnresolved { height, why } => {
-            ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
+            ("height_unresolved", format!("The {height} height was not updated ({why}): its last height was used"))
         }
         FindingKind::EngraveCharsLeftOut { cut, left_out } => {
             ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))
