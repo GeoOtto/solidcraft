@@ -458,7 +458,8 @@ impl ToolForm {
 }
 
 /// Put `base`'s own number back wherever `tool`'s differs from it only by the rounding of the text
-/// the form showed, so saving a tool as it was does not make it differ from its library.
+/// the form showed, so saving a tool as it was does not make it differ from its library. The form
+/// shows lengths to a millionth of an inch (`2e-5` mm).
 fn keep_shown(tool: &mut Value, base: &Value) {
     match (tool, base) {
         (Value::Object(t), Value::Object(b)) => t.iter_mut().for_each(|(k, v)| {
@@ -469,7 +470,7 @@ fn keep_shown(tool: &mut Value, base: &Value) {
         (Value::Array(t), Value::Array(b)) => t.iter_mut().zip(b).for_each(|(v, b)| keep_shown(v, b)),
         (tool, base) => {
             if let (Some(now), Some(was)) = (tool.as_f64(), base.as_f64())
-                && (now - was).abs() <= was.abs() * 1e-7
+                && (now - was).abs() <= 2e-5 + was.abs() * 1e-7
             {
                 *tool = base.clone();
             }

@@ -576,7 +576,7 @@ fn the_offsets_mark_is_never_cut_off_by_the_tools_name() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
         let mut seen = (None, 0.0);
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        let _ = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let row = ui.horizontal(|ui| {
                 crate::manufacture_tool_offsets::marked(ui, &tool, |ui| {
                     ui_kit::text(ui, name, ui_kit::Text::Cell);
@@ -584,6 +584,7 @@ fn the_offsets_mark_is_never_cut_off_by_the_tools_name() {
             });
             seen = (row.inner.map(|mark| (mark, ui.max_rect().right())), row.response.rect.height());
         });
+        out.textures_delta.clear();
         let (Some((mark, right)), height) = seen else { panic!("no mark for {name}") };
         assert!(mark.right() <= right + 0.5 && mark.width() > 20.0, "{name}: {mark:?} in {right}");
         assert!(height < ui_kit::row_height() * 1.5, "{name}: {height}");
