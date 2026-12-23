@@ -607,7 +607,9 @@ fn a_chain_follows_smooth_joins_and_stops_at_corners_forks_and_ends() {
     let mut edges =
         vec![piece([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]), piece([20.0, 0.0, 0.0], [10.0, 0.0, 0.0]), piece([20.0, 0.0, 0.0], [20.0, 10.0, 0.0])];
     assert_eq!(walk_chain(&edges, 0, |_| true).edges, vec![0, 1], "on through the turned piece, then a corner");
-    assert_eq!(walk_chain(&edges, 1, |_| true).edges, vec![0, 1]);
+    // Started from the other piece, held the other way round, the walk runs back along it: the same
+    // edges, listed the way the clicked one runs.
+    assert_eq!(walk_chain(&edges, 1, |_| true).edges, vec![1, 0]);
     assert_eq!(walk_chain(&edges, 0, |e| e != 1).edges, vec![0], "refused");
     edges.push(piece([20.0, 0.0, 0.0], [30.0, 0.0, 0.0]));
     assert_eq!(walk_chain(&edges, 0, |_| true).edges, vec![0, 1, 3], "on past the corner");
@@ -643,7 +645,7 @@ fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
     let tops = json!([[50, 15, 20], [41.172, 16.172, 20], [40, 20, 20], [41.172, 23.828, 20], [50, 25, 20]]);
     run(&mut s, "solid.chamfer", json!({"edges": tops, "distance": 1, "body": "Part"}));
     let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
-    let (_, edge) = edge_where(&s, |p| (p.y - 15.0).abs() < 1e-6 && (p.z - 19.0).abs() < 1e-6 && p.x > 45.0);
+    let (_, edge) = edge_where(&s, |p| (p.y - 15.0).abs() < 1e-6 && (p.z - 19.0).abs() < 1e-6 && p.x > 43.0);
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let pts = b.body.edge_faces_and_points();
@@ -659,7 +661,7 @@ fn an_open_slots_edge_chains_round_its_end_and_stops_at_the_side() {
     let near = |x: f64, y: f64| all.iter().any(|p| (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6);
     assert!(near(60.0, 15.0) && near(60.0, 25.0), "both ends at the side");
     assert_eq!(edge_chain(&st, &s, &setup, None, "Part", edge, false).edges.len(), chain.len(), "the side's edges turn a corner");
-    // Either end clicked gives the same chain, in the same order along it.
+    // Either end clicked gives the same edges (listed the way the clicked one runs).
     let (first, last) = (chain[0], chain[chain.len() - 1]);
     for e in [first, last] {
         let again = edge_chain(&st, &s, &setup, None, "Part", e, true);
@@ -728,7 +730,7 @@ fn a_chain_keeps_its_side_and_height_marks_its_sense_and_stops_at_the_cap() {
     }
     assert_eq!(walk_chain(&unread, 0, |_| true).edges, vec![0], "the click's side unknown: stops at the first side it can read");
     let from_end = walk_chain(&edges, 1, |_| true);
-    assert_eq!(from_end.edges, vec![0, 1], "the same from its other end");
+    assert_eq!(from_end.edges, vec![1, 0], "the same edges from its other end, listed the way that one runs");
     // Each piece falls 0.4 of LEVEL_MM: level on its own, but the third is past LEVEL_MM below
     // the first's height.
     let drop = 0.4 * LEVEL_MM;
