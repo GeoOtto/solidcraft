@@ -2354,7 +2354,7 @@ fn rotation_refuses(tp: &Toolpath, frame: &Frame) -> Option<String> {
 
 /// The lowest Z the tool's tip reaches in `tp`, mm in the setup's work coordinates (the tool
 /// list's `ZMIN`): a hole's bottom, a web's or boss's measuring height, and for an arc off the XY
-/// plane its centre less its radius (it may dip below both ends). `None` for a toolpath on a turned
+/// plane its bottom where it passes it (it may dip below both ends). `None` for a toolpath on a turned
 /// plane or with a tilted tool, where the program's Z is not the work Z, and for engraving (the
 /// control's own letters).
 fn lowest_z(tp: &Toolpath) -> Option<f64> {
@@ -2370,16 +2370,23 @@ fn lowest_z(tp: &Toolpath) -> Option<f64> {
         }
     };
     let mut low: Option<f64> = None;
+    let mut last: Option<Vec3> = None;
     for m in &tp.moves {
+        let from = last;
+        if !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Manual { .. }) {
+            last = Some(Vec3::from(m.to));
+        }
         let z = match &m.kind {
             MoveKind::Section { .. } | MoveKind::Manual { .. } => continue,
             MoveKind::TextEngrave { .. } => return None,
             _ if !same_dir(Vec3::from(m.axis), up) => return None,
             MoveKind::Cycle { depth, .. } => m.to[2] - depth,
             MoveKind::Probe { cycle: ProbeCycle::Web { z, .. } | ProbeCycle::Boss { z, .. }, .. } => z.min(m.to[2]),
-            MoveKind::Arc { center, normal, .. } if normal[2].abs() < 1.0 - 1.0e-9 => {
-                let r = (Vec3::from(m.to) - Vec3::from(*center)).len();
-                (center[2] - r).min(m.to[2])
+            // Smoothed 3D passes are shallow arcs of many feet of radius: the bottom of the whole
+            // circle is far below the part, so only the stretch cut counts.
+            MoveKind::Arc { center, normal, ccw } if normal[2].abs() < 1.0 - 1.0e-9 => {
+                let arc = from.and_then(|s| Arc::new(s, Vec3::from(m.to), Vec3::from(*center), Vec3::from(*normal), *ccw).ok());
+                arc.map_or(m.to[2], |a| a.lowest_z().min(m.to[2]))
             }
             _ => m.to[2],
         };
