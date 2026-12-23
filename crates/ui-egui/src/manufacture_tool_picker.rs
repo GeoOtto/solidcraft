@@ -88,15 +88,6 @@ pub fn offered_pocket(job: &[Value], tool: &Value) -> u32 {
     free_number(&used, number(tool).unwrap_or(1))
 }
 
-/// Put `tool` at T number `n`. Its length (H) and diameter (D) offsets go with the T number, unless
-/// `was` (the tool as it stood) held one at a number of its own: then that one is kept.
-pub fn set_number(tool: &mut Value, was: &Value, n: u32) {
-    for key in ["length_offset", "diameter_offset"] {
-        tool[key] = if was[key].is_null() || was[key] == was["number"] { json!(n) } else { was[key].clone() };
-    }
-    tool["number"] = json!(n);
-}
-
 /// The tools `cam.tools.add` gets for the ticked library tools: each a copy of the library's
 /// record at its typed pocket number. A tool already in the job (same id) is brought up to the
 /// library's record. Refused, with the reason, when a pocket is not a whole number from 1 or is
@@ -121,7 +112,7 @@ pub fn additions(job: &[Value], library: &[Value], ticked: &BTreeSet<String>, po
         let mut t = tool.clone();
         // A tool already in the job keeps an H or D the job gave it.
         let was = job.iter().find(|j| j["id"] == id).unwrap_or(tool);
-        set_number(&mut t, was, pocket);
+        crate::manufacture_tool_offsets::set_number(&mut t, was, pocket);
         out.push(t);
     }
     if out.is_empty() {

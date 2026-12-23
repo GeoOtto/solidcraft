@@ -2226,12 +2226,19 @@ fn a_library_tool_put_at_another_t_number_posts_its_own_h() {
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
     take_library_tool(&mut app, &p, &mut form, library("picked", 3, 3));
+    let p = program(&mut app);
+    take_library_tool(&mut app, &p, &mut form, library("picked-own-h", 34, 3));
+    // What follows its T number has no mark; what was set apart keeps its number and is marked.
+    let p = program(&mut app);
+    let apart = |id: &str| crate::manufacture_tool_offsets::apart(p["tools"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap());
+    let marks = ["listed", "own-h", "picked", "picked-own-h"].map(apart);
+    assert_eq!(marks, [None, Some("H33".to_string()), None, Some("H34".to_string())]);
     let passes = json!({
         "top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
         "clearance_height": 40.0, "retract_height": 30.0, "ramp_angle": null, "lead_radius": 0.0
     });
     let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
-    for tool in ["listed", "own-h", "picked"] {
+    for tool in ["listed", "own-h", "picked", "picked-own-h"] {
         run(&mut app, "cam.operation.create", json!({"setup": setup, "tool": tool, "kind": kind}));
     }
     let dir = std::env::temp_dir().join(format!("millmold-h-follows-t-{}", std::process::id()));
@@ -2245,5 +2252,5 @@ fn a_library_tool_put_at_another_t_number_posts_its_own_h() {
     let mut calls: Vec<&str> =
         code.flat_map(str::split_whitespace).filter(|w| w.strip_prefix('H').is_some_and(|n| n.parse::<u32>().is_ok())).collect();
     calls.dedup();
-    assert_eq!(calls, ["H9", "H33", "H4"], "an H set apart from the T number in the library is kept:\n{nc}");
+    assert_eq!(calls, ["H9", "H33", "H4", "H34"], "an H set apart from the T number in the library is kept:\n{nc}");
 }

@@ -2470,7 +2470,7 @@ pub(crate) fn library_tools(program: &Value, form: &OperationForm, strategy: Str
 pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
     let wanted = tool["number"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1);
     let was = tool.clone();
-    crate::manufacture_tool_picker::set_number(&mut tool, &was, crate::manufacture_tools::free_number(program, wanted));
+    crate::manufacture_tool_offsets::set_number(&mut tool, &was, crate::manufacture_tools::free_number(program, wanted));
     match app.run("cam.tools.add", json!({"tools": [tool.clone()]})) {
         Ok(_) => {
             if let Ok(t) = serde_json::from_value::<Tool>(tool) {
