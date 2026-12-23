@@ -230,6 +230,16 @@ fn cut_extent(t: &Toolpath) -> Option<([f64; 2], [f64; 2], f64, f64)> {
 type Chain = Vec<(String, Vec<(String, Arc<Toolpath>)>)>;
 
 fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
+    chain_with(s, setup, op, |o| super::manufacture_toolpath::toolpath_of(s, st, o).map(|(t, _, _)| t))
+}
+
+/// [`chain_toolpaths`], each operation's toolpath as `made` answers it.
+fn chain_with(
+    s: &Session,
+    setup: &Setup,
+    op: &Operation,
+    made: impl Fn(&str) -> std::result::Result<Arc<Toolpath>, String>,
+) -> std::result::Result<Chain, String> {
     let m = &s.doc.manufacture;
     let si = m.setups.iter().position(|x| x.id == setup.id).ok_or("its setup is not in the program")?;
     let mut chain = Vec::new();
@@ -238,7 +248,7 @@ fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) 
         let own = k == si;
         let mut paths = Vec::new();
         for o in su.operations.iter().take_while(|o| !own || o.id != op.id).filter(|o| !o.suppressed) {
-            let (t, _, _) = super::manufacture_toolpath::toolpath_of(s, st, &o.id).map_err(|e| format!("{}: {e}", o.name))?;
+            let t = made(&o.id).map_err(|e| format!("{}: {e}", o.name))?;
             paths.push((o.id.clone(), t));
         }
         chain.push((su.id.clone(), paths));
@@ -284,6 +294,25 @@ fn stock_key(m: &Manufacture, chain: &Chain) -> String {
 /// toolpath before it made again, or a setup its stock comes from changed. Asked every time a
 /// toolpath is handed out, since none of that is in this operation's own toolpath key.
 pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    stock_checked(s, op_id, toolpath, |setup, op| chain_toolpaths(s, st, setup, op))
+}
+
+/// [`with_stock_check`] for a command that only reads: no toolpath is made, so when one before it
+/// is not current the compare reads "not yet compared" (Verify Vera on cam-preview-import-1224).
+pub(super) fn with_stock_check_as_kept(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    stock_checked(s, op_id, toolpath, |setup, op| {
+        chain_with(s, setup, op, |o| {
+            super::manufacture_toolpath::cached(s, st, o).map(|(t, _)| t).ok_or_else(|| "it has no current toolpath".to_string())
+        })
+    })
+}
+
+fn stock_checked(
+    s: &Session,
+    op_id: &str,
+    toolpath: Arc<Toolpath>,
+    chain: impl Fn(&Setup, &Operation) -> std::result::Result<Chain, String>,
+) -> Arc<Toolpath> {
     let m = &s.doc.manufacture;
     let Some((si, oi)) = m.find_operation(op_id) else { return toolpath };
     let Some(setup) = m.setups.get(si) else { return toolpath };
@@ -294,7 +323,7 @@ pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpa
     if !shown.iter().all(|f| toolpath.findings.contains(f)) {
         return toolpath;
     }
-    let now = chain_toolpaths(s, st, setup, op).map(|chain| stock_key(m, &chain));
+    let now = chain(setup, op).map(|chain| stock_key(m, &chain));
     if now.as_ref() == Ok(kept) {
         return toolpath;
     }
@@ -473,7 +502,9 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
     let chain = chain_toolpaths(s, &st, &setup, &op);
-    let air = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| air_map(s, &st, chain, &setup, &tool, &original_tool, &rebuilt, &theirs));
+    let mut notes = Vec::new();
+    let air =
+        chain.as_ref().map_err(|e| e.clone()).and_then(|chain| air_map(s, &st, chain, &setup, &tool, &original_tool, &rebuilt, &theirs, &mut notes));
     let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok()).map_err(|e| bad(CMD, e))?;
     match (air, &chain) {
         (Ok(_), Ok(chain)) => result.stock_key = Some(stock_key(&s.doc.manufacture, chain)),
@@ -488,6 +519,7 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
         leaves: result.leaves,
         cell: result.cell,
         within_tolerance: result.deeper <= tol && result.leaves <= tol && result.cell <= tol,
+        notes,
     };
     let mut program = (*s.doc.manufacture).clone();
     if let Some(i) = program.setups[si].operations[oi].imported.as_mut() {
@@ -511,6 +543,7 @@ fn air_map(
     original_tool: &Tool,
     rebuilt: &Toolpath,
     original: &Toolpath,
+    notes: &mut Vec<String>,
 ) -> std::result::Result<AirMap, String> {
     let (lo, hi) = area(tool, original_tool, rebuilt, original).ok_or("a toolpath cuts nothing")?;
     let m = &s.doc.manufacture;
@@ -520,6 +553,7 @@ fn air_map(
         let Some(su) = m.setup(id) else { continue };
         solids.extend(super::manufacture_stock_check::stock_solid(st, &su.stock)?);
     }
+    notes.extend(super::manufacture_stock_check::read_notes(&solids));
     let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect();
     let mut runs = Vec::new();
     for (id, paths) in chain {

@@ -4125,7 +4125,7 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
     out.into_iter().map(|(_, t)| t).collect()
 }
 
-fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, ToolpathStats)> {
+pub(super) fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, ToolpathStats)> {
     let mut kept = store();
     kept.iter_mut()
         .filter(|e| e.session == s.uid && e.operation == op_id)
@@ -5956,7 +5956,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.world_state()?;
     let (t, stats) =
         cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
-    let t = super::manufacture_import_compare::with_stock_check(s, &st, &r.operation, with_findings_now(s, &r.operation, t));
+    let t = super::manufacture_import_compare::with_stock_check_as_kept(s, &st, &r.operation, with_findings_now(s, &r.operation, t));
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")

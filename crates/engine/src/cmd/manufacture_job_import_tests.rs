@@ -553,6 +553,12 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
     let drill = p.tools.iter_mut().find(|t| t.kind == ToolKind::Drill).unwrap();
     drill.diameter = 8.0;
     s.doc_mut().manufacture = std::sync::Arc::new(p);
+    // Only reading the toolpath says so too, and makes nothing: the drill still has none.
+    let read = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    let shown: Vec<&str> = read["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str()).collect();
+    assert!(shown.contains(&"import_not_compared") && !shown.contains(&"import_cuts_deeper"), "{shown:?}");
+    let before = s.doc.manufacture.setups[si].operations[0].id.clone();
+    assert!(s.execute("cam.toolpath", &json!({"operation": before})).is_err());
     let after = kinds(&mut s);
     assert!(after.contains(&"import_not_compared".to_string()), "{after:?}");
     assert!(!after.iter().any(|k| k == "import_cuts_deeper" || k == "import_leaves_more"), "{after:?}");
