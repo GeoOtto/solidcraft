@@ -1663,7 +1663,11 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         let frame = Frame::of_operation(&su.wcs, o).unwrap();
         let OperationKind::ThreeAxis(strategy) = &o.kind else { panic!("a three-axis operation") };
         let (g, _, findings) = geometry(&st, su, &frame, strategy, mfg.tool("T2").unwrap()).unwrap();
-        assert!(findings.is_empty(), "{findings:?}");
+        // One wall's edge of four, cut all round: said, and nothing else is.
+        assert!(
+            matches!(&findings[..], [Finding { kind: FindingKind::Note { text, .. }, .. }] if text.contains("the whole outline is cut")),
+            "{findings:?}"
+        );
         // Cut at the chamfer's top (the plate's top), round the walls' outline: the plate's
         // 60 x 40 outline and, from inside, the Ø6 hole.
         assert_eq!(g.top, Some(20.0));
