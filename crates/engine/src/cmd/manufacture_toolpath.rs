@@ -3003,14 +3003,17 @@ fn starts_over_stock(strategy: &Strategy) -> bool {
 
 /// For a 3D finishing operation (`oi` of setup `si`: Parallel, Steep and shallow; their rapids
 /// keep out of the stock left, see [`super::manufacture_surface::FinishFrom`]) or one that comes
-/// down over holes ([`starts_over_stock`]), the setups whose
+/// down over holes ([`starts_over_stock`]) or a 2D one whose heights raw stock may stand over
+/// ([`super::manufacture_over_stock`]), the setups whose
 /// operations make the stock it starts from, first to run first: its own, and before it each
 /// setup whose leftover stock that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
     let op = mfg.setups.get(si)?.operations.get(oi)?;
     let finish = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => {
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. }) || starts_over_stock(st)
+            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. })
+                || starts_over_stock(st)
+                || super::manufacture_over_stock::reads_stock(mfg, si, oi)
         }
         OperationKind::MultiAxis(_) => false,
     };
@@ -3598,9 +3601,11 @@ fn strategy_toolpath(
             let (named, named_notes) = super::manufacture_thread_name::sized(op);
             let op: &Operation = &named;
             // Over the material really there: after `bore_starts`, which reads the holes' own tops.
-            let before = if starts_over_stock(strategy) { Some(holes_over_stock(s, st, op, stop)?) } else { None };
+            let over_holes = starts_over_stock(strategy);
+            let lifts = super::manufacture_over_stock::links(strategy).is_some();
+            let before = if over_holes || lifts { Some(holes_over_stock(s, st, op, stop)?) } else { None };
             let lifted = match (&before, tool) {
-                (Some(before), Some(tool)) => start_over_stock(s, before, setup, op, tool, &mut geometry),
+                (Some(before), Some(tool)) if over_holes => start_over_stock(s, before, setup, op, tool, &mut geometry),
                 _ => None,
             };
             let op = lifted.as_ref().map_or(op, |l| &l.op);
@@ -3654,6 +3659,16 @@ fn strategy_toolpath(
                 raw.findings.extend(floors_not_cut(st, setup, frame, strategy, tool, &raw));
             }
             raw.findings.extend(left);
+            // Before the ways down are fed: a lifted move down starts from the new height.
+            let heights_said = match (&before, tool) {
+                (Some(before), Some(tool)) => {
+                    let said = clear_the_stock(s, before, setup, op, tool, &geometry, &mut raw);
+                    let any = !said.is_empty();
+                    raw.findings.extend(said);
+                    any
+                }
+                _ => false,
+            };
             if let (Some(l), Some(tool)) = (&lifted, tool) {
                 raw.findings.extend(l.notes.iter().cloned());
                 if !matches!(strategy, Strategy::Drill { .. })
@@ -3675,7 +3690,10 @@ fn strategy_toolpath(
             }
             if let Some(before) = before {
                 let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
-                raw.findings.extend(cut_nothing(before.skipped, at));
+                // One that only checks its heights over the stock rests on nothing, and more stock
+                // lifts it more: an operation before that could not be read is named only when it did.
+                let skipped = if over_holes || heights_said { before.skipped } else { Vec::new() };
+                raw.findings.extend(cut_nothing(skipped, at));
                 used.extend(before.used);
                 used.sort();
                 used.dedup();
@@ -3686,6 +3704,43 @@ fn strategy_toolpath(
             Ok((Arc::new(raw), used, None))
         }
     }
+}
+
+/// Lifts a 2D operation's moves between cuts over the stock standing where it runs
+/// ([`super::manufacture_over_stock`]): what the operations before it left (`before`), or, when
+/// that can't be read here, the raw stock everywhere. What it has to say of it, if anything.
+fn clear_the_stock(s: &Session, before: &HolesOver, setup: &Setup, op: &Operation, tool: &Tool, g: &Geometry, raw: &mut Toolpath) -> Vec<Finding> {
+    use super::manufacture_over_stock::{Standing, deep_first_cut, lift, links};
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let (Some(links), Ok(feeds), Ok(raw_top)) =
+        (strategy_of(op).and_then(links), solidcraft_cam_toolpath::Feeds::of(op, tool), raw_stock_top(s, setup, work_plane.as_ref()))
+    else {
+        return Vec::new();
+    };
+    let radius = 0.5 * tool.diameter.max(0.0);
+    let first = raw.moves.first().map_or([0.0; 3], |m| m.to);
+    let left = before
+        .ends
+        .as_ref()
+        .ok()
+        .and_then(|ends| super::manufacture_surface::StockLeft::new(ends.after_setup(&setup.id)?, setup, work_plane).ok())
+        .map(Over::Left)
+        .filter(|l| l.tops().top_near(first[0], first[1], radius).is_some());
+    let cut_before = matches!(setup.stock, Stock::FromSetup { .. }) || setup.operations.first().is_some_and(|o| o.id != op.id);
+    let blind = cut_before && left.is_none();
+    let over = left.unwrap_or(Over::Raw(solidcraft_cam_toolpath::finish_feed::RawTop(raw_top)));
+    let edge = match &over {
+        Over::Left(l) => 3.0 * l.wall_skin(),
+        _ => 0.0,
+    };
+    let over = Standing { tops: over.tops(), skin: over.floor_skin(), edge, raw_top, radius, blind };
+    let floor = g.threads.iter().map(|t| t.top).reduce(f64::min).map_or(links.floor, |t| links.floor.max(t));
+    let deep = super::manufacture_heights::passes_of(&op.kind).and_then(|p| deep_first_cut(p, &raw.moves, &over));
+    let lifted = lift(&mut raw.moves, &over, floor, feeds.plunge);
+    deep.into_iter().chain(lifted).collect()
 }
 
 /// Notes at `at` for the operations before one that could not be made (name, why): the stock it
