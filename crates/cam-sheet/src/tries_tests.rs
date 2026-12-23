@@ -1,0 +1,153 @@
+use super::*;
+
+const MAZAK: Control<'static> = Control { max: MAZAK_NAME_LEN, short_part: None };
+
+fn own(text: &str) -> ProgramName {
+    parse_program_name(text).name.expect("a name by the standard")
+}
+
+fn files(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+fn rough() -> PostAs {
+    PostAs::Try { letter: 'R', number: None }
+}
+
+fn post(post_as: PostAs, folder: &[&str], archived: &[&str]) -> Named {
+    name_post(post_as, &own("102936-1007-0010_OP50-1A"), &files(folder), &files(archived), None).expect("a name")
+}
+
+#[test]
+fn a_program_is_tried_proven_and_revised() {
+    let first = post(rough(), &[], &[]);
+    assert_eq!(first.name.to_string(), "102936-1007-0010_OP50-1AR1");
+    assert!(first.archive.is_empty());
+
+    let second = post(rough(), &["102936-1007-0010_OP50-1AR1.nc"], &[]);
+    assert_eq!(second.name.to_string(), "102936-1007-0010_OP50-1AR2");
+    assert_eq!(second.archive, ["102936-1007-0010_OP50-1AR1.nc"], "only the try to run stays in the folder");
+
+    // The archived first try still counts, and a finish try has a count of its own.
+    let archived = ["OP50 102936-1007-0010_OP50-1AR1 (replaced 2026-12-23 0930).nc"];
+    let there = ["102936-1007-0010_OP50-1AR2.nc"];
+    assert_eq!(post(rough(), &there, &archived).name.try_mark, Some(('R', 3)));
+    let finish = post(PostAs::Try { letter: 'f', number: None }, &there, &archived);
+    assert_eq!((finish.name.try_mark, finish.archive.len()), (Some(('F', 1)), 0), "the rough try stays beside it");
+    // Even with the folder empty, a number in the archive is not used again.
+    assert_eq!(post(rough(), &[], &["OP50 102936-1007-0010_OP50-1AR4 (replaced 2026-12-23 0930) (2).nc"]).name.try_mark, Some(('R', 5)));
+
+    let there = ["102936-1007-0010_OP50-1AR2.nc", "102936-1007-0010_OP50-1AF1.nc"];
+    let proven = post(PostAs::Proven, &there, &[]);
+    assert_eq!(proven.name.to_string(), "102936-1007-0010_OP50-1A");
+    assert_eq!((proven.tries.len(), proven.archive.len()), (2, 2));
+
+    // With A proven, the next try is for B, and proving it puts A in the archive too.
+    let b = post(rough(), &["102936-1007-0010_OP50-1A.nc"], &archived);
+    assert_eq!(b.name.to_string(), "102936-1007-0010_OP50-1BR1");
+    assert!(b.archive.is_empty(), "the proven program stays until B is proven");
+    let b = post(PostAs::Proven, &["102936-1007-0010_OP50-1A.nc", "102936-1007-0010_OP50-1BR1.nc"], &[]);
+    assert_eq!(b.name.to_string(), "102936-1007-0010_OP50-1B");
+    assert_eq!(b.archive, ["102936-1007-0010_OP50-1BR1.nc", "102936-1007-0010_OP50-1A.nc"]);
+    // The setup still says A: the newest one in the folder counts.
+    assert_eq!(post(PostAs::Program, &["102936-1007-0010_OP50-1B.nc"], &[]).name.rev, "B");
+    assert_eq!(post(PostAs::NextRevision, &["102936-1007-0010_OP50-1B.nc"], &[]).name.rev, "C");
+    assert_eq!(post(PostAs::NextRevision, &[], &[]).name.rev, "A");
+}
+
+#[test]
+fn other_programs_are_never_counted_or_moved() {
+    let there = [
+        "102936-1007-0010_OP50-2AR7.nc",
+        "102936-1007-0010_OP60-1AR7.nc",
+        "102936-1007-0011_OP50-1AR7.nc",
+        "102936-1007-0010-FX50_OP50-1AR7.nc",
+        "102936-1007-0010_OP50-1AR7.txt",
+        "notes.nc",
+    ];
+    let named = post(rough(), &there, &[]);
+    assert_eq!((named.name.try_mark, named.archive.len()), (Some(('R', 1)), 0));
+    assert!(post(PostAs::Proven, &there, &[]).archive.is_empty());
+}
+
+#[test]
+fn a_hand_loaded_tools_program_goes_with_its_try() {
+    let there = ["102936-1007-0010_OP50-1AR1.nc", "102936-1007-0010_OP50-1AR1 O5002.nc"];
+    assert_eq!(post(PostAs::Proven, &there, &[]).archive.len(), 2);
+}
+
+#[test]
+fn a_try_typed_in_the_setups_name_is_posted_as_typed() {
+    let named = name_post(PostAs::Program, &own("P1_OP50-1AR3"), &files(&["P1_OP50-1A.nc"]), &[], None).expect("a name");
+    assert_eq!(named.name.to_string(), "P1_OP50-1AR3");
+    // Proven drops it.
+    let named = name_post(PostAs::Proven, &own("P1_OP50-1AR3"), &files(&["P1_OP50-1AR3.nc"]), &[], None).expect("a name");
+    assert_eq!((named.name.to_string().as_str(), named.archive.len()), ("P1_OP50-1A", 1));
+}
+
+#[test]
+fn a_typed_number_is_kept_and_a_wrong_letter_or_zero_is_refused() {
+    let me = own("P1_OP50-1A");
+    let at = |letter, number| name_post(PostAs::Try { letter, number }, &me, &[], &[], None);
+    assert_eq!(at('S', Some(6)).expect("a name").name.to_string(), "P1_OP50-1AS6");
+    assert!(at('S', Some(0)).is_err());
+    assert!(at('X', None).is_err());
+}
+
+#[test]
+fn revisions_skip_t_and_go_on_after_z() {
+    let after: Vec<Option<String>> = ["", "A", "S", "Z", "AS", "AZ", "SZ", "ZZ"].iter().map(|r| next_revision(r)).collect();
+    let want = [Some("A"), Some("B"), Some("U"), Some("AA"), Some("AU"), Some("BA"), Some("UA"), None];
+    assert_eq!(after, want.map(|w| w.map(str::to_string)));
+}
+
+#[test]
+fn a_mazak_name_fits_its_sixteen_characters() {
+    let short = |n: &str| control_name(&own(n), MAZAK, None);
+    // One that fits is the standard's own, as the shop's saved Mazak programs are.
+    assert_eq!(short("11D6_OP50-1B"), "11D6_OP50-1B");
+    assert_eq!(short("102936-1007-0010_OP50-1AR1"), "7-0010_OP50-1AR1");
+    assert_eq!(short("102936-1007-0010_OP50-1A"), "P07-0010_OP50-1A");
+    assert_eq!(short("00STD-4800-0004_OP110-1AR12"), "P004_OP110-1AR12");
+    assert_eq!(control_name(&own("102936-1007-0010_OP50-1AR1"), MAZAK, Some(2)), "P010_OP50-1AR1.2");
+    assert_eq!(short("A/B C_OP50-1A"), "A-B-C_OP50-1A");
+    for part in ["102936-1007-0010", "0.0.0.0.0.0.0.0", "7501-201.a", "----------------", "é é é é é é é é é"] {
+        for ending in ["OP50-1A", "OP50-1AR1", "OP110-12BR12"] {
+            let n = short(&format!("{part}_{ending}"));
+            assert!(n.len() <= MAZAK_NAME_LEN && !n.starts_with(['0', '.']), "{n}");
+            assert!(n.ends_with(ending), "{n}");
+        }
+    }
+    assert_eq!(control_stem("OP50 ACME-1234 26-1177", 16), "OP50-ACME-1234-2");
+}
+
+#[test]
+fn tries_are_found_under_their_short_names() {
+    let me = own("102936-1007-0010_OP50-1A");
+    let there = files(&["7-0010_OP50-1AR1.eia", "8-0010_OP50-1AR5.eia"]);
+    let archived = files(&["OP50 7-0010_OP50-1AR2 (replaced 2026-12-23 0930).eia"]);
+    let named = name_post(rough(), &me, &there, &archived, Some(MAZAK)).expect("a name");
+    assert_eq!(named.name.try_mark, Some(('R', 3)));
+    assert_eq!(named.archive, ["7-0010_OP50-1AR1.eia"]);
+}
+
+#[test]
+fn a_typed_short_part_name_is_used_and_earlier_tries_are_still_found() {
+    let typed = Control { short_part: Some("11D6"), ..MAZAK };
+    assert_eq!(control_name(&own("102936-1007-0010_OP50-1B"), typed, None), "11D6_OP50-1B");
+    assert_eq!(control_name(&own("P1_OP50-1B"), typed, None), "11D6_OP50-1B", "typed: used even when the whole name fits");
+    let long = Control { short_part: Some("Bear plate"), ..MAZAK };
+    assert_eq!(control_name(&own("102936-1007-0010_OP50-1AR1"), long, None), "Bear-p_OP50-1AR1");
+    // Tries posted before and after the short name was typed count together.
+    let there = files(&["11D6_OP50-1AR2.eia"]);
+    let archived = files(&["OP50 7-0010_OP50-1AR1 (replaced 2026-12-23 0930).eia"]);
+    let named = name_post(rough(), &own("102936-1007-0010_OP50-1A"), &there, &archived, Some(typed)).expect("a name");
+    assert_eq!((named.name.try_mark, named.archive.len()), (Some(('R', 3)), 1));
+}
+
+#[test]
+fn a_proven_program_is_compared_with_its_try_but_for_the_name() {
+    let tried = "O05001 (P1_OP50-1AR2)\r\nG1 X1.\r\n";
+    assert!(same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\nG1 X1.\n", "P1_OP50-1A")));
+    assert!(!same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\nG1 X2.\n", "P1_OP50-1A")));
+}

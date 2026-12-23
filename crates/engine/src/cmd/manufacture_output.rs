@@ -17,8 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use solidcraft_cam_sheet::filing::ProgramName;
+use solidcraft_cam_sheet::tries::{self, Control, PostAs};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, filing, naming};
-use solidcraft_doc::manufacture::{Manufacture, model};
+use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
 
 use model::{FindingKind, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
@@ -36,6 +38,7 @@ const SIMULATE: TypedContract<SimulateParams> = TypedContract::new();
 const POST: TypedContract<PostParams> = TypedContract::new();
 const JOB: TypedContract<JobParams> = TypedContract::new();
 const JOB_SET: TypedContract<JobSetParams> = TypedContract::new();
+const SHORT_PART: TypedContract<ShortPartParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.simulate", "Simulate", crate::checked!("cam.simulate", simulate))
@@ -51,7 +54,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage) → folder, program, sheet, lines, warnings"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .contract(&JOB)
         .output(output_schema_for::<Job>)
@@ -66,6 +69,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .read_only()
         .doc_only()
         .params("work_order?; part?; rev?; op?; sheet_folder? (each left out is cleared; checked like the command line's job options) → job; title"),
+    CommandSpec::new("cam.short_part.set", "Short Part Name", crate::checked!("cam.short_part.set", short_part_set))
+        .contract(&SHORT_PART)
+        .output(output_schema_for::<ShortPart>)
+        .params("name?: 1 to 8 characters, for a control that can't take a long program name (left out: the end of the part number) → name"),
 ];
 
 /// The most a program number may be (Haas: `O00001` to `O99999`, the mill programming manual).
@@ -79,6 +86,50 @@ pub const PROGRAM_EXT: &str = "nc";
 pub(crate) fn program_ext(m: &Manufacture, setup: &Setup) -> &'static str {
     let post = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.post.as_str());
     if post == Some("mazak-smooth") { "eia" } else { PROGRAM_EXT }
+}
+
+/// The setup's control, when it takes only so many characters in a program's name. A short part
+/// name a design file holds that the control would not take counts as none.
+fn name_limit<'a>(m: &'a Manufacture, setup: &Setup) -> Option<Control<'a>> {
+    let short_part = m.short_part.as_deref().filter(|n| check_short_part(n).is_ok());
+    (program_ext(m, setup) == "eia").then_some(Control { max: tries::MAZAK_NAME_LEN, short_part })
+}
+
+/// What `post_as` asks for, as the naming rules take it.
+fn post_as_of(r: &PostParams) -> PostAs {
+    let attempt = |letter| PostAs::Try { letter, number: r.try_number };
+    match r.post_as {
+        PostAsParam::Program => PostAs::Program,
+        PostAsParam::TryRough => attempt('R'),
+        PostAsParam::TrySemiFinish => attempt('S'),
+        PostAsParam::TryFinish => attempt('F'),
+        PostAsParam::TryDrill => attempt('D'),
+        PostAsParam::TryOther => attempt('T'),
+        PostAsParam::Proven => PostAs::Proven,
+        PostAsParam::NextRevision => PostAs::NextRevision,
+    }
+}
+
+/// A red line when `text`, posted as proven under `name`, is not the program that was tried last:
+/// what ran on the machine is not what this file holds (an edit since, in the design or by hand).
+fn differs_from_last_try(
+    folder: &Path,
+    tried: &[(String, ProgramName)],
+    limit: Option<Control<'_>>,
+    text: &str,
+    name: &ProgramName,
+) -> Option<String> {
+    let is_first = |(file, n): &&(String, ProgramName)| {
+        let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        stem.eq_ignore_ascii_case(&n.to_string()) || limit.is_some_and(|c| stem.eq_ignore_ascii_case(&tries::control_name(n, c, None)))
+    };
+    let written = |(file, _): &&(String, ProgramName)| std::fs::metadata(folder.join(file)).and_then(|m| m.modified()).ok();
+    let (file, tried) = tried.iter().filter(is_first).max_by_key(written)?;
+    match std::fs::read(folder.join(file)) {
+        Ok(old) if tries::same_but_name((&String::from_utf8_lossy(&old), &tried.to_string()), (text, &name.to_string())) => None,
+        Ok(_) => Some(format!("this program is not the same as the last try, {file}: something was changed after that try was posted")),
+        Err(e) => Some(format!("this program could not be compared with the last try, {file}: {e}")),
+    }
 }
 
 /// The longest program path accepted, in bytes.
@@ -475,10 +526,18 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     format!("{op} and its original imported toolpath {original} are both on, so both would cut")
                 }
                 FindingKind::ImportCutsDeeper { by, at_least, .. } => {
-                    format!("{op} cuts {} {} deeper or wider than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                    format!(
+                        "{op} cuts {} {} deeper or wider than its original imported toolpath",
+                        if *at_least { "at least" } else { "up to" },
+                        length_in(*by, units)
+                    )
                 }
                 FindingKind::ImportLeavesMore { by, at_least, .. } => {
-                    format!("{op} leaves {} {} more than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
+                    format!(
+                        "{op} leaves {} {} more than its original imported toolpath",
+                        if *at_least { "at least" } else { "up to" },
+                        length_in(*by, units)
+                    )
                 }
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
@@ -648,6 +707,13 @@ pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
 /// `OP<n>` ones.
 const NO_OP_FOLDER: &str = "No op number";
 
+/// The op's folder in the job's sheet folder ([`NO_OP_FOLDER`] with no op number); `None` when the
+/// job has no sheet folder.
+fn op_folder(job: &JobContext, op: Option<u32>) -> Option<PathBuf> {
+    let name = op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| format!("OP{op}"));
+    job.sheet_folder.as_deref().map(|base| Path::new(base).join(name))
+}
+
 /// Where a post writes: the program file and the folder it is in. `path` wins; else the job's
 /// sheet folder's `OP<n>` folder ([`NO_OP_FOLDER`] when the setup has no op number), with the
 /// file named like the sheet.
@@ -665,11 +731,8 @@ pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: O
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
         return Ok((folder, file));
     }
-    let base = job
-        .sheet_folder
-        .as_deref()
+    let folder = op_folder(job, op)
         .ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
-    let folder = Path::new(base).join(op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| format!("OP{op}")));
     let file = folder.join(format!("{stem}.{ext}"));
     Ok((folder, file))
 }
@@ -740,17 +803,55 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
     // The files' stem: the shop's program name when the part and op are known, else the sheet's
     // own name (`OP50 ACME-1234 26-1177`).
-    let stem = names.name.and_then(|name| filing::file_stem(&name.to_string()));
-    let stem = stem.unwrap_or_else(|| {
+    let program = s.doc.manufacture.clone();
+    let limit = name_limit(&program, &setup);
+    let post_as = post_as_of(&r);
+    let mut named = None;
+    match (&names.name, op_folder(&s.cam_job, op).filter(|_| r.path.is_none())) {
+        (Some(own), Some(folder)) => {
+            let there = super::manufacture_filing::listing(&folder)?;
+            let archived = super::manufacture_filing::archived_names(&folder)?;
+            named = Some(tries::name_post(post_as, own, &there, &archived, limit).map_err(|e| bad(CMD, e))?);
+        }
+        _ if post_as != PostAs::Program => {
+            return Err(bad(
+                CMD,
+                "a try, a proven program or a new revision is only posted into the job's folder, with an op number and a part number known",
+            ));
+        }
+        _ => {}
+    }
+    if let Some(n) = &mut named {
+        warnings.append(&mut n.notes);
+    }
+    let name = named.as_ref().map(|n| n.name.clone()).or(names.name);
+    let try_mark = name.as_ref().and_then(|n| n.try_mark);
+    warnings.splice(0..0, try_mark.map(tries::try_line));
+    // The whole name, which the program's first comment line carries whatever the control takes.
+    let full = name.as_ref().and_then(|name| filing::file_stem(&name.to_string())).unwrap_or_else(|| {
         let named = sheet::file_name(&build_sheet(s, &setup, &toolpaths, None));
         named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string()
     });
+    let stem = match (limit, &name) {
+        (Some(control), Some(name)) => tries::control_name(name, control, None),
+        (Some(control), None) => tries::control_stem(&full, control.max),
+        (None, _) => full.clone(),
+    };
+    if let Some(Control { max, .. }) = limit
+        && r.path.is_none()
+        && stem != full
+    {
+        warnings.push(format!(
+            "the control takes {max} characters in a program's name, so {full} is filed as {stem}; the whole name is in its first line"
+        ));
+    }
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
     // The program sits on its own in the op's folder; the sheet and its pictures go in a folder
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let (programs, refused) =
+        post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
@@ -763,6 +864,15 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // Said for the op's own folder, where the other setup's program is moved to the archive.
     if r.path.is_none() || r.program_number.is_some() || op.is_none() {
         post_notes.extend(names.alerts);
+    }
+    if let Some(Control { max, .. }) = limit
+        && r.path.is_some()
+        && file.file_stem().is_some_and(|f| tries::control_stem(&f.to_string_lossy(), max) != f.to_string_lossy())
+    {
+        post_notes.push(format!("the control may not take this file's name: at most {max} letters, digits and + - _ . and not starting with a zero"));
+    }
+    if let (Some(n), Some(first)) = (&named, programs.first()) {
+        post_notes.extend(differs_from_last_try(&folder, &n.tries, limit, &first.text, &n.name));
     }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
@@ -811,11 +921,16 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let files: Vec<PathBuf> = programs
         .iter()
         .enumerate()
-        .map(|(i, p)| if i == 0 { file.clone() } else { folder.join(format!("{file_stem} O{}.{ext}", p.number)) })
+        .map(|(i, p)| match (limit.filter(|_| r.path.is_none()), &name) {
+            _ if i == 0 => file.clone(),
+            (Some(control), Some(name)) => folder.join(format!("{}.{ext}", tries::control_name(name, control, Some(i + 1)))),
+            _ => folder.join(format!("{file_stem} O{}.{ext}", p.number)),
+        })
         .collect();
     let program_record = sheet::Program {
         number: programs.first().map(|p| p.number).or(names.numbers.first().copied()),
-        comment: (!programs.is_empty()).then(|| stem.clone()),
+        comment: (!programs.is_empty()).then(|| full.clone()),
+        try_mark: try_mark.map(|(letter, n)| format!("{letter}{n}")),
         file: files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()),
         post: (!programs.is_empty())
             .then(|| setup.machine.as_ref().and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == *id)).map(|m| m.post.clone()))
@@ -828,11 +943,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // In the op's folder a different program of the same name goes to the archive first; a file
     // named in `path` is written as asked.
     if r.path.is_none() {
-        let named: Vec<(String, &str)> = files
-            .iter()
-            .zip(&programs)
-            .filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str())))
-            .collect();
+        let named: Vec<(String, &str)> =
+            files.iter().zip(&programs).filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str()))).collect();
         warnings.extend(super::manufacture_filing::file_programs(op, &folder, &named)?);
     } else {
         for (path, program) in files.iter().zip(&programs) {
@@ -863,10 +975,16 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     built.warnings.extend(pictures.warnings.iter().cloned());
     warnings.extend(pictures.warnings);
     // The machinist reading the sheet sees the same red lines first.
-    built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
+    built.warnings.splice(0..0, try_mark.map(tries::try_line).into_iter().chain(alerts.iter().map(|a| format!("WARNING: {a}"))));
     let sheet_path = sheet_folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     write_file(&sheet_path, json.as_bytes())?;
+    // The earlier try or revision last, once this program and its sheet are there.
+    if let Some(n) = &named {
+        let old: Vec<String> =
+            n.archive.iter().filter(|f| !files.iter().any(|w| w.file_name().is_some_and(|w| w.eq_ignore_ascii_case(f.as_str())))).cloned().collect();
+        warnings.extend(super::manufacture_filing::archive_programs(op, &folder, &old));
+    }
     let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
     let out = PostResult {
         setup: setup.id,
@@ -916,6 +1034,19 @@ fn job_set(s: &mut Session, p: &Value) -> Result<Value> {
     let r: JobSetParams = crate::schema::read(CMD, p)?;
     s.cam_job = job_from(CMD, &r)?;
     Ok(job_value(&s.cam_job))
+}
+
+fn short_part_set(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.short_part.set";
+    let r: ShortPartParams = crate::schema::read(CMD, p)?;
+    let name = r.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    if let Some(name) = &name {
+        check_short_part(name).map_err(|e| bad(CMD, e))?;
+    }
+    if s.doc.manufacture.short_part != name {
+        super::manufacture::manufacture(s).short_part = name.clone();
+    }
+    Ok(json!({ "name": name }))
 }
 
 /// `cam.simulate` or `cam.post` made off the window's thread, from a copy of the session (which
