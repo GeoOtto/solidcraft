@@ -44,7 +44,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("print.match", "Match P
     .output(output_schema_for::<PrintMatch>)
     .params(
         "callouts: [callout as `solidcraft-cli print-callouts` reads it], bodies?: [body names] (default every solid body), units?: in|mm (default: read \
-         from the print, else in) → units, units_from, rows: per callout {number, kind, status (matched|several|outside|unmatched|not_a_size|\
+         from the print, else mm when the model's sizes fit only so, else in) → units, units_from, rows: per callout {number, kind, status (matched|several|outside|unmatched|not_a_size|\
          not_matched_yet), value_mm?, limits_mm?, limits_from?, candidates: [{what (hole|counterbore|countersink|distance|edge_distance|diameter|radius|angle|hole_to_face|hole_spacing|hole_from_axis|bolt_circle), \
          size (mm, degrees for an angle), off, within, count?, faces: [{body, index, name?}], at?}], notes?}, measured: {holes, distances, rounds, \
          angles, positions}, left_out",
@@ -88,6 +88,9 @@ const SAME_MM: f64 = 1e-6;
 const SAME_SIZE_MM: f64 = 1e-4;
 /// Says how many places on the model have the matched size.
 pub(crate) const SAME_SIZE_PLACES: &str = "places on the model have this size";
+/// The fewest callouts that must fit the model in mm before it says a print's unit: one or two
+/// can fit by chance.
+const FITS_TO_TELL: usize = 3;
 /// A size this many limit-widths from the value is still listed as near.
 const NEAR_WIDTHS: f64 = 10.0;
 pub(crate) const MM_PER_INCH: f64 = 25.4;
@@ -126,7 +129,6 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
         Some(other) => return Err(bad(cmd, format!("`units` is in or mm, not `{other}`"))),
         None => units_of(&params),
     };
-    let scale = if units == "in" { MM_PER_INCH } else { 1.0 };
 
     // The holes, as inspect.holes reads them.
     let mut sizes: Vec<Size> = Vec::new();
@@ -252,7 +254,21 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let positions = position_sizes(&directions, &hole_points, &axes, &mut sizes);
 
     let defaults: Vec<&crate::schema::print_match::DefaultIn> = params.callouts.iter().flat_map(|c| &c.defaults).collect();
-    let rows = params.callouts.iter().map(|c| match_one(c, &sizes, scale, units, &defaults)).collect();
+    let read_in = |units: &str| -> Vec<MatchRow> {
+        let scale = if units == "in" { MM_PER_INCH } else { 1.0 };
+        params.callouts.iter().map(|c| match_one(c, &sizes, scale, units, &defaults)).collect()
+    };
+    let mut rows = read_in(units);
+    let (mut units, mut units_from) = (units, units_from);
+    // A print that doesn't say its unit: the model says it, when its sizes fit in mm and not in
+    // inches (a metric finger whose every callout was "not found", George, 2026-12-23).
+    if units_from == "default" {
+        let metric = read_in("mm");
+        let (inch_fits, metric_fits) = (fitting(&rows), fitting(&metric));
+        if metric_fits >= FITS_TO_TELL && metric_fits > 2 * inch_fits {
+            (rows, units, units_from) = (metric, "mm", "model");
+        }
+    }
     let reply = PrintMatch {
         units: units.to_owned(),
         units_from: units_from.to_owned(),
@@ -559,6 +575,11 @@ fn plane_angles(planes: &[([f64; 3], f64, FaceRef)], sizes: &mut Vec<Size>) -> u
         }
     }
     made
+}
+
+/// How many of `rows` have a size of the model within their limits.
+fn fitting(rows: &[MatchRow]) -> usize {
+    rows.iter().filter(|r| matches!(r.status.as_str(), "matched" | "several")).count()
 }
 
 /// The print's unit: brackets after values in the other unit, else what its notes say, else inch.
