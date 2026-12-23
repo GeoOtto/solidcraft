@@ -18,7 +18,7 @@ use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, Setup, Stock, Tool, Toolpath};
 
 use super::manufacture_stock_check::{ReadStock, read_notes, stock_solid};
-use super::manufacture_toolpath::{current_made, current_toolpath_in, toolpath_of};
+use super::manufacture_toolpath::{current_made, current_toolpath_in, is_probing, toolpath_until};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -173,6 +173,8 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
     for ss in &done.setups {
         for op in &ss.operations {
             match &op.report {
+                // A probe cuts nothing, so the stock lacks nothing of it.
+                Err(_) if mfg.find_operation(&op.operation).is_some_and(|(a, b)| is_probing(&mfg.setups[a].operations[b])) => {}
                 Err(_) => out.push(format!("'{}' could not be followed to its end, so the in-process stock shows only part of its cut", op_name(&op.operation))),
                 Ok(r) => {
                     if let Some(first) = r.left_out.first() {
@@ -251,10 +253,10 @@ impl Gathered<'_> {
 }
 
 /// Where [`gather`] gets an operation's toolpath.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Toolpaths {
-    /// The session's, made now when it has no current one.
-    Made,
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Toolpaths<'a> {
+    /// The session's, made now when it has no current one, until this is set.
+    Made(&'a AtomicBool),
     /// The session's current ones only: an operation without one is named in the notes.
     Kept,
 }
@@ -271,7 +273,7 @@ pub(crate) fn gather<'a>(
     st: &solidcraft_doc::ModelState,
     si: usize,
     upto: Option<usize>,
-    toolpaths: Toolpaths,
+    toolpaths: Toolpaths<'_>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Gathered<'a>, String> {
     let mfg = &s.doc.manufacture;
@@ -292,9 +294,13 @@ pub(crate) fn gather<'a>(
             // An operation nothing could be made for has an empty toolpath saying why
             // (`FindingKind::NotMade`): it cuts nothing, so it is named like one with none.
             let found = match toolpaths {
-                Toolpaths::Made => toolpath_of(s, st, &o.id).ok().map(|(t, _, _)| t),
+                Toolpaths::Made(stop) => toolpath_until(s, st, &o.id, stop).ok().map(|(t, _, _)| t),
                 Toolpaths::Kept => current_toolpath_in(s, st, &o.id),
             };
+            // Stopped while it was being made: that is no toolpath it cannot have.
+            if found.is_none() && cancel() {
+                return Err(STOPPED.into());
+            }
             let made = found.filter(|t| {
                 !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. }))
             });

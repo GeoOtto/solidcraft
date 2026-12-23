@@ -109,6 +109,7 @@ mod print_read;
 mod print_rows;
 mod print_tagged;
 mod print_to_model;
+mod print_views;
 mod print_zero;
 mod tab_slot;
 mod thread_engagement;
@@ -316,7 +317,7 @@ mod machinability;
 mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
-mod manufacture_built_fixtures;
+pub mod manufacture_built_fixtures;
 pub mod manufacture_casting;
 pub(crate) mod manufacture_ceiling;
 mod manufacture_feeds;
@@ -331,9 +332,12 @@ mod manufacture_import_compare;
 pub mod manufacture_inspect;
 pub mod manufacture_jaw_versions;
 mod manufacture_job_import;
+pub mod manufacture_joint_point;
 mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
+mod manufacture_new_plate;
+pub mod manufacture_on_machine;
 pub mod manufacture_output;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
@@ -345,6 +349,7 @@ mod manufacture_rebuild;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;
 mod manufacture_shop_defaults;
+pub mod manufacture_soft_jaws;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
 pub mod manufacture_stock_view;
@@ -417,6 +422,9 @@ pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input
 pub use print_read::read_ahead as print_read_ahead;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input};
+pub use print_views::{slid as print_view_slid, stands_off as print_view_stands_off};
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;
@@ -1026,6 +1034,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(print_rows::COMMANDS.iter());
     v.extend(print_tagged::COMMANDS.iter());
     v.extend(print_to_model::COMMANDS.iter());
+    v.extend(print_views::COMMANDS.iter());
     v.extend(print_zero::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());
     v.extend(fastener_rationalize::COMMANDS.iter());
@@ -1052,6 +1061,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_output::COMMANDS.iter());
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_built_fixtures::COMMANDS.iter());
+    v.extend(manufacture_new_plate::COMMANDS.iter());
     v.extend(manufacture_casting::COMMANDS.iter());
     v.extend(manufacture_fixture_edit::COMMANDS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());

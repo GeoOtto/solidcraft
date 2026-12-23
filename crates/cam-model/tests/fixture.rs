@@ -59,6 +59,7 @@ fn vise() -> FixtureDef {
             turn: QuarterTurn::R90,
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
+            cut: None,
         }],
         datums: vec![],
     }
@@ -114,6 +115,7 @@ fn workholding_and_a_tenon_round_trip() {
                     turn: QuarterTurn::R0,
                     on: None,
                     parallels: None,
+                    cut: None,
                 },
                 at: Some(Frame::IDENTITY),
                 offset: None,
@@ -143,7 +145,8 @@ fn a_config_with_only_a_name_takes_the_defaults() {
             grip: None,
             turn: QuarterTurn::R0,
             on: None,
-            parallels: None
+            parallels: None,
+            cut: None,
         }
     );
 }
@@ -237,7 +240,23 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         spring_pass: false,
         direction: Default::default(),
     });
+    // So do the 3D finishing passes: their heights stay where they were on the part.
+    let finish = |id: &str, strategy: &str, more: &str| {
+        let passes = serde_json::to_string(p).unwrap();
+        let mut o = op.clone();
+        o.id = id.into();
+        let kind = format!(r#"{{"strategy":"{strategy}","faces":["Part::F3"],"passes":{passes}{more}}}"#);
+        o.kind = solidcraft_cam_model::OperationKind::ThreeAxis(serde_json::from_str(&kind).unwrap());
+        o
+    };
+    let finishes = [
+        finish("op3", "parallel3d", r#","angle":0.0,"boundary":{"boundary":"region","loops":[[[0.0,0.0],[20.0,0.0],[20.0,10.0]]]}"#),
+        finish("op4", "flow3d", ""),
+        finish("op5", "blend3d", ""),
+        finish("op6", "contour3d", ""),
+    ];
     s.operations = vec![op, bore];
+    s.operations.extend(finishes);
     let old = s.wcs.clone();
     s.wcs.origin = [0.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
@@ -245,6 +264,16 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         panic!()
     };
     assert!((bp.top - 25.4).abs() < 1e-9 && (bp.bottom - 20.32).abs() < 1e-9, "{bp:?}");
+    for o in &s.operations[2..] {
+        use solidcraft_cam_model::Strategy;
+        let solidcraft_cam_model::OperationKind::ThreeAxis(
+            Strategy::Parallel3d { passes, .. } | Strategy::Flow3d { passes, .. } | Strategy::Blend3d { passes, .. } | Strategy::Contour3d { passes, .. },
+        ) = &o.kind
+        else {
+            panic!("{:?}", o.kind)
+        };
+        assert!((passes.top - 25.4).abs() < 1e-9 && (passes.bottom - 20.32).abs() < 1e-9, "{}: {passes:?}", o.id);
+    }
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!("{:?}", s.operations[0].kind)
     };
@@ -256,6 +285,14 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
     let old = s.wcs.clone();
     s.wcs.origin = [5.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
+    // A drawn boundary is in the setup's XY: it stays where it was on the part.
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Parallel3d { boundary, passes, .. }) = &s.operations[2].kind
+    else {
+        panic!("{:?}", s.operations[2].kind)
+    };
+    let drawn = vec![vec![[-5.0, 0.0], [15.0, 0.0], [15.0, 10.0]]];
+    assert_eq!(boundary, &solidcraft_cam_model::Boundary3d::Region { loops: drawn });
+    assert!((passes.top - 25.4).abs() < 1e-9, "{passes:?}");
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!()
     };
@@ -368,7 +405,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
             "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
     }))
     .unwrap();
-    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &mut op.kind else { panic!() };
+    let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut op.kind else { panic!() };
     passes.height_refs = Some(Box::new(HeightRefs {
         top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
         bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0 },
@@ -378,7 +415,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
     let from = Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
     let to = Wcs { origin: [0.0, 0.0, 5.0], ..from.clone() };
     solidcraft_cam_model::setup::carry_operation(&mut op, &from, &to).unwrap();
-    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &op.kind else { panic!() };
+    let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &op.kind else { panic!() };
     let refs = passes.height_refs.as_ref().unwrap();
     assert!((refs.top.offset + 5.0).abs() < 1e-9, "{refs:?}");
     assert!((refs.bottom.offset + 1.0).abs() < 1e-9 && refs.bottom.from == HeightFrom::ModelTop, "{refs:?}");

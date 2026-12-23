@@ -228,7 +228,9 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
             found.push(read_block(page.number, key as f64, &lines));
         }
     }
+    read_tolerance_table(page, &mut found);
     place_callouts(page, &mut found);
+    mark_zone_marks(page, &mut found);
     // Top to bottom in bands of 5 mm, then left to right.
     found.sort_by(|a, b| {
         let band = |c: &Callout| (-(c.box_mm[1][1] / 5.0).floor()) as i64;
@@ -238,6 +240,116 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
         c.number = first + i;
     }
     found
+}
+
+/// The decimal places a title block's tolerance table names by a pattern: `X.X`, `.XX`, `X.XXX`.
+fn places_pattern(text: &str) -> Option<u8> {
+    let t = text.trim().trim_end_matches(['=', ':', ' ']).to_ascii_uppercase();
+    let (whole, places) = t.split_once('.')?;
+    let all_x = |p: &str| p.chars().all(|c| c == 'X');
+    (whole.len() <= 1 && all_x(whole) && all_x(places) && (1..=4).contains(&places.len())).then_some(places.len() as u8)
+}
+
+/// A tolerance table's value: `±0.13`, `+/-.005`, or `.005` where the sign is drawn as lines. A bare
+/// whole number is a sheet number, a scale or a revision, never a tolerance.
+fn table_tolerance(text: &str) -> Option<f64> {
+    let t = text.trim().trim_start_matches(['=', ':', ' ']);
+    let signed = t.strip_prefix('\u{00B1}').or_else(|| t.strip_prefix("+/-"));
+    let t = signed.unwrap_or(t).trim();
+    if !t.chars().all(|c| c.is_ascii_digit() || c == '.') || (signed.is_none() && !t.contains('.')) {
+        return None;
+    }
+    number(t).filter(|v| *v > 0.0 && *v <= MAX_TABLE_TOLERANCE)
+}
+
+/// Reads a tolerance table written as patterns (`X.X ±0.3`, `X.XX ±0.13`) as the print's default
+/// tolerances: the value right of its pattern on one line, else right under it. One pattern alone
+/// is not a table.
+fn read_tolerance_table(page: &PrintPage, found: &mut [Callout]) {
+    let mut rows: Vec<(u8, f64, [&TextSpan; 2])> = Vec::new();
+    for s in &page.spans {
+        if let Some((pattern, value)) = s.text.trim().split_once(char::is_whitespace) {
+            if let (Some(places), Some(tolerance)) = (places_pattern(pattern), table_tolerance(value)) {
+                rows.push((places, tolerance, [s, s]));
+            }
+            continue;
+        }
+        let Some(places) = places_pattern(&s.text) else { continue };
+        let (sin, cos) = cad_geom::det::sin_cos(s.angle.to_radians());
+        // Each value's place seen from the pattern: along its line, and down from it.
+        let seen = |t: &TextSpan| {
+            let (dx, dy) = (t.at[0] - s.at[0], t.at[1] - s.at[1]);
+            (dx * cos + dy * sin, dx * sin - dy * cos)
+        };
+        let values = || {
+            let turned = |t: &&TextSpan| (t.angle - s.angle).abs() < 0.5;
+            page.spans.iter().filter(turned).filter_map(|t| Some((t, table_tolerance(&t.text)?, seen(t))))
+        };
+        let beside = values()
+            .filter(|(_, _, (along, down))| *along > 0.0 && *along <= s.length + TABLE_VALUE_EMS * s.size && down.abs() <= 0.6 * s.size)
+            .min_by(|a, b| a.2.0.total_cmp(&b.2.0));
+        let under = || {
+            values()
+                .filter(|(t, _, (along, down))| {
+                    *down > 0.6 * s.size && *down <= 2.5 * s.size && *along < s.length + s.size && *along + t.length > -s.size
+                })
+                .min_by(|a, b| a.2.1.total_cmp(&b.2.1))
+        };
+        if let Some((t, tolerance, _)) = beside.or_else(under) {
+            rows.push((places, tolerance, [s, t]));
+        }
+    }
+    if rows.iter().all(|r| rows.first().is_some_and(|f| f.0 == r.0)) {
+        return;
+    }
+    for (places, tolerance, spans) in rows {
+        for (i, s) in spans.into_iter().enumerate() {
+            let holds = |c: &&mut Callout| {
+                (0..2).all(|k| s.at[k] >= c.box_mm[0][k] - 0.5 && s.at[k] <= c.box_mm[1][k] + 0.5)
+                    && c.lines.iter().any(|l| l.contains(s.text.trim()))
+            };
+            let Some(c) = found.iter_mut().find(holds) else { continue };
+            c.kind = CalloutKind::ToleranceNote;
+            if i == 0 {
+                c.defaults.push(DefaultTolerance { places: Some(places), angular: false, fractional: false, tolerance });
+            }
+        }
+    }
+}
+
+/// The largest tolerance a title block's table gives, in the print's unit: a bigger number beside
+/// a pattern is something else.
+const MAX_TABLE_TOLERANCE: f64 = 5.0;
+/// A tolerance stands within this many of its ems of the pattern it goes with.
+const TABLE_VALUE_EMS: f64 = 12.0;
+/// Zone marks inside a wide border sit within this of the sheet's edge, mm.
+const WIDE_BORDER_MM: f64 = 25.0;
+
+/// Marks the border's zone letters and numbers a wide border carries further in: one character
+/// with its twin across the sheet, both beside the edge.
+fn mark_zone_marks(page: &PrintPage, found: &mut [Callout]) {
+    let size = [page.width_mm, page.height_mm];
+    let marks: Vec<(usize, String, [f64; 2])> = found
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let text: String = c.lines.concat().chars().filter(|ch| !ch.is_whitespace()).collect();
+            let alone = text.chars().count() == 1 && text.chars().all(char::is_alphanumeric);
+            alone.then(|| (i, text, [0, 1].map(|k| (c.box_mm[0][k] + c.box_mm[1][k]) / 2.0)))
+        })
+        .collect();
+    for (i, text, at) in &marks {
+        let twin = |k: usize| {
+            let across = |a: f64, b: f64| a <= WIDE_BORDER_MM && b >= size[k] - WIDE_BORDER_MM;
+            marks.iter().any(|(j, other, to)| {
+                j != i && other == text && (at[1 - k] - to[1 - k]).abs() <= 3.0 && (across(at[k], to[k]) || across(to[k], at[k]))
+            })
+        };
+        if twin(0) || twin(1) {
+            found[*i].place = Place::Border;
+            found[*i].kind = CalloutKind::Note;
+        }
+    }
 }
 
 /// Words that name a title block, a revision table or a parts list.

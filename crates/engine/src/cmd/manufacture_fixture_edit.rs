@@ -135,24 +135,29 @@ pub struct Picked {
 
 /// The nearest face of `imported` a ray from `origin` along `direction` meets; `None` for none.
 pub fn pick(imported: &solidcraft_kernel::StepImport, origin: [f64; 3], direction: [f64; 3]) -> Option<Picked> {
+    let mut best: Option<(f64, Picked)> = None;
+    for b in &imported.bodies {
+        let Some((along, hit)) = pick_on(&b.name, &b.body, origin, direction) else { continue };
+        if best.as_ref().is_none_or(|(t, _)| along < *t) {
+            best = Some((along, hit));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Where the ray first meets `body` (named `name`), and how far along it: [`pick`] for one body.
+pub(super) fn pick_on(name: &str, body: &solidcraft_kernel::Body, origin: [f64; 3], direction: [f64; 3]) -> Option<(f64, Picked)> {
     use solidcraft_kernel::api::record::Vec3;
     let o = Vec3::new(origin[0], origin[1], origin[2]);
     let d = Vec3::new(direction[0], direction[1], direction[2]);
-    let mut best: Option<(f64, Picked)> = None;
-    for b in &imported.bodies {
-        let Ok(Some(hit)) = b.body.fire_ray(o, d) else { continue };
-        let along = (hit.point.x - o.x) * d.x + (hit.point.y - o.y) * d.y + (hit.point.z - o.z) * d.z;
-        if best.as_ref().is_some_and(|(t, _)| *t <= along) {
-            continue;
-        }
-        let surface = match solidcraft_kernel::face_surface(&b.body, hit.face) {
-            Some(solidcraft_kernel::FaceSurface::Plane { .. }) => "plane",
-            Some(solidcraft_kernel::FaceSurface::Cylinder { .. }) => "round",
-            _ => "other",
-        };
-        best = Some((along, Picked { body: b.name.clone(), face: hit.face, surface, point: arr(hit.point) }));
-    }
-    best.map(|(_, p)| p)
+    let hit = body.fire_ray(o, d).ok().flatten()?;
+    let along = (hit.point.x - o.x) * d.x + (hit.point.y - o.y) * d.y + (hit.point.z - o.z) * d.z;
+    let surface = match solidcraft_kernel::face_surface(body, hit.face) {
+        Some(solidcraft_kernel::FaceSurface::Plane { .. }) => "plane",
+        Some(solidcraft_kernel::FaceSurface::Cylinder { .. }) => "round",
+        _ => "other",
+    };
+    Some((along, Picked { body: name.to_string(), face: hit.face, surface, point: arr(hit.point) }))
 }
 
 fn pick_cmd(_s: &mut Session, p: &Value) -> Result<Value> {
@@ -212,7 +217,7 @@ fn arr(p: solidcraft_kernel::api::record::Vec3) -> [f64; 3] {
 }
 
 /// A picked face, which must be flat: its plane (normal out of the material) and its corners.
-fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) -> std::result::Result<FlatFace, String> {
+pub(super) fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) -> std::result::Result<FlatFace, String> {
     let body = body_named(imported, &r.body)?;
     if r.face >= body.face_count() {
         return Err(format!("the {what} is not a face of {:?}", r.body));
@@ -220,9 +225,14 @@ fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) 
     let Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(body, r.face) else {
         return Err(format!("the {what} must be a flat face"));
     };
+    Ok(FlatFace { point: arr(point), normal: arr(normal.vec()), corners: face_corners(body, r.face) })
+}
+
+/// A face's corners: the ends of its edges.
+pub(super) fn face_corners(body: &solidcraft_kernel::Body, face: usize) -> Vec<[f64; 3]> {
     let topo = body.topology();
     let mut corners = Vec::new();
-    for l in topo.face_loops(r.face).unwrap_or_default() {
+    for l in topo.face_loops(face).unwrap_or_default() {
         let vertices: Vec<u32> = match l {
             solidcraft_kernel::topology::TopoLoop::Edges(edges) => {
                 edges.iter().filter_map(|(e, _)| topo.edge_vertices(*e as usize)).flatten().collect()
@@ -231,11 +241,57 @@ fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) 
         };
         corners.extend(vertices.into_iter().filter_map(|v| body.vertex_point(v as usize)).map(arr));
     }
-    Ok(FlatFace { point: arr(point), normal: arr(normal.vec()), corners })
+    corners
+}
+
+/// The edges round `face`, by number.
+fn edges_of(body: &solidcraft_kernel::Body, face: usize) -> Vec<u32> {
+    let loops = body.topology().face_loops(face).unwrap_or_default().into_iter();
+    loops
+        .flat_map(|l| match l {
+            solidcraft_kernel::topology::TopoLoop::Edges(edges) => edges.iter().map(|(e, _)| *e).collect(),
+            solidcraft_kernel::topology::TopoLoop::Vertex(_) => Vec::new(),
+        })
+        .collect()
+}
+
+/// Whether the round face `face` is one of a hole or stud: with the other faces of its round, it
+/// goes all the way round ([`edit::goes_round`]).
+pub(super) fn is_hole(body: &solidcraft_kernel::Body, face: usize) -> bool {
+    let round = |f: usize| match solidcraft_kernel::face_surface(body, f) {
+        Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => Some((HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius)),
+        _ => None,
+    };
+    let Some((hole, radius)) = round(face) else { return false };
+    let same = |f: usize| round(f).is_some_and(|(h, r)| edit::same_round((&hole, radius), (&h, r)));
+    let mut edges: Vec<u32> = (0..body.face_count()).filter(|f| same(*f)).flat_map(|f| edges_of(body, f)).collect();
+    edges.sort_unstable();
+    // An edge met twice is between two of them, or one face's own seam.
+    let outer = edges.chunk_by(|a, b| a == b).filter(|c| c.len() == 1).flatten();
+    let topo = body.topology();
+    let ends: Option<Vec<[[f64; 3]; 2]>> = outer
+        .map(|e| {
+            let [a, b] = topo.edge_vertices(*e as usize)?;
+            Some([arr(body.vertex_point(a as usize)?), arr(body.vertex_point(b as usize)?)])
+        })
+        .collect();
+    ends.is_some_and(|ends| edit::goes_round(&hole, &ends))
+}
+
+/// The round face the click at `on`, looking along `seen`, went down to reach `face`
+/// ([`edit::went_down_hole`]), of those that share an edge with it.
+pub(super) fn hole_down_to(body: &solidcraft_kernel::Body, face: usize, on: [f64; 3], seen: [f64; 3]) -> Option<usize> {
+    let rim = edges_of(body, face);
+    (0..body.face_count()).filter(|f| *f != face && edges_of(body, *f).iter().any(|e| rim.contains(e))).find(|f| match solidcraft_kernel::face_surface(body, *f) {
+        Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => {
+            edit::went_down_hole(&HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius, &face_corners(body, *f), on, seen) && is_hole(body, *f)
+        }
+        _ => false,
+    })
 }
 
 /// A picked hole or stud: a round face's axis.
-fn hole_axis(imported: &solidcraft_kernel::StepImport, r: &FaceRef, n: usize) -> std::result::Result<HoleAxis, String> {
+pub(super) fn hole_axis(imported: &solidcraft_kernel::StepImport, r: &FaceRef, n: usize) -> std::result::Result<HoleAxis, String> {
     let body = body_named(imported, &r.body)?;
     match (r.face < body.face_count()).then(|| solidcraft_kernel::face_surface(body, r.face)).flatten() {
         Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. }) => Ok(HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }),
@@ -502,7 +558,7 @@ fn kind_folder(kind: FixtureKind) -> &'static str {
 
 /// A file name safe on every PC: letters, digits, space, `-`, `_`, `.` and `()`, at most 120
 /// characters, ending `.step` or `.stp`; `None` when nothing is left of it.
-fn safe_file_name(from: &Path) -> Option<String> {
+pub(super) fn safe_file_name(from: &Path) -> Option<String> {
     let name = from.file_name()?.to_string_lossy().to_string();
     let lower = name.to_ascii_lowercase();
     let ext = if lower.ends_with(".step") {
@@ -545,34 +601,53 @@ fn import_model(_s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": false}));
     }
     let name = safe_file_name(&from).ok_or_else(|| bad(CMD, "the model must be a STEP file (.step or .stp)"))?;
-    let sub = kind_folder(r.kind);
-    std::fs::create_dir_all(folder.join(sub)).map_err(|e| bad(CMD, format!("can't make the folder {sub:?}: {e}")))?;
-    // The same file already there is used; a different one is never written over: the copy gets
-    // a number.
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((name.as_str(), "step"));
+    let (path, copied) = keep_model(CMD, folder, r.kind, &name, &bytes)?;
+    Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": copied}))
+}
+
+/// Writes a model file into the library folder's own folder for `kind`, as `name` (from
+/// [`safe_file_name`]): its path there, and whether it was written. The same file already there is
+/// used; a different one is never written over: the new one gets a number.
+pub(super) fn keep_model(cmd: &str, folder: &Path, kind: FixtureKind, name: &str, bytes: &[u8]) -> Result<(String, bool)> {
+    let sha = sha256_hex(bytes);
+    let sub = kind_folder(kind);
+    std::fs::create_dir_all(folder.join(sub)).map_err(|e| bad(cmd, format!("can't make the folder {sub:?}: {e}")))?;
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "step"));
     for n in 1..=99 {
-        let file = if n == 1 { name.clone() } else { format!("{stem} ({n}).{ext}") };
+        let file = if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") };
         let path = format!("{sub}/{file}");
         let target = folder.join(sub).join(&file);
         if target.exists() {
             match crate::slicer_icon::read_capped(&target, MAX_MODEL_TEXT) {
-                Some(there) if sha256_hex(&there) == sha => return Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": false})),
+                Some(there) if sha256_hex(&there) == sha => return Ok((path, false)),
                 _ => continue,
             }
         }
         remove_stale_temps(&target, "copying");
         let tmp = temp_beside(&target, "copying");
-        let copied = std::fs::write(&tmp, &bytes).and_then(|()| {
+        let copied = std::fs::write(&tmp, bytes).and_then(|()| {
             if target.exists() {
                 return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a file of that name appeared meanwhile"));
             }
             std::fs::rename(&tmp, &target)
         });
         let _ = std::fs::remove_file(&tmp);
-        copied.map_err(|e| bad(CMD, format!("can't copy the model to {path:?}: {e}")))?;
-        return Ok(json!({"path": path, "sha256": sha, "bodies": bodies, "copied": true}));
+        copied.map_err(|e| bad(cmd, format!("can't copy the model to {path:?}: {e}")))?;
+        return Ok((path, true));
     }
-    Err(bad(CMD, format!("{sub:?} already has 99 different files named like {name:?}; rename the model first")))
+    Err(bad(cmd, format!("{sub:?} already has 99 different files named like {name:?}; rename the model first")))
+}
+
+/// Adds `def` to the library as a new fixture.
+pub(super) fn add_new(cmd: &str, folder: &str, def: &FixtureDef) -> Result<()> {
+    change_library(cmd, folder, |library| {
+        same_as_listed(&def.id, library.fixtures.iter().find(|f| f.id == def.id), None)?;
+        if library.fixtures.len() >= fixture::MAX_FIXTURES {
+            return Err("the library is full".into());
+        }
+        library.fixtures.push(def.clone());
+        Ok(())
+    })
 }
 
 #[cfg(test)]

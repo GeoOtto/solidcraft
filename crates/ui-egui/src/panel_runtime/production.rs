@@ -876,7 +876,19 @@ pub(crate) fn after_layout_replace(app: &mut crate::SolveApp, reset: bool) -> Pa
     if let Some(open) = history_open {
         app.ui.show_timeline = open;
     }
-    refresh_production(app)
+    refresh_production(app)?;
+    // A Manufacture panel in use stays in use: a layout that has it closed would leave it hidden,
+    // and its own button, which finds it open already, would never bring it back.
+    let Some(integration) = app.panel_runtime.as_ref() else { return Ok(()) };
+    let Some(state) = integration.production.as_ref() else { return Ok(()) };
+    let layout = integration.runtime().layout().layout();
+    let mut snapshot = state.0.try_borrow_mut().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?;
+    for product in [Product::Manufacture, Product::ManufactureForm, Product::ManufactureTools, Product::PrintCallouts] {
+        if product.visible(app) && layout.instances.iter().any(|panel| panel.id.0 == product.id() && !panel.requested_open) {
+            snapshot.visible[product.index()] = false;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn reopen_history_panel(app: &mut crate::SolveApp) -> PanelResult<()> {
@@ -1128,14 +1140,24 @@ pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResu
                 product.default_zone(&crate::prefs::Prefs::default())
             };
             let kind = PanelKind::new(product.kind())?;
-            let size = integration.runtime().layout().registry().get(&kind)?.default_size;
+            let spec = integration.runtime().layout().registry().get(&kind)?;
+            let size = spec.default_size;
             let section = next_section_id_with_reservations(layout, &integration.preference_identity_reservations()?)?;
+            // A column narrower than the panel's own least width can't take it, and a hidden panel
+            // holds one too (the Sketch options', 250 wide): stacked there the panel was refused, and
+            // its button showed nothing.
+            let holds = |section: &Section| {
+                let width = section.column.as_ref().and_then(|column| layout.column(column).ok()).map(|column| column.width);
+                width.is_none_or(|width| (spec.min_size.width..=spec.max_size.width).contains(&width))
+            };
             let companion = product.column_owner(false);
             let anchor = layout
                 .containing(&InstanceId::new(companion.id())?)
                 .ok()
-                .filter(|section| section.location.zone() == zone)
-                .or_else(|| layout.sections.iter().find(|section| section.location.zone() == zone));
+                .filter(|section| section.location.zone() == zone && holds(section))
+                .or_else(|| layout.sections.iter().find(|section| section.location.zone() == zone && holds(section)));
+            // With no column wide enough it gets its own, inside the others, as a new layout has it.
+            let beside = layout.sections.iter().rfind(|section| section.location.zone() == zone && section.column.is_some());
             // The parts library takes its own column at the window's outer edge, inside a pinned
             // Assistant.
             let outer = (product == Product::PartsLibrary)
@@ -1161,6 +1183,14 @@ pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResu
                     placement: if product == Product::DrawingSheets { RelativePlacement::Above } else { RelativePlacement::Below },
                     new_section: section,
                     new_column: None,
+                    size,
+                }
+            } else if let Some(beside) = beside.filter(|_| zone.side() && product != Product::PartsLibrary) {
+                Destination::Relative {
+                    section: beside.id.clone(),
+                    placement: RelativePlacement::AfterColumn,
+                    new_section: section,
+                    new_column: Some(next_column_id_with_reservations(layout, &integration.placement_reservations()?.columns)?),
                     size,
                 }
             } else {
@@ -1210,7 +1240,11 @@ pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResu
         // Closes first: History and the 2D Timeline swap places in the one bottom row.
         mutations.sort_by_key(|mutation| !matches!(mutation, Mutation::Close { .. }));
         refresh_production(app)?;
-        app.dispatch_panel_layout(LayoutAction::Apply { expected_revision: Some(revision), mutations })?;
+        let reply = app.dispatch_panel_layout(LayoutAction::Apply { expected_revision: Some(revision), mutations });
+        if let (Err(reason), Some(product)) = (&reply, adding) {
+            log::warn!("the {} panel could not be added to the saved layout ({:?}: {})", product.id(), reason.rule, reason.detail);
+        }
+        reply?;
     }
     if reveal_library && library_present {
         app.render_workspace.view.library_focus_pending = false;

@@ -1,0 +1,16 @@
+{
+  "en": {
+    "ui.cam.warnings.first_of": "{text} ({count} like this)",
+    "ui.cam.warnings.fold": "Fold",
+    "ui.cam.warnings.list_all": "List",
+    "ui.cam.warnings.list_tip": "Click to list each one",
+    "ui.cam.warnings.none": "No warnings now.",
+    "ui.cam.warnings.open_tip": "Click to see the list",
+    "ui.cam.warnings.output_title": "Check and Post: {name}",
+    "ui.cam.warnings.problems": "Problems: {count}",
+    "ui.cam.warnings.problems_and_warnings": "Problems: {problems}, warnings: {warnings}",
+    "ui.cam.warnings.show_tip": "Click to see where it is",
+    "ui.cam.warnings.title": "Warnings: {name}",
+    "ui.cam.warnings.worst_of": "{text} (worst of {count})"
+  }
+}

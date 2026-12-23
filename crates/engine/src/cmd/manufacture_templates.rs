@@ -325,7 +325,7 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         let mut with_before = params.clone();
         let placed: Vec<&FixtureUse> = uses[..i].iter().enumerate().filter(|(k, _)| !unplaced.contains(k)).map(|(_, u)| u).collect();
         with_before.insert("workholding".into(), json!(placed));
-        let found = super::manufacture_fixture_solids::table_place(s, &Value::Object(with_before), &beside, lib);
+        let found = super::manufacture_fixture_solids::table_place(s, &Value::Object(with_before), &beside, Some(&uses[i]), lib);
         let id = uses[i].use_id().to_string();
         uses[i].at = stand_beside(&id, &beside, found, &mut findings);
         if uses[i].at.is_none() {

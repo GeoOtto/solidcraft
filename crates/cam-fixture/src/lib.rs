@@ -12,15 +12,21 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod answers;
 pub mod built;
 pub mod edit;
+pub mod number;
 pub mod place;
+pub mod saved;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use place::{Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, hold_stock_in, joints, mount_place, place, stock_bounds};
+pub use place::{
+    Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, bottom_of, hold_stock_in, joints, mount_place,
+    offset_on_machine, place, stock_bounds,
+};
 
 /// The largest fixture library file read, in bytes.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -346,7 +352,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if let Some(m) = &j.model {
             if !model_path_is_valid(&m.path) {
-                return Err(format!("jaw set `{}`: its model's path must be relative to the library folder, with `/` between names and no `..`", j.name));
+                return Err(format!(
+                    "jaw set `{}`: its model's path must be relative to the library folder, with `/` between names and no `..`",
+                    j.name
+                ));
             }
             if !is_sha256(&m.sha256) {
                 return Err(format!("jaw set `{}`: its model's sha256 must be 64 lower-case hex digits", j.name));
@@ -396,6 +405,9 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(g) = c.grip {
             positive("grip", g)?;
         }
+        if let Some(cut) = &c.cut {
+            check_cut(cut)?;
+        }
         if let Some(p) = &c.parallels {
             check_parallels(p, c.grip)?;
         }
@@ -412,6 +424,19 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         FixtureKind::Plate if def.stations.is_empty() => Err("a plate needs at least one station".into()),
         _ => Ok(()),
     }
+}
+
+/// Jaws cut to the part: how far it goes in and the room round it, each a length of 0 or more.
+///
+/// # Errors
+/// Which one is not, in words.
+pub fn check_cut(cut: &solidcraft_cam_model::JawCut) -> Result<(), String> {
+    for (what, d) in [("how far the part goes into the jaws", cut.into), ("the clearance round the part", cut.clearance)] {
+        if !(d.is_finite() && (0.0..=MAX_LENGTH).contains(&d)) {
+            return Err(format!("{what} must be a length of 0 or more"));
+        }
+    }
+    Ok(())
 }
 
 /// A pair of parallels: lengths above 0, and no typed grip beside them (theirs decides it).

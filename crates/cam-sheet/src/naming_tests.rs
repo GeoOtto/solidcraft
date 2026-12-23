@@ -21,13 +21,13 @@ fn a_setup_posts_under_the_shops_standard_name() {
 }
 
 #[test]
-fn an_ending_the_standard_cant_read_and_a_try_are_said() {
+fn an_ending_the_standard_cant_read_is_said_and_a_try_is_kept() {
     let (name, notes) = setup_program("P", 50, "OP50-1AX2", false);
     assert_eq!(name.to_string(), "P_OP50-1A");
     assert!(notes.iter().any(|n| n.contains("OP50-1AX2")), "{notes:?}");
-    let (name, notes) = setup_program("P", 50, "OP50-1ar3", false);
+    // A try is kept; the post marks it (`tries::try_line`).
+    let (name, _) = setup_program("P", 50, "OP50-1ar3", false);
     assert_eq!(name.to_string(), "P_OP50-1AR3");
-    assert!(notes.iter().any(|n| n.contains("must not run production")), "{notes:?}");
     assert!(setup_program("P", 50, "Setup 1", false).1.is_empty());
 }
 

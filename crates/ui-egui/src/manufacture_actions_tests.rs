@@ -54,6 +54,32 @@ fn a_post_names_its_files_and_a_sheet_alone_is_a_warning() {
 }
 
 #[test]
+fn a_posts_time_reads_with_what_it_leaves_out_and_by_operation() {
+    crate::i18n::install();
+    let v = json!({"program": "OP50.nc", "sheet": "OP50.sheet.json", "warnings": [], "cycle_time": 754.0,
+        "cycle_time_leaves_out": ["speeding up and slowing down", "2 spindle starts"],
+        "operation_times": [
+            {"operation": "op1", "feed": 600.0, "rapid": 30.0, "rotary": 0.0, "tool_change": 4.0, "dwell": 0.0},
+            {"operation": "op2", "feed": 120.0, "rapid": 0.2, "rotary": 0.0, "tool_change": 0.0, "dwell": 0.0}]});
+    let time = posted("s", &v).time.expect("a time");
+    assert_eq!((time.total, time.leaves_out.len()), (754.0, 2));
+    let lines: Vec<String> = time.operations.iter().map(|(id, t)| operation_time_line(id, t)).collect();
+    assert_eq!(lines, ["op1: 10:34 (cutting 10:00, rapids 0:30, tool change 0:04)", "op2: 2:00"]);
+    // Stopped, not posted, or no number: no time is made up.
+    for (key, value) in [("held", json!(true)), ("cycle_time", json!(null)), ("cycle_time", json!("x")), ("cycle_time", json!(-1.0))] {
+        let mut w = v.clone();
+        w[key] = value;
+        assert_eq!(posted("s", &w).time, None, "{key}");
+    }
+    // A control whose program is not read back: the total alone.
+    let mut w = v.clone();
+    w["operation_times"] = json!([]);
+    assert_eq!(posted("s", &w).time.map(|t| t.operations.len()), Some(0));
+    // Simulate's figure is the moves alone, and says so.
+    assert!(simulated("s", &json!({"cycle_time": 60.0, "checked": true})).text.starts_with("Cutting and rapids only: 1:00"));
+}
+
+#[test]
 fn hostile_answers_never_panic() {
     crate::i18n::install();
     for v in [json!(null), json!([]), json!({"issues": "x", "cycle_time": "y", "warnings": [1]}), json!({"program": 3})] {
@@ -167,7 +193,7 @@ fn a_written_program_lists_its_warnings_under_the_posted_line() {
     let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": warnings}));
     assert_eq!(o.tone, Tone::Warning);
     assert!(o.text.contains("a.nc"), "{}", o.text);
-    assert_eq!(o.notes.len(), 5, "every warning kept; the window shows {SHOWN_NOTES} and counts the rest");
+    assert_eq!(o.notes.len(), 5, "every warning kept");
     assert_eq!(o.notes[0], warnings[0]);
 }
 
@@ -385,7 +411,16 @@ fn path() -> Paths {
 }
 
 fn quiet_outcome() -> Outcome {
-    Outcome { setup: "s".into(), text: String::new(), tone: Tone::Done, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new() }
+    Outcome {
+        setup: "s".into(),
+        text: String::new(),
+        tone: Tone::Done,
+        hits: Vec::new(),
+        held: false,
+        alerts: Vec::new(),
+        notes: Vec::new(),
+        time: None,
+    }
 }
 
 #[test]
@@ -646,4 +681,28 @@ fn a_post_takes_nothing_from_a_check_that_was_stopped_or_failed() {
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_some());
     assert_eq!(found_for_post(&h.app, "s"), None);
+}
+
+#[test]
+fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
+    crate::i18n::install();
+    let hit = |mv: usize| json!({"kind": "gouge", "message": format!("Pocket 1, move {mv}: the tool cuts into the part"), "at": [1.0, 2.0, 3.0], "design_at": [mv, 2.0, 3.0]});
+    let hits: Vec<Value> = (1..=30).map(hit).collect();
+    let worst = "Pocket 1, move 1: the tool cuts into the part (the worst of 30 hits in this operation)";
+    let warnings: Vec<String> = (0..20).map(|i| format!("odd thing {i}")).collect();
+    let o = posted(
+        "s",
+        &json!({"program": "a.nc", "sheet": "a", "part_hits": hits, "alerts": [worst, "the zero is not confirmed"], "warnings": warnings}),
+    );
+    let lines = lines_of(&o, "in");
+    assert_eq!((lines.iter().filter(|l| l.red).count(), lines.len()), (31, 51), "30 hits and the zero, each once");
+    assert_eq!((lines[0].text.as_str(), lines[0].at), (worst, Some([1.0, 2.0, 3.0])), "the operation's line shows its worst hit's place");
+    // Nothing of the list is drawn in the panel: only the count.
+    let mut h = crate::scenario::Harness::new();
+    h.app.manufacture_actions.last = Some(o);
+    let found = found_lines(&h.app, "s");
+    assert_eq!(found.len(), 51);
+    assert!(found_lines(&h.app, "other").is_empty());
+    let (words, red) = crate::manufacture_warnings::summary(&found).unwrap();
+    assert!(red && words.contains("31") && words.contains("20"), "{words}");
 }

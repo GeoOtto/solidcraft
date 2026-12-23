@@ -29,6 +29,8 @@ fn folder(name: &str) -> std::path::PathBuf {
 fn harness(root: &std::path::Path) -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
+    // The form's numbers are checked in mm, which the shop's build doesn't start in.
+    h.app.preferences.default_units = "mm".into();
     h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     h
@@ -156,9 +158,59 @@ fn a_template_fills_the_zero_on_its_vises_named_places() {
     crate::manufacture_templates::fill(&mut h.app, &mut f, "vf-2ss-b").unwrap();
     assert_eq!(f.offset, "G56");
     assert_eq!(f.place.origin, crate::manufacture_setup::Origin::Picks(picks.as_array().unwrap().clone()));
+
+    // Picks that pin no point yet: the setup is drawn with its fixtures where it was, so nothing
+    // says they are missing. Fixtures that can't be placed say why.
+    let bad = crate::manufacture_setup::Origin::Picks(vec![datum("no-such-place")]);
+    let mut shown = SetupForm { place: crate::manufacture_setup::Placement { origin: bad, ..f.place.clone() }, ..f.clone() };
+    crate::manufacture_window::refresh_preview(&h.app, &mut shown, None);
+    let drawn = |f: &SetupForm| f.preview.as_ref().is_some_and(|(_, made)| made.as_ref().is_some_and(|p| p.made.is_some()));
+    assert!(drawn(&shown));
+    assert_eq!(shown.workholding.build.not_drawn, None);
+    shown.workholding.uses[0].on = Some("no-such-fixture".into());
+    crate::manufacture_window::refresh_preview(&h.app, &mut shown, None);
+    assert!(!drawn(&shown) && shown.workholding.build.not_drawn.is_some());
     let f = crate::manufacture_window::SetupForm { machine: Some("haas-umc-750".into()), ..f };
     let p = setup_params(&h.app.session.doc, &f).unwrap();
     assert_eq!(p["wcs"]["origin_at"], json!({"at": "picks", "picks": picks}), "{p}");
     h.app.run("cam.setup.create", p).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups[0].zero_from.as_ref().map(Vec::len), Some(3));
+}
+
+/// George's PC, 2026-12-23: with no folder in Preferences the forms read the shop's own library, but
+/// Generate was given none, so toolpaths were not kept off the vise. Every reader takes one folder.
+#[test]
+fn with_no_folder_set_everything_reads_the_shops_own_library() {
+    use crate::manufacture_fixture_view::TEST_SHOP;
+    let root = folder("shop");
+    let shop = root.to_string_lossy().into_owned();
+    let mut h = harness(&root);
+    h.app.preferences.cam_fixture_library.clear();
+    TEST_SHOP.with(|s| *s.borrow_mut() = Some(shop.clone()));
+    h.app.start("cam.setup.from_template");
+    h.frames(2);
+    let mut f = setup_form(&h);
+    assert_eq!((f.workholding.folder.as_str(), f.template.list.len()), (shop.as_str(), 2));
+    fill(&mut h.app, &mut f, "umc-500-a").unwrap();
+    assert_eq!(f.offset, "G55");
+    let save = SaveTemplateForm { name: "C".into(), ..SaveTemplateForm::default() };
+    assert_eq!(save_params(&h.app, &save).unwrap()["folder"], shop.as_str());
+    // What Generate, Simulate and Post read.
+    h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some(shop.as_str()));
+    // A folder in Preferences wins, and a shop without the drive has none.
+    h.app.preferences.cam_fixture_library = "/another/library".into();
+    h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some("/another/library"));
+    h.app.preferences.cam_fixture_library.clear();
+    TEST_SHOP.with(|s| *s.borrow_mut() = None);
+    h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(h.app.session.cam_fixture_folder, None);
+    // Live toolpaths copy the session with no command run: a frame of the window hands it over too.
+    // Spaces alone are no folder.
+    h.app.preferences.cam_fixture_library = "  ".into();
+    TEST_SHOP.with(|s| *s.borrow_mut() = Some(shop.clone()));
+    h.frames(1);
+    assert_eq!(h.app.session.cam_fixture_folder.as_deref(), Some(shop.as_str()));
+    TEST_SHOP.with(|s| *s.borrow_mut() = None);
 }

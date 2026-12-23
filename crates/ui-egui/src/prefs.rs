@@ -1598,8 +1598,8 @@ pub fn dimension_colour(p: &Prefs, driven: bool) -> egui::Color32 {
     }
 }
 
-/// The colour Manufacture draws the in-process stock in: the user's colour when set, else the
-/// theme's yellow for the view (`cam_stock`).
+/// The colour Manufacture draws the stock in, in the setup form and in process: the user's colour
+/// when set, else the theme's yellow for the view (`cam_stock`).
 pub fn cam_stock_colour(p: &Prefs) -> egui::Color32 {
     match p.cam_stock_colour {
         Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
@@ -7084,6 +7084,8 @@ mod tests {
     fn preferred_units_update_only_a_blank_unsaved_design() {
         for design in ["new", "saved", "content"] {
             let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+            // The shop's build starts in inches already.
+            app.preferences.default_units = "mm".into();
             match design {
                 "saved" => app.session.path = Some("empty.solidcraft".into()),
                 "content" => {
@@ -7106,7 +7108,7 @@ mod tests {
                 super::control(&mut app, &serde_json::json!({"button": "cancel"})).unwrap();
                 assert_eq!(app.session.doc.units, "in");
                 super::defaults(&mut app, super::PAGE_DESIGN);
-                assert_eq!(app.session.doc.units, "mm");
+                assert_eq!(app.session.doc.units, super::Prefs::default().default_units);
                 assert!(!app.session.is_dirty());
                 assert!(app.session.undo.is_empty());
             }
