@@ -709,6 +709,7 @@ fn made<K: Regions>(
             radial_passes,
             spring_pass,
             direction,
+            feed_at,
             ..
         } => {
             // The named thread (`thread`) is read by the app through its thread service, which
@@ -726,6 +727,7 @@ fn made<K: Regions>(
                 radial_passes: *radial_passes,
                 spring_pass: *spring_pass,
                 direction: *direction,
+                feed_at: *feed_at,
             };
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let clearance = stock_top + drill::DEFAULT_CLEARANCE_ABOVE;

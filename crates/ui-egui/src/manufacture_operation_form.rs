@@ -27,7 +27,7 @@ use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFA
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Coolant, CutDirection, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer,
     Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
-    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -514,6 +514,8 @@ pub struct OperationForm {
     pub radial_passes: String,
     pub spring_pass: bool,
     pub direction: usize,
+    /// Where a thread mill's cutting feed is measured, kept as it was read until it has a row.
+    pub thread_feed_at: ThreadFeed,
     /// 3D: how far the path may stand from the exact one, the finishing direction (index into
     /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (George's 30° from
     /// flat for a new operation).
@@ -809,6 +811,7 @@ impl OperationForm {
             radial_passes: "1".into(),
             spring_pass: false,
             direction: 0,
+            thread_feed_at: ThreadFeed::default(),
             tolerance: len(strategy.tolerance()),
             cut_direction: 0,
             parallel_angle: "45 deg".into(),
@@ -1028,7 +1031,9 @@ impl OperationForm {
                 radial_passes,
                 spring_pass,
                 direction,
+                feed_at,
             } => {
+                self.thread_feed_at = *feed_at;
                 let some = |v: &Option<f64>| v.map(len).unwrap_or_default();
                 self.geometry = holes.clone();
                 self.internal = *internal;
@@ -1786,6 +1791,7 @@ impl OperationForm {
             radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
             spring_pass: self.spring_pass,
             direction: DIRECTIONS.get(self.direction).copied().unwrap_or_default(),
+            feed_at: self.thread_feed_at,
         })
     }
 
@@ -4121,6 +4127,12 @@ fn draw_thread_more(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_direction"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_direction", &mut form.direction, &directions)
     });
+    let feed_at = [tr!("ui.cam_op_thread_feed_edge"), tr!("ui.cam_op_thread_feed_center")];
+    let mut at = usize::from(form.thread_feed_at == ThreadFeed::ToolCenter);
+    tip(ui, tr!("ui.cam_op_tip_thread_feed_at"), |ui| {
+        ui_kit::choice_row(ui, tr!("ui.cam_op_thread_feed_at"), "cam_op_thread_feed_at", &mut at, &feed_at)
+    });
+    form.thread_feed_at = if at == 1 { ThreadFeed::ToolCenter } else { ThreadFeed::CuttingEdge };
     tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""));
     tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
     tip(ui, tr!("ui.cam_op_tip_teeth_per_step"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_teeth_per_step"), &mut form.teeth_per_step, auto));

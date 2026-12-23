@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_thread_feed_at": "Feed at",
+    "ui.cam_op_thread_feed_center": "Tool center",
+    "ui.cam_op_thread_feed_edge": "Cutting edge",
+    "ui.cam_op_tip_thread_feed_at": "Where the cutting feed is held. Cutting edge: the program's feed is slowed inside a hole, and raised around a shaft, so the edge cuts at the feed you typed. Tool center: the feed you typed goes in the program as it is."
+  },
+  "ar": {
+    "ui.cam_op_thread_feed_at": "التغذية عند",
+    "ui.cam_op_thread_feed_center": "مركز الأداة",
+    "ui.cam_op_thread_feed_edge": "حافة القطع",
+    "ui.cam_op_tip_thread_feed_at": "أين تُضبط تغذية القطع. حافة القطع: تُخفَّض تغذية البرنامج داخل الثقب وتُرفع حول العمود، فتقطع الحافة بالتغذية التي كتبتها. مركز الأداة: تدخل التغذية التي كتبتها البرنامج كما هي."
+  },
+  "de": {
+    "ui.cam_op_thread_feed_at": "Vorschub an",
+    "ui.cam_op_thread_feed_center": "Werkzeugmitte",
+    "ui.cam_op_thread_feed_edge": "Schneide",
+    "ui.cam_op_tip_thread_feed_at": "Wo der Vorschub gilt. Schneide: Der Vorschub im Programm wird in einer Bohrung gesenkt und um eine Welle erhöht, damit die Schneide mit dem eingegebenen Vorschub schneidet. Werkzeugmitte: Der eingegebene Vorschub steht unverändert im Programm."
+  },
+  "he": {
+    "ui.cam_op_thread_feed_at": "הזנה לפי",
+    "ui.cam_op_thread_feed_center": "מרכז הכלי",
+    "ui.cam_op_thread_feed_edge": "קצה חיתוך",
+    "ui.cam_op_tip_thread_feed_at": "היכן נשמרת הזנת החיתוך. קצה חיתוך: ההזנה בתוכנית מואטת בתוך קדח ומוגברת סביב ציר, כך שהקצה חותך בהזנה שהקלדת. מרכז הכלי: ההזנה שהקלדת נכנסת לתוכנית כמו שהיא."
+  },
+  "ja": {
+    "ui.cam_op_thread_feed_at": "送りの基準",
+    "ui.cam_op_thread_feed_center": "工具中心",
+    "ui.cam_op_thread_feed_edge": "切れ刃",
+    "ui.cam_op_tip_thread_feed_at": "切削送りをどこで保つか。切れ刃：入力した送りで刃が切るように、プログラムの送りを穴の内側では下げ、軸の外側では上げます。工具中心：入力した送りをそのままプログラムに出します。"
+  },
+  "ko": {
+    "ui.cam_op_thread_feed_at": "이송 기준",
+    "ui.cam_op_thread_feed_center": "공구 중심",
+    "ui.cam_op_thread_feed_edge": "절삭날",
+    "ui.cam_op_tip_thread_feed_at": "절삭 이송을 유지하는 위치입니다. 절삭날: 입력한 이송으로 날이 깎도록 프로그램 이송을 구멍 안에서는 낮추고 축 둘레에서는 높입니다. 공구 중심: 입력한 이송이 그대로 프로그램에 들어갑니다."
+  },
+  "vi": {
+    "ui.cam_op_thread_feed_at": "Bước tiến tại",
+    "ui.cam_op_thread_feed_center": "Tâm dao",
+    "ui.cam_op_thread_feed_edge": "Lưỡi cắt",
+    "ui.cam_op_tip_thread_feed_at": "Nơi giữ bước tiến cắt. Lưỡi cắt: bước tiến trong chương trình được giảm khi ở trong lỗ và tăng khi chạy quanh trục, để lưỡi cắt đúng bước tiến đã nhập. Tâm dao: bước tiến đã nhập được đưa nguyên vào chương trình."
+  },
+  "zh": {
+    "ui.cam_op_thread_feed_at": "进给位置",
+    "ui.cam_op_thread_feed_center": "刀具中心",
+    "ui.cam_op_thread_feed_edge": "切削刃",
+    "ui.cam_op_tip_thread_feed_at": "切削进给保持在哪里。切削刃：在孔内降低、绕轴时提高程序进给，使切削刃按输入的进给切削。刀具中心：输入的进给原样写入程序。"
+  }
+}
