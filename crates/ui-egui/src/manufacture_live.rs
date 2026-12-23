@@ -6,10 +6,7 @@
 //! operation as usual, and the toolpath made for it is then already its own. The form never
 //! waits: a slow operation keeps its last toolpath drawn, faded, with how far the new one has got.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-
-use solidcraft_engine::cmd::manufacture_toolpath::{GenerateDone, ShownToolpath};
+use solidcraft_engine::cmd::manufacture_toolpath::ShownToolpath;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
@@ -52,16 +49,8 @@ pub(crate) struct Live {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct DraftJob {
     for_seen: String,
-    stop: Arc<AtomicBool>,
-    at: Arc<Mutex<f64>>,
-    began: web_time::Instant,
-    done: mpsc::Receiver<GenerateDone>,
-}
-
-impl Drop for DraftJob {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
+    /// The worker making it; dropped, it stops.
+    work: Generating,
 }
 
 impl Live {
@@ -96,9 +85,8 @@ impl Live {
     /// how long it took. `None` while there is nothing to say.
     pub(crate) fn checks(&self, ctx: &egui::Context, lines: &[Line]) -> Option<Checks> {
         if let Some(job) = &self.job {
-            let f = job.at.lock().map(|f| *f).unwrap_or(0.0);
-            let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string();
-            let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.began.elapsed().as_secs_f64()));
+            let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
+            let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.work.elapsed()));
             return Some(Checks { line, then: Then::Stop, tone: ui_kit::StatusTone::Dim });
         }
         if let Some(why) = self.why_not() {
@@ -141,13 +129,28 @@ impl Live {
     /// As while the form's toolpath is being made (or not), without making one.
     #[cfg(test)]
     pub(crate) fn pretend_generating(&mut self, on: bool) {
-        self.job = on.then(|| DraftJob {
-            for_seen: String::new(),
-            stop: Arc::default(),
-            at: Arc::default(),
-            began: web_time::Instant::now(),
-            done: mpsc::channel().1,
-        });
+        self.job = on.then(|| DraftJob { for_seen: String::new(), work: Generating::pretend(&["draft"], 0.0).1 });
+    }
+
+    /// Whether the form has a toolpath made or being made, to keep when it is saved.
+    pub(crate) fn has_work(&self) -> bool {
+        self.job.is_some() || self.shown.is_some()
+    }
+
+    /// The form closed: what it was making goes on as the operation it was saved as, never
+    /// started over (George's laptop, 2026-12-23: Save threw the work away and made it all
+    /// again). `None` when nothing was being made or it was not saved as it stood; the work stops.
+    pub(crate) fn hand_over(&mut self, app: &SolveApp) -> Option<Generating> {
+        let (_, setup, op, _) = self.seen.as_ref()?;
+        let saved = solidcraft_engine::cmd::manufacture_toolpath::saved_as(&app.session, setup, op)?;
+        // Finished before the form closed: taken as it is.
+        if saved != op.id {
+            solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, &saved);
+        }
+        let job = self.job.take()?;
+        let seen = self.seen.as_ref().map(|s| &s.0);
+        let wanted = solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&app.session).contains(&saved);
+        (wanted && seen == Some(&job.for_seen)).then(|| job.work.saved_as(app, &saved))
     }
 
     /// Forgets the form (closed, or live toolpaths switched off), stopping any work on it.
@@ -175,11 +178,7 @@ pub(crate) fn tick(
 ) {
     // Take up finished work first: a finished draft is shown at once if the form still matches.
     if let Some(job) = &live.job
-        && let Some(done) = match job.done.try_recv() {
-            Ok(done) => Some(Some(done)),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(None),
-        }
+        && let Some(done) = job.work.finished()
     {
         let for_seen = job.for_seen.clone();
         live.job = None;
@@ -278,26 +277,8 @@ fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_s
     #[cfg(not(target_arch = "wasm32"))]
     {
         let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).ok()?.beside(beside);
-        let stop = Arc::new(AtomicBool::new(false));
-        let at = Arc::new(Mutex::new(0.0_f64));
-        let (tx, rx) = mpsc::channel();
-        let (worker_stop, worker_at, worker_ctx) = (stop.clone(), at.clone(), ctx.clone());
-        std::thread::Builder::new()
-            .name("generate open operation".into())
-            .spawn(move || {
-                let progress = |_: usize, f: f64| {
-                    if let Ok(mut at) = worker_at.lock() {
-                        *at = f.max(*at);
-                    }
-                    // Ten times a second at most (see `manufacture_generate`).
-                    worker_ctx.request_repaint_after(crate::manufacture_generate::PROGRESS_REPAINT);
-                };
-                let done = job.run(&worker_stop, &progress);
-                let _ = tx.send(done);
-                worker_ctx.request_repaint();
-            })
-            .ok()?;
-        Some(DraftJob { for_seen, stop, at, began: web_time::Instant::now(), done: rx })
+        let work = crate::manufacture_generate::spawn(app, job, serde_json::json!({"operation": op.id}), ctx)?;
+        Some(DraftJob { for_seen, work })
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -317,6 +298,11 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    /// The saved operations of `revision` are being made, since `now`.
+    pub(crate) fn made_for(revision: u64, now: f64) -> Self {
+        Saved { seen: Some((revision, now)), tried: Some(revision) }
+    }
+
     /// Whether the design changed since `revision` was seen: work started for an older revision is
     /// stopped and started again from the newest.
     pub(crate) fn changed_since_tried(&self, revision: u64) -> bool {

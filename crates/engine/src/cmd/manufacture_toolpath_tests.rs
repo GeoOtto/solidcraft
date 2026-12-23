@@ -5233,3 +5233,22 @@ fn toolpaths_out_of_date_have_their_key_worked_out_once_per_revision_not_every_r
     let _ = (shown_toolpaths(&s), shown_toolpaths(&s));
     assert_eq!(worked_out() - before, 1);
 }
+
+/// A new operation's form cancelled over other operations finds none it was saved as without
+/// working out a single key: each reads the vises' model files, on the window's thread.
+#[test]
+fn a_form_closed_without_saving_works_out_no_key() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let ops: Vec<String> = (0..3).map(|_| add_op(&mut s, &setup, kind.clone())).collect();
+    let saved = s.doc.manufacture.find_operation(&ops[2]).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = Operation { id: NEW_OPERATION.into(), name: String::new(), cutting_feed: saved.cutting_feed + 100.0, ..saved.clone() };
+    let before = KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    assert_eq!(saved_as(&s, &setup, &draft), None);
+    assert_eq!(saved_as(&s, &setup, &Operation { cutting_feed: 1.0, ..saved.clone() }), None, "an edited one, cancelled");
+    assert_eq!(KEYS_WORKED_OUT.with(std::cell::Cell::get), before);
+    // Saved as it stood: the newest that is the same.
+    let same = Operation { cutting_feed: saved.cutting_feed, ..draft };
+    assert_eq!(saved_as(&s, &setup, &same), Some(ops[2].clone()));
+}

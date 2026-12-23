@@ -3636,6 +3636,20 @@ fn own_key(s: &Session, op_id: &str) -> Option<u64> {
     key_with(s, &s.doc.manufacture, op_id, false, stamps_now(s).as_deref()).map(|(k, _)| k)
 }
 
+/// `op` with only what its strategy's toolpath is made from: its hand edits left out, and what
+/// cuts nothing: what it is called, and which of its speeds the shop's table filled in. A new
+/// operation's form makes its toolpath before it has a name ([`adopt_draft`]).
+fn what_it_cuts(op: &Operation) -> Operation {
+    let mut op = op.clone();
+    op.edits.clear();
+    op.id.clear();
+    op.name.clear();
+    op.preset = None;
+    op.feeds_source = Default::default();
+    op.feeds_filled.clear();
+    op
+}
+
 /// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock;
 /// `files`: the fixture library's files as read.
 fn key_with(
@@ -3655,8 +3669,7 @@ fn key_with(
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut bare = setup.clone();
     bare.operations.clear();
-    let mut op = op.clone();
-    op.edits.clear();
+    let op = what_it_cuts(op);
     let mut h = DefaultHasher::new();
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
@@ -6269,6 +6282,72 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
     let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, dependents: false, also: Vec::new() };
     Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()], first: None, beside: false })
+}
+
+/// The id an open form gives a new operation, which has none until it is saved.
+pub const NEW_OPERATION: &str = "draft";
+
+/// The saved operation whose toolpath is the one made (or being made) for an open form's `draft`
+/// in `setup`: the same operation, or the one a new operation's form was saved as. `None` when
+/// the form was closed without saving what it held.
+pub fn saved_as(s: &Session, setup: &str, draft: &Operation) -> Option<String> {
+    let mfg = &s.doc.manufacture;
+    // The operations themselves first: a form cancelled over a long program would work out one key
+    // after another on the window's thread (Verify Vera).
+    let wanted = what_it_cuts(draft);
+    // The fixture files as held, the same for both sides: the window's thread never waits for them.
+    let files = Files::held(s);
+    let key = |mfg: &solidcraft_doc::manufacture::Manufacture, id: &str| key_in(s, mfg, id, files.stamps.as_deref());
+    if let Some((si, oi)) = mfg.find_operation(&draft.id) {
+        if what_it_cuts(mfg.setups.get(si)?.operations.get(oi)?) != wanted {
+            return None;
+        }
+        let is = key(mfg, &draft.id)?;
+        return (key(&with_draft(mfg, setup, draft)?, &draft.id)? == is).then(|| draft.id.clone());
+    }
+    // The newest first: a copy of an earlier one is keyed the same.
+    let saved = mfg.setup(setup)?.operations.iter().rev().filter(|o| what_it_cuts(o) == wanted);
+    saved.map(|o| o.id.clone()).find(|id| {
+        let mut before = solidcraft_doc::manufacture::Manufacture::clone(mfg);
+        for su in &mut before.setups {
+            su.operations.retain(|o| o.id != *id);
+        }
+        let made = with_draft(&before, setup, draft).and_then(|m| key(&m, &draft.id));
+        made.is_some() && made == key(mfg, id)
+    })
+}
+
+/// Takes the toolpath a new operation's form made ([`NEW_OPERATION`]) as `op_id`'s, the operation
+/// it was saved as, when nothing it was made from is different (its place in the setup and what
+/// comes before it too). Whether it did. By the fixture files as held, on the window's thread:
+/// whether it is current is asked again once they are read.
+pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
+    let own = key_in(s, &s.doc.manufacture, op_id, Files::held(s).stamps.as_deref());
+    let (Some((key, setup)), Some(edits), Ok(st)) = (own, edits_of(s, op_id), s.world_state()) else { return false };
+    let mut kept = store();
+    let Some(k) = kept.iter().rposition(|e| {
+        e.session == s.uid
+            && e.draft
+            && e.operation == NEW_OPERATION
+            && e.key == key
+            && e.edits == edits
+            && e.setup == setup
+            && bodies_unchanged(&st, &e.bodies)
+    }) else {
+        return false;
+    };
+    let mut e = kept.remove(k);
+    let named = |t: &Arc<Toolpath>| Arc::new(Toolpath { operation: op_id.to_string(), ..(**t).clone() });
+    let raw = named(&e.raw);
+    e.toolpath = if Arc::ptr_eq(&e.raw, &e.toolpath) { raw.clone() } else { named(&e.toolpath) };
+    e.raw = raw;
+    e.operation = op_id.to_string();
+    e.made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    e.checked = None;
+    e.draft = false;
+    kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
+    kept.push(e);
+    true
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
