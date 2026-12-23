@@ -1638,3 +1638,30 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert_eq!(before.2, after.2, "G-code");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Plan "Manual NC finish": Simulate passes over a Manual NC entry and says so in plain words;
+/// a comment changes nothing and says nothing.
+#[test]
+fn simulate_says_plainly_what_a_manual_nc_entry_does_instead_of_simulating_it() {
+    use solidcraft_doc::manufacture::model::ManualAction;
+    let entry = |action: ManualAction| Toolpath {
+        operation: "m".into(),
+        tool: String::new(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: vec![Move {
+            role: solidcraft_doc::manufacture::model::MoveRole::Auto,
+            kind: MoveKind::Manual { action },
+            to: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            feed: 0.0,
+        }],
+        findings: Vec::new(),
+    };
+    assert_eq!(manual_note(&entry(ManualAction::Comment { text: "x".into() })), None);
+    assert!(manual_note(&entry(ManualAction::OptionalStop)).is_some_and(|n| n.contains("stops")));
+    assert!(manual_note(&entry(ManualAction::Dwell { seconds: 1.0 })).is_some_and(|n| n.contains("waits")));
+    assert!(manual_note(&entry(ManualAction::PassThrough { lines: vec!["M50".into()] })).is_some_and(|n| n.contains("typed lines")));
+    assert!(manual_note(&entry(ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.254 })).is_some_and(|n| n.contains("tool setter")));
+}
