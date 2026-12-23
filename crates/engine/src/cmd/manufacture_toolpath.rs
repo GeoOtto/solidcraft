@@ -383,6 +383,8 @@ struct ClearedLoop {
     sides: FloorSides,
     /// The part stands further in over the opening than it does lower down.
     narrower_above: bool,
+    /// The stretches of heights (from, to) over the loop where the part could not be read.
+    unread: Vec<(f64, f64)>,
 }
 
 /// The areas a pocket or adaptive clears inside the closed loop the picked edge `reference` runs
@@ -416,13 +418,15 @@ fn cleared_loop(
             opening = sides != FloorSides::Outline;
         }
         if from_outside && !opening {
-            return Ok(ClearedLoop { regions: area, body: b.name.clone(), sides: FloorSides::Outline, narrower_above: false });
+            return Ok(ClearedLoop { regions: area, body: b.name.clone(), sides: FloorSides::Outline, narrower_above: false, unread: Vec::new() });
         }
     }
     let z = found.loops.iter().map(|(_, _, z)| *z).fold(f64::NEG_INFINITY, f64::max);
     let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
     let mut narrower_above = false;
-    for (i, over) in standing_over(frame, b, z.min(depth), tool.corner_radius)?.into_iter().enumerate() {
+    let level = z.min(depth);
+    let (standing, unread) = standing_over(frame, b, level, tool.corner_radius)?;
+    for (i, over) in standing.into_iter().enumerate() {
         // A wall straight up from the loop leaves nothing between it and the section.
         let part = cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Intersect)?;
         if part.is_empty() {
@@ -442,7 +446,8 @@ fn cleared_loop(
             });
         }
     }
-    Ok(ClearedLoop { regions: area, body: b.name.clone(), sides, narrower_above })
+    let unread = unread.into_iter().map(|(lo, hi)| (lo - level, hi - level)).collect();
+    Ok(ClearedLoop { regions: area, body: b.name.clone(), sides, narrower_above, unread })
 }
 
 /// Whether `region` is wider somewhere than what two readings of one wall can leave between them.
@@ -1704,16 +1709,36 @@ fn section_clearance(b: &ModelBody) -> f64 {
     if t.is_finite() && t > 0.0 { 2.0 * t } else { 0.0 }
 }
 
+/// How far apart (mm) the ends of `b`'s section curves `z` up `frame` may be and still be joined,
+/// tried in turn while the section doesn't close. An edge that climbs slowly over a floor, a
+/// fillet's running out up a flat side wall, is only as true as it was made, and a plane crossing
+/// it at a slant finds the two faces' ends further apart than that: such a part, modelled here,
+/// was refused at 8 of 10 heights and read at 1e-4 (George's comparison part 8, 2026-12-23).
+///
+/// Past 1e-4, never over the body's own tolerance. Never over half the way to a flat face either:
+/// the kernel takes a flat face that near the plane for the section, so a floor would be read as
+/// part standing over it.
+fn section_joins(frame: &Frame, b: &ModelBody, z: f64) -> impl Iterator<Item = f64> {
+    let flat = (0..b.body.face_count()).filter_map(|f| match solidcraft_kernel::face_surface(&b.body, f) {
+        Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-6 => Some((frame.height(point) - z).abs()),
+        _ => None,
+    });
+    let most = (flat.fold(f64::INFINITY, f64::min) / 2.0).min(b.body.tolerance().max(1e-4));
+    [1e-4, 1e-3, 1e-2].into_iter().filter(move |join| *join <= most)
+}
+
 /// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
 /// from the face below it. The first refusal is kept for when none reads.
 fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
     let mut first = None;
     for &z in heights {
-        match frame
-            .plane_at(z)
-            .map_err(|e| e.to_string())
-            .and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| e.to_string()))
-        {
+        let read = frame.plane_at(z).map_err(|e| e.to_string()).and_then(|plane| {
+            resolve::section_regions(&Solidcore, &b.body, &plane).or_else(|e| {
+                let joined = |join| resolve::section_regions_joined(&Solidcore, &b.body, &plane, join).ok();
+                section_joins(frame, b, z).find_map(joined).ok_or_else(|| e.to_string())
+            })
+        });
+        match read {
             Ok(regions) => return Ok(regions),
             Err(e) => {
                 first.get_or_insert((z, e));
@@ -1957,7 +1982,7 @@ const CURVED_READS: u32 = 8;
 /// or curved face at single heights, exact at each, close together over `level` where the
 /// cutter's corner is (`corner`, its radius) and at a sideways cylinder's widest. Never more than
 /// the body, so no good cut is lost.
-fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::result::Result<Vec<OwnSection>, String> {
+fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::result::Result<Standing, String> {
     let all = b.body.edge_faces_and_points();
     let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let edges = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p))));
@@ -1997,7 +2022,7 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
     let clear = section_clearance(b);
-    let mut out = Vec::new();
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
         let height = top - bottom;
@@ -2012,25 +2037,102 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
         let mut up: Vec<f64> = (0..=CURVED_READS).map(|k| height * f64::from(k) / f64::from(CURVED_READS)).collect();
         // The cutter's corner runs from the picked edges up, whatever slabs that crosses.
         up.extend(corner_heights(corner).into_iter().map(|h| level + h - bottom).filter(|h| *h > 0.0 && *h < height));
-        // A height that can't be read is left to the ones beside it, unless none reads.
-        let (mut read, mut refused) = (false, None);
-        for h in up {
-            let z = bottom + h.clamp(inset, height - inset);
-            match section_clear(frame, b, &[z]) {
-                Ok(regions) => {
-                    read = true;
-                    if !regions.is_empty() {
-                        out.push(OwnSection { name: b.name.clone(), regions, bottom: z, top: z, over: None });
-                    }
+        let mut heights: Vec<f64> = up.into_iter().map(|h| bottom + h.clamp(inset, height - inset)).collect();
+        heights.sort_by(f64::total_cmp);
+        heights.dedup();
+        let (reads, missed) = read_close(&heights, |z| section_clear(frame, b, &[z]))?;
+        unread.extend(missed);
+        out.extend(reads.into_iter().filter(|(_, regions)| !regions.is_empty()).map(|(z, regions)| OwnSection {
+            name: b.name.clone(),
+            regions,
+            bottom: z,
+            top: z,
+            over: None,
+        }));
+    }
+    Ok((out, unread))
+}
+
+/// The sections [`standing_over`] read, and the stretches of heights (from, to) it could not.
+type Standing = (Vec<OwnSection>, Vec<(f64, f64)>);
+
+/// The red line for the tallest of `unread`, the stretches of heights (mm over the picked edges)
+/// `name` could not be read at.
+fn not_read_over(name: &str, unread: &[(f64, f64)]) -> Option<Finding> {
+    let (lo, hi) = unread.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
+    let (from, to) = (lo.max(0.0) / MM_PER_INCH, hi / MM_PER_INCH);
+    let why = format!(
+        "{name} could not be read from {from:.4} in to {to:.4} in over the picked edges, so the tool was not kept out of it there: a fillet may be nicked"
+    );
+    Some(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } })
+}
+
+/// How close (mm, .0002 in) a read is brought to a height the kernel refuses.
+const READ_CLOSE: f64 = 0.005;
+/// The tallest stretch (mm, .001 in) left unread without a word: two reads that close on either
+/// side leave nothing a cutter would show.
+const UNREAD_SAID: f64 = 0.0254;
+/// Heights in a red line are read by the shop, in inches.
+const MM_PER_INCH: f64 = 25.4;
+
+/// `read` at each of `heights` (rising), and closer and closer to every height it refuses beside
+/// one it doesn't, so little is left unseen. With them, the stretches over [`UNREAD_SAID`] tall
+/// still unread. An error only when no height reads.
+///
+/// A section further up can't stand in for a refused one: a fillet is widest at the floor. The
+/// first height over the floor that read was .011 in up a .079 in fillet, and the cutter went
+/// .0036 in into it below that (George's comparison part 8, 2026-12-23).
+#[allow(clippy::type_complexity)] // the reads and the gaps, taken apart where it is called
+fn read_close<T: Send>(
+    heights: &[f64],
+    read: impl Fn(f64) -> std::result::Result<T, String> + Sync,
+) -> std::result::Result<(Vec<(f64, T)>, Vec<(f64, f64)>), String> {
+    let mut refused = None;
+    let mut good: Vec<(f64, T)> = Vec::new();
+    let mut gaps: Vec<(f64, f64)> = Vec::new();
+    // The run of refused heights being walked: its lowest and highest, and the read under it.
+    let mut run: Option<(f64, f64)> = None;
+    let mut last: Option<f64> = None;
+    // Halves from a height that read (`from`) towards a refused one (`to`): the last that read.
+    let close = |mut from: f64, mut to: f64, more: &mut Vec<(f64, T)>| {
+        while (from - to).abs() > READ_CLOSE {
+            let mid = (from + to) / 2.0;
+            match read(mid) {
+                Ok(t) => {
+                    more.push((mid, t));
+                    from = mid;
                 }
-                Err(e) => refused = Some(e),
+                Err(_) => to = mid,
             }
         }
-        if let (false, Some(e)) = (read, refused) {
-            return Err(e);
+        from
+    };
+    // Each height stands alone, so they are read on every core; the walk below keeps their order.
+    let first = solidcraft_cam_par::try_map(heights.len(), |i| -> std::result::Result<_, String> { Ok(heights.get(i).map(|z| (*z, read(*z)))) })?;
+    for (z, one) in first.into_iter().flatten() {
+        match one {
+            Err(e) => {
+                refused.get_or_insert(e);
+                run = Some(run.map_or((z, z), |(lo, _)| (lo, z)));
+            }
+            Ok(t) => {
+                if let Some((lo, hi)) = run.take() {
+                    let under = last.map_or(lo, |l| close(l, lo, &mut good));
+                    gaps.push((under, close(z, hi, &mut good)));
+                }
+                good.push((z, t));
+                last = Some(z);
+            }
         }
     }
-    Ok(out)
+    match (run, last, refused) {
+        (Some((lo, hi)), Some(l), _) => gaps.push((close(l, lo, &mut good), hi)),
+        (_, None, Some(e)) => return Err(e),
+        _ => {}
+    }
+    gaps.retain(|(lo, hi)| hi - lo > UNREAD_SAID);
+    good.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok((good, gaps))
 }
 
 /// The lowest of the picked edges' `heights`, when they are not all at one height.
@@ -2059,8 +2161,8 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
     if !each {
         levels.truncate(1);
     }
-    let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
-        let mut sections = standing_over(frame, b, z, corner)?;
+    let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Standing, String> {
+        let (mut sections, unread) = standing_over(frame, b, z, corner)?;
         // A sloped face's box is grown by the body's tolerance, so a countersink's reaches over
         // the flat top it opens in, and a section read there is the whole top face, all round the
         // very edges a chamfer follows (George's comparison part 4, 2026-12-23: every chamfer on
@@ -2070,7 +2172,9 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
             let touch = solidcraft_cam_toolpath::fixtures::PART_TOUCH.max(section_clearance(b).min(CHAMFER_TOUCH_MOST));
             sections.retain(|s| s.top > z + touch);
         }
-        Ok(sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect())
+        let sections = sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect();
+        // Said as heights over the picked edges, which the shop can find on the part.
+        Ok((sections, unread.into_iter().map(|(lo, hi)| (lo - z, hi - z)).collect()))
     };
     let ball = tool.kind == solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
     let corner = if ball { tool.diameter / 2.0 } else { tool.corner_radius };
@@ -2082,7 +2186,14 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
         seen.push(name);
         let Some(b) = st.body(name) else { continue };
         match levels.iter().map(|z| read(b, *z, corner)).collect::<std::result::Result<Vec<_>, _>>() {
-            Ok(sections) => own.extend(sections.into_iter().flatten()),
+            Ok(read) => {
+                let mut unread: Vec<(f64, f64)> = Vec::new();
+                for (sections, missed) in read {
+                    own.extend(sections);
+                    unread.extend(missed);
+                }
+                findings.extend(not_read_over(name, &unread));
+            }
             Err(e) => findings.push(Finding {
                 at: [0.0; 3],
                 kind: FindingKind::PartNotKept {
@@ -2142,6 +2253,7 @@ fn geometry(
                                 let text = "The opening is wider below than the tool can reach from above: only what it reaches is cut";
                                 read_notes.push(Finding { at, kind: FindingKind::note(text, &[]) });
                             }
+                            read_notes.extend(not_read_over(&read.body, &read.unread));
                             g.floors.extend(read.regions.iter().map(|_| read.sides));
                             g.regions.extend(read.regions);
                             used.push(read.body);
