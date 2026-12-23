@@ -156,6 +156,18 @@ fn a_template_fills_the_zero_on_its_vises_named_places() {
     crate::manufacture_templates::fill(&mut h.app, &mut f, "vf-2ss-b").unwrap();
     assert_eq!(f.offset, "G56");
     assert_eq!(f.place.origin, crate::manufacture_setup::Origin::Picks(picks.as_array().unwrap().clone()));
+
+    // Picks that pin no point yet: the setup is drawn with its fixtures where it was, so nothing
+    // says they are missing. Fixtures that can't be placed say why.
+    let bad = crate::manufacture_setup::Origin::Picks(vec![datum("no-such-place")]);
+    let mut shown = SetupForm { place: crate::manufacture_setup::Placement { origin: bad, ..f.place.clone() }, ..f.clone() };
+    crate::manufacture_window::refresh_preview(&h.app, &mut shown, None);
+    let drawn = |f: &SetupForm| f.preview.as_ref().is_some_and(|(_, made)| made.as_ref().is_some_and(|p| p.made.is_some()));
+    assert!(drawn(&shown));
+    assert_eq!(shown.workholding.build.not_drawn, None);
+    shown.workholding.uses[0].on = Some("no-such-fixture".into());
+    crate::manufacture_window::refresh_preview(&h.app, &mut shown, None);
+    assert!(!drawn(&shown) && shown.workholding.build.not_drawn.is_some());
     let f = crate::manufacture_window::SetupForm { machine: Some("haas-umc-750".into()), ..f };
     let p = setup_params(&h.app.session.doc, &f).unwrap();
     assert_eq!(p["wcs"]["origin_at"], json!({"at": "picks", "picks": picks}), "{p}");

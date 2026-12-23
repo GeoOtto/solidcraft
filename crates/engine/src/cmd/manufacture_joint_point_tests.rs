@@ -83,3 +83,26 @@ fn a_joint_point_taken_out_of_the_library_is_said_in_red_while_something_stands_
     let red = solids(last);
     assert!(red.iter().any(|u| u.fixture == low.id && u.reason.contains("taken out")), "{red:?}");
 }
+
+#[test]
+fn a_plates_rounded_corner_is_not_taken_for_a_hole() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 10, "body_name": "Plate"})).unwrap();
+    s.execute("solid.fillet", &json!({"edges": [[40, 30, 5]], "radius": 6})).unwrap();
+    s.execute("solid.cylinder", &json!({"radius": 5, "height": 10, "base": [100, 0, 0], "operation": "new", "body_name": "Pin"})).unwrap();
+    s.execute("solid.cylinder", &json!({"radius": 4, "height": 30, "base": [15, 15, -10], "operation": "cut"})).unwrap();
+    let state = s.world_state().unwrap();
+    let round = |name: &str| -> Vec<(bool, f64)> {
+        let body = &state.bodies.iter().find(|b| b.name == name).unwrap().body;
+        (0..body.face_count())
+            .filter_map(|f| match solidcraft_kernel::face_surface(body, f) {
+                Some(solidcraft_kernel::FaceSurface::Cylinder { radius, .. }) => Some((is_hole(body, f), radius)),
+                _ => None,
+            })
+            .collect()
+    };
+    let plate = round("Plate");
+    assert!(plate.iter().any(|(_, r)| *r > 5.0) && plate.iter().any(|(_, r)| *r < 5.0), "{plate:?}");
+    assert!(plate.iter().all(|(hole, r)| *hole == (*r < 5.0)), "{plate:?}");
+    assert!(!round("Pin").is_empty() && round("Pin").iter().all(|(hole, _)| *hole));
+}

@@ -1960,7 +1960,7 @@ fn stock_height(p: &solidcraft_engine::cmd::manufacture_pick::Preview) -> Option
 }
 
 /// Works the drawn setup out again when the form's parameters changed.
-fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
+pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
     refresh_zero_read(app, f);
     let mut probe = f.clone();
     if let Some(place) = shown {
@@ -1979,6 +1979,7 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
     // was.
     let Some(params) = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe)) else {
         f.preview = None;
+        f.workholding.build.not_drawn = None;
         return;
     };
     // A fixture added to stand on the table gets its place from the setup the rest makes.
@@ -1997,8 +1998,7 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
         return;
     }
     let preview = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params);
-    // Why no fixture is drawn, for the Fixture section to say.
-    f.workholding.build.not_drawn = preview.as_ref().err().filter(|_| !f.workholding.uses.is_empty()).map(|e| shop_error(e).to_string());
+    let why = preview.as_ref().err().filter(|_| !f.workholding.uses.is_empty()).map(|e| shop_error(e).to_string());
     let mut made = preview.ok();
     if made.is_none()
         && probe.place.zero_picks().is_some()
@@ -2006,6 +2006,8 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
     {
         made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &bare).ok();
     }
+    // Why no fixture is drawn, for the Fixture section to say: drawn without the picks, they are.
+    f.workholding.build.not_drawn = why.filter(|_| made.is_none());
     f.preview = Some((params, made));
 }
 
