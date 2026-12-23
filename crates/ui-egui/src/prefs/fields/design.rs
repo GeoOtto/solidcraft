@@ -22,7 +22,7 @@ macro_rules! design_preferences {
             /// doesn't know).
             default_projection: Projection = Projection::Third, PAGE_DESIGN;
             /// Units of new designs.
-            default_units: String = "mm".into(), PAGE_DESIGN;
+            default_units: String = crate::fork_options::OPEN_IN_UNITS.unwrap_or("mm").into(), PAGE_DESIGN;
             /// The folder Save and Save As open in for a design that has never been saved (#5522). Empty:
             /// the folder last used, as before. The desktop app reads it; the web app has no folders.
             designs_folder: String = String::new(), PAGE_DESIGN;
@@ -105,7 +105,7 @@ macro_rules! design_preferences {
             /// as many as a mass shows (#4866).
             mass_decimals: u8 = 2, PAGE_DESIGN, accept(0..=solidcraft_engine::doc::display_units::MAX_DECIMALS);
             /// The unit masses are shown in: one of `mass_units` (`g`, `kg` or `lb`, #4866).
-            mass_unit: String = "kg".into(), PAGE_DESIGN;
+            mass_unit: String = crate::fork_options::MASS_UNIT.unwrap_or("kg").into(), PAGE_DESIGN;
             /// A saved design's tab and its Browser top row are named after its file, so a Save As or a
             /// renamed file shows (#7267). Off: both show the name stored in the design, as before.
             names_from_file: bool = true, PAGE_DESIGN => check_id("settings.names_from_file");
