@@ -84,6 +84,12 @@ fn square(h: f64) -> Region2 {
     }
 }
 
+/// A rectangle `x` and `y` either side of zero.
+fn sides(x: f64, y: f64) -> Region2 {
+    let c = [[-x, -y], [x, -y], [x, y], [-x, y]].map(|p| Vec2::new(p[0], p[1]));
+    Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: vec![] }
+}
+
 fn feeds() -> Feeds {
     Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 }
 }
@@ -1656,6 +1662,64 @@ fn rest_roughing_round_a_part_in_a_round_bar_ends() {
         for z in [12.0, 8.0, 4.0] {
             assert!(length(&cuts_at(&got.moves, z)) > 60.0, "the level at {z} goes round the stem");
         }
+    }
+}
+
+/// A part in a box stock whose top was faced first: with rest on and stock to leave, its deep level
+/// comes in from outside the stock and goes round it as with rest off. It was let down in one corner
+/// on a helix and cleared in short arcs, 1,309 in for 232 (George's part 6, 2026-12-23).
+#[test]
+fn a_faced_stock_is_roughed_from_outside_with_rest_as_without() {
+    struct Faced {
+        skin: f64,
+    }
+    impl Remaining for Faced {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            // As the stock reader gives it: up to its skin past the true edge.
+            Ok(if low > 0.0 { vec![] } else { vec![sides(30.0 + self.skin, 18.0 + self.skin)] })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.0)
+        }
+        fn wall_skin(&self) -> f64 {
+            self.skin
+        }
+        fn floor_skin(&self) -> f64 {
+            self.skin
+        }
+        fn section_spread(&self, tol: f64) -> f64 {
+            std::f64::consts::SQRT_2 * tol
+        }
+    }
+    let body = ok(solidcraft_kernel::box_solid(Vec3::new(-26.0, -14.0, -20.0), Vec3::new(26.0, 14.0, 0.0)));
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(12.7);
+    let cutter = Cutter::of(&tool).unwrap();
+    let s = Rough3d {
+        top: 0.0,
+        bottom: -15.0,
+        stepdown: 20.0,
+        ae: 1.0,
+        tolerance: 0.1,
+        style: FrontStyle::Sharp,
+        retract_height: 5.0,
+        clearance_height: 15.0,
+        ..settings()
+    };
+    for (leave, skin) in [(0.0, 0.1), (0.508, 0.1), (0.508, 0.45), (0.508, 0.8)] {
+        let stack = Stack::of(&tool, leave).unwrap();
+        let stock = Faced { skin };
+        let area = sides(30.0 + cutter.radius + s.tolerance, 18.0 + cutter.radius + s.tolerance);
+        let run = |rest: Option<&dyn Remaining>| {
+            let outside = Outside { stock: &stock, fixtures: None, past_boundary: true };
+            rough_outside(&K, &part, &stack, cutter, std::slice::from_ref(&area), &s, &feeds(), rest, Stop::NEVER, None, None, Some(outside)).unwrap()
+        };
+        let feed = |r: &solidcraft_cam_toolpath::rough3d::Roughed| {
+            let cuts = r.moves.windows(2).filter(|w| w[1].kind != MoveKind::Rapid && !w[1].kind.is_marker());
+            cuts.map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1])).sum::<f64>()
+        };
+        let (off, on) = (feed(&run(None)), feed(&run(Some(&stock))));
+        assert!(on < 1.1 * off, "{leave} to leave, skin {skin}: {on:.0} mm with rest, {off:.0} without");
     }
 }
 

@@ -1630,7 +1630,19 @@ impl<K: Regions + Sync> Job<'_, K> {
             // tolerance outside it: the strip between them, along the area alone, joins the two.
             // Without it no rest level was ever entered from the side, and a thin ring of stock
             // was cleared from a helix, end on (George's 1.0 bar, 2026-12-22: it never finished).
-            let gap = wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance)) + TOL_LINK + self.s.tolerance + ENTRY_JOIN;
+            // The air stands off the stock by the flutes grown by the stock to leave, the area by the
+            // tool alone: without that much more a plate faced first was never entered from the side
+            // once it had .02 in to leave, and was cleared in short arcs from a helix in one corner
+            // (George's part 6, 2026-12-23: 1,309 in for 232).
+            let flutes = self.stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
+            // (The skin whole, also one too thick to be allowed for: a stock boundary then ends the
+            // area at the stock's true edge.)
+            let skin = (r.wall_skin() + r.section_spread(self.s.tolerance)).min(0.5 * self.cutter.radius);
+            let gap = wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance)).max(skin)
+                + (flutes - self.cutter.radius).max(0.0)
+                + TOL_LINK
+                + self.s.tolerance
+                + ENTRY_JOIN;
             let strip = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap)?, &near)?;
             let strip = if fixture_cover.is_empty() { strip } else { crate::remaining::combine(kernel, &strip, fixture_cover, BoolOp::Cut)? };
             crate::remaining::combine(kernel, &air, &strip, BoolOp::Union)?
@@ -1863,15 +1875,8 @@ mod tests {
         let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
         let tool = flat_tool(10.0);
         let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
-        let feeds = Feeds {
-            spindle_rpm: 8000.0,
-            cutting: 1000.0,
-            plunge: 300.0,
-            ramp: 500.0,
-            coolant: Coolant::Flood,
-            feed_plane: None,
-            light_cuts: 1.5,
-        };
+        let feeds =
+            Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
         let s = Rough3d {
             top: 20.0,
             bottom: 8.0,
