@@ -3,6 +3,9 @@
 Gus (Generate thread), 2026-12-23, asked for by the Simulate and Post side. For Iggy and Vera
 before anything is built. No earlier plan covers this.
 
+**Where it stands:** Vera and Iggy agreed step 1 (measuring only) on 2026-12-23. Vera's six points
+are written in below, marked *(Vera)*. Step 2 waits for the numbers and another yes.
+
 ## The problem
 
 Toolpaths live in memory only (`STORE` in the engine's `manufacture_toolpath.rs`). Open a saved
@@ -51,14 +54,25 @@ An entry is taken only when every one of these matches exactly, each stored as a
 
 | What | Read from |
 |---|---|
-| Millmold build | A build id set when the program is built: the exact commit, plus a "changed" mark that never matches for a build with uncommitted edits. A build with no id neither saves nor takes any. |
-| Operation, tool, setup, zero, and the earlier operations it reads | The text today's key is made from (`key_with`), hashed with SHA-256. The in-memory key is a 64-bit number meant for one session and is not used. |
+| Millmold build | A build id set when the program is built: the exact commit, the features it was built with, the target and the compiler *(Vera)*, plus a "changed" mark that never matches for a build with uncommitted edits. A build with no id neither saves nor takes any. What the Preview build script does with uncommitted edits is checked and written here before step 2. |
+| The whole Manufacture section | Hashed as it is saved, every setup, operation and tool in it *(Vera)*. Not today's key (`key_with`): that lists what an operation reads, and a read somebody forgets to list is a wrong toolpath taken for good instead of for one session. |
 | Every body in the design, by name | The body's exact geometry (`encode_native_body`), not its mesh and not its history |
 | Library fixtures | `fixture_keepout_key`: the library file and the model files as they are on this PC |
+| The words in its findings | The units and the language they were written in, or the findings are worded again on opening *(Vera)* |
 | The entry itself | Its own hash, move count and limits, checked before it is parsed (as `manufacture_locked::read` does) |
 
 Notes:
 
+- **The whole section is a blunt test, on purpose.** Changing one operation after the last save and
+  before the next one costs nothing, since all of them are saved again together. A file changed by
+  something else makes every toolpath again.
+- **A toolpath from a file has no privileges** *(Vera)*. One made in this session is let off part of
+  the part check, because it was just made against that part. One read from a file is not: it gets
+  the whole check, as an imported toolpath does. Step 1 measures what that costs on the die block.
+  If it is too much, the other way is to sign entries with a key the shop's PCs share, as a
+  separate decision.
+- **Fixtures that did not read whole** *(Vera)*. An operation whose fixture or stock model had
+  anything "not imported" is never saved, or the bodies that were imported go in the identity too.
 - **Every body, not just those read.** In memory it is enough to compare the bodies a toolpath
   read. For a file that may have been edited elsewhere the wider check costs one hash per body and
   removes a question.
@@ -77,6 +91,9 @@ Notes:
 Post's own check does not change. It asks for current toolpaths, and one that is not current is
 made again first.
 
+There is also a plain way to make every toolpath again, saved or not, for the day somebody doubts
+one *(Vera)*. This adds one button or menu row to "What George sees".
+
 ## 3. What it does to file size
 
 Measured on the made-up inch sample plate (10 x 6 x 1, 7 operations, 3,070 moves):
@@ -89,13 +106,21 @@ in it. If it needs 20 to 40 bytes a move, 100,000 moves add 2 to 4 MB. That is m
 measurement; step 1 measures a real 3D one.
 
 Limits: 64 MB an operation and 256 MB a design before compression. Past a limit the largest are
-left out and made again on opening. A save never fails because of them.
+left out and made again on opening. A save never fails because of them. The limits hold while an
+entry is being decompressed, not after, and a number that is not finite drops the entry *(Vera)*.
+
+Compressing runs off the window's thread, and an entry that has not changed since the last save is
+written again as it is. Autosave and recovery files leave them all out *(Vera)*.
 
 ## 4. Steps
 
 1. **Measure first, build nothing.** Save and open three jobs (the sample plate, a 3D part, the
    die block on the home PC) and compare each body's bytes before and after. Time the hashes. Size
-   a 3D toolpath. If the bytes don't come back the same, stop and come back with that.
+   a 3D toolpath. If the bytes don't come back the same, stop and come back with that. Also
+   *(Vera)*: whether a body's bytes are the same after opening on a different PC, how long the
+   hashes take on the die block, and what the whole part check costs there.
+   Before step 2, the Stop branch's open points are merged: a stopped read or a too-narrow key in
+   memory lasts one session, in a file it lasts for good.
 2. Write and read the entries, with the tests below.
 3. Later, only if the numbers ask for it: the part check's kept answers (`CHECKS`) the same way,
    since the check is the next wait at Post.
@@ -112,12 +137,13 @@ left out and made again on opening. A save never fails because of them.
 - Opening and saving with nothing generated leaves the file as it was. Generating does not mark the
   design as changed.
 - An entry from a build with uncommitted edits is never taken.
+- A 3D entry altered so that it gouges, with its hashes made to fit, shows red *(Vera)*.
+- A file edited and saved by a build that ignores the entries makes every toolpath again *(Vera)*.
+- Made on one PC and posted on another: the same program as made fresh there *(Vera)*.
 
-## Questions for Vera
+## Settled with Vera, 2026-12-23
 
-1. Is exact build plus every body the right bar, or do you want anything else in the identity?
-2. The first real program posted from a toolpath read back from a file: compare it with a fresh
-   one before it runs? I recommend yes, by us, on the first three real jobs.
-3. Should Post always make toolpaths fresh for the program that goes to the machine, and use saved
-   ones only for viewing and Simulate? It is the most careful answer, and it gives back the
-   7.5 minutes this is meant to save. I recommend no, given the test above.
+1. The bar is the exact build, every body and the whole Manufacture section.
+2. The first three real jobs posted from saved toolpaths, one of them 3D, are compared byte for byte
+   with fresh ones before they run. We do that, not George.
+3. Post may use saved toolpaths, given the tests above and the whole part check.
