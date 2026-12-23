@@ -107,8 +107,21 @@ pub struct ManufactureWindow {
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
     /// "moving an operation up in the setup should just be dragging").
     pub drag: Option<Vec<String>>,
+    /// The drag that picks several operations in the tree, while the button is held (George,
+    /// 2026-12-23: "i cant drag select toolpaths").
+    pub(crate) sweep: Option<Sweep>,
     /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
     pub folded: Vec<String>,
+}
+
+/// A drag over the tree that picks every operation it crosses.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Sweep {
+    /// Where it started, from the tree's top left corner, so the tree can scroll under it.
+    from: egui::Vec2,
+    /// What was picked before it: added to with Ctrl or Shift held, and put back by Esc.
+    before: (Option<Pick>, Vec<String>),
+    adding: bool,
 }
 
 impl ManufactureWindow {
@@ -146,6 +159,7 @@ pub fn open(app: &mut SolveApp) {
         feed_colours: false,
         also: Vec::new(),
         drag: None,
+        sweep: None,
         generating: None,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
@@ -1153,7 +1167,10 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
     let end = full.right() - end_space;
     let eye_rect = egui::Rect::from_min_max(egui::pos2(end - side, full.top()), egui::pos2(end, full.bottom()));
     let rect = if eye.is_some() { full.with_max_x(eye_rect.left()) } else { full };
-    solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), rect.center());
+    let name = name_part(ui, label, rect, indent);
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), name.center());
+    // Beside the name, where a drag picks instead of moving.
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}:beside"), egui::pos2(rect.left() + indent * 0.5, rect.center().y));
     let row = ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag());
     if let Some(shown) = eye {
         solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), eye_rect.center());
@@ -1165,6 +1182,17 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
         }
     }
     row
+}
+
+/// The part of an operation's row its picture and name take, where a drag moves the operation;
+/// beside it a drag picks. A long name takes the row up to its end.
+fn name_part(ui: &egui::Ui, label: &str, row: egui::Rect, indent: f32) -> egui::Rect {
+    let t = solidcraft_theme::Tokens::get();
+    let font = ui_kit::type_face::semibold(t.font_label);
+    let text = ui.painter().layout_no_wrap(label.to_string(), font, t.form_ink).size().x;
+    let left = row.left() + indent;
+    let right = left + ui_kit::row_height() * 0.8 + ui.spacing().item_spacing.x + text;
+    egui::Rect::from_x_y_ranges(left..=right.min(row.right()).max(left), row.y_range())
 }
 
 /// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
@@ -1295,8 +1323,47 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
     menu
 }
 
+/// The right-click menu of an operation picked with others: what can be done to all of them at
+/// once, the number of them beside each. `picked` is the picked operations;
+/// `setup` is the right-clicked one's and `first` the first of them in it, where Simulate starts.
+pub(crate) fn several_menu(picked: &[String], setup: &str, first: &str, suppressed: bool, shown: bool) -> Vec<(ui_kit::Item, SeveralAction)> {
+    let Some((one, also)) = picked.split_first() else { return Vec::new() };
+    let counted = |words: &str| format!("{words} ({})", picked.len());
+    let run = |id, params| SeveralAction::Row(RowAction::Run(id, params));
+    let (eye, eye_icon) = if shown { (tr!("ui.cam.hide_toolpaths"), "suppress") } else { (tr!("ui.cam.show_toolpaths"), "eye") };
+    let suppress = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
+    vec![
+        (
+            ui_kit::Item::action("cam:generate", counted(tr!("ui.cam.generate")), "cam_generate"),
+            run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "operation": one, "also": also, "dependents": true })),
+        ),
+        // One playback runs through the setup, so it starts at the first of them.
+        (
+            ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
+            SeveralAction::Row(RowAction::Simulate { setup: setup.into(), operation: Some(first.into()) }),
+        ),
+        (ui_kit::Item::action("cam:eyes", counted(eye), eye_icon), SeveralAction::Eyes(!shown)),
+        (
+            ui_kit::Item::action("cam:suppress", counted(suppress), "suppress"),
+            run("cam.operation.update", json!({ "operation": one, "also": also, "suppressed": !suppressed })),
+        ),
+        (
+            ui_kit::Item::action("cam:delete", counted(tr!("ui.cam.delete")), "delete"),
+            run("cam.operation.delete", json!({ "operation": one, "also": also })),
+        ),
+    ]
+}
+
+/// What the menu of several picked operations asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SeveralAction {
+    Row(RowAction),
+    /// Show or hide all their toolpaths.
+    Eyes(bool),
+}
+
 /// The row's menu, when it is open: what was picked in it.
-fn row_menu(response: &egui::Response, menu: Vec<(ui_kit::Item, RowAction)>) -> Option<RowAction> {
+fn row_menu<A>(response: &egui::Response, menu: Vec<(ui_kit::Item, A)>) -> Option<A> {
     if !ui_kit::Menu::context_active(response) {
         return None;
     }
@@ -1386,6 +1453,9 @@ fn program_view(
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let mut asked = None;
+    // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
+    let mut sweep_from = false;
+    let mut rows: Vec<(String, egui::Rect)> = Vec::new();
     // Every row's place for a drop: (rect, setup, slot above it, slot below it).
     let mut drops: Vec<DropRow> = Vec::new();
     let order: Vec<&str> = setups.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())).collect();
@@ -1424,6 +1494,10 @@ fn program_view(
             w.pick = Some(Pick::Setup(id.clone()));
             w.also.clear();
         }
+        // A setup is not dragged anywhere, so a drag from its row picks operations.
+        if row.drag_started_by(egui::PointerButton::Primary) {
+            sweep_from = true;
+        }
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
         }
@@ -1452,11 +1526,12 @@ fn program_view(
         drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
+            let label = operation_line(program, op);
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
-            let row = tree_row(ui, &oid, operation_icon(op), &operation_line(program, op), picked, suppressed, indent * 2.0, Some(&mut eye));
+            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
             if !suppressed {
                 check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
             }
@@ -1464,12 +1539,18 @@ fn program_view(
                 Some(took) => row.on_hover_text(took),
                 None => row,
             };
+            // One of several picked: its eye and its menu are for all of them.
+            let together = picked_operations(w);
+            let several = together.len() > 1 && together.contains(&oid);
             if eye != was {
-                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &[oid.as_str()], eye);
+                let ops: Vec<&str> = if several { together.iter().map(String::as_str).collect() } else { vec![oid.as_str()] };
+                crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
             }
             drops.push((row.rect, (si, oi), (si, oi + 1)));
-            if row.clicked() || row.secondary_clicked() {
-                // A right-click acts on the row it is on, alone, and shows that by picking it.
+            rows.push((oid.clone(), row.rect));
+            if row.clicked() || (row.secondary_clicked() && !several) {
+                // A right-click on a row that is not picked acts on it alone, and shows that by
+                // picking it.
                 let how = match ui.input(|i| (i.modifiers.command, i.modifiers.shift)) {
                     _ if row.secondary_clicked() => PickHow::One,
                     (_, true) => PickHow::Range,
@@ -1478,7 +1559,18 @@ fn program_view(
                 };
                 pick_operation(w, &oid, how, &order);
             }
-            if row.drag_started() {
+            let name = name_part(ui, &label, row.rect, indent * 2.0);
+            let on_name = |p: Option<egui::Pos2>| p.is_some_and(|p| name.contains(p));
+            if w.drag.is_none() && w.sweep.is_none() && row.hovered() && on_name(ui.input(|i| i.pointer.hover_pos())) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            // A drag that starts on the name moves the operation; beside it, or with Ctrl or Shift
+            // held, it picks every operation it crosses.
+            let started = row.drag_started_by(egui::PointerButton::Primary);
+            let picks = started && (ui.input(|i| i.modifiers.command || i.modifiers.shift) || !on_name(ui.input(|i| i.pointer.press_origin())));
+            if picks {
+                sweep_from = true;
+            } else if started {
                 let picked = picked_operations(w);
                 let mut moving = if picked.contains(&oid) { picked } else { vec![oid.clone()] };
                 moving.sort_by_key(|id| order.iter().position(|o| o == id));
@@ -1487,7 +1579,17 @@ fn program_view(
             if row.double_clicked() {
                 asked = Some(RowAction::EditOperation(oid.clone()));
             }
-            if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
+            if several {
+                let first = ops.iter().find(|o| together.iter().any(|t| t == *o)).copied().unwrap_or(&oid);
+                match row_menu(&row, several_menu(&together, &id, first, suppressed, was)) {
+                    Some(SeveralAction::Row(a)) => asked = Some(a),
+                    Some(SeveralAction::Eyes(shown)) => {
+                        let ops: Vec<&str> = together.iter().map(String::as_str).collect();
+                        crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, shown);
+                    }
+                    None => {}
+                }
+            } else if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
                 asked = Some(a);
             }
             // What the background check found in it, counted under the operation.
@@ -1524,6 +1626,12 @@ fn program_view(
         }
     }
     drag_operations(ui, &setups, &drops, w, run);
+    let top = drops.first().map(|d| d.0.left_top());
+    if let (true, Some(top), Some(from)) = (sweep_from, top, ui.input(|i| i.pointer.press_origin())) {
+        let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+        w.sweep = Some(Sweep { from: from - top, before: (w.pick.clone(), w.also.clone()), adding });
+    }
+    sweep_operations(ui, top, &rows, w);
     let picked_operation = match &w.pick {
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
@@ -1544,7 +1652,10 @@ fn program_view(
         _ => setups.iter().rev().find_map(last_live),
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
-    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
+    // Not while a drag is still picking: each row it crosses would start the stock over.
+    if w.sweep.is_none() {
+        crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
+    }
     // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
     let selected: Vec<String> = match &w.pick {
         Some(Pick::Setup(id)) => setups
@@ -1696,6 +1807,59 @@ fn picked_operations(w: &ManufactureWindow) -> Vec<String> {
         _ => None,
     };
     first.into_iter().chain(w.also.iter().cloned()).collect()
+}
+
+/// The operations a drag from `a` to `b` crosses, of the tree's `rows`, in its order.
+pub(crate) fn swept(rows: &[(String, egui::Rect)], a: f32, b: f32) -> Vec<String> {
+    let (top, bottom) = (a.min(b), a.max(b));
+    rows.iter().filter(|(_, r)| r.top() <= bottom && top < r.bottom()).map(|(id, _)| id.clone()).collect()
+}
+
+/// While a drag picks operations: every row between where it started and the pointer is picked
+/// (and what was picked before, with Ctrl or Shift). Esc puts the picks back as they were.
+/// `top` is the tree's top left corner this frame.
+fn sweep_operations(ui: &mut egui::Ui, top: Option<egui::Pos2>, rows: &[(String, egui::Rect)], w: &mut ManufactureWindow) {
+    let Some(sweep) = w.sweep.clone() else { return };
+    let (Some(top), false) = (top, ui.input(|i| i.key_pressed(egui::Key::Escape))) else {
+        (w.pick, w.also) = sweep.before;
+        w.sweep = None;
+        return;
+    };
+    let from = top + sweep.from;
+    if let Some(to) = ui.input(|i| i.pointer.interact_pos()) {
+        let mut picks = Vec::new();
+        if sweep.adding {
+            if let Some(Pick::Operation(id)) = &sweep.before.0 {
+                picks.push(id.clone());
+            }
+            picks.extend(sweep.before.1.iter().cloned());
+        }
+        for id in swept(rows, from.y, to.y) {
+            if !picks.contains(&id) {
+                picks.push(id);
+            }
+        }
+        let mut picks = picks.into_iter();
+        w.pick = picks.next().map(Pick::Operation);
+        w.also = picks.collect();
+        let t = solidcraft_theme::Tokens::get();
+        ui.painter().rect(
+            egui::Rect::from_two_pos(from, to),
+            0.0,
+            t.accent.gamma_multiply(0.12),
+            egui::Stroke::new(1.0, t.accent),
+            egui::StrokeKind::Inside,
+        );
+        // Past the panel's edge the tree scrolls on under the drag.
+        if !ui.clip_rect().y_range().contains(to.y) {
+            ui.scroll_to_rect(egui::Rect::from_min_size(egui::pos2(from.x, to.y), egui::Vec2::splat(1.0)), None);
+        }
+    }
+    if ui.input(|i| i.pointer.any_released()) {
+        w.sweep = None;
+    } else {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// While operations are dragged: a line where they would land; on release, one

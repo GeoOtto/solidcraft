@@ -459,6 +459,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         feed_colours: false,
         also: Vec::new(),
         drag: None,
+        sweep: None,
         generating: None,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
@@ -483,6 +484,132 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     assert_eq!(picked_operations(&w), ["b", "a"], "a range the other way, from the same first pick");
     pick_operation(&mut w, "d", PickHow::One, &order);
     assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
+}
+
+/// A drag that starts beside the names picks every operation it crosses, one that starts on a
+/// name moves that operation, and what is picked is acted on together (George, 2026-12-23: "i
+/// cant drag select toolpaths").
+#[test]
+fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.session.doc_mut().units = "in".into();
+    h.app.run("solid.box", json!({"length": 4, "width": 3, "height": 1})).unwrap();
+    h.app.ui.tab = TAB.into();
+    let mill = json!({
+        "id": "em", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill",
+        "description": "", "vendor": null, "product_id": null, "diameter": 12.7, "corner_radius": 0.0,
+        "tip_angle": null, "flute_length": 25.4, "shoulder_length": 30.0, "body_length": 40.0,
+        "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "thread_pitch": null, "material": "carbide",
+        "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let ops: Vec<String> = (0..4)
+        .map(|_| {
+            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": {"stepover": 6.0, "stepdown": 1.0, "top": 25.4, "bottom": 24.4}});
+            let p = json!({"setup": setup, "tool": "em", "kind": kind, "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
+            h.app.run("cam.operation.create", p).unwrap()["operation"].as_str().unwrap().to_string()
+        })
+        .collect();
+    h.frames(3);
+    let at = |h: &mut Harness, name: String| h.at(&json!({"handle": name})).map(|[x, y]| egui::pos2(x as f32, y as f32)).unwrap();
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let none = egui::Modifiers::NONE;
+    let drag = |h: &mut Harness, from: egui::Pos2, to: egui::Pos2, held: egui::Modifiers, let_go: bool| {
+        h.frame_with_modifiers(vec![egui::Event::PointerMoved(from)], held);
+        h.frame_with_modifiers(vec![button(from, true, held)], held);
+        for k in 1..=4 {
+            h.frame_with_modifiers(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))], held);
+        }
+        h.frame_with_modifiers(vec![], held);
+        if let_go {
+            h.frame_with_modifiers(vec![button(to, false, held)], held);
+            h.frame();
+        }
+    };
+    let picks = |h: &Harness| picked_operations(h.app.manufacture.as_ref().unwrap());
+    let order = |h: &Harness| h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+
+    // Beside the second one's name down to the last: three picked, nothing moved.
+    let (second, last) = (at(&mut h, format!("cam:{}:beside", ops[1])), at(&mut h, format!("cam:{}", ops[3])));
+    drag(&mut h, second, last, none, true);
+    assert_eq!(picks(&h), ops[1..]);
+    assert_eq!(order(&h), ops, "a drag beside the names moves nothing");
+    // From the setup's row, up or down, the operations crossed alone.
+    let (top, first) = (at(&mut h, format!("cam:{setup}")), at(&mut h, format!("cam:{}", ops[1])));
+    drag(&mut h, top, first, none, true);
+    assert_eq!(picks(&h), ops[..2]);
+    // Upwards, and back down off the rows again before letting go: only what is under it counts.
+    let up = at(&mut h, format!("cam:{}", ops[2]));
+    let low = at(&mut h, format!("cam:{}:beside", ops[3]));
+    drag(&mut h, low, up, none, true);
+    assert_eq!(picks(&h), ops[2..]);
+    // With Ctrl held a drag adds, from a name too.
+    let (a, b) = (at(&mut h, format!("cam:{}", ops[0])), at(&mut h, format!("cam:{}:beside", ops[0])));
+    drag(&mut h, a, b, egui::Modifiers::COMMAND | egui::Modifiers::CTRL, true);
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
+    assert_eq!(order(&h), ops);
+    // Esc while dragging puts the picks back.
+    drag(&mut h, second, last, none, false);
+    assert_eq!(picks(&h), ops[1..]);
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: none };
+    h.frame_with(vec![esc]);
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
+    h.frame_with(vec![button(last, false, none)]);
+    h.frame();
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()], "letting go after Esc picks nothing");
+
+    // On a picked one's name the drag moves all the picked ones, as before.
+    drag(&mut h, second, last, none, true);
+    let (name, top) = (at(&mut h, format!("cam:{}", ops[2])), at(&mut h, format!("cam:{}", ops[0])));
+    drag(&mut h, name, top - egui::vec2(0.0, 4.0), none, true);
+    assert_eq!(order(&h), [&ops[1..], &ops[..1]].concat(), "the three moved above the first");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+
+    // One's eye turns all the picked ones' off, and the others' stay.
+    drag(&mut h, second, last, none, true);
+    let eye = at(&mut h, format!("cam:{}:eye", ops[3]));
+    h.frame_with(vec![egui::Event::PointerMoved(eye)]);
+    h.frame_with(vec![button(eye, true, none)]);
+    h.frame_with(vec![button(eye, false, none)]);
+    h.frame();
+    let shown: Vec<bool> = ops.iter().map(|o| crate::manufacture_toolpath_view::op_shown(&h.ctx, o)).collect();
+    assert_eq!(shown, [true, false, false, false]);
+
+    // A right-click on a picked one keeps them all picked and offers what works on all of them.
+    let right = |pressed| egui::Event::PointerButton { pos: name, button: egui::PointerButton::Secondary, pressed, modifiers: none };
+    h.frame_with(vec![egui::Event::PointerMoved(name)]);
+    h.frame_with(vec![right(true)]);
+    h.frame_with(vec![right(false)]);
+    h.frame();
+    assert_eq!(picks(&h), ops[1..]);
+    let delete = format!("{} (3)", tr!("ui.cam.delete"));
+    let [x, y] = h.widget(&delete).unwrap_or_else(|| panic!("no {delete} in the menu"));
+    let on = egui::pos2(x as f32, y as f32);
+    h.frame_with(vec![egui::Event::PointerMoved(on)]);
+    h.frame_with(vec![button(on, true, none)]);
+    h.frame_with(vec![button(on, false, none)]);
+    h.frames(2);
+    assert_eq!(order(&h), ops[..1], "all three deleted");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(order(&h), ops, "in one undo step");
+
+    let menu = several_menu(&ops[1..], &setup, &ops[1], false, false);
+    let also = json!([ops[2], ops[3]]);
+    let row = |id, params| SeveralAction::Row(RowAction::Run(id, params));
+    assert_eq!(
+        menu.into_iter().map(|(_, a)| a).collect::<Vec<_>>(),
+        [
+            row(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({"operation": ops[1], "also": also, "dependents": true})),
+            SeveralAction::Row(RowAction::Simulate { setup, operation: Some(ops[1].clone()) }),
+            SeveralAction::Eyes(true),
+            row("cam.operation.update", json!({"operation": ops[1], "also": also, "suppressed": true})),
+            row("cam.operation.delete", json!({"operation": ops[1], "also": also})),
+        ]
+    );
 }
 
 #[test]

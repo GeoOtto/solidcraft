@@ -382,6 +382,9 @@ pub struct OperationUpdateParams {
     /// Suppressed operations stay in the program but make no toolpath and are not posted.
     #[serde(default)]
     pub suppressed: Option<bool>,
+    /// With `suppressed` alone: more operations suppressed or not in the same step (one undo).
+    #[serde(default)]
+    pub also: Vec<String>,
     /// For an operation rebuilt from an imported job: lines of what did not carry over that the
     /// programmer has dealt with, each exactly as the operation holds it. They are taken off, so
     /// their red findings go. Only lines it holds can be taken off; none can be added.
@@ -403,12 +406,15 @@ pub struct OperationUpdateParams {
     pub fill: Vec<FillField>,
 }
 
-/// Name one operation.
+/// Delete an operation, or several in one step.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-pub struct OperationRef {
+pub struct OperationDeleteParams {
     /// The operation's id.
     pub operation: String,
+    /// More operations deleted with it in the same step (one undo), from any setup.
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// Move an operation within its setup or to another setup.
