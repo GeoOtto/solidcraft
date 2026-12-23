@@ -46,7 +46,7 @@ fn georges_list_of_twenty_three_folds_to_a_few_lines_the_worst_first() {
     assert!(head_text(&groups[1]).contains("13"), "{}", head_text(&groups[1]));
     // Shop words in inches: no internal name, no millimetres.
     let edit = &groups[2].lines[0].text;
-    assert!(edit.contains("39.872 in") && !edit.contains("edit-4") && !edit.contains("mm"), "{edit}");
+    assert!(edit.contains("39.8717 in") && !edit.contains("edit-4") && !edit.contains("mm"), "{edit}");
 }
 
 #[test]
@@ -97,14 +97,14 @@ fn the_list_opens_over_a_form_not_saved_yet_and_esc_closes_only_the_list() {
     let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let frame = |app: &mut SolveApp, events: Vec<egui::Event>, offered: bool| {
         let mut left = false;
-        let out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
             if offered {
                 offer_draft(ui.ctx(), "Pocket 1", Arc::new(vec![corner(94.0, 1.0)]));
             }
             show(app, ui.ctx());
             left = ui.input(|i| i.key_pressed(egui::Key::Escape));
         });
-        drop(out);
+        out.textures_delta.clear();
         left
     };
     open(&h.app, &ctx, Of::Draft);
