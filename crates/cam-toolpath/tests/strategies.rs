@@ -1006,12 +1006,9 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
     assert!(piece.unreached.is_none() && plan.no_entry.is_empty());
     let corners = adaptive::corners(&piece.region);
     assert_eq!(corners.len(), 4);
-    // The finish ring goes into the four corners alone: the passes ran along the rest of the
-    // walls, and end against them where they cut a corner's stock.
-    assert_eq!(piece.ring.len(), 4);
-    for (c, _) in &corners {
-        assert_eq!(piece.ring.iter().filter(|r| r.segs.iter().any(|s| s.distance_to(*c) < 1e-9)).count(), 1, "{c:?}");
-    }
+    // The finish ring is the tool-centre square's boundary once round: in a pocket this small,
+    // going into the four corners alone would save no time.
+    assert!((piece.ring.iter().flat_map(|c| &c.segs).map(|s| s.length()).sum::<f64>() - 120.0).abs() < 1e-9);
     for (c, turn) in &corners {
         assert!((turn - PI / 2.0).abs() < 1e-9 && [c.x, c.y].iter().all(|u| (u - 5.0).abs() < 1e-9 || (u - 35.0).abs() < 1e-9), "{c:?}");
     }
