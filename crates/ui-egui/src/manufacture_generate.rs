@@ -38,6 +38,8 @@ pub(crate) struct Generating {
     at: Arc<Mutex<Vec<Option<f64>>>>,
     /// When each operation started (index as in `operations`), for the seconds beside it.
     began: Arc<Mutex<Vec<Option<web_time::Instant>>>>,
+    /// When it was asked for.
+    asked: web_time::Instant,
     done: mpsc::Receiver<GenerateDone>,
 }
 
@@ -98,7 +100,7 @@ pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[Strin
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
+pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
     let operations = job.operations().to_vec();
     let started_as = operations.iter().map(|o| op_text(app, o)).collect();
     let stop = Arc::new(AtomicBool::new(false));
@@ -131,7 +133,7 @@ fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::Gene
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, began, done: rx })
+    Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, began, asked: web_time::Instant::now(), done: rx })
 }
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the
@@ -177,6 +179,7 @@ impl Generating {
             looked_at: None,
             at: Arc::new(Mutex::new(vec![Some(at); operations.len()])),
             began: Arc::default(),
+            asked: web_time::Instant::now(),
             done,
         };
         (tx, g)
@@ -219,6 +222,41 @@ impl Generating {
     fn cancelled(&self, operation: &str) -> bool {
         !self.stopping()
             && self.operations.iter().position(|o| o == operation).and_then(|i| self.each.get(i)).is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+
+    /// What the worker made, once it is done: `Some(None)` for a worker lost without an answer.
+    pub(crate) fn finished(&self) -> Option<Option<GenerateDone>> {
+        match self.done.try_recv() {
+            Ok(done) => Some(Some(done)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+        }
+    }
+
+    /// The flag its Stop sets, to look at after it is dropped.
+    #[cfg(test)]
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    /// The first operation it makes.
+    pub(crate) fn operation(&self) -> Option<&str> {
+        self.operations.first().map(String::as_str)
+    }
+
+    /// How long ago it was asked for, s.
+    pub(crate) fn elapsed(&self) -> f64 {
+        self.asked.elapsed().as_secs_f64()
+    }
+
+    /// An open form's one toolpath, going on as the saved operation `id`: its row says how far it
+    /// has got, and a later change of the operation stops it.
+    pub(crate) fn saved_as(mut self, app: &SolveApp, id: &str) -> Self {
+        self.operations = vec![id.to_string()];
+        self.started_as = vec![op_text(app, id)];
+        self.looked_at = Some(app.session.doc_revision());
+        self.params = serde_json::json!({"operation": id});
+        self
     }
 
     /// Whether Stop was pressed.
@@ -611,6 +649,7 @@ mod tests {
             looked_at: Some(h.app.session.doc_revision()),
             at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
             began: Arc::default(),
+            asked: web_time::Instant::now(),
             done: rx,
         };
         // Nothing changed: nothing stops.
@@ -636,6 +675,7 @@ mod tests {
             looked_at: None,
             at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
             began: Arc::default(),
+            asked: web_time::Instant::now(),
             done: rx2,
         };
         h.app.run("cam.operation.delete", json!({"operation": op})).unwrap();
@@ -659,6 +699,7 @@ mod tests {
             looked_at: None,
             at: Arc::new(Mutex::new(vec![None])),
             began: Arc::default(),
+            asked: web_time::Instant::now(),
             done: rx,
         };
         let (_, answer, stopped) = tick(&mut Some(job)).expect("taken up");
@@ -703,6 +744,25 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(made, "asked again");
+        // With another Generate waiting for the one being made, it is kept until that one is off.
+        let (tx, job) = Generating::pretend(&["other"], 0.1);
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.generating = Some(job);
+            w.queued_generate = Some(json!({"setup": setup}));
+            w.live.took_over = Some(op.clone());
+        }
+        h.frames(2);
+        let kept = |h: &Harness| h.app.manufacture.as_ref().and_then(|w| w.live.took_over.clone());
+        assert_eq!(kept(&h).as_deref(), Some(op.as_str()));
+        drop(tx);
+        for _ in 0..3000 {
+            h.frame();
+            if kept(&h).is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never asked again");
     }
 
     /// The row says it is generating, with the seconds counting, from the moment the work starts:
