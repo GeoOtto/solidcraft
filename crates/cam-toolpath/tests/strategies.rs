@@ -1624,6 +1624,30 @@ fn facing_rows_cover_the_area_and_run_past_it() {
     assert!((cut_length_at(&moves, 0.0) - (2.0 * row + 30.0)).abs() < 1e-9);
 }
 
+#[test]
+fn facing_steps_down_where_each_level_ends_and_runs_back() {
+    // Paul's 2-10865 look-alike (2026-12-19): ten .010 steps on a face one row wide. The shop
+    // zigzags down at the row's ends; we used to rapid back and come down at the start each step.
+    let p = passes(0.0, -2.5, 0.25, 30.0);
+    let moves = face::face(([0.0, 0.0], [100.0, 20.0]), Cutter { radius: 25.0, centre_cutting: None }, &p, &feeds()).unwrap();
+    let first_cut = moves.iter().position(|m| m.kind == MoveKind::Linear).unwrap();
+    let last_cut = moves.iter().rposition(|m| m.kind == MoveKind::Linear).unwrap();
+    assert!(moves[first_cut..=last_cut].iter().all(|m| m.kind != MoveKind::Rapid), "no rapid between the levels");
+    // Each level's row runs the other way from the one above.
+    let ends: Vec<f64> = (1..=10)
+        .map(|k| {
+            let z = -0.25 * f64::from(k);
+            moves.iter().rev().find(|m| m.kind == MoveKind::Linear && (m.to[2] - z).abs() < 1e-9).unwrap().to[0]
+        })
+        .collect();
+    assert!(ends.windows(2).all(|w| (w[0] - w[1]).abs() > 100.0), "{ends:?}");
+    // Every level is cut the whole row, past both ends.
+    let row = 100.0 + 2.0 * (25.0 + face::RUN_OUT);
+    for k in 1..=10 {
+        assert!((cut_length_at(&moves, -0.25 * f64::from(k)) - row).abs() < 1e-9, "level {k}");
+    }
+}
+
 // ---- slot ----------------------------------------------------------------------------------
 
 #[test]
@@ -4503,4 +4527,38 @@ fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
     assert!(off(*deep) >= 8.0, "the shank against the stock at {deep:?}");
     let shallow = entries.iter().find(|e| (e[2] + 7.0).abs() < 1e-9).expect("the first level's entry");
     assert!(off(*shallow) >= 5.0, "{shallow:?}");
+}
+
+#[test]
+fn an_adaptive_load_past_the_tools_radius_is_cut_at_the_radius_and_said() {
+    // P-4142's benchmark (2026-12-22): a 2D adaptive whose optimal load is more than its tool's
+    // radius refused "the radial width of cut is not usable"; now it is cut at the radius and
+    // said, as 3D adaptive does (George's go-through rule).
+    let t = tool();
+    let r = t.diameter / 2.0;
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let adaptive = |load: f64| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: passes(0.0, -3.0, 3.0, 0.0),
+        optimal_load: load,
+        from_outside: false,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    let over = generate(&K, &setup(), &op(adaptive(3.0 * r)), &t, &geo).unwrap();
+    let at = generate(&K, &setup(), &op(adaptive(r)), &t, &geo).unwrap();
+    assert_eq!(over.moves, at.moves);
+    let said: Vec<&Vec<f64>> = over
+        .findings
+        .iter()
+        .filter_map(|f| {
+            if let FindingKind::Note { text, lengths } = &f.kind {
+                (text == solidcraft_cam_toolpath::LOAD_OVER_RADIUS_NOTE).then_some(lengths)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(said, vec![&vec![3.0 * r, r]]);
+    assert!(at.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_toolpath::LOAD_OVER_RADIUS_NOTE)));
 }

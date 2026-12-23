@@ -1,5 +1,26 @@
 {
   "en": {
     "ui.cam.finding.angle_probe_not_first": "Angle probe not first in its setup: {before} runs before it, on the part before its angle is corrected."
+  },
+  "ar": {
+    "ui.cam.finding.angle_probe_not_first": "مجس الزاوية ليس الأول في إعداده: {before} يعمل قبله على القطعة قبل تصحيح زاويتها."
+  },
+  "de": {
+    "ui.cam.finding.angle_probe_not_first": "Winkelantastung nicht zuerst in ihrer Aufspannung: {before} läuft davor, am Teil, bevor sein Winkel korrigiert ist."
+  },
+  "he": {
+    "ui.cam.finding.angle_probe_not_first": "גשש הזווית אינו ראשון בהצבה שלו: {before} רץ לפניו, על החלק לפני שזוויתו תוקנה."
+  },
+  "ja": {
+    "ui.cam.finding.angle_probe_not_first": "角度プローブがセットアップの最初にありません: {before} がその前に、角度補正前の部品に対して実行されます。"
+  },
+  "ko": {
+    "ui.cam.finding.angle_probe_not_first": "각도 프로브가 셋업에서 처음이 아닙니다: {before}이(가) 그 앞에서, 각도가 보정되기 전의 부품에 실행됩니다."
+  },
+  "vi": {
+    "ui.cam.finding.angle_probe_not_first": "Đầu dò góc không chạy đầu tiên trong thiết lập: {before} chạy trước nó, trên chi tiết trước khi góc được hiệu chỉnh."
+  },
+  "zh": {
+    "ui.cam.finding.angle_probe_not_first": "角度探测不是该装夹中的第一步：{before} 在它之前运行，此时零件的角度尚未校正。"
   }
 }

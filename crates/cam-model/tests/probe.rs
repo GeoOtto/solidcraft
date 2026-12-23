@@ -418,13 +418,13 @@ fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
         made_by: None,
         offset_place: None,
         workholding: vec![],
+        fixture_avoid: None,
         findings: vec![],
         stock_rule: None,
         part_bodies: vec!["Part".into()],
         operations: vec![op("z", "surface_z"), op("a", "angle_x"), op("w", "web_x")],
         material: None,
         material_text: None,
-        fixture_avoid: None,
     };
     // Second: the Z probe ran on the part unturned before it.
     assert_eq!(angle_probe_not_first(&s, "a").as_deref(), Some("Probe z"));
