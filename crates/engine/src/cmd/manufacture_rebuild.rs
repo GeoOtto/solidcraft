@@ -10,7 +10,9 @@
 
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind};
+use solidcraft_doc::manufacture::model::{
+    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
+};
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
@@ -648,6 +650,17 @@ fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r:
         defaults.push("tip offset");
         TIP_OFFSET
     });
-    let strategy = Strategy::Chamfer2d { edges, width, tip_offset, leads: Some(Leads::for_tool(tool.diameter)) };
+    let strategy = Strategy::Chamfer2d {
+        edges,
+        width,
+        tip_offset,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        leads: Some(Leads::for_tool(tool.diameter)),
+        // The job's width is what is cut past a chamfer already modelled, as this field's is.
+        past_model: true,
+        // An open chain is chamfered only where it was picked, never all round its loop.
+        open_chain: open_ends(&r.edges) > 0,
+    };
     finish(original, strategy, gaps, &defaults)
 }
