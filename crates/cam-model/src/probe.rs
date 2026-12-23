@@ -60,6 +60,15 @@ pub enum ProbeKind {
 }
 
 impl ProbeKind {
+    /// Whether the setup's stock alone says what is touched when the stock is measured
+    /// ([`Probe::from_stock`]): its top, its width in X or Y, its four sides, or a round blank's
+    /// outside. The other types need a pick that says which side of the stock is meant.
+    #[must_use]
+    pub fn found_on_stock(self) -> bool {
+        use ProbeKind as K;
+        matches!(self, K::SurfaceZ | K::WebX | K::WebY | K::RectBoss | K::Boss)
+    }
+
     /// Whether the type measures a size (a diameter or a width), which can be checked against a
     /// tolerance.
     #[must_use]
@@ -248,6 +257,7 @@ pub struct Probe {
     #[serde(default = "default_clearance")]
     pub clearance: f64,
     /// Measure the setup's stock box instead of the model (10 of 317 operations in the survey).
+    /// Nothing needs picking for a type the stock answers alone ([`ProbeKind::found_on_stock`]).
     #[serde(default)]
     pub from_stock: bool,
     /// The stock still on the picked faces, each measured square to itself, mm: what the
