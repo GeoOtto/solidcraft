@@ -216,6 +216,97 @@ fn contour3d_on_picked_faces_contours_only_them() {
     assert!(t.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("whole part"))), "{:?}", t.findings);
 }
 
+/// Flow (George, 2026-12-22) on the boss's top: straight passes on that face alone, the tip on
+/// it; with no face picked it says to pick some.
+#[test]
+fn flow_follows_the_picked_face_and_nothing_else() {
+    let (mut s, setup) = boss();
+    let faces = boss_faces(&s);
+    let top: Vec<String> = {
+        let st = s.world_state().unwrap();
+        faces
+            .into_iter()
+            .filter(|f| {
+                let (b, i) = locate(&st, &["Part".to_string()], f, RefKind::Face).unwrap();
+                matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { normal, .. }) if normal.z.abs() > 0.99)
+            })
+            .collect()
+    };
+    assert_eq!(top.len(), 1);
+    let passes = json!({"top": 21.0, "bottom": 11.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = |faces: &[String], along: &str| json!({"kind": "three_axis", "strategy": "flow3d", "faces": faces, "tolerance": 0.01, "along": along, "direction": "both", "passes": passes.clone()});
+    for along in ["u", "v"] {
+        let op = add_op(&mut s, &setup, kind(&top, along));
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let cuts: Vec<[f64; 3]> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect();
+        assert!(cuts.len() >= 11, "{along}: {} cutting moves", cuts.len());
+        let low = cuts.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+        assert!((20.0 - 1e-9..20.0 + 0.011).contains(&low), "{along}: the tip runs on the picked top, not {low}");
+        for p in &cuts {
+            assert!(off_boss(*p) <= 5.0 + 0.02, "{along}: {p:?} left the picked face");
+        }
+    }
+    let op = add_op(&mut s, &setup, kind(&[], "u"));
+    let said = match made(&s, &op) {
+        Err(why) => why,
+        Ok(t) => format!("{:?}", t.map(|(t, _)| t.findings)),
+    };
+    assert!(said.contains("pick the faces for Flow to follow"), "{said}");
+}
+
+/// Picked faces in different surface groups are each cut at their own height, the lowest one too:
+/// the boss's top at the operation's stock, and the plate 10 below it in a group that keeps 0.254
+/// (Vera, 2026-12-23). The 4 mm tool is less than the drop between them.
+#[test]
+fn flow_and_blend_cut_a_picked_face_that_a_group_keeps_more_stock_on() {
+    let (mut s, setup) = boss();
+    let mut small = end_mill();
+    for (k, v) in [("id", json!("T2")), ("number", json!(2)), ("diameter", json!(4.0)), ("shaft_diameter", json!(4.0))] {
+        small[k] = v;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    let level = |z: f64| -> String {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let at = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - z).abs() < 1e-9);
+        format_geometry_ref("Part", &names[(0..names.len()).find(at).unwrap()])
+    };
+    let (top, plate) = (level(20.0), level(10.0));
+    // The typed top is the boss's own: a group's stock on it still gets cut.
+    let passes = json!({"top": 20.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
+    let keep = |face: &String| json!([{"faces": [face], "role": {"role": "cut", "radial_stock_to_leave": 0.254, "axial_stock_to_leave": 0.254}}]);
+    for strategy in ["flow3d", "blend3d"] {
+        for (faces, more, at_z) in
+            [([&top, &plate], &plate, [20.0, 10.254]), ([&plate, &top], &plate, [20.0, 10.254]), ([&plate, &top], &top, [20.254, 10.0])]
+        {
+            let kind = json!({"kind": "three_axis", "strategy": strategy, "faces": faces, "tolerance": 0.01, "direction": "both",
+                              "surfaces": keep(more), "passes": passes.clone()});
+            let op = run(
+                &mut s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "T2", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )["operation"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+            for z in at_z {
+                let at = |m: &Move| (m.to[2] - z).abs() < 0.021;
+                let cut: f64 = t
+                    .moves
+                    .windows(2)
+                    .filter(|w| w[1].kind == MoveKind::Linear && at(&w[0]) && at(&w[1]))
+                    .map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]))
+                    .sum();
+                assert!(cut > 80.0, "{strategy}, {faces:?}: only {cut} mm cut at {z}; {:?}", t.findings);
+            }
+        }
+    }
+}
+
 /// An operation that cuts nothing always says why (George's go-through rule; Paul's 2-10865
 /// stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed wrong gave no moves
 /// and no finding): heights that miss the picked faces, or the whole part, are named red.
@@ -776,7 +867,8 @@ fn finishing_plunges_feed_from_above_the_stock_left_not_rapid_into_it() {
                     checked += 1;
                 }
                 stop = None;
-            } else {
+            } else if !(m.kind == MoveKind::Linear && stop == Some(m.to[2])) {
+                // Fed across onto the start from a column beside it, the descent goes on.
                 stop = None;
             }
         }
@@ -876,6 +968,16 @@ fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
     assert_eq!(fed.changed, 1, "{moves:?}");
     assert!(moves[3].kind == MoveKind::Rapid && moves[3].to[0] > 1.0 && moves[3].to[2] == 3.0, "{moves:?}");
     assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, 3.0]) && moves[4].feed == 300.0, "{moves:?}");
+    // A floor the roughing left (at 2) under the start as well: the column goes down to over that
+    // floor, not over the wall, and the rest is fed at the start.
+    let on_floor = |reach: f64| move |x: f64, _y: f64, r: f64| Some(Some(if x - reach * r <= 0.0 { 10.0 } else { 2.0 }));
+    let tops = StockTops::GivenWhole(Box::new(on_floor(0.5)), Box::new(on_floor(1.0)));
+    let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([0.8, 0.0, 1.0]), line([4.0, 0.0, 1.0])];
+    feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    let over = 2.0 + 2.54 + OVER_FLOOR;
+    assert!(moves[3].kind == MoveKind::Rapid && near(moves[3].to, [1.05, 0.0, over]), "{moves:?}");
+    assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, over]) && moves[4].feed == 300.0, "{moves:?}");
+    assert!(moves[5].kind == MoveKind::Linear && near(moves[5].to, [0.8, 0.0, 3.0]) && moves[5].feed == 300.0, "{moves:?}");
     // Stock all round but where the start stands: nowhere clear, so it feeds from over the stock
     // and never rapids down beside it.
     let hole = StockTops::GivenWhole(Box::new(|_, _, _| Some(Some(0.0))), Box::new(|_, _, _| Some(Some(10.0))));

@@ -736,14 +736,19 @@ fn steep_passes(
     }
     let count = count as usize;
     let dz = (zhi - zlo) / count as f64;
-    // The box of the steep cells, a cell round.
+    // The box of the steep cells, with room round it. The level below follows whole cells the tool
+    // is clear in, so between a wall and the box's edge at least one of them has to fit: with a
+    // cell round, the -X end of a bar picked alone (its steep cells the first of the grid) had
+    // none, and got two corner arcs and no pass along the wall, with nothing said (SurfCAM rows
+    // 188, 236 and 260, 2026-12-23).
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for i in 0..sp.n {
         for j in 0..sp.m {
             if sp.steep_grown[i * sp.m + j] {
                 let c = [sp.origin[0] + i as f64 * sp.cell, sp.origin[1] + j as f64 * sp.cell];
-                lo = [lo[0].min(c[0] - sp.cell), lo[1].min(c[1] - sp.cell)];
-                hi = [hi[0].max(c[0] + 2.0 * sp.cell), hi[1].max(c[1] + 2.0 * sp.cell)];
+                let round = STEEP_BOX_CELLS * sp.cell;
+                lo = [lo[0].min(c[0] - round), lo[1].min(c[1] - round)];
+                hi = [hi[0].max(c[0] + sp.cell + round), hi[1].max(c[1] + sp.cell + round)];
             }
         }
     }
@@ -1577,6 +1582,9 @@ impl Roll {
 /// How far a face's normal may stand from the tool's own where it touches before the touch is
 /// called a roll over an edge (plus what the touch's reach allows).
 const ROLL_ANGLE: f64 = 3.0 * std::f64::consts::PI / 180.0;
+
+/// Cells of room round the steep cells where the contours' outlines are read.
+const STEEP_BOX_CELLS: f64 = 4.0;
 
 /// How far past the steep slope a shallow pass still cuts (the two meet with this overlap).
 const CONTACT_OVERLAP: f64 = 10.0 * std::f64::consts::PI / 180.0;

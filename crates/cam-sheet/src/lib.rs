@@ -15,8 +15,10 @@
 #![forbid(unsafe_code)]
 
 pub mod features;
+pub mod filing;
 pub mod job;
 pub mod motion;
+pub mod naming;
 pub mod pictures;
 
 use std::collections::BTreeMap;
@@ -117,7 +119,8 @@ pub struct SetupSheet {
 pub struct Program {
     /// The program number (Haas `O` number), when the post gave one.
     pub number: Option<u32>,
-    /// The program file's name (no folder), written beside this sheet.
+    /// The program file's name (no folder). It is in the folder above the sheet's (the `OP<n>`
+    /// folder): the sheet and its pictures sit in [`naming::SHEET_SUBFOLDER`] beside the program.
     pub file: Option<String>,
     /// The post that wrote it, such as `haas-ngc`.
     pub post: Option<String>,
@@ -853,6 +856,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("zero_picks_moved", format!("Zero not confirmed: the faces it was picked from have moved {} since it was set", length(*by, units, true)))
         }
         FindingKind::ZeroPicksMoved { why, .. } => ("zero_picks_moved", format!("Zero not confirmed: {why}")),
+        FindingKind::StockChangeBroken { setup, change } => ("stock_change_broken", solidcraft_cam_model::stock_change_broken_text(setup, change)),
         FindingKind::LockedNotChecked => {
             ("locked_not_checked", "Imported toolpath not checked against the part, fixtures and stock: check it before posting".to_string())
         }
@@ -1035,6 +1039,8 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Trace { .. } => "Trace",
         Strategy::Adaptive3d { .. } => "3D adaptive",
         Strategy::Parallel3d { .. } => "Parallel",
+        Strategy::Flow3d { .. } => "Flow",
+        Strategy::Blend3d { .. } => "Blend",
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",

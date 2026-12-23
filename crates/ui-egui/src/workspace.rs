@@ -1153,13 +1153,13 @@ pub const SECTIONS: &[Section] = &[
     Section {
         tab: "MANUFACTURE",
         panel: "3D",
-        promoted: 3,
-        ids: &["cam.operation.adaptive3d", "cam.operation.parallel", "cam.operation.steep_shallow"],
+        promoted: 4,
+        ids: &["cam.operation.adaptive3d", "cam.operation.parallel", "cam.operation.steep_shallow", "cam.operation.flow", "cam.operation.blend"],
     },
     Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 1, ids: &["cam.operation.probe"] },
     // Part checks (George, 2026-12-09): the smallest inside radius, and what the tool reaches.
     Section { tab: "MANUFACTURE", panel: "INSPECT", promoted: 2, ids: &["cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows"] },
-    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.import", "cam.fixtures.library", "cam.operation.manual_nc"] },
+    Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.library", "cam.fixtures.library", "cam.tools.import", "cam.operation.manual_nc"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =

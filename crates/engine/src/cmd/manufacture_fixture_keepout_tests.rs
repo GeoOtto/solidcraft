@@ -62,7 +62,7 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     let config = FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
     let mut st = setup(stock(), vise(&hash), config);
     let idle = |x: f64| Some(Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
-    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: idle(240.0), offset: None });
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at: idle(240.0), offset: None, idle: false, group: None });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.names(), ["vise", "vise-2"]);
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");

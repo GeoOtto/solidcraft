@@ -339,6 +339,8 @@ pub const MAX_WORKHOLDING: usize = 50;
 
 /// The most characters in a fixture's own id within its setup (`FixtureUse.id`).
 pub const MAX_FIXTURE_USE_ID: usize = 64;
+/// The longest id or name of the built fixture a use came in with, in characters.
+pub const MAX_GROUP_TEXT: usize = 500;
 
 /// A setup's workholding: each fixture's definition checked as a library entry would be
 /// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
@@ -365,6 +367,19 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
             }
             if workholding[..i].iter().any(|w| w.offset == Some(o)) {
                 return Err(format!("`workholding[{i}].offset`: two fixtures in a setup can not run in the same work offset"));
+            }
+        }
+        if let Some(at) = u.config.on.as_ref().and_then(|m| m.at.as_ref()) {
+            solidcraft_cam_fixture::place::rigid(at, "place on the fixture").map_err(|e| format!("`workholding[{i}].config.on.at`: {e}"))?;
+            point("workholding.config.on.at", &at.origin)?;
+        }
+        if let Some(g) = &u.group {
+            let named = |t: &str| !t.trim().is_empty() && t.chars().count() <= MAX_GROUP_TEXT && !t.chars().any(char::is_control);
+            if ![&g.id, &g.assembly, &g.name].into_iter().all(|t| named(t)) {
+                return Err(format!("`workholding[{i}].group`: its id, assembly and name must be text of 1 to {MAX_GROUP_TEXT} characters"));
+            }
+            if g.proshop.as_deref().is_some_and(|l| !solidcraft_cam_fixture::edit::proshop_link_is_valid(l)) {
+                return Err(format!("`workholding[{i}].group.proshop` must be an https:// link"));
             }
         }
         if let Some(at) = &u.at {
@@ -516,6 +531,8 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         | Strategy::Adaptive2d { passes, .. }
         | Strategy::Adaptive3d { passes, .. }
         | Strategy::Parallel3d { passes, .. }
+        | Strategy::Flow3d { passes, .. }
+        | Strategy::Blend3d { passes, .. }
         | Strategy::Scallop3d { passes, .. }
         | Strategy::Pencil3d { passes, .. }
         | Strategy::Contour3d { passes, .. }
@@ -658,9 +675,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 None => Ok(()),
             }
         }
-        Strategy::Drill { holes, cycle, chamfer, break_through, .. } => {
+        Strategy::Drill { holes, cycle, chamfer, break_through, feed_height, .. } => {
             refs("holes", holes)?;
             non_negative_length("break_through", *break_through)?;
+            if let Some(h) = feed_height {
+                positive_length("feed_height", *h)?;
+            }
             match chamfer {
                 Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
                 Some(HoleChamfer::TopDiameter { diameter }) => positive_length("chamfer top diameter", *diameter)?,
@@ -711,6 +731,25 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             finite("angle", *angle)?;
             check_cap(*cap_openings)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
+        }
+        Strategy::Flow3d { faces, passes, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
+        }
+        Strategy::Blend3d { faces, passes, extension, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            if !(extension.is_finite() && *extension >= 0.0) {
+                return Err("`extension` must be a length, 0 or more".into());
+            }
+            check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
         }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces } => check_3d(faces, passes, *tolerance, boundary, surfaces),
@@ -1725,6 +1764,7 @@ mod tests {
             finish_stepover: 0.0,
             tabs: None,
             entry,
+            open_chain: false,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
@@ -1928,7 +1968,7 @@ mod tests {
     #[test]
     fn workholding_is_checked_against_its_stock() {
         use solidcraft_cam_model::{
-            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide, WorkOffset,
+            FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide, WorkOffset,
         };
         let vise = FixtureDef {
             proshop: None,
@@ -1961,11 +2001,11 @@ mod tests {
             on: None,
             parallels: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
-        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None }], &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }], &stock).is_ok());
         // Three vises, one per work offset (a VF-2SS table).
         let three: Vec<FixtureUse> = [(54, None), (55, Some([200.0, 0.0, 0.0])), (56, Some([400.0, 0.0, 0.0]))]
             .into_iter()
@@ -1977,6 +2017,13 @@ mod tests {
             })
             .collect();
         assert!(check_workholding(&three, &stock).is_ok());
+        let group = |proshop: &str, name: &str| FixtureGroup {
+            id: "fx-1".into(),
+            assembly: "two-vises".into(),
+            name: name.into(),
+            proshop: Some(proshop.into()),
+        };
+        assert!(check_workholding(&[FixtureUse { group: Some(group("https://shop", "Two vises")), ..held(plain(), None).remove(0) }], &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
@@ -1987,15 +2034,18 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None }],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None, idle: false, group: None }],
             vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
             vec![
                 FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
                 FixtureUse { id: "vise-2".into(), offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), Some(Frame::IDENTITY)).remove(0) },
             ],
-            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None }; MAX_WORKHOLDING + 1],
-            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None }],
-            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None }],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None }],
+            vec![FixtureUse { idle: true, ..held(plain(), None).remove(0) }],
+            vec![FixtureUse { group: Some(group("https://shop", "")), ..held(plain(), None).remove(0) }],
+            vec![FixtureUse { group: Some(group("http://shop", "Two vises")), ..held(plain(), None).remove(0) }],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }

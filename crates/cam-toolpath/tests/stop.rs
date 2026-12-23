@@ -206,7 +206,12 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
             // What a stopped boolean answers is the caller's to drop: the stop is what it asks.
             Err(_) if flag.load(Ordering::Relaxed) => {}
             Ok(t) => {
-                println!("{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}", if clamped { " (clamps)" } else { "" }, t.moves.len(), t.findings.first());
+                println!(
+                    "{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}",
+                    if clamped { " (clamps)" } else { "" },
+                    t.moves.len(),
+                    t.findings.first()
+                );
                 break;
             }
             Err(e) => panic!("{name}: {e}"),
@@ -242,6 +247,7 @@ fn face_hears_stop() {
 #[test]
 fn contour_hears_stop() {
     let st = |side, stepovers| Strategy::Contour2d {
+        open_chain: false,
         edges: vec![],
         passes: passes(),
         side,
@@ -290,6 +296,7 @@ fn slot_and_trace_hear_stop() {
 #[test]
 fn chamfer_hears_stop() {
     let st = |profile| Strategy::Chamfer2d {
+        open_chain: false,
         edges: vec![],
         width: 0.03 * IN,
         tip_offset: 0.01 * IN,
@@ -305,11 +312,20 @@ fn chamfer_hears_stop() {
 fn hole_strategies_hear_stop() {
     let at = grid(70);
     let holes = at.iter().map(|c| Hole { at: *c, top: 0.0, depth: 0.9 * IN, diameter: Some(0.125 * IN), open_depth: 0.0, standing: None }).collect();
-    let drills = Strategy::Drill { holes: vec![], cycle: DrillCycle::Peck { peck: 0.02 * IN }, chamfer: None, tip_through: false, break_through: 0.0 };
+    let drills = Strategy::Drill {
+        holes: vec![],
+        cycle: DrillCycle::Peck { peck: 0.02 * IN },
+        chamfer: None,
+        tip_through: false,
+        break_through: 0.0,
+        to_stock_bottom: false,
+        feed_height: None,
+    };
     both("drill", drills, &tool(ToolKind::Drill, 0.125 * IN), &Geometry { holes, ..Geometry::default() });
 
     let threads = at.iter().map(|c| ThreadHole { at: *c, top: 0.0, depth: 0.9 * IN, diameter: 0.2 * IN }).collect();
     let mills = Strategy::ThreadMill {
+        feed_at: Default::default(),
         holes: vec![],
         internal: true,
         pitch: IN / 40.0,
