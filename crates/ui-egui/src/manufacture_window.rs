@@ -932,6 +932,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
             w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            w.live.wait = f.wait_for_heights();
             Some(f.draft(&app.session.doc, &program))
         }
         _ => None,
@@ -974,6 +975,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             w.live.clear();
             w.live.took_over = waits;
         }
+    }
+    let in_use = w.live.generating() || w.live.shown().is_some_and(|(_, current)| current);
+    if let Some(Form::Operation(f)) = &mut w.form {
+        f.clear.in_use = in_use;
     }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over.

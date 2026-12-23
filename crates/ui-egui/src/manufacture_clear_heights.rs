@@ -17,6 +17,9 @@ use crate::{SolveApp, length_input};
 /// Heights this close (mm) are the same: less than the boxes show.
 const SAME: f64 = 2e-3;
 
+/// How long the form's toolpath waits for its heights before it is made with the ones it has.
+const WAIT_FOR_HEIGHTS: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// What an answer was asked for: asked again when one of these changes.
 #[derive(Clone, Debug, PartialEq)]
 struct Asked {
@@ -30,6 +33,7 @@ struct Waiting {
     asked: Asked,
     /// [`toolpaths_made`] as it was asked.
     made: u64,
+    since: web_time::Instant,
     slot: Arc<OnceLock<Option<ClearHeights>>>,
     _stop: Arc<StopWhenDropped>,
 }
@@ -51,11 +55,20 @@ pub(crate) struct Held {
     made: u64,
     answer: Option<ClearHeights>,
     waiting: Option<Waiting>,
+    /// The form's toolpath is made, or being made, from the heights as they are.
+    pub(crate) in_use: bool,
 }
 
 impl Held {
     pub(crate) fn answer(&self) -> Option<&ClearHeights> {
         self.answer.as_ref()
+    }
+
+    /// How much longer the form's toolpath should wait for the heights being read: made before they
+    /// are in, it would be made a second time.
+    pub(crate) fn wait(&self) -> Option<std::time::Duration> {
+        let left = WAIT_FOR_HEIGHTS.checked_sub(self.waiting.as_ref()?.since.elapsed())?;
+        (!left.is_zero()).then_some(left)
     }
 
     #[cfg(test)]
@@ -82,9 +95,11 @@ impl Held {
         if !self.asked.as_ref().is_some_and(same_frame) {
             self.answer = None;
         }
-        // The stock left is known once the toolpaths before it are made.
+        // The stock left is known once the toolpaths before it are made. It is never over the raw
+        // stock, so it only brings the retract down: no reason to make a good toolpath again. It is
+        // asked when something else in the form changes.
         let made = toolpaths_made();
-        let for_now = self.answer.as_ref().is_some_and(|a| a.stock == StockRead::RawForNow) && self.made != made;
+        let for_now = !self.in_use && self.answer.as_ref().is_some_and(|a| a.stock == StockRead::RawForNow) && self.made != made;
         if self.asked.as_ref() == Some(&asked) && !for_now {
             return came;
         }
@@ -94,7 +109,7 @@ impl Held {
             let stop = Arc::new(AtomicBool::new(false));
             let set = Arc::clone(&stop);
             if let Some(slot) = crate::manufacture_shop_feeds::beside(ctx, move || job.run(&set).ok()) {
-                self.waiting = Some(Waiting { asked, made, slot, _stop: Arc::new(StopWhenDropped(stop)) });
+                self.waiting = Some(Waiting { asked, made, since: web_time::Instant::now(), slot, _stop: Arc::new(StopWhenDropped(stop)) });
             } else {
                 // As many as may run are out: asked again shortly.
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));

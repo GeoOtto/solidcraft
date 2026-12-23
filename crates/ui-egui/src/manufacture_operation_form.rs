@@ -2164,6 +2164,14 @@ impl OperationForm {
         }
     }
 
+    /// How much longer to wait for the heights being read before the form's toolpath is made;
+    /// `None` when both are typed.
+    pub(crate) fn wait_for_heights(&self) -> Option<std::time::Duration> {
+        let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
+        let ours = filled(&self.clearance, &self.filled.clearance) || filled(&self.retract, &self.filled.retract);
+        self.clear.wait().filter(|_| ours && self.strategy.has_passes())
+    }
+
     /// The clearance and retract over what the engine says stands highest, where nobody typed one
     /// (a box left blank counts, once nobody is `typing`). Returns whether it said.
     pub(crate) fn take_clear(&mut self, doc: &Document, typing: bool) -> bool {
