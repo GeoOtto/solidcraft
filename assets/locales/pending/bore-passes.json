@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam.finding.core_left": "A core {diameter} across is left standing in the middle of this bore.",
+    "ui.cam.finding.core_loose": "A core {diameter} across is left standing in the middle of this bore: it can come loose."
+  },
+  "ar": {
+    "ui.cam.finding.core_left": "تبقى نواة بقطر {diameter} قائمة في وسط هذا التجويف.",
+    "ui.cam.finding.core_loose": "تبقى نواة بقطر {diameter} قائمة في وسط هذا التجويف: قد تنفصل."
+  },
+  "de": {
+    "ui.cam.finding.core_left": "In der Mitte dieser Bohrung bleibt ein Kern mit Ø {diameter} stehen.",
+    "ui.cam.finding.core_loose": "In der Mitte dieser Bohrung bleibt ein Kern mit Ø {diameter} stehen: Er kann sich lösen."
+  },
+  "he": {
+    "ui.cam.finding.core_left": "ליבה בקוטר {diameter} נשארת עומדת במרכז הקידוח הזה.",
+    "ui.cam.finding.core_loose": "ליבה בקוטר {diameter} נשארת עומדת במרכז הקידוח הזה: היא עלולה להשתחרר."
+  },
+  "ja": {
+    "ui.cam.finding.core_left": "この穴の中央に直径 {diameter} の芯が残ります。",
+    "ui.cam.finding.core_loose": "この穴の中央に直径 {diameter} の芯が残ります: 外れるおそれがあります。"
+  },
+  "ko": {
+    "ui.cam.finding.core_left": "이 구멍 가운데에 지름 {diameter}의 심이 남습니다.",
+    "ui.cam.finding.core_loose": "이 구멍 가운데에 지름 {diameter}의 심이 남습니다: 떨어져 나올 수 있습니다."
+  },
+  "vi": {
+    "ui.cam.finding.core_left": "Một lõi đường kính {diameter} còn lại ở giữa lỗ này.",
+    "ui.cam.finding.core_loose": "Một lõi đường kính {diameter} còn lại ở giữa lỗ này: nó có thể rời ra."
+  },
+  "zh": {
+    "ui.cam.finding.core_left": "此孔中间留下直径 {diameter} 的芯。",
+    "ui.cam.finding.core_loose": "此孔中间留下直径 {diameter} 的芯：它可能松脱。"
+  }
+}

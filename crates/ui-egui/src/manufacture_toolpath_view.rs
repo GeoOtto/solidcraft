@@ -614,6 +614,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &write(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &write(*needs)).to_string(),
+        FindingKind::CoreLeft { diameter, loose: true } => tr!("ui.cam.finding.core_loose", diameter = &write(*diameter)).to_string(),
+        FindingKind::CoreLeft { diameter, loose: false } => tr!("ui.cam.finding.core_left", diameter = &write(*diameter)).to_string(),
         FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &write(*lift)).to_string(),
         FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),

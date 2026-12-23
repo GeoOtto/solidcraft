@@ -305,6 +305,10 @@ pub enum Strategy {
     /// then a flat circle at `passes.bottom`, in radial rings `passes.stepover` apart from the
     /// drilled hole (or from solid) out to the wall less `passes.radial_stock_to_leave`.
     /// `finishing_passes` more turns at the full radius, `spring_pass` one repeat there.
+    /// `radial_passes` cuts only that many rings inside a round hole, counted in from the wall
+    /// `passes.stepover` apart (at least 1; None = as many as clear everything from the hole
+    /// already there); a middle left standing is named (`FindingKind::CoreLeft`). Decided
+    /// 2026-12-23 (integrator, comparison part 7).
     /// `direction` is Climb or Conventional (Both is refused). Plan
     /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
     Bore {
@@ -314,6 +318,8 @@ pub enum Strategy {
         passes: Passes,
         #[serde(default)]
         pitch: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radial_passes: Option<u32>,
         #[serde(default = "one_pass")]
         finishing_passes: u32,
         #[serde(default)]

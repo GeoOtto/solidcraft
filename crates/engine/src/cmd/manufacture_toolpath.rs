@@ -1376,6 +1376,9 @@ fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft
     (slots, unread)
 }
 
+/// How far under a hole's foot its floor is looked for (mm).
+const UNDER_FLOOR: f64 = 0.01;
+
 /// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
 /// diameter in `frame`, whether it is a whole cylinder (a closed edge round it), and nothing yet
 /// of what is there before it ([`bore_starts`] fills that from the program).
@@ -1413,7 +1416,11 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
         (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
         _ => false,
     });
-    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, full })
+    // Part metal on the axis just under the wall's foot is the hole's floor.
+    let under = frame.point_out([h.at.x, h.at.y, h.top - h.depth - UNDER_FLOOR]);
+    let floor =
+        internal && matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside));
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full })
 }
 
 /// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,
@@ -1426,7 +1433,8 @@ fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> 
 }
 
 /// Whether operation `oi` of `setup` reads what earlier operations left: an inside bore starts
-/// from the holes earlier drilling cycles made ([`bore_starts`]).
+/// from the holes earlier drilling cycles made, in this setup and in those its stock comes from
+/// ([`bore_starts`]).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
     setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. }))
 }
@@ -1454,8 +1462,35 @@ fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
 /// A drilled hole this much wider than the bore still counts as the bore's own size.
 const SAME_SIZE: f64 = 1e-6;
 
+/// How much smaller all round (mm; .010 in) a hole drilled in an earlier setup is taken to be: the
+/// part was picked up again since, so it is not exactly where the model has it (Verify Vera,
+/// 2026-12-23).
+const PICKED_UP_AGAIN: f64 = 0.254;
+
+/// How far apart (mm) the centres of a bore and a hole drilled in another frame may read, and how
+/// far from parallel (the sine) their axes, and still be one: the arithmetic between frames.
+const SAME_AXIS: f64 = 1e-6;
+
+/// A hole a drilling cycle made, in the frame of the bore that reads it.
+struct Made {
+    at: Vec2,
+    diameter: f64,
+    /// Where its full diameter ends, below and above; `None`: open that way.
+    bottom: Option<f64>,
+    top: Option<f64>,
+}
+
+/// The setups the stock of setup `setup` comes from (`Stock::FromSetup`, followed back), not
+/// itself; none when the chain can't be followed.
+fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<&'a Setup> {
+    let Some(si) = m.setups.iter().position(|x| x.id == setup.id) else { return Vec::new() };
+    let chain = super::manufacture_stock_check::stock_chain(m, si).unwrap_or_default();
+    chain.into_iter().filter(|k| *k != si).filter_map(|k| m.setups.get(k)).collect()
+}
+
 /// What is there before each bore of operation `oi` of `setup` starts. Inside: the largest hole,
-/// no wider than the bore, that a drilling cycle of an earlier operation in the same frame cut
+/// no wider than the bore, that a drilling cycle of an earlier operation in the same frame, or of
+/// a setup the stock comes from (from either side, along the same axis), cut
 /// on the same centre with a drill, reamer or end mill, read from that operation's current
 /// toolpath (made now when missing): its diameter, and the depth it is that wide to. Anything
 /// else (a hole the drill skipped or could not make, a spot drill, an earlier bore that may have
@@ -1489,14 +1524,18 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         return;
     }
     let program = &s.doc.manufacture;
-    // Holes earlier drilling cycles made: centre, diameter, bottom of the full diameter.
-    let mut made: Vec<(Vec2, f64, f64)> = Vec::new();
-    for earlier in setup.operations.iter().take(oi).filter(|o| !o.suppressed) {
+    let mut made: Vec<Made> = Vec::new();
+    let here = setup.operations.iter().take(oi).map(|o| (setup, o));
+    let before = setups_before(program, setup);
+    for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
         if !matches!(strategy_of(earlier), Some(Strategy::Drill { .. })) {
             continue;
         }
-        let Ok(f) = Frame::of_operation(&setup.wcs, earlier) else { continue };
-        if f != *frame {
+        let Ok(f) = Frame::of_operation(&from.wcs, earlier) else { continue };
+        let same_setup = from.id == setup.id;
+        // Along the bore's own axis, one way up or the other.
+        let up = dot(f.z, frame.z);
+        if (same_setup && f != *frame) || len(cross(f.z, frame.z)) > SAME_AXIS {
             continue;
         }
         let Some(tool) = program.tool(&earlier.tool) else { continue };
@@ -1508,20 +1547,34 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             if let MoveKind::Cycle { depth, .. } = &m.kind
                 && let Some(full) = full_diameter_depth(tool, *depth)
             {
-                made.push((Vec2::new(m.to[0], m.to[1]), tool.diameter, m.to[2] - full));
+                let end = [m.to[0], m.to[1], m.to[2] - full];
+                made.push(if same_setup {
+                    Made { at: Vec2::new(end[0], end[1]), diameter: tool.diameter, bottom: Some(end[2]), top: None }
+                } else {
+                    let end = frame.point_in(f.point_out(end));
+                    // Drilled from the other side, the hole is open below and ends above.
+                    let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
+                    Made { at: Vec2::new(end[0], end[1]), diameter: tool.diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
+                });
             }
         }
     }
     for b in &mut g.bores {
         let there = made
             .iter()
-            .filter(|(at, d, _)| (at.x - b.at.x).abs() <= 1e-6 && (at.y - b.at.y).abs() <= 1e-6 && *d <= b.diameter + SAME_SIZE)
-            .max_by(|x, y| x.1.total_cmp(&y.1));
-        if let Some((_, d, bottom)) = there {
+            .filter(|m| {
+                (m.at.x - b.at.x).abs() <= SAME_AXIS
+                    && (m.at.y - b.at.y).abs() <= SAME_AXIS
+                    && m.diameter > 0.0
+                    && m.diameter <= b.diameter + SAME_SIZE
+            })
+            .max_by(|x, y| x.diameter.total_cmp(&y.diameter));
+        if let Some(m) = there {
             // A drill the bore's own size (Bench Ben, #441) is trusted too: only the finishing
             // ring is left to cut.
-            b.start_diameter = Some(d.min(b.diameter));
-            b.start_bottom = Some(*bottom);
+            b.start_diameter = Some(m.diameter.min(b.diameter));
+            b.start_bottom = m.bottom;
+            b.start_top = m.top;
         }
     }
 }
@@ -1774,8 +1827,15 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
         serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
     }
     // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
-    // operation and its tool, more than it reads, never less.
+    // operation and its tool, and the whole of each setup its stock comes from: more than it
+    // reads, never less.
     if reads_earlier(setup, oi) {
+        for before in setups_before(mfg, setup) {
+            serde_json::to_string(before).ok()?.hash(&mut h);
+            for earlier in &before.operations {
+                serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);
+            }
+        }
         for earlier in setup.operations.iter().take(oi) {
             serde_json::to_string(earlier).ok()?.hash(&mut h);
             serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);

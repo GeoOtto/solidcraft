@@ -196,6 +196,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         },
         // The line is not marked on the part.
         FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
+        // A core cut round in solid can come loose (Verify Vera, 2026-12-23).
+        FindingKind::CoreLeft { diameter: 1.4757, loose: true },
         FindingKind::Other,
     ];
     for k in &holds {

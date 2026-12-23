@@ -399,7 +399,15 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
     use solidcraft_cam_model::{CutDirection, ShownMove};
     use solidcraft_cam_toolpath::bore::BoreHole;
     let geo = Geometry {
-        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        bores: vec![BoreHole {
+            at: Vec2::new(30.0, 20.0),
+            diameter: 20.0,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+        }],
         ..Default::default()
     };
     let s = Strategy::Bore {
@@ -407,6 +415,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
@@ -4567,7 +4576,15 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
     let geo = Geometry {
-        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        bores: vec![BoreHole {
+            at: Vec2::new(30.0, 20.0),
+            diameter: 20.0,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+        }],
         ..Default::default()
     };
     let bore = |direction| Strategy::Bore {
@@ -4575,6 +4592,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction,
@@ -5081,7 +5099,15 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
     // within the tool's radius plus the clearance of the clamp: it is skipped whole and named.
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
-    let hole = |x: f64| BoreHole { at: Vec2::new(x, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let hole = |x: f64| BoreHole {
+        at: Vec2::new(x, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+    };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
     let fx = Boxes(vec![clamp], vec![]);
@@ -5090,6 +5116,7 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
