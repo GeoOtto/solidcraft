@@ -13686,6 +13686,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_playback_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
+    crate::manufacture_probe_pick::view(app, ui, &painter, &proj);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
     crate::manufacture_height_view::show(app, ui, &painter, &proj);

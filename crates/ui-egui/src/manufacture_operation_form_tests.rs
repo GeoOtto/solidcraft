@@ -1364,7 +1364,7 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert_eq!(super::offset_name(solidcraft_engine::doc::manufacture::model::WorkOffset::Extended { p: 3 }), "G154 P3");
 
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
-    form.from_stock = true;
+    form.probe_on.choose(1);
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
     assert!(form.stock_alone(), "and the form says so, not that nothing is picked");
     let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
@@ -1374,7 +1374,7 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
     assert!(!form.stock_alone());
     form.probe_kind = kind(ProbeKind::SurfaceZ);
-    form.from_stock = false;
+    form.probe_on.choose(0);
     let st = app.session.world_state().unwrap();
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs;
     form.spindle_rpm = "5000".into();

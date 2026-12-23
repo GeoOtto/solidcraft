@@ -249,6 +249,11 @@ fn answer(ctx: &egui::Context, (setup, stock_box): (Setup, Option<StockBox>), fo
 /// Whether the fixtures are drawn: the eye in the view's corner. On at the start.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
+/// Draws the fixtures again if the eye hid them: a click is about to be asked for on one.
+pub(crate) fn unhide() {
+    HIDDEN.store(false, Ordering::Release);
+}
+
 /// The answer drawn now, without starting any work: for the shown setup when it is in, else the
 /// last one while that is worked out; `None` with no setup or no workholding shown.
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {

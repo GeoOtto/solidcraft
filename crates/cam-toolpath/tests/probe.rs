@@ -35,6 +35,7 @@ fn settings(kind: ProbeKind) -> Probe {
         feed: FEED,
         clearance: RC,
         from_stock: false,
+        picks: Vec::new(),
         update: Default::default(),
         angle: Default::default(),
     }

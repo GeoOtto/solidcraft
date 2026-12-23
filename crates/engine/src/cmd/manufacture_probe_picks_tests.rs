@@ -1,0 +1,223 @@
+//! Clicks on the stock and on a placed vise, and the probings made from them.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use solidcraft_cam_toolpath::probe::EMPTY_FIXTURE_NOTE;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{FixtureConfig, Move, MoveKind, Parallels, Toolpath};
+
+use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
+use super::*;
+
+const NEAR: f64 = 1e-6;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+fn near(a: Point, b: Point) -> bool {
+    a.iter().zip(&b).all(|(a, b)| (a - b).abs() < NEAR)
+}
+
+fn face(name: &str) -> ZeroGeometry {
+    ZeroGeometry::Face { name: name.into() }
+}
+
+fn axis(name: &str) -> ZeroGeometry {
+    ZeroGeometry::Axis { name: name.into() }
+}
+
+/// 60 x 50 x 30, its top at z 0.
+fn blank() -> Stock {
+    Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }
+}
+
+/// On 25 mm parallels, so the 40 mm jaws hold 15 mm of the blank and end at z -15.
+fn on_parallels() -> FixtureConfig {
+    FixtureConfig { parallels: Some(Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() }
+}
+
+/// A 40 x 30 x 20 part in `stock`, held in the test vise when `config` is given, with a probe.
+fn job(stock: Stock, config: Option<FixtureConfig>, dir: &Path) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [10, 10, -25], "body_name": "Part"}));
+    run(&mut s, "cam.setup.create", json!({}));
+    run(
+        &mut s,
+        "cam.tools.add",
+        json!({"tools": [{
+            "id": "P", "number": 24, "length_offset": 24, "diameter_offset": 24,
+            "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,
+            "diameter": 6.0, "corner_radius": 3.0, "tip_angle": null, "flute_length": 30.0,
+            "shoulder_length": 50.0, "body_length": 50.0, "overall_length": 100.0, "shaft_diameter": 6.0,
+            "flutes": 0, "thread_pitch": null, "material": null, "coolant": "off", "holder": null, "presets": []
+        }]}),
+    );
+    let hash = write_vise(dir);
+    let mut su = s.doc.manufacture.setups[0].clone();
+    su.wcs.origin = [0.0; 3];
+    su.stock = stock;
+    su.workholding = config
+        .into_iter()
+        .map(|config| FixtureUse { id: String::new(), def: vise(&hash), config, at: None, offset: None, idle: false, group: None })
+        .collect();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
+    s.cam_fixture_folder = Some(dir.to_string_lossy().into_owned());
+    s
+}
+
+fn setup(s: &Session) -> &Setup {
+    &s.doc.manufacture.setups[0]
+}
+
+fn clicked(s: &Session, on: ProbeOn, from: Point, along: Point) -> ZeroPick {
+    probe_pick(s, setup(s), on, from, along).unwrap().expect("the click meets something")
+}
+
+fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
+    let id = setup(s).id.clone();
+    let op = run(
+        s,
+        "cam.operation.create",
+        json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": [], "picks": picks},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .clone();
+    run(s, "cam.operation.generate", json!({"operation": op}));
+    let t = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    // The part check agrees: no move of it meets the vise.
+    let su = setup(s);
+    let of = |id: &str| id == op.as_str().unwrap();
+    let (op, tool) = (su.operations.iter().find(|o| of(&o.id)).unwrap(), &s.doc.manufacture.tools[0]);
+    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t).unwrap();
+    assert!(hits.is_empty() && unread.is_empty(), "{hits:?} {unread:?}");
+    t
+}
+
+fn cycles(t: &Toolpath) -> Vec<&Move> {
+    t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Probe { .. })).collect()
+}
+
+/// The findings but the plain notes.
+fn faults(t: &Toolpath) -> Vec<&FindingKind> {
+    t.findings.iter().map(|f| &f.kind).filter(|k| !matches!(k, FindingKind::Note { .. })).collect()
+}
+
+fn says_empty(t: &Toolpath) -> bool {
+    let note = FindingKind::note(EMPTY_FIXTURE_NOTE, &[]);
+    t.findings.iter().any(|f| f.kind == note)
+}
+
+#[test]
+fn a_click_on_the_stock_names_its_side_in_the_setups_axes() {
+    let dir = folder();
+    let mut s = job(blank(), None, dir.path());
+    let st = s.world_state().unwrap();
+    let click = |s: &Session, stock: &Stock, from, along| stock_from_click(&st, stock, &setup(s).wcs, from, along).unwrap();
+    let hit = click(&s, &blank(), [20.0, 30.0, 100.0], [0.0, 0.0, -1.0]).unwrap();
+    assert!(hit.geometry == face("+z") && hit.body.is_none() && near(hit.at, [20.0, 30.0, 0.0]), "{hit:?}");
+    let hit = click(&s, &blank(), [200.0, 30.0, -10.0], [-1.0, 0.0, 0.0]).unwrap();
+    assert!(hit.geometry == face("+x") && near(hit.at, [60.0, 30.0, -10.0]), "{hit:?}");
+    assert_eq!(click(&s, &blank(), [200.0, 30.0, 10.0], [-1.0, 0.0, 0.0]), None, "over the top of it");
+    // The bottom is met, and refused for a probe.
+    assert!(probe_pick(&s, setup(&s), ProbeOn::Stock, [20.0, 30.0, -100.0], [0.0, 0.0, 1.0]).unwrap_err().contains("bottom"));
+    // X turned a quarter: the setup's +X side is the one facing the design's +Y.
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.x_axis = [0.0, 1.0, 0.0];
+    let hit = click(&s, &blank(), [-20.0, 100.0, -10.0], [0.0, -1.0, 0.0]).unwrap();
+    assert!(hit.geometry == face("+x") && near(hit.at, [-20.0, 60.0, -10.0]), "{hit:?}");
+    // Round stock and a tube: the round walls answer as axes.
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.x_axis = [1.0, 0.0, 0.0];
+    let bar = Stock::Cylinder { center: [0.0; 3], radius: 25.0, z_min: -30.0, z_max: 0.0 };
+    let hit = click(&s, &bar, [100.0, 0.0, -10.0], [-1.0, 0.0, 0.0]).unwrap();
+    assert!(hit.geometry == axis(ROUND_SIDE) && near(hit.at, [25.0, 0.0, -10.0]), "{hit:?}");
+    let tube = Stock::Tube { center: [0.0; 3], outer_radius: 25.0, inner_radius: 20.0, z_min: -30.0, z_max: 0.0 };
+    let hit = click(&s, &tube, [0.0, 0.0, -10.0], [-1.0, 0.0, 0.0]).unwrap();
+    assert!(hit.geometry == axis(TUBE_HOLE) && near(hit.at, [-20.0, 0.0, -10.0]), "{hit:?}");
+    // Carried from an earlier setup: refused in words.
+    let carried = Stock::FromSetup { setup: "S".into(), cuts: vec![] };
+    assert!(stock_from_click(&st, &carried, &setup(&s).wcs, [0.0; 3], [1.0, 0.0, 0.0]).unwrap_err().contains("earlier setup"));
+}
+
+#[test]
+fn a_click_on_a_vise_names_the_jaw_where_it_stands() {
+    let dir = folder();
+    let s = job(blank(), Some(plain()), dir.path());
+    let su = setup(&s);
+    let click = |from, along| fixture_from_click(&su.workholding, &su.stock, None, &su.wcs, dir.path(), from, along).unwrap();
+    // The moving jaw's face on the blank, at y 50.
+    let hit = click([30.0, 25.0, 5.0], [0.0, 2.0, 0.0]).unwrap();
+    assert!(hit.fixture == "vise" && hit.body == "Moving" && hit.unusable.is_none() && near(hit.at, [30.0, 50.0, 5.0]), "{hit:?}");
+    // Down on the fixed jaw, whose top is at z 10, and between the jaws on the vise's bed.
+    let hit = click([30.0, -10.0, 100.0], [0.0, 0.0, -1.0]).unwrap();
+    assert!(hit.body == "Fixed" && near(hit.at, [30.0, -10.0, 10.0]), "{hit:?}");
+    let hit = click([30.0, 25.0, 100.0], [0.0, 0.0, -1.0]).unwrap();
+    assert!(hit.body == "Body" && near(hit.at, [30.0, 25.0, -30.0]), "{hit:?}");
+    assert_eq!(click([500.0, 25.0, 100.0], [0.0, 0.0, -1.0]), None);
+    // What it picked is drawn there: the bed's outline at z -30.
+    let bed = clicked(&s, ProbeOn::Fixture, [30.0, 25.0, 100.0], [0.0, 0.0, -1.0]);
+    let lines = pick_outlines(&s, su, &[bed]).remove(0).unwrap();
+    assert!(!lines.is_empty() && lines.iter().flatten().all(|q| (q[2] + 30.0).abs() < NEAR), "{lines:?}");
+}
+
+#[test]
+fn a_side_of_the_stock_is_measured_clear_of_the_jaws() {
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    // Its +X side, at x 60: the ball starts 3 + 5.08 off it, 7 under the top.
+    let side = clicked(&s, ProbeOn::Stock, [200.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
+    let t = probed(&mut s, "surface_x", &[side]);
+    assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -7.0]), "{t:?}");
+    // The vise was read and checked, so it is not named as unchecked.
+    assert_eq!(faults(&t), Vec::<&FindingKind>::new());
+    // Over the jaws, which end at z -15: the +Y side is reached above them.
+    let back = clicked(&s, ProbeOn::Stock, [30.0, 200.0, -5.0], [0.0, -1.0, 0.0]);
+    let t = probed(&mut s, "surface_y", std::slice::from_ref(&back));
+    assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [30.0, 58.08, -7.0]) && faults(&t).is_empty(), "{t:?}");
+    // Held by all of the jaws, which then stand 10 over the blank: it can't be, and is said.
+    let mut s = job(blank(), Some(plain()), dir.path());
+    let t = probed(&mut s, "surface_y", &[back]);
+    assert!(cycles(&t).is_empty() && faults(&t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{t:?}");
+}
+
+#[test]
+fn a_vise_is_measured_where_its_jaws_are() {
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    // The top of the fixed jaw, beside the blank: clear with the blank in.
+    let top = clicked(&s, ProbeOn::Fixture, [30.0, -10.0, 100.0], [0.0, 0.0, -1.0]);
+    let t = probed(&mut s, "surface_z", &[top]);
+    assert!(cycles(&t).len() == 1 && !says_empty(&t) && faults(&t).is_empty(), "{t:?}");
+    // The middle between the jaws: the blank is there, so it is made for the empty vise and said.
+    let fixed = clicked(&s, ProbeOn::Fixture, [30.0, 25.0, -20.0], [0.0, -1.0, 0.0]);
+    let moving = clicked(&s, ProbeOn::Fixture, [30.0, 25.0, -20.0], [0.0, 1.0, 0.0]);
+    let t = probed(&mut s, "pocket_y", &[fixed.clone(), moving.clone()]);
+    assert!(cycles(&t).len() == 1 && (cycles(&t)[0].to[1] - 25.0).abs() < NEAR && says_empty(&t), "{t:?}");
+    // A 40 wide blank: the moving jaw closes to it, and the same picks follow.
+    let narrow = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 40.0, 0.0], tenon: None };
+    let mut s = job(narrow, Some(on_parallels()), dir.path());
+    let t = probed(&mut s, "pocket_y", &[fixed.clone(), moving.clone()]);
+    assert!(cycles(&t).len() == 1 && (cycles(&t)[0].to[1] - 20.0).abs() < NEAR, "{t:?}");
+    // The vise taken out, or its jaw no longer there: never the old place, and why is said.
+    let mut s = job(blank(), None, dir.path());
+    let t = probed(&mut s, "surface_y", std::slice::from_ref(&fixed));
+    assert!(
+        t.moves.is_empty() && matches!(&t.findings[0].kind, FindingKind::NotMade { why, .. } if why.contains("no longer in this setup")),
+        "{t:?}"
+    );
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let gone = ZeroPick::Fixture { fixture: "vise".into(), body: "Riser".into(), geometry: face("Riser:face:0") };
+    let t = probed(&mut s, "surface_y", &[gone, fixed]);
+    assert!(cycles(&t).len() == 1 && faults(&t).iter().any(|k| matches!(k, FindingKind::PickLeftOut { why, .. } if why.contains("Riser"))), "{t:?}");
+}
+
+#[test]
+fn a_body_as_the_stock_is_measured_on_its_own_faces() {
+    let dir = folder();
+    let mut s = job(blank(), None, dir.path());
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "operation": "new_body", "body_name": "Blank"}));
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = Stock::Body { body: "Blank".into(), also: vec![] };
+    let side = clicked(&s, ProbeOn::Stock, [200.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
+    let t = probed(&mut s, "surface_x", &[side]);
+    assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -7.0]) && faults(&t).is_empty(), "{t:?}");
+}
