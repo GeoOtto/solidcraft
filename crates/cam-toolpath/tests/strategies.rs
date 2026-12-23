@@ -3650,7 +3650,8 @@ fn a_contour_roughs_in_steps_at_every_depth_and_finishes_at_the_final_one() {
         contour::contour(&K, &geo.regions, Cutter { radius: r, centre_cutting: None }, Side::Outside, &passes(0.0, -5.0, 2.5, 2.0), &f, Stop::NEVER)
             .unwrap();
     // Its second depth comes down at rapid to just over the first: the tool has been there.
-    let plain = solidcraft_cam_toolpath::entry::rapids_down(plain, &solidcraft_cam_toolpath::entry::ClearEntry::of(&tool(), Some(1.0)).unwrap());
+    let plain =
+        solidcraft_cam_toolpath::entry::rapids_down(&plain, &solidcraft_cam_toolpath::entry::ClearEntry::of(&tool(), Some(1.0), 0.0, 0.0).unwrap());
     assert!(plain.iter().any(|m| m.kind == MoveKind::Rapid && (m.to[2] + 2.5 - 0.508).abs() < 1e-9));
     assert_eq!(generate(&K, &setup(), &op(one), &tool(), &geo).unwrap().moves, plain);
 }
@@ -5981,4 +5982,34 @@ fn a_descent_rapids_down_over_floor_already_cut_and_never_into_stock() {
             assert!(been, "{name}: the holder is rapided down at {:?}", m.to);
         }
     }
+}
+
+#[test]
+fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
+    // Verify Vera, 2026-12-23. Four levels 4 deep, a contour with no lead: every descent is at
+    // one point on the wall it has just finished, so it is fed. With stock left on, with a lead,
+    // or on a rough pass the next one cuts past, it comes down at rapid.
+    let geo = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
+    let rapids = |lead: f64, leave: f64, stepovers: u32, t: &Tool| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: Passes { lead_radius: lead, radial_stock_to_leave: leave, ..passes(0.0, -16.0, 4.0, 4.0) },
+            side: Side::Outside,
+            stepovers,
+            finish_passes: 0,
+            finish_stepover: 0.5,
+            tabs: None,
+            entry: None,
+        };
+        let moves = generate(&K, &setup(), &op(s), t, &geo).unwrap().moves;
+        moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 0.0).count()
+    };
+    assert_eq!(rapids(0.0, 0.0, 1, &tool()), 0);
+    assert_eq!(rapids(0.0, 0.3, 1, &tool()), 3);
+    assert_eq!(rapids(2.0, 0.0, 1, &tool()), 3);
+    assert_eq!(rapids(0.0, 0.0, 2, &tool()), 3);
+    // Flutes shorter than a level leave metal over them: nothing it cut is open.
+    let mut stub = tool();
+    stub.flute_length = 3.0;
+    assert_eq!(rapids(2.0, 0.3, 2, &stub), 0);
 }

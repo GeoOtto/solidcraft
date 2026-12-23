@@ -1119,8 +1119,8 @@ fn made<K: Regions>(
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
-        | Strategy::Adaptive2d { passes, .. } => match entry::ClearEntry::of(tool, stock_top.map(|top| top.max(passes.top))) {
-            Some(e) => entry::rapids_down(moves, &e),
+        | Strategy::Adaptive2d { passes, .. } => match entry::ClearEntry::of(tool, stock_top, passes.top, passes.radial_stock_to_leave) {
+            Some(e) => entry::rapids_down(&moves, &e),
             None => moves,
         },
         _ => moves,
