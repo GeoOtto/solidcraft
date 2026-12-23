@@ -229,7 +229,7 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         (pick(std::slice::from_ref(&edge), Geometry::Edges), pick(&all, Geometry::Floors), pick(&all, Geometry::Holes))
     };
     for &choice in StrategyChoice::ALL {
-        if choice == StrategyChoice::Probe {
+        if choice.is_probe() {
             continue; // needs a probe: its own test
         }
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
@@ -1236,19 +1236,41 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
     assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
 
-    // A bore can correct the tool that cut it instead: the tool is named, with its null band.
-    back.probe_update = 1;
+    // Probe Geometry on the same bore checks its size (George, 2026-12-22: the plain use), and
+    // changes nothing on the control.
+    let picked = back.geometry.clone();
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::ProbeGeometry);
+    assert_eq!((back.probe_kind, back.geometry.len()), (8, 0));
+    back.geometry = picked;
+    back.tool = "probe6".into();
+    let update = |f: &OperationForm, app: &SolveApp| f.command(&app.session.doc).unwrap().1["kind"]["update"].clone();
+    let u = update(&back, &app);
+    assert_eq!(u["set"], "check_size");
+    assert!((u["tolerance"].as_f64().unwrap() - 0.127).abs() < 1e-9, ".005 in");
+    // Or it corrects the tool that cut it: the tool is named, past .010 in the machine stops.
+    back.probe_corrects = true;
     assert_eq!(back.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_probe_update_no_tool"));
     back.probe_update_tool = "em10".into();
     back.probe_null_band = "0.001".into();
+    back.probe_stock_left = "0.005".into();
     let (id, params) = back.command(&app.session.doc).unwrap();
-    assert_eq!(params["kind"]["update"]["set"], "tool_offset");
-    assert_eq!(params["kind"]["update"]["tool"], "em10");
-    assert!((params["kind"]["update"]["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    let u = &params["kind"]["update"];
+    assert_eq!((u["set"].as_str(), u["tool"].as_str()), (Some("tool_offset"), Some("em10")));
+    assert!((u["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    assert!((u["limit"].as_f64().unwrap() - 0.254).abs() < 1e-9);
+    assert!((params["kind"]["stock_left"].as_f64().unwrap() - 0.127).abs() < 1e-9);
     run(&mut app, id, params);
     let p = program(&mut app);
     let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    assert_eq!((again.probe_update, again.probe_update_tool.as_str(), again.probe_null_band.as_str()), (1, "em10", "0.001 in"));
+    assert_eq!((again.strategy, again.probe_corrects), (StrategyChoice::ProbeGeometry, true));
+    assert_eq!(
+        [&again.probe_update_tool, &again.probe_null_band, &again.probe_limit, &again.probe_stock_left].map(String::as_str),
+        ["em10", "0.001 in", "0.01 in", "0.005 in"]
+    );
+    // A rectangle is two sizes: they are checked, never both corrected.
+    back.probe_kind = 2;
+    assert_eq!(update(&back, &app)["set"], "check_size");
+    back.probe_kind = 8;
     // Print result: off on a new operation and left out of the file; a choice is saved and read back.
     assert_eq!(again.probe_print, solidcraft_engine::doc::manufacture::model::ProbePrint::Off);
     assert!(back.command(&app.session.doc).unwrap().1["kind"].get("print").is_none(), "off is left out");
@@ -1262,11 +1284,14 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
         solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent
     );
     back.probe_print = solidcraft_engine::doc::manufacture::model::ProbePrint::Off;
-    // Any other type sets the work offset, whatever the choice was left at; the corners are offered.
+    // Probe sets the work offset, whatever Probe Geometry was left at; the corners are offered.
+    let picked = back.geometry.clone();
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::Probe);
+    back.geometry = picked;
     back.probe_kind = 1;
     let (_, params) = back.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["probe"], "corner_external");
-    assert!(params["kind"].get("update").is_none());
+    assert!(params["kind"].get("update").is_none() && params["kind"].get("stock_left").is_none());
     back.probe_kind = 14;
     assert_eq!(back.command(&app.session.doc).unwrap().1["kind"]["probe"], "corner_internal");
 
@@ -1275,6 +1300,30 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     let probe_tool: solidcraft_engine::doc::manufacture::model::Tool = serde_json::from_value(probe_tool).unwrap();
     back.switch_strategy(&app.session.doc, Some(&probe_tool), StrategyChoice::Pocket);
     assert_eq!((back.tool.as_str(), back.geometry.len()), ("", 0));
+}
+
+/// Correcting the tool starts on the last cut before the probe: its tool, and the stock it left
+/// (George, 2026-12-22: probe after the semi-finish, then finish with the same end mill).
+#[test]
+fn probe_geometry_starts_on_the_last_cut_before_it() {
+    let (mut app, setup) = job();
+    let edge = level_edges(&app, &setup).remove(0);
+    let edges = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs
+    };
+    let p = program(&mut app);
+    let geometry = |p: &Value, app: &SolveApp| OperationForm::new(&app.session.doc, p, &setup, StrategyChoice::ProbeGeometry);
+    assert_eq!(super::last_cut(&super::program_of(&p), &geometry(&p, &app)), None);
+    let mut sfn = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    sfn.geometry = edges;
+    sfn.radial_stock = "0.127 mm".into();
+    let (id, params) = sfn.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let (tool, left) = super::last_cut(&super::program_of(&p), &geometry(&p, &app)).unwrap();
+    assert_eq!(tool, "em10");
+    assert!((left - 0.127).abs() < 1e-9, "{left}");
 }
 
 #[test]

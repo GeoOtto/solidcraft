@@ -1156,7 +1156,7 @@ pub const SECTIONS: &[Section] = &[
         promoted: 3,
         ids: &["cam.operation.adaptive3d", "cam.operation.parallel", "cam.operation.steep_shallow"],
     },
-    Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 1, ids: &["cam.operation.probe"] },
+    Section { tab: "MANUFACTURE", panel: "PROBING", promoted: 2, ids: &["cam.operation.probe", "cam.operation.probe_geometry"] },
     // Part checks (George, 2026-12-09): the smallest inside radius, and what the tool reaches.
     Section { tab: "MANUFACTURE", panel: "INSPECT", promoted: 2, ids: &["cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows"] },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.import", "cam.fixtures.library", "cam.operation.manual_nc"] },

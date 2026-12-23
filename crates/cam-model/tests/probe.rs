@@ -4,7 +4,9 @@
 //! Every test uses a 6 mm stylus (r = 3), the shop's Q = 10.16 (0.4 in) and R = 5.08 (0.2 in).
 
 use solidcraft_cam_model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
-use solidcraft_cam_model::{DEFAULT_CORRECTION_LIMIT, Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Strategy};
+use solidcraft_cam_model::{
+    DEFAULT_CORRECTION_LIMIT, Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Strategy,
+};
 
 const R: f64 = 3.0;
 const Q: f64 = 10.16;

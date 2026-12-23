@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
+use model::{Coolant, DEFAULT_SIZE_TOLERANCE, Operation, OperationKind, ProbeUpdate, Setup, Stock, Tool, Wcs, WorkOffset};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
@@ -1096,7 +1096,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Contour3d { .. } => "Contour",
         S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
-        S::Probe(_) => "Probe",
+        S::Probe(p) if p.update == ProbeUpdate::WorkOffset => "Probe",
+        S::Probe(_) => "Probe Geometry",
         S::Scribe { .. } => "Scribe",
         S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
@@ -1136,6 +1137,7 @@ pub const OPERATION_TYPES: &[(&str, &str, &str)] = &[
     ("cam.operation.bore", "bore", "Bore"),
     ("cam.operation.trace", "trace", "Trace"),
     ("cam.operation.probe", "probe", "Probe"),
+    ("cam.operation.probe_geometry", "probe", "Probe Geometry"),
     ("cam.operation.engrave", "engrave", "Engrave"),
     ("cam.operation.adaptive3d", "adaptive3d", "3D Adaptive"),
     ("cam.operation.parallel", "parallel3d", "Parallel"),
@@ -1166,6 +1168,10 @@ fn typed_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Valu
         }
         Some(t) if t == tag => {}
         Some(t) => return Err(bad(cmd, format!("`kind` is a {t} operation: use cam.operation.create or this type's own command"))),
+    }
+    // Probe Geometry measures a size: with nothing said it only checks it.
+    if cmd == "cam.operation.probe_geometry" {
+        strategy.entry("update").or_insert_with(|| json!({"set": "check_size", "tolerance": DEFAULT_SIZE_TOLERANCE}));
     }
     create_operation(cmd, s, &p)
 }
@@ -1198,6 +1204,7 @@ typed_operations! {
     "cam.operation.bore", "Bore", "cam_bore", operation_bore;
     "cam.operation.trace", "Trace", "cam_trace", operation_trace;
     "cam.operation.probe", "Probe", "cam_probe", operation_probe;
+    "cam.operation.probe_geometry", "Probe Geometry", "cam_probe_geometry", operation_probe_geometry;
     "cam.operation.adaptive3d", "3D Adaptive", "cam_adaptive_3d", operation_adaptive3d;
     "cam.operation.parallel", "Parallel", "cam_parallel", operation_parallel;
     "cam.operation.steep_shallow", "Steep and Shallow", "cam_steep_shallow", operation_steep_shallow;
