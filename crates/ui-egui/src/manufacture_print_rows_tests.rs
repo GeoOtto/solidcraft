@@ -345,8 +345,10 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let image = drawn.expect("the page is drawn");
-    let panel = h.app.shell.content.map(|c| crate::shell::workspace_content(&h.app, c)).expect("the free space");
-    assert!(image.right() <= panel.right(), "the print is beside its list, not over it: {image:?} {panel:?}");
+    let frame = h.app.universal_panel_frame().expect("panels");
+    let list = frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts").expect("the list is docked");
+    let list = crate::panel_runtime::egui_rect(list.outer);
+    assert!(image.right() <= list.left(), "the print is beside its list, not over it: {image:?} {list:?}");
     let (pages, bytes) = crate::manufacture_print_view::kept_pages();
     assert!(pages == 1 && bytes > 0, "the drawn page is kept while the view is open");
 
