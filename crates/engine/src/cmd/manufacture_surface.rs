@@ -112,10 +112,16 @@ pub(crate) fn generate_3d_with(
     fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
-    let stopped = stop.flag();
-    match make_3d(st, setups, setup, op, tool, stock, fixtures, stop) {
-        Err(why) if !stopped.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) => Ok(Some((nothing_made(op, tool, &why), Vec::new()))),
-        other => other,
+    let flag = stop.flag();
+    let made = make_3d(st, setups, setup, op, tool, stock, fixtures, stop);
+    // Asked for after the strategy answers too: a kernel call stopped halfway answers as if it had
+    // found nothing or could not, and either would read as a finished toolpath with nothing in it.
+    let stopped = flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
+    match made {
+        Ok(None) => Ok(None),
+        _ if stopped => Err(solidcraft_cam_surface::SurfaceError::Cancelled.to_string()),
+        Err(why) => Ok(Some((nothing_made(op, tool, &why), Vec::new()))),
+        made => made,
     }
 }
 
@@ -443,6 +449,7 @@ fn make_3d(
     // And over the fixtures by the axial avoid distance (George, 2026-12-16: fixtures avoided
     // by default by the setup's avoid distances).
     let link_z = match fixtures {
+        // Those the operation ignores too: its cuts are not kept off them, its links go over them.
         Some(f) => solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, link_z),
         None => link_z,
     };
@@ -487,9 +494,10 @@ fn make_3d(
                 .then(|| FindingKind::note(solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE, &[*optimal_load, most]));
             // (A load typed as exactly the most can come out a rounding past it.)
             let ae = if optimal_load.is_finite() && *optimal_load > most && cutter.radius > 0.0 { most } else { *optimal_load };
-            // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
-            let over = fixtures.and_then(|f| f.top().filter(|t| t.is_finite()).map(|t| t + f.avoid().axial));
-            let retract_height = over.map_or(passes.retract_height, |o| passes.retract_height.max(o));
+            // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`), those the
+            // operation ignores included.
+            let retract_height =
+                fixtures.map_or(passes.retract_height, |f| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, passes.retract_height));
             let clearance_height = passes.clearance_height.max(retract_height);
             let s = Rough3d {
                 top: passes.top,
@@ -551,6 +559,8 @@ fn make_3d(
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
+            let corner = if tool.kind == ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
+            found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, corner));
             (got.moves, found)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
@@ -728,7 +738,7 @@ fn make_3d(
             let (kept, taken) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge)
                 .map_err(|e| e.to_string())?;
             findings.extend(taken);
-            kept
+            solidcraft_cam_toolpath::keep_clear::raise_low_hops(&Solidcore, f, tool, kept, link_z).map_err(|e| e.to_string())?
         }
         _ => moves,
     };
@@ -1723,6 +1733,32 @@ pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, 
     through
 }
 
+/// Where `moves` come straight down, rapid or fed, from above the stock within `radius` into it:
+/// the point at the stock's top and how deep under it they go (mm), once for each move that ends
+/// lower. A descent that starts under the stock's top is inside what is already cut. Read over
+/// the tool's whole disc, so the ring a pilot leaves counts, and so does an open hole's own wall
+/// where it stands within the stock's skin and [`WALL_LEFT`] of the tool.
+pub(crate) fn comes_down_through(moves: &[Move], tops: &StockTops<'_>, radius: f64) -> Vec<([f64; 3], f64)> {
+    let mut through = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    // Where the descent it is on began.
+    let mut from = f64::INFINITY;
+    for m in moves.iter().filter(|m| !m.kind.is_marker()) {
+        let to = m.to;
+        let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+        if !(straight && at.replace(to).is_none_or(|p| (to[0] - p[0]).hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2])) {
+            at = Some(to);
+            from = to[2];
+        } else if let Some(Some(top)) = tops.near_whole(to[0], to[1], radius)
+            && to[2] < top
+            && from >= top
+        {
+            through.push(([to[0], to[1], top], top - to[2]));
+        }
+    }
+    through
+}
+
 /// Finishing passes (Parallel, Steep and shallow, 3D Contour) are planned against the part
 /// alone: each comes down at a rapid to [`PLUNGE_FROM`] over its first point, which can be deep
 /// inside stock no roughing has taken yet (Sid, 2026-12-10: 195 rapids into the stock on
@@ -1778,13 +1814,29 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             // goes down to over that floor and the rest is fed at the start itself: beside a boss
             // the feed never starts over the boss's top (Bill's run, 2026-12-23).
             let over = start_over(to, floor);
+            let ahead = src.get(i + 1..).unwrap_or(&[]);
+            let column = |p: [f64; 3]| {
+                clear_column(tops, p, over, ahead, radius, clearance).or_else(|| column_beside(tops, p, over, radius, clearance)).map(|c| (p, c))
+            };
+            // A low hop can end too low over a face beside the step to go across to the column:
+            // it goes up over that face first, where that is quicker than feeding all the way
+            // down through air (the engine's test of a finish from the side, 2026-12-23: .52 in
+            // at the plunge feed at every pass).
+            let from_higher = || {
+                let round = coming_down(radius, clearance).beside(BESIDE[BESIDE.len() - 1].min(0.5 * radius));
+                let high = floor_over(tops.near_whole(to[0], to[1], round), clearance) + OVER_FLOOR;
+                let quicker = 2.0 * hop::move_time(high - p[2], hop::LIFT_RAPID) < (p[2] - over[2]) / plunge_feed;
+                if high.is_finite() && high > p[2] && quicker { column([p[0], p[1], high]) } else { None }
+            };
             if over[2] < whole.min(p[2])
                 && from.is_some()
-                && let Some((q, back)) = clear_column(tops, p, over, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
-                    .or_else(|| column_beside(tops, p, over, radius, clearance))
+                && let Some((cross, (q, back))) = column(p).or_else(from_higher)
             {
                 fed.changed += 1;
-                out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
+                if cross[2] > p[2] {
+                    out.push(Move { to: cross, ..m.clone() });
+                }
+                out.push(Move { to: [q[0], q[1], cross[2]], ..m.clone() });
                 out.push(Move { to: [q[0], q[1], over[2]], ..m.clone() });
                 out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed, role: MoveRole::LeadIn, ..m.clone() }));
                 if over[2] > to[2] {

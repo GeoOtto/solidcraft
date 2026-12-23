@@ -67,6 +67,11 @@ pub trait Fixtures {
     fn avoid(&self) -> FixtureAvoid {
         FixtureAvoid::DEFAULT
     }
+    /// The fixtures the operation ignores, as [`Fixtures`] of their own (their `unchecked`: those
+    /// that could not be read): cuts are not kept off them, links still go over or past them.
+    fn ignored(&self) -> Option<&dyn Fixtures> {
+        None
+    }
     /// The setup's other part bodies (not the ones the operation's picks are on), kept off with
     /// the fixtures but by [`Fixtures::part_stock`] instead of the avoid distances: a part body
     /// may stand against the picked one, so only a cut into it is left out.
@@ -180,6 +185,9 @@ impl Fixtures for Surroundings<'_> {
     fn avoid(&self) -> FixtureAvoid {
         self.fixtures.map_or(FixtureAvoid::DEFAULT, |f| f.avoid())
     }
+    fn ignored(&self) -> Option<&dyn Fixtures> {
+        self.fixtures.and_then(|f| f.ignored())
+    }
     fn parts(&self) -> &[Obstacle] {
         self.parts
     }
@@ -195,11 +203,14 @@ impl Fixtures for Surroundings<'_> {
 }
 
 /// The height every link and rapid must stay at or above: over the tallest fixture by the axial
-/// avoid distance, and over the highest other part body by [`PART_CLEAR_OVER`].
+/// avoid distance, the ones the operation ignores included, and over the highest other part body
+/// by [`PART_CLEAR_OVER`].
 fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
     let over = fixtures.top().filter(|t| t.is_finite()).map(|t| t + avoid_of(fixtures).axial);
     let parts = fixtures.parts().iter().map(|o| o.top + PART_CLEAR_OVER).filter(|t| t.is_finite());
-    over.into_iter().chain(parts).reduce(f64::max)
+    // Those the operation ignores too: its cuts are not kept off them, its links go over them.
+    let ignored = fixtures.ignored().and_then(clear_height);
+    over.into_iter().chain(parts).chain(ignored).reduce(f64::max)
 }
 
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the

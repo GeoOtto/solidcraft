@@ -56,7 +56,7 @@ pub const MAX_WALL_SKIN_WITH_SECTION: f64 = 0.6;
 /// The wall skin allowed for: the stock's `own` and the section's `spread` together, or none
 /// when the stock names none, its own is above [`MAX_WALL_SKIN`], or the two together are above
 /// [`MAX_WALL_SKIN_WITH_SECTION`].
-fn wall_skin_allowed(own: f64, spread: f64) -> f64 {
+pub(crate) fn wall_skin_allowed(own: f64, spread: f64) -> f64 {
     if own > 0.0 && own <= MAX_WALL_SKIN && own + spread <= MAX_WALL_SKIN_WITH_SECTION { own + spread } else { 0.0 }
 }
 /// The skin allowed for, of the reader's bound: all of it, or none above [`MAX_SKIN`].
@@ -240,6 +240,24 @@ fn left_on_floors(zs: &[f64], s: &Rough3d) -> Option<(f64, f64)> {
         }
     }
     worst
+}
+
+/// What stands between the passes on a flat floor `moves` cut, where the side load is wider than
+/// the flat of the tool's end (its corner radius `corner`, the radius for a ball): 2D Adaptive's
+/// own note ([`crate::adaptive::FLOOR_RIDGE_NOTE`]). Not said for a floor asked to keep stock: a
+/// finishing pass takes the ridges with it.
+#[must_use]
+pub fn floor_ridges(moves: &[Move], s: &Rough3d, radius: f64, corner: f64) -> Option<Finding> {
+    use crate::adaptive::{FLOOR_RIDGE_LEAST, FLOOR_RIDGE_NOTE, floor_ridge};
+    let ridge = floor_ridge(radius, corner, s.ae);
+    if ridge <= FLOOR_RIDGE_LEAST {
+        return None;
+    }
+    // A level over a floor stands just off it.
+    let off = (FLAT_ABOVE + 0.5) * s.tolerance;
+    let on_floor = |z: f64| s.floors.iter().any(|[floor, left]| left - floor < FLOOR_RIDGE_LEAST && z >= floor - 1e-6 && z <= left + off);
+    let cut = moves.iter().find(|m| !m.kind.is_marker() && !matches!(m.kind, MoveKind::Rapid) && on_floor(m.to[2]))?;
+    Some(Finding { at: cut.to, kind: FindingKind::note(FLOOR_RIDGE_NOTE, &[ridge]) })
 }
 
 /// The step-up heights between a level at `low` and the one above at `high`, from the bottom up:
@@ -1045,6 +1063,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         };
         let mut left_at = None;
         let mut unsafe_at = None;
+        // Where a piece was too tight to get into.
+        let mut tight: Option<[f64; 2]> = None;
         // The same for every outline tried: worked out once, when first wanted.
         let mut beside: Option<Option<Beside>> = None;
         for (k, &slack) in slacks.iter().enumerate() {
@@ -1107,8 +1127,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                     Ok(Some((zone, air, left))) => (zone, Some(air), Some(left)),
                     // Nothing, or only slivers, to cut: done, but the seed stays the level below's
                     // (a sliver left here is still there for the next step-up level to see).
+                    // One a finer outline found too tight to get into is still named: this outline
+                    // only shrank it to a sliver.
                     Ok(None) => {
                         out.done = true;
+                        out.missed = tight.map(|p| [p[0], p[1], z]);
                         break;
                     }
                     // A refused boolean: the coarser outline.
@@ -1169,6 +1192,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
                 Err(e @ ToolpathError::Parameter { .. }) => return Err(e.into()),
+                // Too tight to get into: named there, not where the level's outline happens to start.
+                Err(ToolpathError::NoEntry { x, y, .. }) => {
+                    tight = Some([x, y]);
+                    sums.lap(&mut t, "no room for the entry: coarser outline tried");
+                }
                 // A kernel refusal or a piece too small: try a coarser outline.
                 Err(_) => sums.lap(&mut t, "clearing refused: coarser outline tried"),
             }
@@ -1179,11 +1207,11 @@ impl<K: Regions + Sync> Job<'_, K> {
         // one up starts from the same cleared area.
         if !out.done && seed.is_some() {
             out.done = true;
-            out.missed = unsafe_at.or(left_at.map(|p| [p[0], p[1], z]));
+            out.missed = unsafe_at.or(tight.or(left_at).map(|p| [p[0], p[1], z]));
         } else if !out.done {
             if let Some(p) = unsafe_at {
                 out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
-            } else if let Some(p) = left_at {
+            } else if let Some(p) = tight.or(left_at) {
                 out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
             }
         }

@@ -709,6 +709,47 @@ fn an_openings_top_edge_never_cuts_the_ledge_below_it() {
     }
 }
 
+/// A boss standing in the opening is kept as well as the ledge round it: picked by the top edge,
+/// the tool goes all the way round the boss between the two (Verify Vera, 2026-12-23).
+#[test]
+fn an_openings_top_edge_keeps_the_boss_and_the_ledge_inside_it() {
+    let inch = 25.4;
+    // 1.6 in square down to the middle, 1.4 in square on down to a .1 in floor, about (1.0, 1.0) in.
+    let (mut s, setup) = block_with_openings(&[([0.2, 0.2], 1.6, 0.5, 1.0), ([0.3, 0.3], 1.4, 0.1, 0.5)]);
+    let (floor, boss_top) = (0.1 * inch, 0.9 * inch);
+    // The boss: .3 in square on the floor, its top .1 in under the picked edge.
+    let (near, far) = (0.85 * inch, 1.15 * inch);
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": far - near, "width": far - near, "height": boss_top - floor, "corner": [near, near, floor],
+               "operation": "join", "targets": ["Part"]}),
+    );
+    let top = level_edge_at(&s, 0.2 * inch, inch);
+    for strategy in EDGE_STRATEGIES {
+        let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&top], (inch, floor));
+        assert_eq!(left_out(&found), Vec::<String>::new(), "{strategy:?}: {found:?}");
+        let half = 0.7 * inch - 5.0;
+        for (got, want) in reach.expect("cut").into_iter().zip([inch - half, inch + half, inch - half, inch + half]) {
+            assert!((got - want).abs() < 0.02, "{strategy:?}: {reach:?}");
+        }
+        let op = s.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+        let (mut at, mut closest): (Option<[f64; 3]>, f64) = (None, f64::INFINITY);
+        for m in moves_of(&mut s, &op).iter().filter(|m| !m.kind.is_marker()) {
+            // A straight move is read along its length, an arc at its end.
+            let from = at.replace(m.to).filter(|_| matches!(m.kind, MoveKind::Linear | MoveKind::Rapid)).unwrap_or(m.to);
+            for k in 0..=50 {
+                let [x, y, z] = [0, 1, 2].map(|i| from[i] + (m.to[i] - from[i]) * f64::from(k) / 50.0);
+                if z < boss_top - 1e-6 {
+                    let out = |v: f64| (near - v).max(v - far).max(0.0);
+                    closest = closest.min(out(x).hypot(out(y)));
+                }
+            }
+        }
+        assert!((closest - 5.0).abs() < 0.02, "{strategy:?}: the tool's center comes within {closest} mm of the boss");
+    }
+}
+
 /// A blind pocket named by an edge, its top or its floor's, is the pocket: cut over its whole
 /// floor, from outside too. A bottom set below that floor is said, and nothing is cut.
 #[test]
@@ -2139,6 +2180,55 @@ fn a_chamfer_picked_at_two_heights_cuts_each_loop_at_its_own() {
     assert!((lower - (high - 0.5)).abs() < 1e-6, "the lower step cut at {lower}, the higher at {high}");
 }
 
+#[test]
+fn a_chamfer_picked_at_two_heights_leaves_the_pockets_foot() {
+    // George (2026-12-07): picks at several heights were all cut at the first pick's. The hole's
+    // top edge (Z 20) and the top edge of a wider base under the plate (Z 0) in one chamfer: the
+    // hole's rim is cut 20 - d down and the base's outline 0 - d. The pocket floor's edge (Z 15)
+    // is at the foot of a wall, where a chamfer would cut the wall: it is left, and said in red.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 5, "corner": [-10, -10, -5], "operation": "join", "targets": ["Part"]}));
+    let mut mill = end_mill("T2");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let edge = |s: &Session, on: &dyn Fn(&Vec3) -> bool| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let rim = edge(&s, &|p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6);
+    let base = edge(&s, &|p| p.z.abs() < 1e-9 && (p.y + 10.0).abs() < 1e-9);
+    let floor = edge(&s, &|p| (p.z - 15.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9);
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim, base, floor], "width": 0.5, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let hole_z: Vec<f64> = cuts.iter().filter(|m| ((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt() < 3.0).map(|m| m.to[2]).collect();
+    let base_z: Vec<f64> = cuts.iter().filter(|m| m.to[1] < -9.0).map(|m| m.to[2]).collect();
+    let low = |zs: &[f64]| zs.iter().copied().fold(f64::INFINITY, f64::min);
+    let (h, f) = (low(&hole_z), low(&base_z));
+    assert!(h > 18.0 && h < 20.0, "hole rim cut at {h}");
+    assert!((f - (h - 20.0)).abs() < 1e-6, "base outline cut at {f}, the rim at {h}");
+    // Nothing is cut in the pocket (X 10 to 30, Y 10 to 30), and its edge is named.
+    let inside = |v: f64| v > 10.0 && v < 30.0;
+    assert!(!cuts.iter().any(|m| inside(m.to[0]) && inside(m.to[1])), "{cuts:?}");
+    let findings = made["generated"][0]["findings"].as_array().unwrap();
+    let left: Vec<_> = findings.iter().filter(|f| f["kind"] == "part_blocked").collect();
+    assert_eq!(left.len(), 1, "{made}");
+    assert!((left[0]["at"][2].as_f64().unwrap() - 14.0).abs() < 1e-6, "{made}");
+}
+
 /// Every edge of the plate's front face (y = 0).
 fn front_face_edges(s: &Session) -> Vec<String> {
     let st = s.world_state().unwrap();
@@ -2570,8 +2660,12 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
         assert!((got - want).abs() < 1e-6, "{got} not {want}: {b:?}");
     }
     assert!(b.full && b.start_diameter.is_some_and(|d| (d - 8.0).abs() < 1e-6), "from the hole bored before it: {b:?}");
-    let found = findings_of(&mut s, &op);
-    assert!(!found.iter().any(|(k, _)| k == "core_left" || k == "note" || k == "pick_left_out" || k == "unreached"), "{found:?}");
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
+    // Nothing but that the ball, wider at the top than the cone, starts over the 1 mm of raw stock
+    // no facing took off the plate.
+    let raw_stock = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Starts {} above its top"));
+    assert!(found.len() <= 1 && found.iter().all(raw_stock), "{found:?}");
     let deepest = |s: &mut Session, op: &str| moves_of(s, op).iter().filter(|m| m.to[2] > 1.0).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     // The ball touches the bottom edge with its tip 2 (1 - sin 45) under it.
     let under = 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
@@ -2597,8 +2691,10 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["findings"].to_string().contains("under this cone"), "{made}");
     let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    // On it or a hair over: up by all the measure may have missed, never into it.
-    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 6e-3, "{low}");
+    // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
+    // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
+    // the floor, then backs off by it.
+    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 0.011, "{low}");
 }
 
 #[test]
@@ -3153,7 +3249,7 @@ fn a_drill_chamfer_picked_by_the_rim_plunges_as_deep_as_the_width_needs() {
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     // The 1 mm of stock over the plate still stands over the hole: said, and the only finding.
     let findings = made["generated"][0]["findings"].as_array().unwrap();
-    assert!(findings.len() == 1 && findings[0]["text"].as_str().is_some_and(|t| t.contains("that much material still stands over it")), "{made}");
+    assert!(findings.len() == 1 && findings[0]["text"].as_str().is_some_and(|t| t.contains("that much material may still stand over it")), "{made}");
     let cycles: Vec<(f64, f64)> = moves_of(&mut s, &op)
         .into_iter()
         .filter_map(|m| match m.kind {
@@ -4325,6 +4421,65 @@ fn a_thread_mill_over_a_hole_not_open_yet_is_red_at_it() {
     let (red, lowest) = made(&mut s);
     assert!(red.is_empty(), "{red:?}");
     assert!(lowest < 0.81, "down in the open hole at a rapid: {lowest}");
+}
+
+/// A hole too narrow for the stock's cells on a big plate (.159 in on 20 x 20 in) reads as closed
+/// whether it is drilled or not: what the drill's own toolpath cut tells. The thread mill feeds
+/// all the way down here, which a hole nothing opened is red for as much as a rapid.
+#[test]
+fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
+    const IN: f64 = 25.4;
+    // A .12 thread mill in a .159 hole, and one that fits closely: .37 in .42, .025 of room.
+    for (hole_dia, tool_dia, major) in [(0.159, 0.12, 0.19), (0.42, 0.37, 0.5)] {
+        let mut s = Session::default();
+        run(&mut s, "document.units", json!({"units": "in"}));
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": hole_dia / 2.0, "height": 0.5, "base": [10.013 * IN, 10.021 * IN, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+        );
+        let mut threader = tool_of("threader", 2, "thread_mill", tool_dia * IN);
+        threader["thread_pitch"] = json!(IN / 32.0);
+        threader["profile_angle"] = json!(60.0_f64.to_radians());
+        // The pilot on a shank as thick as the hole: only what cuts opens it.
+        let drill = |id: &str, number: u32, dia: f64| {
+            let mut d = tool_of(id, number, "drill", dia * IN);
+            d["tip_angle"] = json!(118.0_f64.to_radians());
+            d["shaft_diameter"] = json!(hole_dia * IN);
+            d
+        };
+        run(&mut s, "cam.tools.add", json!({"tools": [drill("pilot", 1, 0.8 * tool_dia), drill("drill", 3, hole_dia), threader]}));
+        let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { .. }));
+        let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 32.0, "major_diameter": major * IN});
+        let op = add_op_with(&mut s, &setup, "threader", thread);
+        let red = |s: &mut Session| -> Vec<f64> {
+            let g = run(s, "cam.operation.generate", json!({"operation": op}));
+            let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            found.iter().filter_map(|f| if let FindingKind::HoleNotOpen { stands } = f.kind { Some(stands / IN) } else { None }).collect()
+        };
+        let not_open = |found: &[f64]| matches!(found, [stands] if (0.3..0.51).contains(stands));
+        let found = red(&mut s);
+        assert!(not_open(&found), "{hole_dia} not drilled: {found:?}");
+        let drilled = |s: &mut Session, with: &str| {
+            run(
+                s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": with, "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0,
+                   "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true}}),
+            );
+        };
+        drilled(&mut s, "pilot");
+        let found = red(&mut s);
+        assert!(not_open(&found), "{hole_dia}: the thread mill won't go in a pilot: {found:?}");
+        drilled(&mut s, "drill");
+        assert_eq!(red(&mut s), Vec::<f64>::new(), "{hole_dia} drilled right through");
+    }
 }
 
 /// Material an earlier operation left standing (Bill, 2026-12-22, rows 18 and 215: R under posts

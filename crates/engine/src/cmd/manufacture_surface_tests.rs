@@ -92,6 +92,56 @@ fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, Str
     generate_3d(&st, &mfg.setups, setup, op, tool, None, Stop::NEVER)
 }
 
+/// Fixtures read once the passes are made, with a stop asked for at that read when `ask` is set.
+struct StopAtFixtures {
+    ask: bool,
+    flag: std::sync::atomic::AtomicBool,
+}
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for StopAtFixtures {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.flag.store(self.ask, std::sync::atomic::Ordering::Relaxed);
+        Ok(Vec::new())
+    }
+    fn top(&self) -> Option<f64> {
+        // Halfway up the boss: a fixture whose top is under every pass is not read at all.
+        Some(15.0)
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        vec!["vise".to_string()]
+    }
+}
+
+/// A stop is never answered with a toolpath, a finished one or an empty one saying why, also where
+/// nothing looks at it after it is set (2.5D did, 2026-12-23: a boolean stopped halfway came back as
+/// "No toolpath made").
+#[test]
+fn a_stop_in_a_3d_toolpath_is_an_error_not_a_finished_toolpath() {
+    let (mut s, setup) = boss();
+    let mut contour = steep_shallow();
+    contour["strategy"] = json!("contour3d");
+    let ops = [add_op(&mut s, &setup, steep_shallow()), add_op(&mut s, &setup, contour)];
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    for op_id in &ops {
+        let (si, oi) = mfg.find_operation(op_id).unwrap();
+        let (setup, op) = (&mfg.setups[si], &mfg.setups[si].operations[oi]);
+        let make = |ask: bool| {
+            let f = StopAtFixtures { ask, flag: std::sync::atomic::AtomicBool::new(false) };
+            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, Some(&f), Stop::on(&f.flag));
+            (got, f.flag.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let (whole, _) = make(false);
+        assert!(whole.unwrap().is_some_and(|(t, _)| !t.moves.is_empty()), "{op_id}: a toolpath with no stop");
+        let (stopped, asked) = make(true);
+        assert!(asked, "{op_id}: the fixtures were read");
+        assert_eq!(stopped.unwrap_err(), solidcraft_cam_surface::SurfaceError::Cancelled.to_string(), "{op_id}");
+    }
+}
+
 /// How far the tool centre at `p` is from the boss's square seen from above.
 fn off_boss(p: [f64; 3]) -> f64 {
     let dx = (15.0 - p[0]).max(p[0] - 25.0).max(0.0);
@@ -1028,6 +1078,39 @@ fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
     let mut moves = vec![rapid([0.0, 0.0, 30.0]), rapid([0.0, 0.0, 3.0])];
     feed_into_stock(&mut moves, &StockTops::Unknown, 1.0, 2.54, 1000.0, 300.0);
     assert_eq!(moves.iter().map(|m| m.kind.clone()).collect::<Vec<_>>(), [MoveKind::Linear, MoveKind::Linear], "{moves:?}");
+}
+
+/// A low hop ends just over the face beside a deep step: too low to go across to a column clear of
+/// the wall's leftover, so the tool goes up over that face and down the column at a rapid. It fed
+/// the whole way down through air at the plunge feed (1224's joined build, 2026-12-23). Where there
+/// is only a little to feed, or going up opens no column, the way down is as it was.
+#[test]
+fn a_low_hop_beside_a_deep_step_goes_up_to_reach_a_clear_way_down() {
+    // The face at 10 for x <= 0, its leftover read by the whole disc only; the step's floor at 0.
+    let wall = |reach: f64| move |x: f64, _y: f64, r: f64| Some(Some(if x - reach * r <= 0.0 { 10.0 } else { 0.0 }));
+    let tops = StockTops::GivenWhole(Box::new(wall(0.5)), Box::new(wall(1.0)));
+    let link = |to: [f64; 3]| Move { role: MoveRole::Link, ..rapid(to) };
+    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() };
+    // The hop ended at 10.2 (fed there): down to `z` at the start of a pass along the wall.
+    let down = |tops: &StockTops<'_>, z: f64| {
+        let mut moves = vec![rapid([0.8, 0.0, 20.0]), line([0.8, 0.0, 10.2]), link([0.8, 0.0, z]), line([0.8, 30.0, z])];
+        feed_into_stock(&mut moves, tops, 1.0, FINISH_FROM, 1000.0, 300.0);
+        moves
+    };
+    let moves = down(&tops, 1.0);
+    assert!(moves.iter().all(|m| m.feed != 300.0), "nothing is fed down through air: {moves:?}");
+    let rapids_down: Vec<_> = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] - 1e-9).collect();
+    let last = rapids_down.last().unwrap();
+    // Over the face by the clearance before it goes across, and clear of it over the whole disc.
+    assert!(last[0].to[2] >= 10.0 + FINISH_FROM && last[1].to[2] == 1.0 && last[1].to[0] > 1.0, "{moves:?}");
+    // Every way across is a feed (a low hop is no rapid), or at the height of the retract.
+    let across = |w: &&[Move]| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]) > 1e-9;
+    assert!(moves.windows(2).filter(across).all(|w| w[1].kind == MoveKind::Linear), "{moves:?}");
+    // The face's leftover all round: no column however high it goes, so it feeds down from there.
+    let well = StockTops::GivenWhole(Box::new(wall(0.5)), Box::new(|_, _, r| Some(Some(if r > 0.9 { 10.0 } else { 0.0 }))));
+    let moves = down(&well, 1.0);
+    assert!(moves.iter().any(|m| m.feed == 300.0 && m.to[2] == 1.0) && moves.iter().all(|m| m.to[2] <= 20.0), "{moves:?}");
+    assert_eq!(moves.len(), 4, "{moves:?}");
 }
 
 /// Bill (2026-12-18, 102936): a pass start beside a wall's leftover, clear of it as read inside

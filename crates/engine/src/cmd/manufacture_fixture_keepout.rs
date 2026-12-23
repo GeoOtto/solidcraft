@@ -49,11 +49,13 @@ pub struct FixtureKeepout {
     /// How far the tool stays off every fixture: the operation's avoid distances, else its
     /// setup's, else .100" each way ([`FixtureAvoid::of`]).
     pub avoid: FixtureAvoid,
+    /// The fixtures the operation ignores ([`FixtureKeepout::ignoring`]), for its links alone.
+    pub ignored: Option<Box<FixtureKeepout>>,
 }
 
 impl Default for FixtureKeepout {
     fn default() -> Self {
-        Self { boxes: Vec::new(), unchecked: Vec::new(), modelled: false, avoid: FixtureAvoid::DEFAULT }
+        Self { boxes: Vec::new(), unchecked: Vec::new(), modelled: false, avoid: FixtureAvoid::DEFAULT, ignored: None }
     }
 }
 
@@ -212,8 +214,9 @@ impl FixtureKeepout {
                     lengths: Vec::new(),
                 },
             });
-            self.boxes.retain(|b| &b.fixture != name);
-            self.unchecked.retain(|(n, _)| n != name);
+            let out = self.ignored.get_or_insert_with(|| Box::new(FixtureKeepout { modelled: true, avoid, ..FixtureKeepout::default() }));
+            out.boxes.extend(self.boxes.extract_if(.., |b| &b.fixture == name));
+            out.unchecked.extend(self.unchecked.extract_if(.., |(n, _)| n == name));
         }
         (self, notes)
     }
@@ -272,6 +275,10 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 
     fn avoid(&self) -> FixtureAvoid {
         self.avoid
+    }
+
+    fn ignored(&self) -> Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures> {
+        self.ignored.as_deref().map(|f| f as _)
     }
 }
 

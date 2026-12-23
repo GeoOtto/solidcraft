@@ -383,10 +383,16 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
     Some((lead_in, lead_out))
 }
 
+/// Said where a roughing or finishing pass away from an open edge had no room and the ones nearer the
+/// edge are cut without it.
+pub const PASS_LEFT_OUT_NOTE: &str =
+    "The tool has no room for a pass farther off this edge, so it was left out: the next pass cuts its stock too, a heavier bite";
+
 /// Contour passes along every open chain of `chains`: `stepovers` roughing passes `stepover`
 /// apart, then `finish_passes` `finish_stepover` apart, at every depth of `passes`, the tool
 /// lifting between passes. Among fixtures (`keep`) each pass is cut where it is clear of them.
-/// An edge the tool does not fit beside is left out in red; no moves where that is all of them.
+/// A pass away from an edge that the tool has no room for is left out with a note; an edge it does
+/// not fit beside at all is left out in red; no moves where that is all of them.
 #[allow(clippy::too_many_arguments)]
 pub fn open_chain_passes<K: Regions>(
     kernel: &K,
@@ -427,7 +433,6 @@ pub fn open_chain_passes<K: Regions>(
     let mut rough_paths = Vec::new();
     let mut finish_paths = Vec::new();
     for oc in chains {
-        let mut first_notes = Vec::new();
         if oc.on {
             // No side to step toward: one pass on the edge (Verify Vera on #577).
             if (stepovers > 1 || finish_passes > 0)
@@ -441,36 +446,45 @@ pub fn open_chain_passes<K: Regions>(
                     ),
                 });
             }
-            rough_paths.push(chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut first_notes)?);
-            notes.extend(first_notes);
+            rough_paths.push(chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?);
             continue;
         }
-        // The run-out notes are the same on every pass: kept from the first.
-        let mut along = |left: &f64, first: bool| {
-            let into = if first { &mut first_notes } else { &mut Vec::new() };
-            chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, into)
+        // Each pass with its run-out notes; `None` where the tool has no room for it.
+        let along = |left: &f64| {
+            let mut said = Vec::new();
+            match chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, &mut said) {
+                Ok(cp) => Ok(Some((cp, said))),
+                Err(ToolpathError::ToolDoesNotFit) => Ok(None),
+                Err(e) => Err(e),
+            }
         };
-        let roughs = rough.iter().enumerate().map(|(k, left)| along(left, k == 0)).collect::<Result<Vec<_>, _>>();
-        let both = roughs.and_then(|r| Ok((r, finish.iter().map(|left| along(left, false)).collect::<Result<Vec<_>, _>>()?)));
-        match both {
-            Ok((roughs, finishes)) => {
-                rough_paths.extend(roughs);
-                finish_paths.extend(finishes);
-                notes.extend(first_notes);
-            }
-            // One edge the tool has no room beside is said, and the rest still cut.
-            Err(ToolpathError::ToolDoesNotFit) => {
-                let p = oc.chain.first().map(|s| s.start()).unwrap_or_default();
-                let why = "A picked edge was left out: the tool does not fit beside it".to_string();
-                notes.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::PickLeftOut { pick: String::new(), why } });
-            }
-            Err(e) => return Err(e),
+        let mut roughs = rough.iter().map(along).collect::<Result<Vec<_>, _>>()?;
+        let finishes = finish.iter().map(along).collect::<Result<Vec<_>, _>>()?;
+        let p = oc.chain.first().map(|s| s.start()).unwrap_or_default();
+        // The pass on the edge itself has no room: the edge is said, and the rest still cut.
+        if finishes.last().or(roughs.last()).is_none_or(Option::is_none) {
+            let why = "A picked edge was left out: the tool does not fit beside it".to_string();
+            notes.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+            continue;
         }
+        if roughs.iter().chain(&finishes).any(Option::is_none) {
+            notes.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note(PASS_LEFT_OUT_NOTE, &[]) });
+        }
+        // With no roughing pass left, the first finishing pass that fits goes down every depth, so
+        // the finish never takes the whole depth at once.
+        if roughs.iter().all(Option::is_none) {
+            roughs = finishes.iter().find(|c| c.is_some()).cloned().into_iter().collect();
+        }
+        // The run-out notes are the same on every pass: kept from the first one cut.
+        notes.extend(roughs.iter().flatten().next().map(|(_, said)| said.clone()).unwrap_or_default());
+        rough_paths.extend(roughs.into_iter().flatten().map(|(cp, _)| cp));
+        finish_paths.extend(finishes.into_iter().flatten().map(|(cp, _)| cp));
     }
     if rough_paths.is_empty() {
         return Ok((Vec::new(), notes));
     }
-    let fences = levels.iter().map(|&z| keep.map(|k| k.at(kernel, z)).transpose()).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut path = Path::new(*feeds);
     let mut findings = notes;
     let last = levels.len();

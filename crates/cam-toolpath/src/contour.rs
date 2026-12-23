@@ -25,21 +25,6 @@ pub fn contour<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
-    every_depth(kernel, regions, cutter, side, passes, feeds, ROUND_AND_DOWN, stop)
-}
-
-/// [`contour`], going from one depth to the next round the lead circle when `round` ([`round_and_down`]).
-#[allow(clippy::too_many_arguments)]
-fn every_depth<K: Regions>(
-    kernel: &K,
-    regions: &[Region2],
-    cutter: Cutter,
-    side: Side,
-    passes: &Passes,
-    feeds: &Feeds,
-    round: bool,
-    stop: Stop,
-) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -62,7 +47,7 @@ fn every_depth<K: Regions>(
                     path.segs_at(&rest, z);
                 }
                 (None, Some((lead_in, lead_out))) => {
-                    if !(round && round_and_down(&mut path, &paths, &lead_in, &lead_out, z)) {
+                    if !round_and_down(&mut path, &paths, &lead_in, &lead_out, z) {
                         path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                     }
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -278,7 +263,12 @@ pub fn contour_passes_around<K: Regions>(
         // The stock from this depth up to the one above: what stood higher went at the depths
         // above, whose passes are the same.
         let band_top = if i == 0 { remaining.and_then(|r| r.top()).map_or(z_above, |t| t.max(z_above)) } else { z_above };
-        let reach = match remaining.map(|r| stock_reach(kernel, r, z, band_top.max(z), cutter.radius, stop)).transpose() {
+        let read = |r: &dyn Remaining| {
+            // The last roughing pass before a finish leaves it nothing ([`stock_reach`]).
+            let to_finish = if finish.is_empty() { None } else { Some(stock_reach(kernel, r, z, band_top.max(z), cutter.radius, false, stop)?) };
+            Ok::<_, ToolpathError>((stock_reach(kernel, r, z, band_top.max(z), cutter.radius, true, stop)?, to_finish))
+        };
+        let reach = match remaining.map(read).transpose() {
             Ok(reach) => reach,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             Err(why) => {
@@ -302,7 +292,11 @@ pub fn contour_passes_around<K: Regions>(
                 let Some(paths) = paths else { continue };
                 let wall = finish.is_empty() && k + 1 == rough.len();
                 let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-                let stock = reach.as_ref().filter(|_| !wall).map(|(touch, reach)| clip::InStock { touch, reach, short });
+                let more = rough[k + 1..].iter().any(Option::is_some);
+                let stock = reach.as_ref().filter(|_| !wall).map(|(skinned, to_finish)| {
+                    let (touch, reach) = to_finish.as_ref().filter(|_| !more).unwrap_or(skinned);
+                    clip::InStock { touch, reach, short }
+                });
                 let round = Round {
                     lead_radius: passes.lead_radius,
                     z_above,
@@ -522,20 +516,25 @@ const STOCK_TOL: f64 = 0.1;
 const FLOOR_CUT: f64 = 1e-3;
 
 /// The tool centres where a tool of radius `radius` could touch `remaining` in the band
-/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more.
+/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more. With `skin`,
+/// material no deeper than the stock's own excess (its skin and what a section adds) is not a touch,
+/// as it may not be there: a pass goes round no corner in the air, and the roughing pass after it
+/// takes what there was. A finish takes the wall's whole height at once, so nothing is left to it.
 fn stock_reach<K: Regions>(
     kernel: &K,
     remaining: &dyn Remaining,
     low: f64,
     high: f64,
     radius: f64,
+    skin: bool,
     stop: Stop,
 ) -> Result<(Vec<Region2>, Vec<Region2>), ToolpathError> {
     let section = section_of(remaining, (low + FLOOR_CUT).min(high), high, STOCK_TOL)?;
     if section.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let touch = grown(kernel, &section, radius)?;
+    let skin = if skin { crate::rough3d::wall_skin_allowed(remaining.wall_skin(), remaining.section_spread(STOCK_TOL)) } else { 0.0 };
+    let touch = grown(kernel, &section, (radius - skin).max(0.5 * radius))?;
     stop.check()?;
     Ok((touch, grown(kernel, &section, radius + STOCK_MARGIN)?))
 }
@@ -703,7 +702,7 @@ fn pass_round<K: Regions>(
                     Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f, stop)?,
                     None => true,
                 };
-                if !(ROUND_AND_DOWN && clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
+                if !(clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                 }
                 path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
@@ -825,11 +824,6 @@ fn two_arcs(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Option<Vec<Seg2>> {
     Some(vec![one, two])
 }
 
-/// Whether a contour goes from one depth to the next round its lead circle, without lifting
-/// ([`round_and_down`]). Off: it can come down into stock on the way, which George ruled out by
-/// default for ramps (2026-12-08); on again when he says so (asked 2026-12-23).
-const ROUND_AND_DOWN: bool = false;
-
 /// The half of the lead circle between the end of the lead-out and the start of `lead_in`, on the
 /// free side: the lead-in and lead-out are its other two quarters.
 fn rest_of_lead_circle(lead_in: &Seg2) -> Seg2 {
@@ -843,10 +837,11 @@ fn rest_of_lead_circle(lead_in: &Seg2) -> Seg2 {
 
 /// From the end of a pass's lead-out down to `z` at the start of the next pass's `lead_in`,
 /// round the rest of the lead circle: off the part, without lifting and going straight down
-/// beside it. At the cutting
-/// feed, slowed where that would go down faster than the plunge feed. Returns whether it was
-/// done: only from right above, a depth down, and where the circle meets the kept-out region
-/// nowhere but where the pass touches it.
+/// beside it (George, 2026-12-23: "Go round and down"). It can come down through stock no pass
+/// has cut, so it is fed all the way: at the cutting feed, slowed where that would go down faster
+/// than the plunge feed. Returns whether it was done: only from right above, a depth down, and
+/// where the circle meets the kept-out region nowhere but where the pass touches it. A pass that
+/// is not whole, one on a ramp and an open chain lift.
 fn round_and_down(path: &mut Path, paths: &CentreLoops, lead_in: &Seg2, lead_out: &Seg2, z: f64) -> bool {
     let Some([x, y, from]) = path.pos() else { return false };
     let (end, touch) = (lead_out.end(), lead_in.end());
@@ -1260,8 +1255,7 @@ mod tests {
             height_refs: None,
             leads: None,
         };
-        let moves =
-            every_depth(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), true, Stop::NEVER).unwrap();
+        let moves = contour(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), Stop::NEVER).unwrap();
         let cut: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
         let last = cut.iter().rposition(|m| (m.to[2] + 0.25 * INCH).abs() < 1e-9).unwrap();
         let next = (last + 1..cut.len()).find(|&i| (cut[i].to[2] + 0.5 * INCH).abs() < 1e-9).unwrap();

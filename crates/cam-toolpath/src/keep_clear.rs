@@ -153,6 +153,83 @@ fn add_taken(taken: &mut Vec<(String, Vec3, f64)>, name: String, p: Vec3, len: f
     }
 }
 
+/// Where the straight move `from` to `to` crosses a keep-out boundary, seen from above: shares of
+/// its length in order, its ends (0 and 1) included.
+fn crossings(fences: &[Fence], from: Vec3, to: Vec3) -> Vec<f64> {
+    let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(to[0], to[1]));
+    let span = (b.x - a.x).hypot(b.y - a.y);
+    let mut ts = vec![0.0, 1.0];
+    if span > 1e-9 {
+        let line = Seg2::Line { a, b };
+        for s in fences.iter().flat_map(|f| &f.regions).flat_map(Region2::loops).flat_map(|lp| &lp.segs) {
+            ts.extend(seg_meets_seg(&line, s).into_iter().map(|p| ((p.x - a.x).hypot(p.y - a.y) / span).clamp(0.0, 1.0)));
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+    ts
+}
+
+/// `moves` with each low hop (a sideways rapid under `link_z` tagged [`MoveRole::Link`]) taken up
+/// to `link_z` where a fixture may be in its way that [`keep_moves_clear`] does not keep it off
+/// (Verify Vera, 2026-12-23): every one when a fixture could not be read, else one that comes
+/// within the avoid distances of a fixture the operation ignores. With no fixture in the setup
+/// there is nothing to call this for: the passes run beside an unchecked vise anyway.
+///
+/// # Errors
+/// As [`keep_moves_clear`].
+pub fn raise_low_hops<K: Regions>(
+    kernel: &K,
+    fixtures: &dyn Fixtures,
+    tool: &Tool,
+    moves: Vec<Move>,
+    link_z: f64,
+) -> Result<Vec<Move>, ToolpathError> {
+    let ignored = fixtures.ignored();
+    let unread = !fixtures.unchecked().is_empty() || ignored.is_some_and(|f| !f.unchecked().is_empty());
+    let mut levels = match ignored.map(|f| (f, f.top())) {
+        Some((f, Some(top))) if top.is_finite() => {
+            Some(Levels { keep: KeepOut::for_holes(f, tool, link_z), top: top + crate::fixtures::avoid_of(f).axial, read: BTreeMap::new() })
+        }
+        _ if !unread => return Ok(moves),
+        _ => None,
+    };
+    let mut out: Vec<Move> = Vec::with_capacity(moves.len());
+    let mut at: Option<Vec3> = None;
+    for m in moves {
+        if m.kind.is_marker() {
+            out.push(m);
+            continue;
+        }
+        let hop = at.replace(m.to).filter(|p| {
+            m.kind == MoveKind::Rapid && m.role == MoveRole::Link && p[2].min(m.to[2]) < link_z && (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9
+        });
+        let Some(p) = hop else {
+            out.push(m);
+            continue;
+        };
+        let mut near = unread;
+        if !near
+            && let Some(levels) = &mut levels
+            && let Some(fences) = levels.at(kernel, p[2].min(m.to[2]))?
+        {
+            for w in crossings(fences, p, m.to).windows(2) {
+                let mid = lerp(p, m.to, 0.5 * (w[0] + w[1]));
+                near |= holder(kernel, fences, Vec2::new(mid[0], mid[1]))?.is_some();
+            }
+        }
+        if near {
+            // Plain rapids: only a hop that stays down is fed.
+            out.push(Move::rapid([p[0], p[1], link_z.max(p[2])]));
+            out.push(Move::rapid([m.to[0], m.to[1], link_z.max(p[2])]));
+            out.push(Move::rapid(m.to));
+        } else {
+            out.push(m);
+        }
+    }
+    Ok(out)
+}
+
 /// A kept stretch of one move: the move with its end at `to`, starting at `from`.
 struct Piece {
     from: Vec3,
@@ -211,26 +288,7 @@ pub fn keep_moves_clear<K: Regions>(
                     pieces.push(Some(Piece { from, mv: m }));
                     continue;
                 }
-                // Where the move crosses a keep-out boundary, seen from above.
-                let a = Vec2::new(from[0], from[1]);
-                let b = Vec2::new(m.to[0], m.to[1]);
-                let span = (b.x - a.x).hypot(b.y - a.y);
-                let mut ts = vec![0.0, 1.0];
-                if span > 1e-9 {
-                    let line = Seg2::Line { a, b };
-                    for f in fences {
-                        for r in &f.regions {
-                            for lp in r.loops() {
-                                for s in &lp.segs {
-                                    ts.extend(seg_meets_seg(&line, s).into_iter().map(|p| ((p.x - a.x).hypot(p.y - a.y) / span).clamp(0.0, 1.0)));
-                                }
-                            }
-                        }
-                    }
-                }
-                ts.sort_by(f64::total_cmp);
-                ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
-                for w in ts.windows(2) {
+                for w in crossings(fences, from, m.to).windows(2) {
                     let (p, q) = (lerp(from, m.to, w[0]), lerp(from, m.to, w[1]));
                     let mid = lerp(from, m.to, 0.5 * (w[0] + w[1]));
                     match holder(kernel, fences, Vec2::new(mid[0], mid[1]))? {

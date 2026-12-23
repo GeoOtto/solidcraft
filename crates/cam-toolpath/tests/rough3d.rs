@@ -1025,6 +1025,45 @@ fn a_flat_with_nothing_cleared_under_it_is_cut_as_a_level() {
     assert!(above > 0.0 && (flat - above).abs() < 0.1 * above, "{flat:.0} at the flat, {above:.0} at the level above");
 }
 
+#[test]
+fn a_pocket_floor_too_tight_to_enter_is_named_at_the_pocket() {
+    // A block 40 square and 11 tall with a pocket 11.5 square at (10, 10), its floor at 10, between
+    // the levels at 12 and 8: a D10 tool stands in it, with no room for the helix. The levels clear
+    // over and round the block, so the floor's own level has the pocket alone to cut.
+    let b = |x: f64, h: f64, z: [f64; 2]| ok(solidcraft_kernel::box_solid(Vec3::new(x - h, x - h, z[0]), Vec3::new(x + h, x + h, z[1])));
+    let block = ok(solidcraft_kernel::boolean(&b(0.0, 20.0, [0.0, 11.0]), &b(10.0, 5.75, [10.0, 20.0]), solidcraft_kernel_api::BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[block.record(), b(0.0, 40.0, [-5.0, 0.0]).record()], &Frame::IDENTITY).unwrap();
+    let got = rough_with(&part, &Rough3d { flats: vec![10.0], ..settings() });
+    let floor: Vec<_> = got.findings.iter().filter(|f| (f.at[2] - 10.2).abs() < 1e-6).collect();
+    assert!(!floor.is_empty(), "{:?}", got.findings);
+    for f in floor {
+        assert!((f.at[0] - 10.0).abs() < 5.75 && (f.at[1] - 10.0).abs() < 5.75, "named away from the pocket: {f:?}");
+    }
+}
+
+#[test]
+fn a_heavy_load_s_ridges_on_a_flat_floor_are_said() {
+    // A .75 in tool with a .12 in corner is flat .51 in across. Passes .6 in apart meet .045 in up
+    // each corner: .12 - sqrt(.12^2 - .045^2) = .00876 in stays between them.
+    let i = 25.4;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-60.0, -60.0, -5.0), Vec3::new(60.0, 60.0, 4.0)));
+    let part = Part3d::read(&[plate.record()], &Frame::IDENTITY).unwrap();
+    let mut tool = flat_tool(0.75 * i);
+    tool.corner_radius = 0.12 * i;
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let ridge = |ae: f64, left: f64| {
+        let s = Rough3d { ae: ae * i, floors: vec![[4.0, 4.0 + left]], style: FrontStyle::Sharp, ..settings() };
+        let got = rough(&K, &part, &stack, cutter, &[square(40.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        solidcraft_cam_toolpath::rough3d::floor_ridges(&got.moves, &s, cutter.radius, tool.corner_radius)
+    };
+    let said = ridge(0.6, 0.0).expect("the ridges are said");
+    let FindingKind::Note { lengths, .. } = &said.kind else { panic!("{said:?}") };
+    assert!((lengths[0] / i - 0.00876).abs() < 1e-5 && said.at[2] < 4.3, "{said:?}");
+    // Within the flat, or with stock left for a finishing pass, nothing is said.
+    assert_eq!(ridge(0.4, 0.0), None);
+    assert_eq!(ridge(0.6, 0.3), None);
+}
+
 /// A level that falls right on a flat face is cut just above it, not dropped for want of room
 /// (Finn's pocket, 2026-12-22: a whole stepdown stood on its floor), whether or not flats have
 /// levels of their own; one in the stock to leave on the face stands on that stock.
@@ -1276,6 +1315,92 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for Jaws {
     fn names(&self) -> Vec<String> {
         vec!["vise".to_string()]
     }
+}
+
+/// No fixture to keep the cuts off, but one the operation ignores, and one not read when `unread`.
+struct Ignoring {
+    ignored: Jaws,
+    unread: bool,
+}
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Ignoring {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(Vec::new())
+    }
+    fn top(&self) -> Option<f64> {
+        None
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        if self.unread { vec![("clamp".to_string(), "its model is missing".to_string())] } else { Vec::new() }
+    }
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn ignored(&self) -> Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures> {
+        Some(&self.ignored)
+    }
+}
+
+/// A hop that stays low goes up to the link height where it would come near a fixture the
+/// operation ignores, and always when a fixture could not be read (Verify Vera, 2026-12-23).
+#[test]
+fn a_low_hop_goes_over_a_fixture_the_passes_are_not_kept_off() {
+    use solidcraft_cam_model::{Move, MoveRole};
+    let tool = flat_tool(10.0);
+    let hop = |to: [f64; 3]| Move { role: MoveRole::Link, ..Move::rapid(to) };
+    // Two hops at z 8: one 60 across the jaw (y -40 to -25), one clear of it.
+    let moves = vec![
+        Move::rapid([0.0, 0.0, 20.0]),
+        Move::linear([0.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        hop([0.0, 0.0, 8.0]),
+        hop([5.0, 0.0, 8.0]),
+        Move::linear([5.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        hop([5.0, 0.0, 8.0]),
+        hop([5.0, -60.0, 8.0]),
+        Move::linear([5.0, -60.0, 5.0], 300.0, MoveRole::Plunge),
+    ];
+    let low = |unread: bool, jaws: Vec<([f64; 3], [f64; 3])>| {
+        let f = Ignoring { ignored: Jaws(jaws), unread };
+        let got = solidcraft_cam_toolpath::keep_clear::raise_low_hops(&K, &f, &tool, moves.clone(), 15.0).unwrap();
+        // Same cuts, and what is taken up is no link to be fed.
+        assert_eq!(got.iter().filter(|m| m.role == MoveRole::Plunge).count(), 3);
+        let across = |w: &&[Move]| (w[0].to[0] - w[1].to[0]).hypot(w[0].to[1] - w[1].to[1]) > 1e-9;
+        got.windows(2).filter(across).map(|w| (w[0].to[2].min(w[1].to[2]), w[1].role == MoveRole::Link)).collect::<Vec<_>>()
+    };
+    let jaw = || vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0])];
+    assert_eq!(low(false, jaw()), [(8.0, true), (15.0, false)]);
+    assert_eq!(low(true, jaw()), [(15.0, false), (15.0, false)]);
+    assert_eq!(low(false, Vec::new()), [(8.0, true), (8.0, true)]);
+}
+
+/// The link height goes over a fixture the operation ignores by the axial avoid distance, as over
+/// one it is kept off; the passes' depths stay (Verify Vera, 2026-12-23).
+#[test]
+fn links_go_over_a_fixture_the_operation_ignores() {
+    use solidcraft_cam_toolpath::fixtures::KeepOut;
+    let f = Ignoring { ignored: Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 60.0])]), unread: false };
+    let over = 60.0 + solidcraft_cam_model::FixtureAvoid::DEFAULT.axial;
+    assert!((KeepOut::clearance_over(&f, 15.0) - over).abs() < 1e-9);
+    assert!((KeepOut::clearance_over(&f, over + 5.0) - (over + 5.0)).abs() < 1e-9);
+    let passes = solidcraft_cam_model::Passes {
+        top: 0.0,
+        bottom: -10.0,
+        stepdown: 5.0,
+        stepover: 2.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 25.0,
+        retract_height: 15.0,
+        ramp_angle: None,
+        lead_radius: 0.0,
+        helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+        leads: None,
+    };
+    let lifted = KeepOut::lift(&f, &passes);
+    assert!((lifted.retract_height - over).abs() < 1e-9 && lifted.clearance_height >= over - 1e-9);
+    assert_eq!((lifted.top, lifted.bottom, lifted.stepdown), (passes.top, passes.bottom, passes.stepdown));
 }
 
 #[test]
