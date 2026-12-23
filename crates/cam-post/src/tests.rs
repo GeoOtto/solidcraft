@@ -1233,6 +1233,44 @@ fn a_bore_check_that_updates_a_tool_writes_t_and_v_in_place_of_s() {
     assert!(matches!(&r, Err(PostError::Toolpath(_, why)) if why.contains("bore or a boss")), "{r:?}");
 }
 
+/// The shop's bore checks that correct a tool print the result too: `G65 P9814 D0.6016 Q0.4 T4.
+/// V0. W2.` (Bill's read-only search of the shop's programs, 2026-12-20). The operation's print
+/// setting is the manual's W (p. 3-3): W1. next feature, W2. next component; off writes none.
+#[test]
+fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
+    use solidcraft_cam_model::{Probe, ProbeCycle, ProbeKind, ProbePrint, ProbeUpdate};
+    let moves = vec![
+        rapid(p(2.0, 1.0, 1.0)),
+        guarded(p(2.0, 1.0, -0.25)),
+        probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+        guarded(p(2.0, 1.0, 1.0)),
+    ];
+    let posted = |print: ProbePrint| {
+        let mut s = setup(54);
+        let mut op = operation("Check bore", Compensation::Computer);
+        op.name = "Check bore".into();
+        op.kind = OperationKind::ThreeAxis(Strategy::Probe(Probe {
+            probe: ProbeKind::Bore,
+            target: vec!["part::bore".into()],
+            overtravel: 10.16,
+            feed: 1016.0,
+            clearance: 5.08,
+            from_stock: false,
+            update: ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 },
+            angle: Default::default(),
+            print,
+        }));
+        s.operations.push(op);
+        run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Check bore", moves.clone())], PostOptions::default(), None)
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert_block(&posted(ProbePrint::NextComponent), &["G65 P9814 D0.75 Q0.4 T1. V0. W2."]);
+    assert_block(&posted(ProbePrint::NextFeature), &["G65 P9814 D0.75 Q0.4 T1. V0. W1."]);
+    let off = posted(ProbePrint::Off);
+    assert_block(&off, &["G65 P9814 D0.75 Q0.4 T1. V0."]);
+    assert!(!off.contains(" W"), "{off}");
+}
+
 #[test]
 fn metric_probing_writes_millimetres_and_a_shifted_plane_shifts_the_target() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
