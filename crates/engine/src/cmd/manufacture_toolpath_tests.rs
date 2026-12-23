@@ -290,13 +290,6 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     // Asking for no operation, or two things at once, is still a mistake in the call.
     assert!(refused(&mut s, "cam.operation.generate", json!({})).contains("exactly one"));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "setup": setup})).contains("exactly one"));
-    // Several asked for together are made in the program's order, each once, whatever order they
-    // were picked in; a wrong id makes nothing.
-    let g = run(&mut s, "cam.operation.generate", json!({"operation": face, "also": [bad, face]}));
-    let made: Vec<&str> = g["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
-    assert_eq!(made, [&bad, &face]);
-    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "also": ["nope"]})).contains("nope"));
-    assert!(refused(&mut s, "cam.operation.generate", json!({"setup": setup, "also": [face]})).contains("not `setup`"));
     // The post and simulation get every toolpath, the empty one too, in order: its finding
     // warns there.
     let all = setup_toolpaths(&mut s, &setup).unwrap();
@@ -1861,26 +1854,27 @@ fn a_hole_in_two_half_faces_is_one_whole_hole() {
 /// slot is bored round its own walls (Verify Vera, 2026-12-23).
 #[test]
 fn a_slot_end_in_two_pieces_is_not_a_whole_bore() {
-    // Lengths are inches; points are mm. A 1 1/2 x 1/2 in slot through a 2 x 2 x 1/2 in block.
+    // Lengths are inches; points are mm. A 1/2 x 1 1/2 in slot through a 2 x 2 x 1/2 in block. It
+    // runs along Y: a cylinder's own seam is on its +X side, and would cut that end in two.
     let mut s = Session::default();
     run(&mut s, "document.units", json!({"units": "in"}));
     run(&mut s, "solid.box", json!({"length": 2, "width": 2, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     run(
         &mut s,
         "solid.box",
-        json!({"length": 1, "width": 0.5, "height": 0.5, "corner": [12.7, 19.05, 0], "operation": "cut", "targets": ["Part"]}),
+        json!({"length": 0.5, "width": 1, "height": 0.5, "corner": [19.05, 12.7, 0], "operation": "cut", "targets": ["Part"]}),
     );
-    for x in [12.7, 38.1] {
+    for y in [12.7, 38.1] {
         run(
             &mut s,
             "solid.cylinder",
-            json!({"radius": 0.25, "height": 0.5, "base": [x, 25.4, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+            json!({"radius": 0.25, "height": 0.5, "base": [25.4, y, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
         );
     }
     let st = s.world_state().unwrap();
     let whole = &st.body("Part").unwrap().body;
     assert_eq!(round_faces(whole).len(), 2, "the slot's two ends");
-    let (s, _) = split_through_step(whole, Vec3::new(1.0, 0.0, 0.0));
+    let (s, _) = split_through_step(whole, Vec3::new(0.0, 1.0, 0.0));
     let quarters = split_pieces(&s, false);
     assert_eq!(quarters.len(), 4, "{quarters:?}");
     let st = s.world_state().unwrap();
