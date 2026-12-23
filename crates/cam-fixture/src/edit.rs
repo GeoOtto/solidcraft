@@ -240,6 +240,31 @@ pub fn station_from_holes(top: &FlatFace, holes: &[HoleAxis]) -> Result<StationF
     Ok(StationFound { frame: Frame { origin: arr(mid), x_axis: arr(x), z_axis: arr(z) }, centres: centres.into_iter().map(arr).collect(), warnings })
 }
 
+/// Where a joint point goes on a face: a frame on the face (its Z the face's `normal`, its X
+/// `toward` laid on the face, or the next axis round where that stands square to it) at `middle`
+/// brought onto the face through `on`, and how far `on` is from there along its X and Y.
+///
+/// # Errors
+/// A point, normal or direction that is not finite, or no direction to lay X along.
+pub fn joint_on_face(on: [f64; 3], normal: [f64; 3], middle: [f64; 3], toward: &Frame) -> Result<(Frame, [f64; 2]), String> {
+    let z = unit(normal, "the face's normal")?;
+    let on = point(on, "the point")?;
+    let middle = point(middle, "the face's middle")?;
+    let (ex, ez) = (unit(toward.x_axis, "X")?, unit(toward.z_axis, "Z")?);
+    let lay = |d: Vec3| (d - z * d.dot(z)).normalized().filter(|x| x.dot(d) > 0.5);
+    let x = lay(ex).or_else(|| lay(ez.cross(ex))).ok_or_else(|| "the face has no direction to lay X along".to_string())?;
+    let origin = middle + z * (on - middle).dot(z);
+    let off = on - origin;
+    Ok((Frame { origin: arr(origin), x_axis: arr(x), z_axis: arr(z) }, [off.dot(x), off.dot(z.cross(x))]))
+}
+
+/// `frame` moved `by` along its own X and Y.
+#[must_use]
+pub fn moved_on_face(frame: &Frame, by: [f64; 2]) -> Frame {
+    let (x, z) = (v(frame.x_axis), v(frame.z_axis));
+    Frame { origin: arr(v(frame.origin) + x * by[0] + z.cross(x) * by[1]), ..*frame }
+}
+
 /// Four points are a rectangle's corners in some order: for one pairing into diagonals, the
 /// diagonals share their middle and are as long as each other.
 fn is_rectangle(p: [Vec3; 4]) -> bool {

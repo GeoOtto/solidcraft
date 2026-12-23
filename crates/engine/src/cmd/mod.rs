@@ -331,6 +331,7 @@ mod manufacture_import_compare;
 pub mod manufacture_inspect;
 pub mod manufacture_jaw_versions;
 mod manufacture_job_import;
+pub mod manufacture_joint_point;
 mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;

@@ -44,6 +44,8 @@ pub struct Build {
     pub kind: usize,
     /// The joint point clicked in the view, where the next piece goes.
     pub target: Option<At>,
+    /// A new joint point being made.
+    pub joint: Option<crate::manufacture_joint_make::Making>,
     /// The piece the next joint point clicked is for (a use id).
     pub moving: Option<String>,
     /// The library's saved fixtures.
@@ -331,6 +333,7 @@ pub(crate) fn remove(f: &mut WorkholdingFields, i: usize) {
     settle_bottoms(f);
     f.build.target.take_if(|(on, _)| *on == id);
     f.build.moving.take_if(|m| *m == id);
+    f.build.joint = None;
     f.saved = None;
 }
 
@@ -446,6 +449,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         }
         None => {}
     }
+    crate::manufacture_joint_make::show_rows(app, ui, f);
     // Not over a list being picked from: the vise that ends the guess is the next press there.
     if f.build.kind == 0
         && let Some(name) = guessed(f)
@@ -624,7 +628,7 @@ fn over(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<At> {
 
 /// Whether a press at `p` is on a joint point: the view then neither orbits nor selects.
 pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
-    over(app, proj, p).is_some()
+    crate::manufacture_joint_make::waiting(app) || over(app, proj, p).is_some()
 }
 
 /// A joint point clicked: the piece being moved goes there; else the next piece added will. A
@@ -640,12 +644,15 @@ pub(crate) fn clicked(f: &mut WorkholdingFields, at: At) {
 /// Draws the joint points while the setup form is open, and takes clicks on them: a ring where
 /// something can stand, filled when it is where the next piece goes, small and dim when taken.
 pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    // A click for a new joint point is not one on a joint point that is there.
+    let making = crate::manufacture_joint_make::waiting(app);
+    crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_joint_make::show(app, ui, painter, proj));
     let Some((f, joints)) = form(app) else { return };
     if joints.is_empty() {
         return;
     }
     let tk = Tokens::get();
-    let hot = ui.input(|i| i.pointer.hover_pos()).and_then(|p| over(app, proj, p));
+    let hot = ui.input(|i| i.pointer.hover_pos()).filter(|_| !making).and_then(|p| over(app, proj, p));
     let moving = f.build.moving.is_some();
     let mut spots = Vec::with_capacity(joints.len());
     for (k, j) in joints.iter().enumerate() {

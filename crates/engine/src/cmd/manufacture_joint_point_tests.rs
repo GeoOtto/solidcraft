@@ -1,0 +1,55 @@
+//! New joint points clicked on a plate standing under the stock.
+
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::FixtureDef;
+
+use super::*;
+use crate::Session;
+
+const IN: f64 = 25.4;
+
+fn near(a: Point, b: Point) -> bool {
+    a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+#[test]
+fn a_click_on_a_plate_makes_a_joint_point_on_its_face_or_at_its_hole() {
+    let dir = tempfile::Builder::new().prefix("solidcraft-joint-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let mut s = Session::default();
+    let plate = json!({"folder": dir.path().to_string_lossy(), "name": "P", "length": 8.0 * IN, "width": 8.0 * IN, "thickness": 1.5 * IN});
+    let made = s.execute("cam.fixtures.new_plate", &plate).unwrap();
+    let def: FixtureDef = serde_json::from_value(made["fixture"].clone()).unwrap();
+    // The setup's zero is off the design's, and turned a quarter: X is the design's Y.
+    let p = json!({
+        "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]},
+        "origin": [500, 0, 0], "x_axis": [0, 1, 0], "z_axis": [0, 0, 1],
+        "workholding": [{"def": def, "config": {}}],
+    });
+    let preview = super::super::manufacture_pick::preview(&s, &p).unwrap();
+    let (setup, stock_box) = &**preview.made.as_ref().unwrap();
+    let design = |p: Point| from_wcs(&setup.wcs, p);
+    let turned = |d: Point| {
+        let (a, b) = (design(d), design([0.0; 3]));
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    };
+    let click = |at: Point, dir_: Point| joint_from_click(setup, *stock_box, dir.path(), design(at), turned(dir_));
+
+    // The plate's top is under the middle of the stock's bottom, (30, 25, -30).
+    let top = click([110.0, 45.0, 100.0], [0.0, 0.0, -1.0]).unwrap().unwrap();
+    assert!(!top.hole && top.on == def.id && (top.off[0] - 80.0).abs() < 1e-6 && (top.off[1] - 20.0).abs() < 1e-6, "{top:?}");
+    assert!(near(top.shown(top.off).unwrap(), design([110.0, 45.0, -30.0])), "{:?}", top.shown(top.off));
+    // Typed from the middle of the face: the plate's own joint point there, turned with the setup.
+    assert!(near(top.shown([0.0, 0.0]).unwrap(), design([30.0, 25.0, -30.0])));
+    assert!(near(top.frame([10.0, 0.0]).origin, [10.0, 0.0, 1.5 * IN]), "{:?}", top.frame([10.0, 0.0]));
+    assert!(near(top.frame([0.0; 2]).z_axis, [0.0, 0.0, 1.0]));
+
+    // Up into a stud hole, onto its counterbore's wall: at the hole's middle, on the bottom face.
+    let bottom = -30.0 - 1.5 * IN;
+    let hole = click([30.0 + 48.0, 25.0 + 48.0, bottom - 1.0], [1.0, 0.0, 0.3]).unwrap().unwrap();
+    assert!(hole.hole && hole.off == [0.0, 0.0], "{hole:?}");
+    assert!(near(hole.shown([0.0; 2]).unwrap(), design([78.0, 73.0, bottom])), "{:?}", hole.shown([0.0; 2]));
+    assert!(near(hole.frame([0.0; 2]).z_axis, [0.0, 0.0, -1.0]));
+
+    // Past the plate: nothing.
+    assert_eq!(click([300.0, 25.0, 100.0], [0.0, 0.0, -1.0]).unwrap(), None);
+}

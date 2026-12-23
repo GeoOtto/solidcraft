@@ -135,24 +135,29 @@ pub struct Picked {
 
 /// The nearest face of `imported` a ray from `origin` along `direction` meets; `None` for none.
 pub fn pick(imported: &solidcraft_kernel::StepImport, origin: [f64; 3], direction: [f64; 3]) -> Option<Picked> {
+    let mut best: Option<(f64, Picked)> = None;
+    for b in &imported.bodies {
+        let Some((along, hit)) = pick_on(&b.name, &b.body, origin, direction) else { continue };
+        if best.as_ref().is_none_or(|(t, _)| along < *t) {
+            best = Some((along, hit));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Where the ray first meets `body` (named `name`), and how far along it: [`pick`] for one body.
+pub(super) fn pick_on(name: &str, body: &solidcraft_kernel::Body, origin: [f64; 3], direction: [f64; 3]) -> Option<(f64, Picked)> {
     use solidcraft_kernel::api::record::Vec3;
     let o = Vec3::new(origin[0], origin[1], origin[2]);
     let d = Vec3::new(direction[0], direction[1], direction[2]);
-    let mut best: Option<(f64, Picked)> = None;
-    for b in &imported.bodies {
-        let Ok(Some(hit)) = b.body.fire_ray(o, d) else { continue };
-        let along = (hit.point.x - o.x) * d.x + (hit.point.y - o.y) * d.y + (hit.point.z - o.z) * d.z;
-        if best.as_ref().is_some_and(|(t, _)| *t <= along) {
-            continue;
-        }
-        let surface = match solidcraft_kernel::face_surface(&b.body, hit.face) {
-            Some(solidcraft_kernel::FaceSurface::Plane { .. }) => "plane",
-            Some(solidcraft_kernel::FaceSurface::Cylinder { .. }) => "round",
-            _ => "other",
-        };
-        best = Some((along, Picked { body: b.name.clone(), face: hit.face, surface, point: arr(hit.point) }));
-    }
-    best.map(|(_, p)| p)
+    let hit = body.fire_ray(o, d).ok().flatten()?;
+    let along = (hit.point.x - o.x) * d.x + (hit.point.y - o.y) * d.y + (hit.point.z - o.z) * d.z;
+    let surface = match solidcraft_kernel::face_surface(body, hit.face) {
+        Some(solidcraft_kernel::FaceSurface::Plane { .. }) => "plane",
+        Some(solidcraft_kernel::FaceSurface::Cylinder { .. }) => "round",
+        _ => "other",
+    };
+    Some((along, Picked { body: name.to_string(), face: hit.face, surface, point: arr(hit.point) }))
 }
 
 fn pick_cmd(_s: &mut Session, p: &Value) -> Result<Value> {
@@ -212,7 +217,7 @@ fn arr(p: solidcraft_kernel::api::record::Vec3) -> [f64; 3] {
 }
 
 /// A picked face, which must be flat: its plane (normal out of the material) and its corners.
-fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) -> std::result::Result<FlatFace, String> {
+pub(super) fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) -> std::result::Result<FlatFace, String> {
     let body = body_named(imported, &r.body)?;
     if r.face >= body.face_count() {
         return Err(format!("the {what} is not a face of {:?}", r.body));
@@ -220,9 +225,14 @@ fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) 
     let Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(body, r.face) else {
         return Err(format!("the {what} must be a flat face"));
     };
+    Ok(FlatFace { point: arr(point), normal: arr(normal.vec()), corners: face_corners(body, r.face) })
+}
+
+/// A face's corners: the ends of its edges.
+pub(super) fn face_corners(body: &solidcraft_kernel::Body, face: usize) -> Vec<[f64; 3]> {
     let topo = body.topology();
     let mut corners = Vec::new();
-    for l in topo.face_loops(r.face).unwrap_or_default() {
+    for l in topo.face_loops(face).unwrap_or_default() {
         let vertices: Vec<u32> = match l {
             solidcraft_kernel::topology::TopoLoop::Edges(edges) => {
                 edges.iter().filter_map(|(e, _)| topo.edge_vertices(*e as usize)).flatten().collect()
@@ -231,11 +241,11 @@ fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, what: &str) 
         };
         corners.extend(vertices.into_iter().filter_map(|v| body.vertex_point(v as usize)).map(arr));
     }
-    Ok(FlatFace { point: arr(point), normal: arr(normal.vec()), corners })
+    corners
 }
 
 /// A picked hole or stud: a round face's axis.
-fn hole_axis(imported: &solidcraft_kernel::StepImport, r: &FaceRef, n: usize) -> std::result::Result<HoleAxis, String> {
+pub(super) fn hole_axis(imported: &solidcraft_kernel::StepImport, r: &FaceRef, n: usize) -> std::result::Result<HoleAxis, String> {
     let body = body_named(imported, &r.body)?;
     match (r.face < body.face_count()).then(|| solidcraft_kernel::face_surface(body, r.face)).flatten() {
         Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. }) => Ok(HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }),

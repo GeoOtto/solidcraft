@@ -179,6 +179,10 @@ fn library_now(folder: &Path) -> Option<solidcraft_doc::manufacture::model::Fixt
 /// its saved configurations are other setups' (a setup holds its own): none of them changes
 /// what this setup holds, so a renamed fixture or a link added to it stays checked.
 ///
+/// Its joint points may be more or fewer at the end of the list: a new one is only ever added
+/// there, and one more place to stand on moves nothing that stands already. One that was moved,
+/// or taken out from between others, is another fixture.
+///
 /// Every field is named here, so a field added to [`FixtureDef`] must be put on one side.
 pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
     let held = |def: &FixtureDef| {
@@ -193,16 +197,17 @@ pub(crate) fn same_fixture(library: &FixtureDef, copy: &FixtureDef) -> bool {
             jaw_sets,
             seat,
             mounts,
-            stations,
+            stations: _,
             min_grip,
             dovetail,
             configs: _,
             proshop: _,
             datums,
         } = def.clone();
-        (id, kind, model, parts, slide, jaw_sets, seat, mounts, stations, min_grip, dovetail, datums)
+        (id, kind, model, parts, slide, jaw_sets, seat, mounts, min_grip, dovetail, datums)
     };
-    held(library) == held(copy)
+    let joints = library.stations.iter().zip(&copy.stations).all(|(a, b)| a == b);
+    joints && held(library) == held(copy)
 }
 
 /// What a setup's workholding is, as a key for anything worked out from it (fixture checks,
