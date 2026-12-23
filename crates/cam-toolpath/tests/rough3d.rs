@@ -10,8 +10,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d,
-    Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside,
+    Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -113,6 +113,39 @@ fn levels_step_down_from_the_top_and_end_on_the_bottom() {
     for (t, b, s) in [(1.0, 2.0, 1.0), (2.0, 1.0, 0.0), (f64::NAN, 1.0, 1.0), (1e12, 0.0, 1e-6)] {
         assert!(levels(t, b, s).is_err(), "{t} {b} {s} should be refused");
     }
+}
+
+/// A long part with a big cutter is ordinary work: cut, off the part, with nothing refused and
+/// nothing said of the size (George, 2026-12-23: 2 in face mill, .004 in tolerance, "Nothing was
+/// cut: the cell size (too fine for the area)").
+#[test]
+fn a_long_part_is_roughed_with_a_big_cutter() {
+    const IN: f64 = 25.4;
+    let (long, wide) = (34.0 * IN, 2.0 * IN);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -10.0), Vec3::new(long, wide, 0.0)));
+    let rib = ok(solidcraft_kernel::box_solid(Vec3::new(8.0 * IN, 0.75 * IN, 0.0), Vec3::new(long, 1.25 * IN, 12.0)));
+    let part = Part3d::read(&[plate.record(), rib.record()], &Frame::IDENTITY).unwrap();
+    let facets = facets_of(&[&plate, &rib], 0.0125);
+    let tool = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.06 * IN, ..flat_tool(2.0 * IN) };
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    // Room round the part for the tool.
+    let past = 2.1 * IN;
+    let (a, b, c, d) = (v(-past, -past), v(long + past, -past), v(long + past, wide + past), v(-past, wide + past));
+    let blank = Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    };
+    let s = Rough3d { top: 12.0, bottom: 0.0, stepdown: 12.0, ae: 0.8 * IN, tolerance: 0.1016, ..settings() };
+    let got = rough(&K, &facets, &stack, Cutter::of(&tool).unwrap(), &[blank], &s, &feeds(), None, Stop::NEVER).unwrap();
+    verify(&part, &stack, None, &got.moves, None, s.tolerance, Stop::NEVER).unwrap();
+    let cut = |x: f64| {
+        got.moves
+            .windows(2)
+            .any(|w| w[1].kind != MoveKind::Rapid && w[1].to[2] < 1e-6 && w[0].to[0].min(w[1].to[0]) <= x && x <= w[0].to[0].max(w[1].to[0]))
+    };
+    assert!((1..34).all(|x| cut(f64::from(x) * IN)), "cut from end to end");
+    assert!(!got.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == COARSE_NOTE)), "{:?}", got.findings);
 }
 
 #[test]
