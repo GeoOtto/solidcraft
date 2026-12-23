@@ -5143,7 +5143,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     let how = match form.strategy {
         StrategyChoice::Drill => tr!("ui.cam_op_section_cycle"),
-        StrategyChoice::Probe => tr!("ui.cam_op_section_touch"),
+        StrategyChoice::Probe | StrategyChoice::ProbeGeometry => tr!("ui.cam_op_section_touch"),
         s if s.has_passes() => tr!("ui.cam_op_section_depths"),
         _ => tr!("ui.cam_op_section_size"),
     };

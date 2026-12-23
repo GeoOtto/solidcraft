@@ -83,8 +83,8 @@ impl<'a> Pen<'a> {
         let (left, right, top, low) = (11.0, 43.0, 10.0, 28.0);
         let mut side = vec![(left, top), (left, low)];
         for k in 1..12 {
-            let a = std::f32::consts::PI * k as f32 / 12.0;
-            side.push((27.0 - 16.0 * a.cos(), low + 7.0 * a.sin()));
+            let at = egui::Vec2::angled(std::f32::consts::PI * k as f32 / 12.0);
+            side.push((27.0 - 16.0 * at.x, low + 7.0 * at.y));
         }
         side.extend([(right, low), (right, top)]);
         self.face(&side, self.metal(1));
