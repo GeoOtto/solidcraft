@@ -1428,20 +1428,12 @@ fn a_stock_read_off_a_bodys_facets_holds_the_whole_body_and_hardly_more() {
     assert!(top >= hi.z && top <= hi.z + 2.0 / 100.0 + 0.041 + 2.0, "{top} over {}", hi.z);
 }
 
-/// A plate with a round notch cut out of one corner: a quarter of a cylinder (radius 20 about
-/// the corner (114, 113)) and two arc edges that bow off their chords by almost 6 mm.
-fn plate_with_a_round_notch() -> PartSolid {
-    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
-    let notch = cylinder(Vec3::new(114.0, 113.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
-    let cut = solidcraft_kernel::boolean(&plate, &notch, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
-    PartSolid::new(vec![cut]).unwrap()
-}
-
 /// No column of a body stock loses material, and none stands proud of the body by more than the
 /// facets' slack: beside a curved seam, on part of a cylinder, tilted, and turned over exactly
 /// and a hair off it. Each column is held to a plain walk up the exact body.
 #[test]
 fn no_column_of_a_body_stock_loses_material() {
+    use solidcraft_math::prelude::*;
     use solidcraft_cam_sim::{DexelStock, ObstacleError};
     struct Grown<'a, T>(&'a T, f64);
     impl<T: Obstacle> Obstacle for Grown<'_, T> {
