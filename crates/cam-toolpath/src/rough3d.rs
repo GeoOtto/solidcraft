@@ -362,6 +362,10 @@ pub struct Outside<'a> {
     /// `None`, or none checked: entered from outside anyway, with one red warning (George's card,
     /// 2026-12-09: "Yes, with a red warning").
     pub fixtures: Option<&'a (dyn Fixtures + Sync)>,
+    /// Whether the tool's center may go past the boundary to come in from beside the stock. Not
+    /// past a region the person drew: it holds the tool's center, and a level comes in from the
+    /// side only where the region itself reaches the air.
+    pub past_boundary: bool,
 }
 
 /// The name the red warning gives when no fixture was checked.
@@ -1513,6 +1517,26 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(Some((kept, air)))
     }
 
+    /// `bounds` grown by `reach`, where the tool's center may go past them at `z`: there it may only
+    /// touch stock the cutter clears from inside the bounds anyway. The whole reach was let in here,
+    /// so a boundary well inside a plate was cut a cutter diameter past its edge at every depth, and
+    /// nothing said so (row 215 of the SurfCAM comparison, 2026-12-23).
+    fn past(&self, o: Outside<'_>, bounds: &[Region2], z: f64, top: f64, reach: f64) -> Result<Vec<Region2>, ToolpathError> {
+        let (kernel, tol, r) = (self.kernel, self.s.tolerance, self.cutter.radius);
+        let near = crate::remaining::grown(kernel, bounds, reach)?;
+        let kept = section_of(o.stock, z, top, tol)?;
+        if kept.is_empty() {
+            return Ok(near);
+        }
+        let cleared = crate::remaining::grown(kernel, bounds, r + tol + TOL_LINK)?;
+        let kept = crate::remaining::combine(kernel, &kept, &cleared, BoolOp::Cut)?;
+        if kept.is_empty() {
+            return Ok(near);
+        }
+        let off_limits = crate::remaining::combine(kernel, &crate::remaining::grown(kernel, &kept, r)?, bounds, BoolOp::Cut)?;
+        if off_limits.is_empty() { Ok(near) } else { crate::remaining::combine(kernel, &near, &off_limits, BoolOp::Cut) }
+    }
+
     /// What [`Job::air`] works from that is the same for every outline tried at a level: what the
     /// tool must stay out of on its way down beside the stock, the fixtures alone, and the reach
     /// round the level's bounds. `None`: the stock has no top (no air beside this level).
@@ -1563,24 +1587,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
             _ => false,
         };
-        // Outside the boundary the tool may only touch stock that the cutter clears from inside it
-        // anyway. The whole reach joined the area here, so a region drawn well inside a plate was
-        // cut a cutter diameter past its edge, at every depth, and nothing said so (row 215 of the
-        // SurfCAM comparison, 2026-12-23).
-        let mut near = crate::remaining::grown(kernel, bounds, reach)?;
-        let r = self.cutter.radius;
-        let kept_stock = section_of(o.stock, z, top, tol)?;
-        if !kept_stock.is_empty() {
-            let cleared = crate::remaining::grown(kernel, bounds, r + tol + TOL_LINK)?;
-            let kept_stock = crate::remaining::combine(kernel, &kept_stock, &cleared, BoolOp::Cut)?;
-            if !kept_stock.is_empty() {
-                let off_limits = crate::remaining::grown(kernel, &kept_stock, r)?;
-                let off_limits = crate::remaining::combine(kernel, &off_limits, bounds, BoolOp::Cut)?;
-                if !off_limits.is_empty() {
-                    near = crate::remaining::combine(kernel, &near, &off_limits, BoolOp::Cut)?;
-                }
-            }
-        }
+        let near = if o.past_boundary { self.past(o, bounds, z, top, reach)? } else { bounds.to_vec() };
         Ok(Some(Beside { cover, fixture_cover, near, checked }))
     }
 }

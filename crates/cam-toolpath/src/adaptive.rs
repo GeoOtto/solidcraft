@@ -1943,9 +1943,10 @@ struct OffTheWall {
 /// into the uncut floor beside the wall, about 100 degrees engaged where the pass itself takes
 /// under 40, slowed to a third for it, on every pass of a channel (Finn's block, 2026-12-22). Eased
 /// onto the pass past that step instead, the tool never takes it; what it leaves on the wall is
-/// the cusp between two passes, a few microns, and the finish ring's.
+/// the cusp between two passes, a few microns, and the finish ring's. An island's wall is left as
+/// it was: the passes go round it from one to the next along that wall.
 fn off_the_wall(region: &Region2, segs: &[Seg2], most: f64) -> Option<OffTheWall> {
-    let on_wall = |s: &Seg2| [s.start(), s.mid(), s.end()].iter().all(|p| region.loops().any(|lp| lp.segs.iter().any(|w| w.distance_to(*p) <= 1e-6)));
+    let on_wall = |s: &Seg2| [s.start(), s.mid(), s.end()].iter().all(|p| region.outer.segs.iter().any(|w| w.distance_to(*p) <= 1e-6));
     let run = |it: &mut dyn Iterator<Item = &Seg2>| {
         let (mut n, mut len) = (0usize, 0.0);
         for s in it {
