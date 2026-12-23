@@ -627,6 +627,30 @@ fn a_pocket_clears_inside_a_picked_edge_loop() {
     assert!(found.contains("goes round the part itself"), "{found}");
 }
 
+/// What the form says of a tool in the picks before Generate, and what Generate then says. The
+/// plate's 20 x 20 pocket has four sharp corners: a 10 mm tool goes in it, a 24 mm one can't.
+#[test]
+fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
+    let (mut s, setup) = plate();
+    let mut big = end_mill("T2");
+    big["number"] = json!(2);
+    big["diameter"] = json!(24.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [big]}));
+    let floor = floor_face(&s);
+    for (tool, fits) in [("T1", true), ("T2", false)] {
+        let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+        let unsaved: OperationKind = serde_json::from_value(kind.clone()).unwrap();
+        let said = picks_fit(&s, &setup, None, tool, &unsaved).unwrap();
+        assert_eq!((said.pockets, said.sharp, said.shut.is_none()), (1, if fits { 4 } else { 0 }, fits), "{tool}: {said:?}");
+        assert!(said.shut.is_none_or(|(n, wide)| n == 1 && (wide - 20.0).abs() < 0.01), "{tool}: {said:?}");
+        let op = add_op_with(&mut s, &setup, tool, kind);
+        assert_eq!(picks_fit(&s, &setup, Some(&op), tool, &unsaved), Some(said), "{tool}: the same once it is saved");
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let refused = g["generated"][0]["findings"].to_string().contains("does not fit anywhere in the picked area");
+        assert_eq!(refused, !fits, "{tool}: {g}");
+    }
+}
+
 /// How many of `found` are notes holding `text`.
 fn notes(found: &[Finding], text: &str) -> usize {
     found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text: t, .. } if t.contains(text))).count()
