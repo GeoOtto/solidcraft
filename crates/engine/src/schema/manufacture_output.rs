@@ -17,6 +17,10 @@ pub struct SimulateParams {
     /// left out as they cannot cut into it (George, 2026-12-10). Slow on a big 3D finish.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Dimensions on the setup sheet and in the red lines in both units, the design's first:
+    /// `0.4724" [12.000 mm]`. Without it: true.
+    #[serde(default)]
+    pub dual_units: Option<bool>,
 }
 
 /// One operation's share of a simulation.
@@ -134,6 +138,21 @@ pub struct PostParams {
     /// As `cam.simulate`'s `check_every_operation`.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Post without running the part and stock checks (George, 2026-12-22: "why cant i post
+    /// without checking the stock"). With `found` the lines are what a check already found on
+    /// these same toolpaths (the Manufacture panel's background check); without it nothing was
+    /// checked, which is said in red. Either way the program is written at once.
+    #[serde(default)]
+    pub skip_checks: bool,
+    /// With `skip_checks`: the red lines the part and stock checks found on these toolpaths
+    /// (`cam.simulate`'s `alerts`), put first in `alerts` and on the sheet. Empty: checked and
+    /// nothing found.
+    #[serde(default)]
+    pub found: Option<Vec<String>>,
+    /// Dimensions on the setup sheet and in the red lines in both units, the design's first:
+    /// `0.4724" [12.000 mm]`. Without it: true.
+    #[serde(default)]
+    pub dual_units: Option<bool>,
 }
 
 /// The result of `cam.post`.

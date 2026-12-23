@@ -90,6 +90,7 @@ fn square_face(z: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Part3d {
         patches: vec![FacePatch { face: 0, group: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds }],
         trims: vec![Some(trim)],
         unread: vec![],
+        ..Part3d::default()
     }
 }
 
@@ -182,6 +183,21 @@ fn a_ball_in_a_spherical_cavity_reaches_its_bottom() {
     }
     // On the top face, well away from the cavity.
     assert_drop(drop_z(&part, &ball(8.0), 25.0, 25.0), 0.0, "top face");
+}
+
+#[test]
+fn only_faces_looking_up_are_flats() {
+    // A T: a wide head on a narrow stem. Up: the head's top (30). Down: the head's underside (20)
+    // and the stem's foot (0). Turned over, the underside and the foot are the ones looking up.
+    let stem = ok(solidcraft_kernel::box_solid(Vec3::new(-5.0, -5.0, 0.0), Vec3::new(5.0, 5.0, 25.0)));
+    let head = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0, -15.0, 20.0), Vec3::new(15.0, 15.0, 30.0)));
+    let tee = ok(solidcraft_kernel::boolean(&stem, &head, BoolOp::Union)).unwrap();
+    let near = |got: Vec<f64>, want: &[f64]| {
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?}, not {want:?}");
+    };
+    near(Part3d::read(&[tee.record()], &Frame::IDENTITY).unwrap().flat_heights(), &[30.0]);
+    let over = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]).unwrap();
+    near(Part3d::read(&[tee.record()], &over).unwrap().flat_heights(), &[-20.0, 0.0]);
 }
 
 #[test]
