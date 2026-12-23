@@ -1737,8 +1737,14 @@ fn roughing_comes_down_a_drilled_hole_the_tool_fits_in() {
         )
         .unwrap();
         let mut at = [0.0, 0.0, f64::INFINITY];
+        // The straight cuts so far: the finish ring may come down again where one of them ran.
+        let mut ran: Vec<Seg2> = Vec::new();
         for m in &got.moves {
-            if m.to[2] < at[2] - 1.0 && m.to[2] < 15.0 {
+            let (a, b) = (Vec2::new(at[0], at[1]), Vec2::new(m.to[0], m.to[1]));
+            if (at[2] - m.to[2]).abs() < 1e-9 && m.to[2] < 15.0 && matches!(m.kind, MoveKind::Linear) && a.dist(b) > 0.0 {
+                ran.push(Seg2::Line { a, b });
+            }
+            if m.to[2] < at[2] - 1.0 && m.to[2] < 15.0 && ran.iter().all(|s| s.distance_to(b) > 1e-6) {
                 let off = [-22.0, 22.0].map(|x| Vec2::new(x, 0.0).dist(Vec2::new(m.to[0], m.to[1]))).into_iter().fold(f64::INFINITY, f64::min);
                 assert!(off <= hole - dia / 2.0, "a {dia} tool comes down at {:?}, {off:.2} from a hole's middle", m.to);
             }
