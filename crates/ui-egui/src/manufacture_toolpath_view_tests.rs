@@ -313,11 +313,11 @@ fn a_generate_error_on_an_operations_row_is_said_without_command_names_or_stored
     assert_eq!(shop_words_with("pick the holes", pick), "pick the holes");
 }
 
-/// On a graphics card a toolpath's moves at feed are lines in the model scene, made once and kept
-/// while the camera moves; only its rapids are drawn again each frame. Projecting and re-making
+/// On a graphics card a toolpath's moves are lines in the model scene, its rapids dashed, made once and
+/// kept while the camera moves. Projecting and re-making
 /// every point of a 3D toolpath on every frame made an orbit or zoom choppy (George, 2026-12-17).
 #[test]
-fn on_a_graphics_card_the_moves_at_feed_are_kept_in_the_model_scene() {
+fn on_a_graphics_card_the_moves_are_kept_in_the_model_scene() {
     let mut h = Harness::new();
     let op = generated(&mut h);
     // Not selected: no toolpath drawn, so the model scene holds none of it.
@@ -340,14 +340,16 @@ fn on_a_graphics_card_the_moves_at_feed_are_kept_in_the_model_scene() {
     let key_before = scene_key(&h.app);
     prepare(&h.app, &h.ctx);
     assert_eq!(scene_key(&h.app), key_before, "the same toolpaths, the same look: the scene is kept");
-    let overlay = crate::viewport::build_scene(&h.app).overlay.len();
+    let scene = crate::viewport::build_scene(&h.app);
+    let overlay = scene.overlay.len();
+    assert!(!scene.dashed.is_empty(), "the rapids are dashed lines in it");
     assert!(overlay > overlay_without, "the cuts are lines in the model scene: {overlay} vs {overlay_without}");
     let colours = painted(&h);
-    assert!(!colours.contains(&cut), "the cuts are not painted again each frame: {colours:?}");
-    assert!(colours.contains(&rapid), "rapids, dashed, still are");
+    assert!(!colours.contains(&cut) && !colours.contains(&rapid), "no move is painted again each frame: {colours:?}");
     // Hidden by its eye: the scene changes and holds none of it.
     set_ops_shown(&h.ctx, &[op.as_str()], false);
     prepare(&h.app, &h.ctx);
     assert_ne!(scene_key(&h.app), key_before);
-    assert_eq!(crate::viewport::build_scene(&h.app).overlay.len(), overlay_without);
+    let hidden = crate::viewport::build_scene(&h.app);
+    assert!(hidden.overlay.len() == overlay_without && hidden.dashed.is_empty());
 }
