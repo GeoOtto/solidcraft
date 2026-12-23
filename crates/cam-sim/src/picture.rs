@@ -1,0 +1,430 @@
+//! A stock as a picture: the closed mesh of [`crate::solid`] shaded and outlined as the piece of
+//! material it stands for, not as the columns it is made of.
+//!
+//! DISPLAY ONLY. A curved or sloping surface is a staircase of columns. Drawn as it is, every
+//! step has an edge of its own, and they pile up into a dark mass over whatever is underneath
+//! (George, 2026-12-23). Here each corner of the staircase is put on the surface the steps run
+//! along, at most a cell from where it was, and shaded by that surface's direction; lines are
+//! drawn only where the material has a real edge:
+//! - round a flat (at least [`FLAT`] columns wide) with a wall at least [`LEDGE`] high beside it;
+//! - up a corner between two walls that each run straight for [`LEG`] columns.
+//!
+//! An edge between sloping faces (a 45° chamfer's) shows by its shading, not by a line.
+
+use std::collections::HashMap;
+
+use solidcraft_math::{Rigid3, Vec3};
+
+use crate::{ClosedMesh, DexelStock, SimError};
+
+/// A flat is this many columns wide each way, or more.
+const FLAT: i64 = 3;
+/// The lowest wall whose rim is drawn, mm (0.02 in).
+const LEDGE: f64 = 0.508;
+/// How far both walls of a corner run straight, columns.
+const LEG: i64 = 4;
+/// A wall straight for this many columns is a flat wall; a shorter one may be a step of a curve.
+const STRAIGHT: i64 = 16;
+/// How far round a corner of the staircase its surface is taken from, columns.
+const REACH: i64 = 3;
+
+/// Mesh corners, triangles or lines worked out together on one core.
+const TOGETHER: usize = 2048;
+
+/// `f` of every item, in order, spread over the cores.
+fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let part = |k: usize| items.iter().skip(k * TOGETHER).take(TOGETHER).map(&f).collect::<Vec<R>>();
+    solidcraft_cam_par::map(items.len().div_ceil(TOGETHER), part).into_iter().flatten().collect()
+}
+
+/// A stock ready to draw.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StockPicture {
+    pub positions: Vec<[f64; 3]>,
+    /// Three corners each, counter-clockwise seen from outside.
+    pub triangles: Vec<[u32; 3]>,
+    /// The direction each triangle's corners are shaded by, unit vectors.
+    pub normals: Vec<[[f32; 3]; 3]>,
+    /// The material's edges.
+    pub lines: Vec<[[f64; 3]; 2]>,
+}
+
+impl StockPicture {
+    /// The picture moved by `frame`.
+    #[must_use]
+    pub fn moved(mut self, frame: &Rigid3) -> StockPicture {
+        let point = |p: &mut [f64; 3]| {
+            let q = frame.point(Vec3::new(p[0], p[1], p[2]));
+            *p = [q.x, q.y, q.z];
+        };
+        self.positions.iter_mut().for_each(point);
+        self.lines.iter_mut().flatten().for_each(point);
+        for n in self.normals.iter_mut().flatten() {
+            let q = frame.vector(Vec3::new(f64::from(n[0]), f64::from(n[1]), f64::from(n[2])));
+            *n = [q.x as f32, q.y as f32, q.z as f32];
+        }
+        self
+    }
+}
+
+impl DexelStock {
+    /// The material as a picture in the stock's own frame ([`crate::picture`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn picture(&self, max_triangles: usize) -> Result<StockPicture, SimError> {
+        let mesh = self.solid_mesh(max_triangles)?;
+        Ok(Columns::of(self).picture(mesh))
+    }
+}
+
+/// The surface round one corner of the staircase.
+#[derive(Clone, Copy)]
+struct Local {
+    normal: [f64; 3],
+    /// Where the corner is drawn.
+    at: [f64; 3],
+}
+
+struct Columns<'a> {
+    stock: &'a DexelStock,
+    nx: i64,
+    ny: i64,
+    cell: f64,
+    /// The grid's corner (0, 0).
+    origin: [f64; 2],
+    /// By column: which ends of its intervals are part of a flat, bit 2k for interval k's bottom
+    /// and 2k + 1 for its top (the first 32 intervals; the rest count as no flat).
+    flats: Vec<u64>,
+}
+
+impl<'a> Columns<'a> {
+    fn of(stock: &'a DexelStock) -> Columns<'a> {
+        let (nx, ny) = stock.dims();
+        let (cell, (x, y)) = (stock.cell(), stock.center(0, 0));
+        let mut c = Columns { stock, nx: nx as i64, ny: ny as i64, cell, origin: [x - cell / 2.0, y - cell / 2.0], flats: vec![0; nx * ny] };
+        c.find_flats();
+        c
+    }
+
+    fn col(&self, i: i64, j: i64) -> &[(f64, f64)] {
+        if i < 0 || j < 0 || i >= self.nx || j >= self.ny { &[] } else { self.stock.column(i as usize, j as usize) }
+    }
+
+    fn slot(&self, i: i64, j: i64) -> usize {
+        (j * self.nx + i) as usize
+    }
+
+    /// Whether column (i, j) holds material at height `z`.
+    fn solid(&self, i: i64, j: i64, z: f64) -> bool {
+        self.col(i, j).iter().any(|&(a, b)| a < z && z < b)
+    }
+
+    /// The interval of column (i, j) with its `top` (or bottom) at `z`.
+    fn ending(&self, i: i64, j: i64, z: f64, top: bool) -> Option<usize> {
+        self.col(i, j).iter().position(|&(a, b)| (if top { b } else { a }).to_bits() == z.to_bits())
+    }
+
+    /// Marks every end that lies in a square of [`FLAT`] columns ending at one height.
+    fn find_flats(&mut self) {
+        let row = |j: usize| {
+            let mut found = Vec::new();
+            for i in 0..=self.nx - FLAT {
+                for (k, &(a, b)) in self.col(i, j as i64).iter().enumerate().take(32) {
+                    for (top, z) in [(false, a), (true, b)] {
+                        let mut ends = [(0, 0u32); (FLAT * FLAT) as usize];
+                        let whole = ends.iter_mut().enumerate().all(|(n, end)| {
+                            let (x, y) = (i + n as i64 % FLAT, j as i64 + n as i64 / FLAT);
+                            let interval = if n == 0 { Some(k) } else { self.ending(x, y, z, top) };
+                            *end = (self.slot(x, y), 2 * interval.unwrap_or(0) as u32 + u32::from(top));
+                            interval.is_some_and(|k| k < 32)
+                        });
+                        if whole {
+                            found.extend(ends);
+                        }
+                    }
+                }
+            }
+            found
+        };
+        for (slot, end) in solidcraft_cam_par::map((self.ny - FLAT + 1).max(0) as usize, row).into_iter().flatten() {
+            if let Some(f) = self.flats.get_mut(slot) {
+                *f |= 1 << end;
+            }
+        }
+    }
+
+    fn is_flat(&self, i: i64, j: i64, interval: usize, top: bool) -> bool {
+        interval < 32 && self.flats.get(self.slot(i, j)).is_some_and(|f| f >> (2 * interval + usize::from(top)) & 1 == 1)
+    }
+
+    /// Whether the end of a column at `z` is part of a flat.
+    fn flat_at(&self, i: i64, j: i64, z: f64, top: bool) -> bool {
+        self.ending(i, j, z, top).is_some_and(|k| self.is_flat(i, j, k, top))
+    }
+
+    /// Whether a flat at `z` reaches the grid corner (i, j).
+    fn on_flat(&self, i: i64, j: i64, z: f64) -> bool {
+        [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)].iter().any(|&(x, y)| self.flat_at(x, y, z, true) || self.flat_at(x, y, z, false))
+    }
+
+    /// The columns either side of a wall segment: on grid line `line`, beside row (or column) `at`.
+    fn sides(across_x: bool, line: i64, at: i64) -> [(i64, i64); 2] {
+        if across_x { [(line - 1, at), (line, at)] } else { [(at, line - 1), (at, line)] }
+    }
+
+    /// Which way the wall at height `z` faces: +1 up the axis, -1 down it, 0 for no wall.
+    fn wall(&self, across_x: bool, line: i64, at: i64, z: f64) -> i8 {
+        let [a, b] = Self::sides(across_x, line, at).map(|(i, j)| self.solid(i, j, z));
+        i8::from(a) - i8::from(b)
+    }
+
+    /// Whether the wall at height `z` runs straight for `most` columns through `at`.
+    fn straight(&self, across_x: bool, line: i64, at: i64, z: f64, most: i64) -> bool {
+        let facing = self.wall(across_x, line, at, z);
+        let mut run = 1;
+        for step in [1, -1] {
+            let mut k = at + step;
+            while run < most && self.wall(across_x, line, k, z) == facing {
+                run += 1;
+                k += step;
+            }
+        }
+        run >= most
+    }
+
+    /// The surface the steps round the grid corner (i, j) at `z` run along; `None` where there
+    /// are only flats and straight walls, whose corners stay where they are.
+    fn local(&self, i: i64, j: i64, z: f64) -> Option<Local> {
+        let (c, half) = (self.cell, REACH as f64 * self.cell);
+        let (lo, hi) = (z - half, z + half);
+        let (mut sum, mut mid, mut area) = ([0.0f64; 3], [0.0f64; 3], 0.0);
+        let mut add = |n: [f64; 3], a: f64, p: [f64; 3]| {
+            area += a;
+            for k in 0..3 {
+                sum[k] += n[k] * a;
+                mid[k] += p[k] * a;
+            }
+        };
+        for dj in -REACH..REACH {
+            for di in -REACH..REACH {
+                for (k, &(a, b)) in self.col(i + di, j + dj).iter().enumerate() {
+                    for (top, e) in [(false, a), (true, b)] {
+                        if lo < e && e < hi && !self.is_flat(i + di, j + dj, k, top) {
+                            add([0.0, 0.0, if top { 1.0 } else { -1.0 }], c * c, [(di as f64 + 0.5) * c, (dj as f64 + 0.5) * c, e - z]);
+                        }
+                    }
+                }
+            }
+        }
+        for across_x in [true, false] {
+            let (line0, at0) = if across_x { (i, j) } else { (j, i) };
+            for dl in -REACH + 1..REACH {
+                for da in -REACH..REACH {
+                    let [p, q] = Self::sides(across_x, line0 + dl, at0 + da).map(|(x, y)| self.col(x, y));
+                    if p == q {
+                        continue;
+                    }
+                    for (from, to, sign) in [(p, q, 1.0), (q, p, -1.0)] {
+                        for (z0, z1) in only_in(from, to) {
+                            let (z0, z1) = (z0.max(lo), z1.min(hi));
+                            if z1 <= z0 || self.straight(across_x, line0 + dl, at0 + da, (z0 + z1) / 2.0, STRAIGHT) {
+                                continue;
+                            }
+                            let (l, m, h) = (dl as f64 * c, (da as f64 + 0.5) * c, (z0 + z1) / 2.0 - z);
+                            if across_x { add([sign, 0.0, 0.0], c * (z1 - z0), [l, m, h]) } else { add([0.0, sign, 0.0], c * (z1 - z0), [m, l, h]) }
+                        }
+                    }
+                }
+            }
+        }
+        let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+        // Faces that mostly cancel (a thin rib's two sides) are no one surface.
+        if area <= 0.0 || len < 0.4 * area {
+            return None;
+        }
+        let normal = sum.map(|v| v / len);
+        let off = (0..3).map(|k| normal[k] * mid[k] / area).sum::<f64>().clamp(-c, c);
+        let [x, y] = self.place(i, j);
+        Some(Local { normal, at: [x + normal[0] * off, y + normal[1] * off, z + normal[2] * off] })
+    }
+
+    fn place(&self, i: i64, j: i64) -> [f64; 2] {
+        [self.origin[0] + i as f64 * self.cell, self.origin[1] + j as f64 * self.cell]
+    }
+
+    /// The grid corner a mesh point stands on; `None` for the middle point of a rectangle that
+    /// falls between columns.
+    fn corner(&self, p: [f64; 3]) -> Option<(i64, i64)> {
+        let at = [0, 1].map(|k| (p[k] - self.origin[k]) / self.cell);
+        let near = at.map(f64::round);
+        (at.iter().zip(near).all(|(a, n)| (a - n).abs() < 1e-3)).then_some((near[0] as i64, near[1] as i64))
+    }
+
+    fn picture(&self, mesh: ClosedMesh) -> StockPicture {
+        let local: Vec<Option<Local>> = each(&mesh.positions, |&p| self.corner(p).and_then(|(i, j)| self.local(i, j, p[2])));
+        let at = |k: u32| mesh.positions.get(k as usize).copied().unwrap_or_default();
+        let normals = each(&mesh.triangles, |t| {
+            let p = t.map(at);
+            let (axis, sign) = facing(p);
+            let mut own = [0.0f32; 3];
+            own[axis] = sign as f32;
+            if self.flat_face(p, axis, sign) {
+                return [own; 3];
+            }
+            t.map(|k| match local.get(k as usize) {
+                // Never turned past edge-on: a face toward the eye is lit as one.
+                Some(Some(l)) if l.normal[axis] * sign > 0.0 => l.normal.map(|v| v as f32),
+                _ => own,
+            })
+        });
+        // A flat's own corners stay: moved along it, its long thin rectangles would fold over
+        // each other. Its rim is a line of its own.
+        let stays = |p: [f64; 3]| self.corner(p).is_none_or(|(i, j)| self.on_flat(i, j, p[2]));
+        let positions = mesh.positions.iter().zip(&local).map(|(&p, l)| l.filter(|_| !stays(p)).map_or(p, |l| l.at)).collect();
+        StockPicture { positions, triangles: mesh.triangles, normals, lines: self.lines() }
+    }
+
+    /// Whether a triangle of the mesh lies on a flat or a straight wall.
+    fn flat_face(&self, p: [[f64; 3]; 3], axis: usize, sign: f64) -> bool {
+        let mid = [0, 1, 2].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+        let grid = |k: usize| (mid[k] - self.origin[k]) / self.cell;
+        match axis {
+            2 => self.flat_at(grid(0).floor() as i64, grid(1).floor() as i64, p[0][2], sign > 0.0),
+            0 => self.straight(true, grid(0).round() as i64, grid(1).floor() as i64, mid[2], STRAIGHT),
+            _ => self.straight(false, grid(1).round() as i64, grid(0).floor() as i64, mid[2], STRAIGHT),
+        }
+    }
+
+    /// The material's edges, each run of one straight line as one segment.
+    fn lines(&self) -> Vec<[[f64; 3]; 2]> {
+        let grid: Vec<(bool, i64)> = (0..=self.nx).map(|k| (true, k)).chain((0..=self.ny).map(|k| (false, k))).collect();
+        let rims = |k: usize| grid.get(k).map(|&(across_x, line)| self.rims(across_x, line)).unwrap_or_default();
+        let mut out = solidcraft_cam_par::map(grid.len(), rims).concat();
+        let upright = |j: usize| {
+            let mut out = Vec::new();
+            (0..=self.nx).for_each(|i| self.corner_lines(i, j as i64, &mut out));
+            out
+        };
+        out.extend(solidcraft_cam_par::map(self.ny as usize + 1, upright).concat());
+        // The same lines in the same order every time, so a redraw never flickers.
+        out.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+
+    /// The rims of flats along one grid line.
+    fn rims(&self, across_x: bool, line: i64) -> Vec<[[f64; 3]; 2]> {
+        // By height: the cells a rim runs by.
+        let mut rims: HashMap<u64, Vec<i64>> = HashMap::new();
+        for at in 0..if across_x { self.ny } else { self.nx } {
+            let [p, q] = Self::sides(across_x, line, at);
+            let (a, b) = (self.col(p.0, p.1), self.col(q.0, q.1));
+            if a == b {
+                continue;
+            }
+            for (from, to, own, other) in [(a, b, p, q), (b, a, q, p)] {
+                for (z0, z1) in only_in(from, to) {
+                    // The wall's top ends at its own top or at the other side's ceiling, its foot
+                    // at the other side's floor or its own underside.
+                    for (z, up) in [(z1, 1.0), (z0, -1.0)] {
+                        let rim = |flat: (i64, i64), away: (i64, i64), top: bool| {
+                            self.flat_at(flat.0, flat.1, z, top) && (z1 - z0 >= LEDGE || self.falls_away(flat, away, z, up, top))
+                        };
+                        if rim(own, other, up > 0.0) || rim(other, own, up < 0.0) {
+                            rims.entry(z.to_bits()).or_default().push(at);
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (z, mut cells) in rims {
+            cells.dedup();
+            let z = f64::from_bits(z);
+            let end = |k: i64| if across_x { self.drawn(line, k, z) } else { self.drawn(k, line, z) };
+            for run in cells.chunk_by(|a, b| a + 1 == *b) {
+                if let (Some(&first), Some(&last)) = (run.first(), run.last()) {
+                    out.push([end(first), end(last + 1)]);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the steps beside the edge of a flat at `z` go on as a steep slope, such as a
+    /// chamfer: [`LEDGE`] and half a column a column or more within [`LEG`] columns. `up` is +1
+    /// where the wall ends at `z`, -1 where it starts there; `top` is the flat's side.
+    fn falls_away(&self, flat: (i64, i64), away: (i64, i64), z: f64, up: f64, top: bool) -> bool {
+        let step = (away.0 - flat.0, away.1 - flat.1);
+        let z = z - up * LEDGE.max(LEG as f64 * self.cell / 2.0);
+        // Beside a top's edge the material has gone at that depth; beside a floor's it has come.
+        (0..LEG).any(|k| self.solid(away.0 + step.0 * k, away.1 + step.1 * k, z) != (top == (up > 0.0)))
+            && self.solid(flat.0, flat.1, z) == (top == (up > 0.0))
+    }
+
+    /// Where a grid corner at `z` is drawn.
+    fn drawn(&self, i: i64, j: i64, z: f64) -> [f64; 3] {
+        let [x, y] = self.place(i, j);
+        self.local(i, j, z).map_or([x, y, z], |l| l.at)
+    }
+
+    /// The upright edges at a grid corner.
+    fn corner_lines(&self, i: i64, j: i64, out: &mut Vec<[[f64; 3]; 2]>) {
+        let round = [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)];
+        let first = self.col(i - 1, j - 1);
+        if round.iter().all(|&(x, y)| self.col(x, y) == first) {
+            return;
+        }
+        let mut heights: Vec<f64> = round.iter().flat_map(|&(x, y)| self.col(x, y).iter().flat_map(|&(a, b)| [a, b])).collect();
+        heights.sort_by(f64::total_cmp);
+        heights.dedup();
+        let mut open: Option<(f64, f64)> = None;
+        for w in heights.windows(2) {
+            let (z0, z1) = (w[0], w[1]);
+            if self.is_corner(i, j, (z0 + z1) / 2.0) {
+                open = Some(open.map_or((z0, z1), |(a, _)| (a, z1)));
+                continue;
+            }
+            self.upright(i, j, open.take(), out);
+        }
+        self.upright(i, j, open, out);
+    }
+
+    fn upright(&self, i: i64, j: i64, span: Option<(f64, f64)>, out: &mut Vec<[[f64; 3]; 2]>) {
+        if let Some((z0, z1)) = span.filter(|(z0, z1)| z1 - z0 >= LEDGE) {
+            let [x, y] = self.place(i, j);
+            out.push([[x, y, z0], [x, y, z1]]);
+        }
+    }
+
+    /// Whether two walls meet at a grid corner at height `z`, each straight for [`LEG`] columns.
+    fn is_corner(&self, i: i64, j: i64, z: f64) -> bool {
+        let filled = [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)].iter().filter(|&&(x, y)| self.solid(x, y, z)).count();
+        if filled != 1 && filled != 3 {
+            return false;
+        }
+        [(true, i, j), (false, j, i)].iter().all(|&(across_x, line, at)| {
+            let up = self.wall(across_x, line, at, z);
+            let (start, step, facing) = if up == 0 { (at - 1, -1, self.wall(across_x, line, at - 1, z)) } else { (at, 1, up) };
+            facing != 0 && (1..LEG).all(|k| self.wall(across_x, line, start + step * k, z) == facing)
+        })
+    }
+}
+
+/// The axis a triangle of the mesh faces along, and which way.
+fn facing(p: [[f64; 3]; 3]) -> (usize, f64) {
+    let (u, v) = ([0, 1, 2].map(|k| p[1][k] - p[0][k]), [0, 1, 2].map(|k| p[2][k] - p[0][k]));
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let axis = if n[2].abs() >= n[0].abs() && n[2].abs() >= n[1].abs() { 2 } else { usize::from(n[1].abs() > n[0].abs()) };
+    (axis, if n[axis] < 0.0 { -1.0 } else { 1.0 })
+}
+
+/// The parts of `from`'s intervals that `to` does not hold: each interval cut into the gap
+/// before each of `to`'s and the one after the last.
+fn only_in<'a>(from: &'a [(f64, f64)], to: &'a [(f64, f64)]) -> impl Iterator<Item = (f64, f64)> + 'a {
+    from.iter().flat_map(move |&(a, b)| {
+        let ends = to.iter().map(|&(_, d)| d);
+        let starts = to.iter().map(|&(c, _)| c);
+        std::iter::once(a).chain(ends).zip(starts.chain(std::iter::once(b))).map(move |(z0, z1)| (z0.max(a), z1.min(b))).filter(|(z0, z1)| z0 < z1)
+    })
+}

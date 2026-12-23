@@ -1,8 +1,8 @@
 //! The in-process stock after an operation, for the view to draw (George, 2026-12-05: "I'm not
 //! seeing in process stock"; again 2026-12-07). The setups the stock comes from are cut in order
 //! (cam-sim `process::run`) with the operations' toolpaths, made or taken from the session's,
-//! and the material left after the picked operation becomes a closed mesh in design
-//! coordinates, with the creases where its faces meet drawn as lines.
+//! and the material left after the picked operation becomes a shaded mesh in design coordinates,
+//! with lines at the material's own edges (cam-sim `picture`).
 //!
 //! Display only: it is the closest picture of the stock (cam-sim's `Centre` model), never used to
 //! decide anything. It is slow on a real part, so the window runs [`StockViewJob::run`] on a
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_sim::process::{self, InProcessStock, OperationRun, ProcessOptions, SetupRun};
-use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
+use solidcraft_cam_sim::{Obstacle, SimError, StockPicture};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, Setup, Stock, Tool, Toolpath};
 
@@ -23,8 +23,6 @@ use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
 pub const MAX_SHOWN_TRIANGLES: usize = 300_000;
-/// Two faces meeting at more than this (radians, about 20°) draw their edge as a line.
-const CREASE: f64 = 0.35;
 
 /// The stock after one operation, ready to draw.
 #[derive(Clone, Debug, Default)]
@@ -35,7 +33,9 @@ pub struct ShownStock {
     pub positions: Arc<[[f64; 3]]>,
     /// Three corners each, wound outward.
     pub triangles: Arc<[[u32; 3]]>,
-    /// Lines where faces meet at a crease, design coordinates.
+    /// The direction each triangle's corners are shaded by, unit vectors.
+    pub normals: Arc<[[[f32; 3]; 3]]>,
+    /// The material's own edges as lines, design coordinates: never the steps of the grid.
     pub edges: Arc<[[[f64; 3]; 2]]>,
     /// The simulation's grid, mm: walls are within about this of where they are.
     pub cell: f64,
@@ -149,8 +149,8 @@ impl StockViewJob {
             })?;
             let used = stock.dexels.cell();
             // Drawn with the dovetail's undercut; the stock the run worked with is untouched.
-            match drawn(gathered.tenon(), stock).solid_mesh(MAX_SHOWN_TRIANGLES) {
-                Ok(mesh) => return Ok(shown(&self.operation, &mesh, used, these)),
+            match drawn(gathered.tenon(), stock).picture(MAX_SHOWN_TRIANGLES) {
+                Ok(picture) => return Ok(shown(&self.operation, picture, used, these)),
                 Err(SimError::TooMuchWork(_)) => cell = Some(used * 2.0),
                 Err(e) => return Err(e.to_string()),
             }
@@ -332,76 +332,13 @@ fn chain(setups: &[Setup], si: usize) -> Result<Vec<usize>, String> {
     Ok(out)
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn normal(m: &ClosedMesh, t: &[u32; 3]) -> Option<[f64; 3]> {
-    let p = |k: u32| m.positions.get(k as usize).copied();
-    let (a, b, c) = (p(t[0])?, p(t[1])?, p(t[2])?);
-    let (u, v) = (sub(b, a), sub(c, a));
-    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    (l > 0.0).then(|| [n[0] / l, n[1] / l, n[2] / l])
-}
-
-/// The mesh to draw, with a line wherever the faces on either side of an edge turn by more than
-/// [`CREASE`] (or an edge that is not between exactly two faces).
-pub(crate) fn shown(operation: &str, m: &ClosedMesh, cell: f64, notes: Vec<String>) -> ShownStock {
-    // Every triangle side with its triangle's normal, gathered by its lower corner (counted
-    // first, then placed: no sort of the whole list, nor a map of lists, on a mesh this size),
-    // then each corner's few sides put together by their other corner.
-    let corners = m.triangles.iter().flatten().map(|&k| k as usize + 1).max().unwrap_or(0);
-    let mut start = vec![0usize; corners + 1];
-    for t in &m.triangles {
-        for k in 0..3 {
-            let a = t[k].min(t[(k + 1) % 3]) as usize;
-            if let Some(c) = start.get_mut(a + 1) {
-                *c += 1;
-            }
-        }
-    }
-    for k in 1..start.len() {
-        start[k] += start[k - 1];
-    }
-    let mut sides: Vec<(u32, Option<[f64; 3]>)> = vec![(0, None); start.last().copied().unwrap_or(0)];
-    let mut next = start.clone();
-    for t in &m.triangles {
-        let n = normal(m, t);
-        for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            if let Some(at) = next.get_mut(a.min(b) as usize)
-                && let Some(side) = sides.get_mut(*at)
-            {
-                *side = (a.max(b), n);
-                *at += 1;
-            }
-        }
-    }
-    let cos = CREASE.cos();
-    let at = |k: u32| m.positions.get(k as usize).copied().unwrap_or_default();
-    let mut edges: Vec<[[f64; 3]; 2]> = Vec::new();
-    for (a, w) in start.windows(2).enumerate() {
-        let Some(group) = sides.get_mut(w[0]..w[1]) else { continue };
-        group.sort_unstable_by_key(|(b, _)| *b);
-        for g in group.chunk_by(|x, y| x.0 == y.0) {
-            let crease = match g {
-                [(_, Some(p)), (_, Some(q))] => p[0] * q[0] + p[1] * q[1] + p[2] * q[2] < cos,
-                [(_, None), _] | [_, (_, None)] => false,
-                _ => true,
-            };
-            if crease && let Some((b, _)) = g.first() {
-                edges.push([at(a as u32), at(*b)]);
-            }
-        }
-    }
-    // The same lines in the same order every time, so a redraw never flickers.
-    edges.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+pub(crate) fn shown(operation: &str, p: StockPicture, cell: f64, notes: Vec<String>) -> ShownStock {
     ShownStock {
         operation: operation.to_string(),
-        positions: m.positions.clone().into(),
-        triangles: m.triangles.clone().into(),
-        edges: edges.into(),
+        positions: p.positions.into(),
+        triangles: p.triangles.into(),
+        normals: p.normals.into(),
+        edges: p.lines.into(),
         cell,
         notes,
     }
