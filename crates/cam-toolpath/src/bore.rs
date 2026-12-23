@@ -146,6 +146,64 @@ fn finite(name: &'static str, v: f64) -> Result<f64, ToolpathError> {
     if v.is_finite() { Ok(v) } else { Err(ToolpathError::Parameter { name, value: v }) }
 }
 
+/// The radius of the hole already there, when it goes from `top` to `bottom`.
+fn open_through(hole: &BoreHole, top: f64, bottom: f64) -> Option<f64> {
+    hole.start_diameter.map(|s| s / 2.0).filter(|s| {
+        hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9)
+            && hole.start_top.is_none_or(|z| z.is_finite() && z >= top - 1e-9)
+            && s.is_finite()
+    })
+}
+
+/// The edge radii of the rings inside a hole out to `end`, in cutting order, from the hole
+/// already there (`pilot`, wide enough to orbit in) or from solid. `None`: too narrow for `tool`.
+fn inside_edges(end: f64, pilot: Option<f64>, spec: &BoreSpec, tool: &Tool, step: f64) -> Result<Option<Vec<f64>>, ToolpathError> {
+    let r = tool.diameter / 2.0;
+    if end - r < MIN_ORBIT {
+        return Ok(None);
+    }
+    let edges = match pilot {
+        _ if let Some(count) = spec.radial_passes => {
+            counted_edges(pilot, end, step, count, spec.finishing_passes, r).ok_or(ToolpathError::TooManyPasses)?
+        }
+        // Open wide enough to orbit in: rings from the hole that is there.
+        Some(open) if open < end => ring_edges(open, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?,
+        Some(_) => vec![end],
+        // From solid (or a pilot too small to orbit in, which the first ring swallows):
+        // the first ring is as wide as still cuts the centre. Where that is the wall it is
+        // the only one, unless finishing passes are asked for.
+        None => {
+            let first =
+                if spec.finishing_passes > 1 && first_edge(r, tool.corner_radius) >= end { 1.5 * r } else { first_edge(r, tool.corner_radius) };
+            if first >= end {
+                vec![end]
+            } else {
+                [vec![first], ring_edges(first, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?].concat()
+            }
+        }
+    };
+    Ok(Some(edges))
+}
+
+/// The stepover rings are cut at (mm): the one asked for, or half the tool, never so wide that a
+/// band is left between two.
+fn ring_step(passes: &Passes, d: f64) -> f64 {
+    let step = if passes.stepover.is_finite() && passes.stepover > 0.0 { passes.stepover } else { d / 2.0 };
+    step.min(d - OVERLAP).max(OVERLAP)
+}
+
+/// How many passes [`bore`] takes in the round hole `hole`, finishing passes counted and the
+/// spring pass not; `None` when it can't bore it. For a form to say what "All" makes.
+pub fn passes_in(hole: &BoreHole, spec: &BoreSpec, passes: &Passes, tool: &Tool) -> Option<usize> {
+    let d = positive("tool diameter", tool.diameter).ok()?;
+    let end = positive("hole diameter", hole.diameter).ok()? / 2.0 - finite("radial stock to leave", passes.radial_stock_to_leave).ok()?;
+    if !spec.internal || !hole.full || spec.finishing_passes == 0 || spec.radial_passes == Some(0) {
+        return None;
+    }
+    let pilot = open_through(hole, passes.top, passes.bottom + passes.axial_stock_to_leave).filter(|s| *s >= d / 2.0 + MIN_ORBIT);
+    inside_edges(end, pilot, spec, tool, ring_step(passes, d)).ok()?.map(|e| e.len())
+}
+
 /// The moves for boring `holes`, and a finding for each hole skipped or assumed.
 pub fn bore(
     holes: &[BoreHole],
@@ -182,8 +240,7 @@ pub fn bore(
     let retract = finite("retract height", passes.retract_height)?.max(top);
     let clearance = finite("clearance height", passes.clearance_height)?.max(retract);
     let lead_r = finite("lead radius", passes.lead_radius)?.max(0.0);
-    let step = if passes.stepover.is_finite() && passes.stepover > 0.0 { passes.stepover } else { r };
-    let step = step.min(d - OVERLAP).max(OVERLAP);
+    let step = ring_step(passes, d);
     let ae_limit = match spec.ae_limit {
         Some(a) => positive("radial width limit", a)?,
         None => step,
@@ -212,41 +269,16 @@ pub fn bore(
         }
         // Inside, the hole that is there now, used only when it goes from the top to the bottom
         // (past its end the centre is still metal).
-        let there = hole.start_diameter.map(|s| s / 2.0).filter(|s| {
-            hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9)
-                && hole.start_top.is_none_or(|z| z.is_finite() && z >= top - 1e-9)
-                && s.is_finite()
-        });
+        let there = open_through(hole, top, bottom);
         // The rings start from it when it is wide enough that every ring's edge stays at least
         // `r + MIN_ORBIT` out: a ring inside that would have no orbit and cut past the wall.
         let pilot = there.filter(|s| *s >= r + MIN_ORBIT);
         let edges = if spec.internal {
-            let end = wall - stock;
-            if end - r < MIN_ORBIT {
-                findings.push(Finding { at: at3, kind: FindingKind::TooNarrow { needs: 2.0 * (r + stock + MIN_ORBIT) } });
-                continue;
-            }
-            match pilot {
-                _ if let Some(count) = spec.radial_passes => {
-                    counted_edges(pilot, end, step, count, spec.finishing_passes, r).ok_or(ToolpathError::TooManyPasses)?
-                }
-                // Open wide enough to orbit in: rings from the hole that is there.
-                Some(open) if open < end => ring_edges(open, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?,
-                Some(_) => vec![end],
-                // From solid (or a pilot too small to orbit in, which the first ring swallows):
-                // the first ring is as wide as still cuts the centre. Where that is the wall it is
-                // the only one, unless finishing passes are asked for.
+            match inside_edges(wall - stock, pilot, spec, tool, step)? {
+                Some(edges) => edges,
                 None => {
-                    let first = if spec.finishing_passes > 1 && first_edge(r, tool.corner_radius) >= end {
-                        1.5 * r
-                    } else {
-                        first_edge(r, tool.corner_radius)
-                    };
-                    if first >= end {
-                        vec![end]
-                    } else {
-                        [vec![first], ring_edges(first, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?].concat()
-                    }
+                    findings.push(Finding { at: at3, kind: FindingKind::TooNarrow { needs: 2.0 * (r + stock + MIN_ORBIT) } });
+                    continue;
                 }
             }
         } else {

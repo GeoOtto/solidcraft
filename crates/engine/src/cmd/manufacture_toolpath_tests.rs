@@ -567,6 +567,16 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     assert!(b.full, "a whole drilled hole");
     assert_eq!((b.start_diameter, b.start_bottom), (None, None), "nothing before it: from solid");
     assert!(b.floor, "the hole stops 10 mm down: part metal under it");
+    // What the form says All takes: read before the bore is saved, from what is there before it.
+    let told = |s: &Session, editing: Option<&str>, internal: bool| {
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "internal": internal, "passes": passes(20.0, 12.0),
+            "radial_passes": 1, "finishing_passes": 2});
+        bore_passes(s, &setup, editing, "T2", &serde_json::from_value(kind).unwrap()).unwrap()
+    };
+    let solid = told(&s, None, true);
+    assert!(solid.applies && solid.all.is_some_and(|(few, many)| few == many && few >= 2), "{solid:?}");
+    assert_eq!(told(&s, Some(&op), true), solid);
+    assert_eq!(told(&s, None, false), BorePasses { applies: false, all: None }, "a boss has no such number");
     // Generated: a toolpath that stays inside the 6 mm hole (the 3 mm tool's centre within 1.5).
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["stats"]["cutting_length"].as_f64().unwrap() > 0.0, "{made}");
@@ -623,6 +633,7 @@ fn a_bore_reads_its_hole_and_what_an_earlier_drill_left_there() {
     let same_drill = drill_op(&mut s, "T5");
     run(&mut s, "cam.operation.generate", json!({"operation": same_drill}));
     assert_eq!(geometry_of(&s, &op).unwrap().bores[0].start_diameter, Some(6.0));
+    assert_eq!(told(&s, Some(&op), true).all, Some((1, 1)), "drilled to size before it");
     // Bored only as deep as the drill is full width (its point ends 1.8 mm lower), the bore is one
     // ring that takes no stock, so it is never over the engagement limit (Verify Vera).
     let to_size = add_op_with(
@@ -652,11 +663,7 @@ fn a_bore_starts_from_a_hole_an_earlier_setup_drilled_from_the_other_side() {
     );
     let mut point = tool_of("T4", 4, "drill", 6.0);
     point["tip_angle"] = json!(118.0_f64.to_radians());
-    run(
-        &mut s,
-        "cam.tools.add",
-        json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "flat_end_mill", 6.0), point]}),
-    );
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "flat_end_mill", 6.0), point]}));
     let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 4.0).abs() < 1e-9));
     let drill = |s: &mut Session, tool: &str| {
         add_op_with(s, &first, tool, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}))
@@ -1490,6 +1497,9 @@ fn a_bore_round_a_pockets_picked_wall_ramps_round_the_whole_loop_of_its_walls() 
     let g = geometry_of(&s, &op).unwrap();
     assert!(g.bores.is_empty(), "{:?}", g.bores);
     assert_eq!(g.wall_loops.len(), 1);
+    let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "internal": true, "passes": passes(20.0, 15.0)});
+    let told = bore_passes(&s, &setup, Some(&op), "T1", &serde_json::from_value(kind).unwrap());
+    assert_eq!(told, Some(BorePasses { applies: false, all: None }), "a pocket's walls have no number of passes");
     use solidcraft_math::prelude::*;
     let area: f64 = g.wall_loops[0].outer.signed_area();
     assert!((area - 400.0).abs() < 1e-6, "{area}");
