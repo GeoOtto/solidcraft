@@ -158,13 +158,46 @@ pub const DEFAULT_CORRECTION_LIMIT: f64 = 0.254;
 /// (Verify Vera, 2026-12-23).
 pub const MAX_CORRECTION_LIMIT: f64 = 2.54;
 
-fn default_correction_limit() -> f64 {
-    DEFAULT_CORRECTION_LIMIT
+/// How far past a null band the limit sits when a file gives a null band and no limit, mm: 0.001 in.
+const LIMIT_PAST_NULL_BAND: f64 = 0.0254;
+
+/// The limit of a tool correction whose file has none: the built-in one, or just past a null band
+/// that reaches it, so a design saved before the limit existed still opens and generates.
+fn missing_correction_limit(null_band: f64) -> f64 {
+    DEFAULT_CORRECTION_LIMIT.max(null_band + LIMIT_PAST_NULL_BAND)
+}
+
+/// [`ProbeUpdate`] as files hold it: the limit may be missing.
+#[derive(Deserialize)]
+#[serde(tag = "set", rename_all = "snake_case")]
+enum SavedProbeUpdate {
+    WorkOffset,
+    ToolOffset {
+        tool: String,
+        #[serde(default)]
+        null_band: f64,
+        limit: Option<f64>,
+    },
+    CheckSize {
+        tolerance: f64,
+    },
+}
+
+impl From<SavedProbeUpdate> for ProbeUpdate {
+    fn from(saved: SavedProbeUpdate) -> Self {
+        match saved {
+            SavedProbeUpdate::WorkOffset => ProbeUpdate::WorkOffset,
+            SavedProbeUpdate::ToolOffset { tool, null_band, limit } => {
+                ProbeUpdate::ToolOffset { tool, null_band, limit: limit.unwrap_or_else(|| missing_correction_limit(null_band)) }
+            }
+            SavedProbeUpdate::CheckSize { tolerance } => ProbeUpdate::CheckSize { tolerance },
+        }
+    }
 }
 
 /// What a probing operation's measurement updates on the control.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "set", rename_all = "snake_case")]
+#[serde(tag = "set", rename_all = "snake_case", from = "SavedProbeUpdate")]
 pub enum ProbeUpdate {
     /// The setup's work offset (the manual's S, p. 3-3: "The work offset number which will be
     /// set"). The default, and what every file saved before this choice existed reads as.
@@ -181,12 +214,11 @@ pub enum ProbeUpdate {
         tool: String,
         /// The manual's V (p. 3-3): "the tolerance zone where no tool offset adjustment
         /// occurs", plus or minus, mm. 0 (the manual's default) updates on any error.
-        #[serde(default)]
         null_band: f64,
         /// The manual's U (p. 3-3): past this error, plus or minus on the whole size (a diameter
         /// or a width), mm, the offset is not updated and the machine stops. Files saved before
-        /// the limit existed read as [`DEFAULT_CORRECTION_LIMIT`].
-        #[serde(default = "default_correction_limit")]
+        /// the limit existed read as [`DEFAULT_CORRECTION_LIMIT`], or just past a null band that
+        /// reaches it.
         limit: f64,
     },
     /// Nothing: the size is measured and the machine stops when it is out by more than
