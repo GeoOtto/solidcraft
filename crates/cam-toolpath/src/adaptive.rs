@@ -1013,27 +1013,39 @@ fn long_axis(g: &Region2) -> Axis {
     Axis { mu, u, lo, hi, across }
 }
 
-/// Whether a narrow region is open to the air along a side, so no slot: the strip of stock past a
-/// part's edge, with the air beside it, is cut in one pass along it. (A clamp's end, .1 in of stock
-/// past it: 78 circles were worked out up each strip, 2026-12-23.)
-fn open_sided<K: Regions>(kernel: &K, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
+/// How many places along a narrow region [`open_sided`] looks beside.
+const SIDE_STATIONS: usize = 9;
+
+/// How much of a narrow region's length has air along one side of it before it is no slot.
+const SIDE_OPEN: f64 = 0.8;
+
+/// Whether the narrow region `g` is open to the air along one side, so no slot: the strip of stock
+/// past a part's edge, with the air beside it, is cut in one pass along it. (A clamp's end, .1 in
+/// of stock past it: 78 circles were worked out up each strip, 2026-12-23.) Looked at every tenth
+/// of its length where its long axis is in the stock at all, and open only when nearly all of
+/// those have air on the same side: a slot whose one wall ends part way, or whose mouth is open
+/// left and right, is still a slot (Verify Vera, 2026-12-23).
+fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
+    let outside = |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
     let side = Vec2::new(-axis.u.y, axis.u.x) * (0.9 * axis.across);
-    for way in [side, side * -1.0] {
-        let mut open = 0;
-        for f in [0.3, 0.5, 0.7] {
-            let q = axis.mu + axis.u * (axis.lo + f * (axis.hi - axis.lo)) + way;
+    let (mut looked, mut open) = (0usize, [0usize; 2]);
+    for k in 1..=SIDE_STATIONS {
+        let f = k as f64 / (SIDE_STATIONS + 1) as f64;
+        let on = axis.mu + axis.u * (axis.lo + f * (axis.hi - axis.lo));
+        if outside(g, on)? {
+            continue;
+        }
+        looked += 1;
+        for (n, way) in open.iter_mut().zip([side, side * -1.0]) {
             for a in air {
-                if kernel.region_place(a, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
-                    open += 1;
+                if !outside(a, on + way)? {
+                    *n += 1;
                     break;
                 }
             }
         }
-        if open >= 2 {
-            return Ok(true);
-        }
     }
-    Ok(false)
+    Ok(looked > 0 && open.iter().any(|n| *n as f64 >= SIDE_OPEN * looked as f64))
 }
 
 /// `piece` cut like Fusion where it has narrow straight channels (George 2026-12-16): the fronts
@@ -1068,7 +1080,7 @@ fn with_channels<K: Regions>(
         }
         let axis = long_axis(&g);
         if let Some(a) = air
-            && open_sided(kernel, &axis, a)?
+            && open_sided(kernel, &g, &axis, a)?
         {
             continue;
         }
@@ -4319,6 +4331,24 @@ mod tests {
         assert!(arc.start().dist(w2.end()) < 1e-9 && arc.end().dist(s2.start()) < 1e-9);
         let (ta, tb) = (arc.end_tangent().normalized().unwrap(), s2.start_tangent().normalized().unwrap());
         assert!(ta.dot(tb) > 1.0 - 1e-9, "the rounding runs on into the arc");
+    }
+
+    /// A strip of stock with the air all along one side is no slot; a slot whose one wall ends part
+    /// way, or with air on the left at one end and the right at the other, still is.
+    #[test]
+    fn a_narrow_strip_is_open_only_with_air_along_nearly_all_of_the_same_side() {
+        let one = |outer: Loop2| Region2 { outer, holes: vec![] };
+        let strip = one(rect(0.0, 0.0, 40.0, 2.0));
+        let axis = long_axis(&strip);
+        let below = |x0: f64, x1: f64| one(rect(x0, -5.0, x1, 0.2));
+        let above = |x0: f64, x1: f64| one(rect(x0, 1.8, x1, 7.0));
+        let open = |air: &[Region2]| open_sided(&solidcraft_kernel::backend::Solidcore, &strip, &axis, air).unwrap();
+        assert!(open(&[below(-1.0, 41.0)]));
+        assert!(open(&[above(-1.0, 41.0)]));
+        assert!(open(&[below(6.0, 41.0)]), "nearly all of it");
+        assert!(!open(&[below(-1.0, 25.0)]), "one wall ends part way");
+        assert!(!open(&[below(-1.0, 21.0), above(19.0, 41.0)]), "half on either side");
+        assert!(!open(&[]));
     }
 
     #[test]
