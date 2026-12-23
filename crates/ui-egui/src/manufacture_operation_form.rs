@@ -3644,17 +3644,13 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     // Everything else: heights, entry. Closed until opened.
     ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
         ui_kit::status_line(ui, tr!("ui.cam_op_tip_more"), ui_kit::StatusTone::Dim);
-<<<<<<< HEAD
-        if form.strategy.is_probe() {
-=======
         // Under the fold (George, 2026-12-23: "Cutter comp should be under the fold").
         if compensations.len() > 1 {
             tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| {
                 ui_kit::choice_row(ui, tr!("ui.cam_op_compensation"), "cam_op_compensation", &mut form.compensation, &compensations)
             });
         }
-        if form.strategy == StrategyChoice::Probe {
->>>>>>> cam-comp-port
+        if form.strategy.is_probe() {
             tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| {
                 ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance)
             });
