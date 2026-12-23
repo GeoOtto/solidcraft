@@ -536,19 +536,51 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
     assert!(gouges(&check) > 0, "{check:?}");
 }
 
+/// A block read from a STEP file that states `off` mm for its corners and edges, with two facing
+/// operations over it, as Simulate answers.
+fn simulate_a_block_loose_by(off: f64) -> (serde_json::Value, Vec<String>) {
+    let block = solidcraft_kernel::build::box_solid(solidcraft_math::Vec3::ZERO, solidcraft_math::Vec3::new(60.0, 40.0, 20.0)).unwrap();
+    let text = solidcraft_kernel::step_export(&[&block], "block").unwrap();
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let start = text.find(key).unwrap() + key.len();
+    let end = start + text[start..].find(')').unwrap();
+    let dir = std::env::temp_dir().join(format!("solidcraft-loose-{off}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("block.step");
+    std::fs::write(&path, format!("{}{off:E}{}", &text[..start], &text[end..])).unwrap();
+    let mut s = crate::Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&dir);
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.5)});
+    let ops = vec![add_op(&mut s, &setup, face.clone()), add_op(&mut s, &setup, face)];
+    (run(&mut s, "cam.simulate", json!({"setup": setup})), ops)
+}
+
 #[test]
-fn a_part_whose_files_corners_are_looser_than_the_check_says_what_it_cannot_see() {
-    let block = solidcraft_kernel::build::box_solid(solidcraft_math::Vec3::ZERO, solidcraft_math::Vec3::new(40.0, 30.0, 20.0)).unwrap();
-    let note = |corner: f64, edge: f64| {
-        let mut record = block.record().clone();
-        record.vertices[3].tolerance = corner;
-        record.edges[5].tolerance = edge;
-        let body = solidcraft_kernel::Body::from_record(record).unwrap();
-        super::loose_corner_note("Plate", &body, 0.01, solidcraft_cam_sheet::DisplayUnits::Inches)
+fn a_part_with_loose_corners_says_so_once_and_marks_its_operations_only_past_two_thousandths() {
+    let lines = |v: &serde_json::Value, key: &str| -> Vec<String> {
+        let all = v[key].as_array().cloned().unwrap_or_default();
+        let words = |l: &serde_json::Value| l.as_str().or_else(|| l["why"].as_str()).unwrap_or_default().to_string();
+        all.iter().map(words).filter(|l| l.contains("corners or edges of")).collect()
     };
-    assert_eq!(note(0.01, 0.001), None, "no looser than the check");
-    let said = note(0.127, 0.001).unwrap();
-    assert!(said.contains("Plate") && said.contains("0.0050 in"), "{said}");
-    let said = note(0.001, 0.0508).unwrap();
-    assert!(said.contains("0.0020 in"), "{said}");
+    // .0016 in, looser than the check but not by enough to hold an operation: a plain note.
+    let (v, _) = simulate_a_block_loose_by(0.04);
+    let said = lines(&v, "warnings");
+    assert!(said.len() == 1 && said[0].contains("0.0016 in"), "{said:?} {v}");
+    assert!(lines(&v, "unchecked").is_empty() && lines(&v, "unchecked_operations").is_empty(), "{v}");
+    // .0024 in: one line, and both operations marked.
+    let (v, ops) = simulate_a_block_loose_by(0.06);
+    let said = lines(&v, "unchecked");
+    assert!(said.len() == 1 && said[0].contains("0.0024 in"), "{said:?} {v}");
+    assert!(lines(&v, "warnings").is_empty(), "{v}");
+    let marked: Vec<String> = v["unchecked_operations"].as_array().unwrap().iter().map(|u| u["operation"].as_str().unwrap().to_string()).collect();
+    assert!(ops.iter().all(|o| marked.contains(o)) && lines(&v, "unchecked_operations").len() == 2, "{v}");
+    // No looser than the check: nothing said.
+    let (v, _) = simulate_a_block_loose_by(0.005);
+    assert!(["warnings", "unchecked", "unchecked_operations"].iter().all(|k| lines(&v, k).is_empty()), "{v}");
 }
