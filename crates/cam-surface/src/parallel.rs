@@ -18,7 +18,7 @@ use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 use crate::path::follow;
 use crate::search::MoveCheck;
 use crate::stack::{Part, Stack};
-use crate::{search::Surface, Stop, SurfaceError};
+use crate::{Stop, SurfaceError, search::Surface};
 
 /// Most passes one operation may make (memory bound).
 pub const MAX_PASSES: usize = 100_000;
@@ -190,7 +190,25 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     // points. So every smoothed point is within T of the drop path in 3D, and the arc proof and
     // the verify keep it from ever going below the part.
     let lift = s.smoothing.map_or(0.0, |t| (LIFT_SAGS * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
-    for (mut f, held) in followed.into_iter().flatten() {
+    // Only where the tool touches a face picked, if some were.
+    let mut followed: Vec<_> = followed.into_iter().flatten().collect();
+    if part.picked().is_some() {
+        let passes = followed.iter_mut().map(|(f, _)| std::mem::take(&mut f.points)).collect();
+        let runs = crate::picked::only_picked(part, stack, passes, s.tolerance, stop)?;
+        followed = followed
+            .into_iter()
+            .zip(runs)
+            .flat_map(|((f, held), runs)| {
+                // What was said of the pass is said once, with its first stretch.
+                let mut said = Some((f, held));
+                runs.into_iter().map(move |points| match said.take() {
+                    Some((f, held)) => (crate::path::Followed { points, ..f }, held),
+                    None => (crate::path::Followed { points, ..Default::default() }, None),
+                })
+            })
+            .collect();
+    }
+    for (mut f, held) in followed {
         stop.check()?;
         if lift > 0.0 {
             for p in &mut f.points {
@@ -220,11 +238,12 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
         // Each pass is a run of its own, fitted apart from the others on every core at once.
         let guard = crate::smooth::SharedGuard { part, stack, region: Some(region), tolerance: s.tolerance, flag };
         let cancelled = || Stop::quiet(flag).check().is_err();
-        let smoothed = solidcraft_cam_smooth::smooth_spread(&out.moves, None, t - lift, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
-            .map_err(|e| match e {
-                solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
-                solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
-            })?;
+        let smoothed =
+            solidcraft_cam_smooth::smooth_spread(&out.moves, None, t - lift, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
+                .map_err(|e| match e {
+                    solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
+                    solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
+                })?;
         out.moves = smoothed.moves;
     }
     crate::verify::verify(part, stack, Some(region), &out.moves, None, s.tolerance, stop)?;

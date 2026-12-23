@@ -116,6 +116,36 @@ impl Part3d {
         out
     }
 
+    /// About how steep the steepest place of the faces is, as an angle from level (radians; an
+    /// upright wall is a quarter turn), looked at on a grid over each patch, trimmed off or not:
+    /// for telling why a steep finish found nothing to cut, never for deciding a move. `None`
+    /// with no face to look at, or one that could not be read.
+    pub fn steepest(&self) -> Option<f64> {
+        const AT: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
+        const STEP: f64 = 0.05;
+        if !self.unread.is_empty() {
+            return None;
+        }
+        let mut most: Option<f64> = None;
+        for p in &self.patches {
+            for (s, t) in AT.into_iter().flat_map(|s| AT.into_iter().map(move |t| (s, t))) {
+                let along = |ds: f64, dt: f64| -> Option<[f64; 3]> {
+                    let (a, b) = (p.patch.point(s - ds, t - dt)?, p.patch.point(s + ds, t + dt)?);
+                    Some([b[0] - a[0], b[1] - a[1], b[2] - a[2]])
+                };
+                let (Some(u), Some(v)) = (along(STEP, 0.0), along(0.0, STEP)) else { continue };
+                let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                let across = (n[0] * n[0] + n[1] * n[1]).sqrt();
+                if across.max(n[2].abs()) <= 1e-12 {
+                    continue;
+                }
+                let angle = across.atan2(n[2].abs());
+                most = Some(most.map_or(angle, |m| m.max(angle)));
+            }
+        }
+        most
+    }
+
     /// Every face of `bodies` in `frame`. A face whose surface is not a plane or a B-spline and
     /// carries no NURBS form becomes an [`Unread`] box when one can be bounded; a face that can't
     /// even be bounded refuses the read, naming it.

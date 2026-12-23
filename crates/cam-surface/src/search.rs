@@ -533,6 +533,11 @@ pub trait Surface: Sync + std::fmt::Debug {
     fn level_cells(&self, _stack: &Stack, _z: f64, _origin: [f64; 2], _cell: f64, _n: usize, _m: usize) -> Option<Vec<bool>> {
         None
     }
+    /// The faces picked to finish, where only some are ([`crate::picked::Picked`]): the passes
+    /// are cut only where the tool touches one. `None`: the whole part is finished.
+    fn picked(&self) -> Option<&Part3d> {
+        None
+    }
 }
 
 impl Surface for Part3d {

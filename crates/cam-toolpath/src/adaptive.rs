@@ -2024,26 +2024,41 @@ const HUG_DETOUR: f64 = 6.0;
 /// The most of an island's outline a way round it may follow.
 const HUG_SHARE: f64 = 0.75;
 
-/// The way from `a` to `b` along one of `region`'s holes (an island's wall) when both lie on it,
-/// the shorter way round whose every stretch lies on floor in `cleared`, no longer than `most`;
-/// `None` otherwise.
-/// Whether a way round an island lies wholly in `swept` (sampled along each piece), so it may
-/// run at the link feed.
-fn hug_swept<K: Regions>(kernel: &K, swept: &[Region2], way: &[Seg2]) -> Result<bool, ToolpathError> {
-    for seg in way {
-        for q in [seg.start(), seg.mid(), seg.end()] {
-            let mut inside = false;
-            for region in swept {
-                inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
+/// How far apart a way round an island is looked at, in mm.
+const HUG_LOOK: f64 = 0.5;
+
+/// Whether every point looked at on `seg`, no more than [`HUG_LOOK`] apart, lies in `swept`.
+fn seg_in<K: Regions>(kernel: &K, swept: &[Region2], seg: &Seg2) -> Result<bool, ToolpathError> {
+    let n = (seg.length() / HUG_LOOK).ceil().clamp(4.0, 4096.0) as usize;
+    for i in 0..=n {
+        let q = seg.point_at(i as f64 / n as f64);
+        let mut inside = false;
+        for region in swept {
+            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+                inside = true;
+                break;
             }
-            if !inside {
-                return Ok(false);
-            }
+        }
+        if !inside {
+            return Ok(false);
         }
     }
     Ok(true)
 }
 
+/// Whether a way round an island lies wholly in `swept`, so it may run at the link feed.
+fn hug_swept<K: Regions>(kernel: &K, swept: &[Region2], way: &[Seg2]) -> Result<bool, ToolpathError> {
+    for seg in way {
+        if !seg_in(kernel, swept, seg)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The way from `a` to `b` along one of `region`'s holes (an island's wall) when both lie on it,
+/// the shorter way round whose every stretch lies on floor in `cleared`, no longer than `most`;
+/// `None` otherwise.
 fn round_the_island<K: Regions>(
     kernel: &K,
     region: &Region2,
@@ -2087,20 +2102,7 @@ fn round_the_island<K: Regions>(
             if len > most || len > HUG_DETOUR * a.dist(b) || len > HUG_SHARE * whole || best.as_ref().is_some_and(|w| w.0 <= len) {
                 continue;
             }
-            let mut fits = true;
-            'check: for s in &way {
-                for f in [0.25, 0.5, 0.75] {
-                    let p = s.point_at(f);
-                    let mut any = false;
-                    for c in cleared {
-                        any |= kernel.region_place(c, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
-                    }
-                    if !any {
-                        fits = false;
-                        break 'check;
-                    }
-                }
-            }
+            let fits = hug_swept(kernel, cleared, &way)?;
             if fits {
                 best = Some((len, way));
             }

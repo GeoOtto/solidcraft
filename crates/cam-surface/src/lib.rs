@@ -28,6 +28,7 @@ pub mod outline;
 pub mod parallel;
 pub mod part;
 pub mod path;
+pub mod picked;
 pub mod plane;
 pub mod region;
 pub mod search;

@@ -251,6 +251,25 @@ fn a_3d_finish_that_cuts_nothing_says_why() {
     assert!(cuts(&t) > 0 && not_made(&t).is_empty(), "{:?}", t.findings);
 }
 
+/// A finish on picked slopes that finds nothing to cut says which setting stops it: a slope
+/// flatter than 3D Contour's, or a bottom height a ball's tip can't get under the faces with
+/// (Fusion comparison, 2026-12-23: a 10 degree bevel and a 45 degree chamfer both gave an empty
+/// operation).
+#[test]
+fn an_empty_finish_on_slopes_names_the_slope_or_the_bottom_height() {
+    let passes: Passes = serde_json::from_value(steep_shallow()["passes"].clone()).unwrap();
+    let why = |flat, corner| match nothing_cut(21.0, 10.0, Some((10.0, 20.0)), &passes, Some((0.0, 20.0)), flat, corner) {
+        FindingKind::NotMade { why, lengths } => (why, lengths),
+        other => panic!("{other:?}"),
+    };
+    let (text, _) = why(Some((10f64.to_radians(), 30f64.to_radians())), 3.175);
+    assert!(text.contains("at most 10.0 degrees") && text.contains("30.0 degrees"), "{text}");
+    let (text, lengths) = why(None, 3.175);
+    assert!(text.contains("tip has to go lower") && lengths == [10.0, 10.0 - 3.175, 3.175], "{text} {lengths:?}");
+    let (text, _) = why(None, 0.0);
+    assert!(text.contains("no pass met the part"), "{text}");
+}
+
 /// Feed length (chords for arcs: enough to compare two toolpaths).
 fn cut_length(t: &Toolpath) -> f64 {
     let mut at: Option<[f64; 3]> = None;
@@ -807,8 +826,8 @@ fn a_rapid_down_into_stock_is_fed_from_above_it_and_nothing_else_changes() {
 }
 
 /// Verify Vera (2026-12-10): a rapid passing a thin pin that falls between two samples is
-/// still seen, and fed with a note's point; the first move counts as coming straight down; a
-/// rapid just at the stock's top is fed, one well over it is not.
+/// still seen, and taken over it with a note's point; the first move counts as coming straight
+/// down; a rapid just at the stock's top is changed, one well over it is not.
 #[test]
 fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
     // Radius 1 along x from 0 to 10: samples at whole x. The pin's edge (y 0.95) is under the
@@ -816,30 +835,38 @@ fn rapids_near_stock_are_fed_between_samples_and_from_the_first_move() {
     // half-step reach does not.
     let tops = rib();
     let mut moves = vec![rapid([0.0, 0.0, 4.0]), rapid([10.0, 0.0, 4.0])];
-    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
-    assert_eq!(moves[1].kind, MoveKind::Linear, "{moves:?}");
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
+    // Its tip 1 mm under the pin's top: up, over the pin and down, all of it rapids.
+    let at: Vec<[f64; 3]> = moves.iter().map(|m| m.to).collect();
+    assert!(moves.iter().all(|m| m.kind == MoveKind::Rapid) && at.len() == 4, "{moves:?}");
+    assert!(at[1][2] > 5.24 && at[1][..2] == [0.0, 0.0] && at[2] == [10.0, 0.0, at[1][2]] && at[3] == [10.0, 0.0, 4.0], "{at:?}");
     assert_eq!(fed.through, Some([0.0, 0.0, 4.0]));
     // Well over the rib: a rapid.
     let mut moves = vec![rapid([0.0, 0.0, 6.0]), rapid([10.0, 0.0, 6.0])];
-    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
     assert_eq!(moves[1].kind, MoveKind::Rapid);
     assert_eq!(fed, Fed::default());
-    // Tip at the rib's top: fed.
+    // Tip at the rib's top: over it too, the quicker way for a long one, and nothing to report.
     let mut moves = vec![rapid([0.0, 0.0, 5.0]), rapid([10.0, 0.0, 5.0])];
-    assert_eq!(feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0).changed, 1);
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
+    assert!(fed == Fed { changed: 1, through: None } && moves.len() == 4, "{fed:?} {moves:?}");
+    // A short one beside it is fed across, at the cutting feed and not the plunge feed.
+    let mut moves = vec![Move { kind: MoveKind::Linear, feed: 1000.0, ..rapid([4.0, 1.0, 5.0]) }, rapid([4.4, 1.0, 5.0])];
+    feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
+    assert!(moves.len() == 2 && moves[1].kind == MoveKind::Linear && moves[1].feed == 1000.0, "{moves:?}");
     // The first move straight to a point in the stock: a rapid to 2.54 over it, then fed.
     let mut moves = vec![
         rapid([4.5, 1.0, 1.0]),
         Move { kind: MoveKind::Linear, to: [6.0, 1.0, 1.0], axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() },
     ];
-    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
     assert_eq!(fed.changed, 1);
     assert_eq!(moves[0].kind, MoveKind::Rapid);
     assert!((moves[0].to[2] - 7.54).abs() < 1e-9, "{moves:?}");
     assert_eq!((moves[1].kind.clone(), moves[1].to, moves[1].feed), (MoveKind::Linear, [4.5, 1.0, 1.0], 300.0));
     // Unknown stock: everything down is fed, from where it starts.
     let mut moves = vec![rapid([0.0, 0.0, 30.0]), rapid([0.0, 0.0, 3.0])];
-    feed_into_stock(&mut moves, &StockTops::Unknown, 1.0, 2.54, 300.0);
+    feed_into_stock(&mut moves, &StockTops::Unknown, 1.0, 2.54, 1000.0, 300.0);
     assert_eq!(moves.iter().map(|m| m.kind.clone()).collect::<Vec<_>>(), [MoveKind::Linear, MoveKind::Linear], "{moves:?}");
 }
 
@@ -858,7 +885,7 @@ fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
     let tops = StockTops::GivenWhole(Box::new(wall(0.5)), Box::new(wall(1.0)));
     let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() };
     let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([0.8, 0.0, 1.0]), line([4.0, 0.0, 1.0])];
-    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
     assert_eq!(fed.changed, 1, "{moves:?}");
     let got: Vec<_> = moves.iter().map(|m| (m.kind.clone(), m.to, m.feed)).collect();
     let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
@@ -867,30 +894,30 @@ fn a_pass_start_beside_a_wall_leftover_comes_down_on_its_own_path() {
     // leftover over the whole disc), down there at a rapid, fed back to the start.
     assert!(got[2].0 == MoveKind::Rapid && near(got[2].1, [1.05, 0.0, 20.0]), "{got:?}");
     assert!(got[3].0 == MoveKind::Rapid && near(got[3].1, [1.05, 0.0, 3.0]), "{got:?}");
-    assert!(got[4].0 == MoveKind::Linear && near(got[4].1, [0.8, 0.0, 3.0]) && got[4].2 == 300.0, "{got:?}");
+    assert!(got[4].0 == MoveKind::Linear && near(got[4].1, [0.8, 0.0, 3.0]) && got[4].2 == 1000.0, "{got:?}");
     assert!(near(got[5].1, [0.8, 0.0, 1.0]) && near(got[6].1, [4.0, 0.0, 1.0]), "{got:?}");
     // The pass climbs over the start before any clear column: down just beside it instead, the
     // nearest place clear of the whole disc, and fed across onto the start.
     let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([0.9, 0.0, 3.5]), line([4.0, 0.0, 3.5])];
-    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    let fed = feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
     assert_eq!(fed.changed, 1, "{moves:?}");
     assert!(moves[3].kind == MoveKind::Rapid && moves[3].to[0] > 1.0 && moves[3].to[2] == 3.0, "{moves:?}");
-    assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, 3.0]) && moves[4].feed == 300.0, "{moves:?}");
+    assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, 3.0]) && moves[4].feed == 1000.0, "{moves:?}");
     // A floor the roughing left (at 2) under the start as well: the column goes down to over that
     // floor, not over the wall, and the rest is fed at the start.
     let on_floor = |reach: f64| move |x: f64, _y: f64, r: f64| Some(Some(if x - reach * r <= 0.0 { 10.0 } else { 2.0 }));
     let tops = StockTops::GivenWhole(Box::new(on_floor(0.5)), Box::new(on_floor(1.0)));
     let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([0.8, 0.0, 1.0]), line([4.0, 0.0, 1.0])];
-    feed_into_stock(&mut moves, &tops, 1.0, 2.54, 300.0);
+    feed_into_stock(&mut moves, &tops, 1.0, 2.54, 1000.0, 300.0);
     let over = 2.0 + 2.54 + OVER_FLOOR;
     assert!(moves[3].kind == MoveKind::Rapid && near(moves[3].to, [1.05, 0.0, over]), "{moves:?}");
-    assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, over]) && moves[4].feed == 300.0, "{moves:?}");
+    assert!(moves[4].kind == MoveKind::Linear && near(moves[4].to, [0.8, 0.0, over]) && moves[4].feed == 1000.0, "{moves:?}");
     assert!(moves[5].kind == MoveKind::Linear && near(moves[5].to, [0.8, 0.0, 3.0]) && moves[5].feed == 300.0, "{moves:?}");
     // Stock all round but where the start stands: nowhere clear, so it feeds from over the stock
     // and never rapids down beside it.
     let hole = StockTops::GivenWhole(Box::new(|_, _, _| Some(Some(0.0))), Box::new(|_, _, _| Some(Some(10.0))));
     let mut moves = vec![rapid([5.0, 0.0, 20.0]), rapid([0.8, 0.0, 20.0]), rapid([0.8, 0.0, 3.0]), line([4.0, 0.0, 3.0])];
-    feed_into_stock(&mut moves, &hole, 1.0, 2.54, 300.0);
+    feed_into_stock(&mut moves, &hole, 1.0, 2.54, 1000.0, 300.0);
     assert!(moves[2].kind == MoveKind::Rapid && (moves[2].to[2] - 12.54).abs() < 1e-9, "{moves:?}");
     assert!(moves[3].kind == MoveKind::Linear && near(moves[3].to, [0.8, 0.0, 3.0]) && moves[3].feed == 300.0, "{moves:?}");
 }

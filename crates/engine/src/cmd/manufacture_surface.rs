@@ -30,7 +30,7 @@ use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
     Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup, SurfaceRole,
-    Tool, Toolpath,
+    Tool, ToolKind, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -134,8 +134,20 @@ fn nothing_made(op: &Operation, tool: &Tool, why: &str) -> Toolpath {
 /// units): the picked faces (`picked`, their lowest and highest point) or the part (`part`) lie
 /// outside the heights asked (`top` and `bottom`, the stock's top and the operation's bottom as
 /// set), or the heights left once narrowed to the picked faces (`passes`) leave no room; else no
-/// pass met the part inside the boundary.
-fn nothing_cut(top: f64, bottom: f64, picked: Option<(f64, f64)>, passes: &Passes, part: Option<(f64, f64)>) -> FindingKind {
+/// pass met the part inside the boundary. A 3D Contour on faces all flatter than its slope
+/// (`flat`: their steepest place and the slope, radians) says that, and a finish whose tool
+/// touches above its tip (`corner`: its corner or ball radius) says how low the bottom height has
+/// to go for it to reach the bottom of the faces (George's shop, 2026-12-23: a ball on a chamfer
+/// with the chamfer's own heights gave nothing and said nothing).
+fn nothing_cut(
+    top: f64,
+    bottom: f64,
+    picked: Option<(f64, f64)>,
+    passes: &Passes,
+    part: Option<(f64, f64)>,
+    flat: Option<(f64, f64)>,
+    corner: f64,
+) -> FindingKind {
     let not_made = |why: &str, lengths: &[f64]| FindingKind::NotMade { why: why.to_string(), lengths: lengths.to_vec() };
     match (picked, part) {
         (Some((lo, hi)), _) if lo > top || hi < bottom => not_made(
@@ -149,6 +161,18 @@ fn nothing_cut(top: f64, bottom: f64, picked: Option<(f64, f64)>, passes: &Passe
         _ if passes.top <= passes.bottom => not_made(
             "Nothing cut: the top height ({}) is not above the bottom height ({}) once kept to the picked faces; check where the stock is placed and the top and bottom heights",
             &[passes.top, passes.bottom],
+        ),
+        (Some(_), _) if let Some((steepest, slope)) = flat => FindingKind::NotMade {
+            why: format!(
+                "Nothing cut: the picked faces are at most {:.1} degrees from flat, and this operation cuts only what is steeper than its slope, {:.1} degrees; lower the slope, or use Parallel or Steep and Shallow",
+                steepest.to_degrees(),
+                slope.to_degrees()
+            ),
+            lengths: Vec::new(),
+        },
+        (Some((lo, _)), _) if corner > 0.0 && passes.bottom > lo - corner + 1e-6 => not_made(
+            "Nothing cut: a ball or corner radius touches a sloped face above its tip, so the tip has to go lower than the face to cut it. The bottom height ({}) stops it; try a bottom height of {} ({} below the lowest of the picked faces)",
+            &[passes.bottom, lo - corner, corner],
         ),
         _ => not_made(
             "Nothing cut: no pass met the part inside the boundary between the top ({}) and bottom ({}) heights; check the boundary, where the stock is placed and the heights",
@@ -291,6 +315,15 @@ fn make_3d(
             }
             &exact
         }
+    };
+    // Finishing picked faces cuts only where the tool touches one of them.
+    let alone = picked
+        .as_ref()
+        .filter(|p| outlined_is_picked(Some(p)) && !matches!(strategy, Strategy::Adaptive3d { .. }))
+        .map(|p| solidcraft_cam_surface::picked::Picked { whole: part, picked: p });
+    let part: &dyn Surface = match &alone {
+        Some(p) => p,
+        None => part,
     };
     let stack = tool_stack(tool, passes, surfaces)?;
     // Whose outline bounds the tool: the picked faces', else the whole part's.
@@ -584,10 +617,18 @@ fn make_3d(
     let said = findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
     if !cuts && !said {
         let at = [0.0, 0.0, passes.top];
-        findings.insert(
-            0,
-            Finding { at, kind: nothing_cut(asked_top, asked_bottom, picked_heights, passes, part.bounds().map(|b| (b.min[2], b.max[2]))) },
-        );
+        let whole = part.bounds().map(|b| (b.min[2], b.max[2]));
+        let flat = match strategy {
+            Strategy::Contour3d { slope, .. } => picked.as_ref().and_then(Part3d::steepest).filter(|a| a < slope).map(|a| (a, *slope)),
+            _ => None,
+        };
+        let corner = match tool.kind {
+            _ if matches!(strategy, Strategy::Adaptive3d { .. }) => 0.0,
+            ToolKind::BallEndMill => 0.5 * tool.diameter,
+            ToolKind::BullNoseEndMill => tool.corner_radius,
+            _ => 0.0,
+        };
+        findings.insert(0, Finding { at, kind: nothing_cut(asked_top, asked_bottom, picked_heights, passes, whole, flat, corner) });
     }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
@@ -1069,9 +1110,9 @@ const SIDEWAYS_CLEAR: f64 = 0.25;
 /// What [`feed_into_stock`] changed.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Fed {
-    /// Rapids made (partly or wholly) feed moves.
+    /// Rapids changed: lifted over the stock, or made (partly or wholly) feed moves.
     pub changed: usize,
-    /// Where the first sideways or slanted rapid fed whole through stock starts: the finishing
+    /// Where the first sideways or slanted rapid planned through stock starts: the finishing
     /// tool cuts stock no roughing took there.
     pub through: Option<[f64; 3]>,
 }
@@ -1115,13 +1156,14 @@ pub(crate) fn feed_down_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, 
 /// is a crash on the machine, so here each rapid down stops `clearance` above the stock within
 /// `radius` of it and the rest is fed at `plunge_feed` (the first move counts as coming straight
 /// down from above); a rapid sideways or slanted whose tip comes within [`SIDEWAYS_CLEAR`] of the
-/// stock anywhere along it is fed whole. Nothing moves anywhere else: the same points, only some
-/// of the way at the feed.
-pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, plunge_feed: f64) -> Fed {
-    let mut out = Vec::with_capacity(moves.len());
+/// stock anywhere along it goes up and over the stock instead ([`over_low_stock`]), or, where
+/// that takes longer and the tip only skims it, is fed whole at `feed` (the cutting feed; fed at
+/// the plunge feed, P-4142's Steep and shallow spent 1,937 of 2,847 in on them, 2026-12-23).
+pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, feed: f64, plunge_feed: f64) -> Fed {
     let mut fed = Fed::default();
+    let src = over_low_stock(std::mem::take(moves), tops, radius, clearance, feed, plunge_feed, &mut fed);
+    let mut out = Vec::with_capacity(src.len());
     let mut at: Option<[f64; 3]> = None;
-    let src = std::mem::take(moves);
     for (i, m) in src.iter().cloned().enumerate() {
         // A marker is not a move: its point means nothing.
         if m.kind.is_marker() {
@@ -1146,11 +1188,7 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 continue;
             }
             // Down: a rapid to `clearance` over the stock there, then the feed.
-            let floor = match tops.near(to[0], to[1], radius) {
-                Some(Some(top)) => top + clearance,
-                Some(None) => f64::NEG_INFINITY,
-                None => f64::INFINITY,
-            };
+            let floor = floor_over(tops.near(to[0], to[1], radius), clearance);
             // Clear of the stock read inside the wall's leftover, but the whole disc meets it
             // (a pass starting on a sloped wall, 0.25 mm of roughing left on it: Bill,
             // 2026-12-18, a thousand rapids skimming it on 102936): come down instead in a
@@ -1159,15 +1197,11 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             // feed goes back along that path at this height: the pass goes there lower down, so
             // none of it can touch the part (the stock read alone can't say that: an operation
             // before may have cut below the part).
-            let whole = match tops.near_whole(to[0], to[1], radius) {
-                Some(Some(top)) => top + clearance,
-                Some(None) => f64::NEG_INFINITY,
-                None => f64::INFINITY,
-            };
+            let whole = floor_over(tops.near_whole(to[0], to[1], radius), clearance);
             // Where stock stands under the start as well (a floor the roughing left), the column
             // goes down to over that floor and the rest is fed at the start itself: beside a boss
             // the feed never starts over the boss's top (Bill's run, 2026-12-23).
-            let over = if floor > to[2] { [to[0], to[1], floor + OVER_FLOOR] } else { to };
+            let over = start_over(to, floor);
             if over[2] < whole.min(p[2])
                 && from.is_some()
                 && let Some((q, back)) = clear_column(tops, p, over, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
@@ -1176,7 +1210,7 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 fed.changed += 1;
                 out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
                 out.push(Move { to: [q[0], q[1], over[2]], ..m.clone() });
-                out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed: plunge_feed, role: MoveRole::LeadIn, ..m.clone() }));
+                out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed, role: MoveRole::LeadIn, ..m.clone() }));
                 if over[2] > to[2] {
                     out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
                 }
@@ -1197,29 +1231,21 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
             continue;
         }
-        // Sideways or slanted: fed whole where the tip comes near the stock anywhere along it
-        // (the links above the stock stay rapids). Samples `step` apart each read a disc reaching
-        // half a step along both ways past the tool, so nothing between two is missed, and the
-        // tip's lowest over that half step.
-        let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
-        let step = flat / n as f64;
-        let reach = radius.hypot(0.5 * step);
-        let sink = 0.5 * (to[2] - p[2]).abs() / n as f64;
-        let low = (0..=n).any(|k| {
-            let t = k as f64 / n as f64;
-            let q = [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])];
-            match tops.near(q[0], q[1], reach) {
-                Some(Some(top)) => q[2] - sink < top + SIDEWAYS_CLEAR,
-                Some(None) => false,
-                None => true,
+        // Sideways or slanted, and still near the stock ([`over_low_stock`] did not lift it): fed
+        // whole, going down no faster than a plunge.
+        match under(tops, p, to, radius) {
+            Under::Clear => out.push(m),
+            Under::Stock { .. } => {
+                let drop = p[2] - to[2];
+                let feed = if drop > 0.0 { feed.min(plunge_feed * flat.hypot(drop) / drop) } else { feed };
+                fed.changed += 1;
+                out.push(Move { kind: MoveKind::Linear, feed, ..m });
             }
-        });
-        if low {
-            fed.changed += 1;
-            fed.through.get_or_insert(p);
-            out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
-        } else {
-            out.push(m);
+            Under::Unknown => {
+                fed.changed += 1;
+                fed.through.get_or_insert(p);
+                out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+            }
         }
     }
     *moves = out;
@@ -1230,9 +1256,122 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
 /// asked for, so the same floor under the column does not count as standing in it.
 const OVER_FLOOR: f64 = 0.05;
 
+/// Where a column beside comes down to for a start at `to`: its own height, or just over the
+/// stock on a `floor` ([`floor_over`]) that stands under it.
+fn start_over(to: [f64; 3], floor: f64) -> [f64; 3] {
+    if floor > to[2] { [to[0], to[1], floor + OVER_FLOOR] } else { to }
+}
+
+/// `clearance` over the stock's top `near` a place: no floor with no stock there, and no way
+/// down at a rapid where it can't be told.
+fn floor_over(near: Option<Option<f64>>, clearance: f64) -> f64 {
+    match near {
+        Some(Some(top)) => top + clearance,
+        Some(None) => f64::NEG_INFINITY,
+        None => f64::INFINITY,
+    }
+}
+
+/// The stock under a sideways or slanted rapid.
+enum Under {
+    /// The tip stays [`SIDEWAYS_CLEAR`] over it all along.
+    Clear,
+    /// It does not: the tip goes this far (mm) under the stock's top at most (negative: over it),
+    /// and the stock within the tool's whole disc along the way reaches this height.
+    Stock { deep: f64, top: f64 },
+    /// The stock can't be told somewhere along it.
+    Unknown,
+}
+
+/// What stands under a rapid from `p` to `to`. Samples `step` apart each read a disc reaching
+/// half a step along both ways past the tool, so nothing between two is missed, and the tip's
+/// lowest over that half step.
+fn under(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64) -> Under {
+    let flat = (to[0] - p[0]).hypot(to[1] - p[1]);
+    let n = ((flat / radius.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
+    let reach = radius.hypot(0.5 * flat / n as f64);
+    let sink = 0.5 * (to[2] - p[2]).abs() / n as f64;
+    let at = |k: usize| {
+        let t = k as f64 / n as f64;
+        [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])]
+    };
+    let mut deep = f64::NEG_INFINITY;
+    for q in (0..=n).map(at) {
+        match tops.near(q[0], q[1], reach) {
+            Some(Some(top)) => deep = deep.max(top - (q[2] - sink)),
+            Some(None) => {}
+            None => return Under::Unknown,
+        }
+    }
+    if deep <= -SIDEWAYS_CLEAR {
+        return Under::Clear;
+    }
+    let mut top = f64::NEG_INFINITY;
+    for q in (0..=n).map(at) {
+        match tops.near_whole(q[0], q[1], reach) {
+            Some(t) => top = top.max(t.unwrap_or(f64::NEG_INFINITY)),
+            None => return Under::Unknown,
+        }
+    }
+    Under::Stock { deep, top }
+}
+
+/// `src` with each sideways or slanted rapid that would meet the stock taken up, across over the
+/// stock and down (three rapids: [`feed_into_stock`] then stops the last over the stock at its
+/// end). Always where the tip would go more than [`SIDEWAYS_CLEAR`] deep, a finishing tool
+/// ploughing a slot through stock no roughing took; where it only skims, when that is quicker than
+/// feeding across it. Straight up is out of the tool's own cut, and higher over the same line and
+/// straight down onto its end are clear of the part wherever the rapid itself was.
+fn over_low_stock(src: Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, feed: f64, plunge_feed: f64, fed: &mut Fed) -> Vec<Move> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut at: Option<[f64; 3]> = None;
+    for (i, m) in src.iter().enumerate() {
+        if m.kind.is_marker() {
+            out.push(m.clone());
+            continue;
+        }
+        let (from, to) = (at, m.to);
+        at = Some(to);
+        let Some(p) = from.filter(|p| matches!(m.kind, MoveKind::Rapid) && (to[0] - p[0]).hypot(to[1] - p[1]) > 1e-9) else {
+            out.push(m.clone());
+            continue;
+        };
+        let Under::Stock { deep, top } = under(tops, p, to, radius) else {
+            out.push(m.clone());
+            continue;
+        };
+        let high = (top + SIDEWAYS_CLEAR + 1e-6).max(p[2]).max(to[2]);
+        let over = [to[0], to[1], high];
+        if deep > SIDEWAYS_CLEAR {
+            fed.through.get_or_insert(p);
+        } else {
+            let floor = floor_over(tops.near(to[0], to[1], radius), clearance);
+            let whole = floor_over(tops.near_whole(to[0], to[1], radius), clearance);
+            let start = start_over(to, floor);
+            let column = start[2] >= whole
+                || (start[2] < over[2]
+                    && (clear_column(tops, over, start, src.get(i + 1..).unwrap_or(&[]), radius, clearance).is_some()
+                        || column_beside(tops, over, start, radius, clearance).is_some()));
+            let plunge = (if column { start[2] } else { floor.max(whole).min(high) } - to[2]).max(0.0);
+            let flat = (to[0] - p[0]).hypot(to[1] - p[1]);
+            let lift = (high - p[2] + flat + high - to[2]) / solidcraft_cam_toolpath::adaptive::LIFT_RAPID + plunge / plunge_feed;
+            if flat.hypot(to[2] - p[2]) / feed <= lift {
+                out.push(m.clone());
+                continue;
+            }
+        }
+        fed.changed += 1;
+        for to in [[p[0], p[1], high], over, to] {
+            if out.last().is_none_or(|l: &Move| l.kind.is_marker() || l.to != to) {
+                out.push(Move { to, ..m.clone() });
+            }
+        }
+    }
+    out
+}
+
 /// How far to the side (mm) [`column_beside`] looks, nearest first: past a wall's leftover (its
-/// skin and [`WALL_LEFT`]), and little enough that the tool, feeding back, covers next to no floor
-/// that neither of its two places does.
+/// skin and [`WALL_LEFT`]).
 const BESIDE: [f64; 5] = [0.25, 0.5, 0.75, 1.0, 1.5];
 
 /// How many ways round the start [`column_beside`] looks.
@@ -1252,7 +1391,9 @@ fn column_beside(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64, c
         for k in 0..BESIDE_WAYS {
             let (s, c) = (std::f64::consts::TAU * k as f64 / BESIDE_WAYS as f64).sin_cos();
             let q = [to[0] + d * c, to[1] + d * s];
-            if below(q[0], q[1], radius, to[2] - clearance) && below(q[0], q[1], radius + d, p[2] - SIDEWAYS_CLEAR) {
+            // Feeding back over `d`, the tool also covers a sliver neither of its two places does:
+            // all of it within `d²/8r` past the radius of either (Verify Vera, 2026-12-23).
+            if below(q[0], q[1], radius + d * d / (8.0 * radius), to[2] - clearance) && below(q[0], q[1], radius + d, p[2] - SIDEWAYS_CLEAR) {
                 return Some((q, vec![(MoveKind::Linear, to)]));
             }
         }

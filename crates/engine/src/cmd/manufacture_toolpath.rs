@@ -3214,7 +3214,6 @@ fn feed_finishing(
     let radius = 0.5 * tool.diameter.max(0.0);
     // A toolpath was made, so its feeds were read; failing that there is nothing to feed at.
     let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool) else { return };
-    let plunge = feeds.plunge;
     // The view must be one the stock's top can be read in: tried once at the first move.
     let first = toolpath.moves[0].to;
     let readable = left.filter(|l| l.top_near(first[0], first[1], radius).is_ok());
@@ -3230,19 +3229,19 @@ fn feed_finishing(
         ),
         (None, None) => (StockTops::Unknown, Some("No stock could be read: every plunge feeds from the link height".to_string())),
     };
-    let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, PLUNGE_FROM, plunge);
+    let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, PLUNGE_FROM, feeds.cutting, feeds.plunge);
     if let Some(text) = note {
         toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });
     }
-    // Verify Vera (2026-12-10): a link fed through stock means the finishing tool cuts stock no
-    // roughing took (roughing missing, or after it in the program). Said at the top.
+    // Verify Vera (2026-12-10): a link planned through stock means the finishing tool cuts stock
+    // no roughing took (roughing missing, or after it in the program). Said at the top.
     if let Some(at) = fed.through {
         toolpath.findings.insert(
             0,
             Finding {
                 at,
                 kind: FindingKind::note(
-                    "This finishing operation cuts stock no roughing has taken: a move between passes goes through it at the plunge feed. Check that the roughing runs before it",
+                    "This finishing operation cuts stock no roughing has taken: moves between passes that met it go up and over it. Check that the roughing runs before it",
                     &[],
                 ),
             },

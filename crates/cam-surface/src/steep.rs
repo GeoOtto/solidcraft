@@ -29,7 +29,8 @@
 //! the shallow cells (grown) and where the tool touches the part (the tip above the floor).
 //!
 //! **Links** lift straight up to the link height, cross and come down over the next start, the
-//! last stretch at the plunge feed, as parallel's do; steep passes never stay down between pieces.
+//! last stretch at the plunge feed, as parallel's do; the next pass close by is reached staying
+//! down. Steep contours go down one hole, boss or wall at a time.
 //! Each pass with its link is checked by [`crate::verify::verify`] before it is kept; one that
 //! fails is left out and named, so the rest of the toolpath is still made (George, 2026-12-06).
 
@@ -417,7 +418,7 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
 /// How a pass is reached from where the tool is.
 #[derive(Clone, Copy, Debug)]
 enum Link {
-    /// Straight on at the feed (the next pass close by, both ways).
+    /// Straight on at the feed (the next pass close by).
     Stay,
     /// Up to this height, across and down at the feed: just over both ends.
     Low(f64),
@@ -432,13 +433,12 @@ const LOW_HOP: f64 = 1.0;
 const LOW_HOP_TOOLS: f64 = 4.0;
 
 /// Whether the pass starting at `first` may be reached from `at` by staying down (George,
-/// 2026-12-09: cutting both ways "it lifts every time ... instead of doing a small arc"): both
-/// ways, the next pass close by (within two stepovers across and two stepdowns up or down), and
+/// 2026-12-09: cutting both ways "it lifts every time ... instead of doing a small arc"): the
+/// next pass close by (within two stepovers across and two stepdowns up or down), and
 /// the move between them inside the region. The move itself is proved with the pass.
 fn may_stay(region: &[Vec<[f64; 2]>], s: &SteepShallow, at: Option<[f64; 3]>, first: Option<&[f64; 3]>) -> bool {
     let (Some(end), Some(to)) = (at, first) else { return false };
-    s.direction == CutDirection::Both
-        && (to[0] - end[0]).hypot(to[1] - end[1]) <= 2.0 * s.stepover.max(s.stepdown)
+    (to[0] - end[0]).hypot(to[1] - end[1]) <= 2.0 * s.stepover.max(s.stepdown)
         && (to[2] - end[2]).abs() <= 2.0 * s.stepdown.max(s.stepover)
         && crate::parallel::inside(region, [end[0], end[1]], [to[0], to[1]])
 }
@@ -857,7 +857,7 @@ fn steep_passes(
     clock.lap("other");
     let stretches = solidcraft_cam_par::try_map(jobs.len(), |j| {
         let stop = Stop::quiet(flag);
-        let mut steps: Vec<Result<[f64; 3], ([f64; 3], [f64; 3])>> = Vec::new();
+        let mut steps: Vec<Result<[f64; 3], ([f64; 3], [f64; 3], bool)>> = Vec::new();
         let Some(&(li, pi, i)) = jobs.get(j) else { return Ok(steps) };
         let Some((z, _, pieces)) = levels.get(li) else { return Ok(steps) };
         let z = *z;
@@ -869,7 +869,8 @@ fn steep_passes(
             let len = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
             // Proved at the coarser resolution where the contact is upright, else at the
             // finer one a sloped contact needs.
-            let ok = crate::region::holds(region, a.p, b.p, 1e-9)
+            let held = crate::region::holds(region, a.p, b.p, 1e-9);
+            let ok = held
                 && (part.check_move(stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
                     || part.check_move(stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
             let mid = || -> Result<Option<Pushed>, SurfaceError> {
@@ -915,8 +916,11 @@ fn steep_passes(
                 work.push((a, m, depth + 1));
                 continue;
             }
-            // Not proved: the pass ends here, named, and starts again at `b`.
-            steps.push(Err((pa, pb)));
+            // Not proved: the pass ends here, named, and starts again at `b`. Across a corner of
+            // the region it only leaves where it was asked to stay, and nothing is named (3D
+            // Contour on a plate's two ends named two corners on every pass, all of them cut:
+            // SurfCAM row 196, 2026-12-23).
+            steps.push(Err((pa, pb, held)));
         }
         Ok(steps)
     })?;
@@ -937,8 +941,10 @@ fn steep_passes(
             for step in stretches.by_ref().take(piece.len().saturating_sub(1)).flatten() {
                 match step {
                     Ok(pb) => cur.push(pb),
-                    Err((pa, pb)) => {
-                        found.push(Finding { at: pa, kind: FindingKind::Unreached });
+                    Err((pa, pb, name)) => {
+                        if name {
+                            found.push(Finding { at: pa, kind: FindingKind::Unreached });
+                        }
                         if cur.len() >= 2 {
                             proved.push(std::mem::take(&mut cur));
                         }
@@ -951,6 +957,18 @@ fn steep_passes(
             }
         }
         proved_levels.push((found, proved));
+    }
+    // With faces picked, a place that can't be cut beside another face is not theirs to name.
+    if part.picked().is_some() {
+        for (found, _) in &mut proved_levels {
+            let mut kept = Vec::new();
+            for f in std::mem::take(found) {
+                if crate::picked::on_picked(part, stack, f.at, s.tolerance, stop)? {
+                    kept.push(f);
+                }
+            }
+            *found = kept;
+        }
     }
     // Every piece of every level, by (level, piece).
     let all: Vec<(usize, usize)> = proved_levels.iter().enumerate().flat_map(|(li, (_, proved))| (0..proved.len()).map(move |pi| (li, pi))).collect();
@@ -974,6 +992,10 @@ fn steep_passes(
     } else {
         (0..all.len()).map(|k| piece_of(k).cloned().unwrap_or_default()).collect()
     };
+    // Only where the tool touches a face picked, if some were.
+    let trimmed = crate::picked::only_picked(part, stack, trimmed, s.tolerance, stop)?;
+    let (all, trimmed): (Vec<(usize, usize)>, Vec<Vec<[f64; 3]>>) =
+        all.into_iter().zip(trimmed).flat_map(|(at, runs)| runs.into_iter().map(move |p| (at, p))).unzip();
     // Holder or shank held a piece off the wall: named once per piece (read before the
     // pieces are turned for the cut direction, while the part is on their right).
     let held = solidcraft_cam_par::try_map(trimmed.len(), |k| match trimmed.get(k) {
@@ -1015,10 +1037,124 @@ fn steep_passes(
     clock.lap("roll trim and holder check");
     let groups = if s.spiral { spiralled(part, stack, region, groups, dz, s, room, resolve, stop)? } else { groups };
     clock.lap("spiral");
+    let groups = by_feature(groups, (dz / s.slope.tan().max(1e-6)).max(FEATURE_APART) + 2.0 * s.tolerance, *at);
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
     clock.lap("link and smooth");
     clock.report();
     Ok(())
+}
+
+/// How close (mm) two contours of one level or another run at least for them to count as one
+/// feature's: what a roughing leaves on two walls side by side, so finishing one all the way down
+/// first never takes the other's leftover from top to bottom.
+const FEATURE_APART: f64 = 1.0;
+
+/// The steep contours `groups` (one group a height, top down) one feature after another: each
+/// hole, boss or wall all the way down before the next, not every one of them at each height (one
+/// 3D Contour over several countersinks jumped between them at every level: 426 lifts and 8,123 in
+/// of rapids where one operation each takes 10 lifts; SurfCAM row 236, 2026-12-23). Contours
+/// that run within `near` of each other seen from above are one feature's; those are cut top down
+/// as before, a closed one alone at its height turned to start where the one above it ended. A
+/// feature that starts higher goes first, then the one nearest the tool.
+fn by_feature(groups: Vec<Vec<Vec<[f64; 3]>>>, near: f64, from: Option<[f64; 3]>) -> Vec<Vec<Vec<[f64; 3]>>> {
+    let levels = groups.len();
+    let pieces: Vec<(usize, Vec<[f64; 3]>)> =
+        groups.into_iter().enumerate().flat_map(|(k, g)| g.into_iter().filter(|p| !p.is_empty()).map(move |p| (k, p))).collect();
+    let mut up: Vec<usize> = (0..pieces.len()).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while let Some(&j) = up.get(i) {
+            if j == i {
+                break;
+            }
+            let k = up.get(j).copied().unwrap_or(j);
+            if let Some(u) = up.get_mut(i) {
+                *u = k;
+            }
+            i = k;
+        }
+        i
+    }
+    // Points along the contours in squares `reach` wide, each square's thinned to what tells.
+    let spacing = 0.5 * near;
+    let reach = near + spacing;
+    let mut squares: std::collections::HashMap<(i64, i64), Vec<([f64; 2], usize)>> = std::collections::HashMap::new();
+    for (i, (_, piece)) in pieces.iter().enumerate() {
+        for (a, b) in piece.iter().zip(piece.iter().skip(1).chain(piece.last())) {
+            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / spacing).ceil().max(1.0) as usize;
+            for k in 0..n {
+                let t = k as f64 / n as f64;
+                let q = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                let at = ((q[0] / reach).floor() as i64, (q[1] / reach).floor() as i64);
+                for x in -1..=1 {
+                    for y in -1..=1 {
+                        for &(p, j) in squares.get(&(at.0.saturating_add(x), at.1.saturating_add(y))).into_iter().flatten() {
+                            if (p[0] - q[0]).hypot(p[1] - q[1]) <= reach {
+                                let (ri, rj) = (root(&mut up, i), root(&mut up, j));
+                                if let Some(u) = up.get_mut(ri) {
+                                    *u = rj;
+                                }
+                            }
+                        }
+                    }
+                }
+                let here = squares.entry(at).or_default();
+                if !here.iter().any(|(p, _)| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.1 * near) {
+                    here.push((q, i));
+                }
+            }
+        }
+    }
+    // Each feature's contours by height, the features by the height they start at.
+    let mut features: Vec<(usize, Vec<Vec<Vec<[f64; 3]>>>)> = Vec::new();
+    let mut which: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for (i, (k, piece)) in pieces.into_iter().enumerate() {
+        let r = root(&mut up, i);
+        let f = *which.entry(r).or_insert_with(|| {
+            features.push((k, vec![Vec::new(); levels]));
+            features.len() - 1
+        });
+        if let Some(g) = features.get_mut(f).and_then(|(_, g)| g.get_mut(k)) {
+            g.push(piece);
+        }
+    }
+    let mut out = Vec::with_capacity(levels);
+    let mut tool = from;
+    while !features.is_empty() {
+        let first = features.iter().map(|f| f.0).min().unwrap_or(0);
+        let far = |g: &[Vec<Vec<[f64; 3]>>]| -> f64 {
+            let Some(t) = tool else { return 0.0 };
+            g.iter()
+                .find(|l| !l.is_empty())
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.first())
+                .map(|p| (p[0] - t[0]).hypot(p[1] - t[1]))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let next = features
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.0 == first)
+            .map(|(i, f)| (i, far(&f.1)))
+            .fold((0, f64::INFINITY), |acc, x| if x.1 < acc.1 { x } else { acc })
+            .0;
+        let (_, feature) = features.remove(next);
+        let mut above: Option<[f64; 3]> = None;
+        for mut level in feature.into_iter().filter(|l| !l.is_empty()) {
+            if let [one] = level.as_mut_slice()
+                && let Some(p) = above
+                && let Some(r) = ring(one)
+            {
+                let mut from_there = turned(r, p);
+                from_there.extend(from_there.first().copied());
+                *one = from_there;
+            }
+            above = if let [one] = level.as_slice() { one.last().copied() } else { None };
+            tool = level.last().and_then(|p| p.last()).copied().or(tool);
+            out.push(level);
+        }
+    }
+    out
 }
 
 /// A closed contour's points without the repeated last one, or `None` for an open piece.
@@ -1386,6 +1522,7 @@ fn shallow_passes(
             }
         }
         clock.lap("Blend passes followed over the part");
+        let runs = crate::picked::only_picked(part, stack, runs, s.tolerance, stop)?.into_iter().flatten().collect();
         keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
         clock.lap("link and smooth");
         named(out, from, "Blend passes");
@@ -1423,6 +1560,7 @@ fn shallow_passes(
         }
     }
     clock.lap("parallel passes followed over the part");
+    let runs = crate::picked::only_picked(part, stack, runs, s.tolerance, stop)?.into_iter().flatten().collect();
     keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
     clock.lap("link and smooth");
     named(out, from, "Parallel passes");

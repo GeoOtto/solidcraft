@@ -589,6 +589,79 @@ fn block_with_hole() -> solidcraft_kernel::Body {
     ok(solidcraft_kernel::boolean(&block, &hole, BoolOp::Cut)).unwrap()
 }
 
+/// Parallel on one flat floor picked, its walls round it: the passes stay on the floor, not up the
+/// walls beside it (Fusion comparison part 10, 2026-12-22: 206 in and 101 lifts against 76 and 1).
+#[test]
+fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
+    use solidcraft_cam_model::{CutDirection, Move, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -20.0), Vec3::new(20.0, 20.0, 0.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -8.0, -5.0), Vec3::new(10.0, 8.0, 5.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &pocket, BoolOp::Cut)).unwrap();
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let mut floor = whole.clone();
+    floor.patches.retain(|p| (p.bounds.min[2] + 5.0).abs() < 1e-6 && (p.bounds.max[2] + 5.0).abs() < 1e-6);
+    assert!(!floor.patches.is_empty(), "the pocket has a floor");
+    let t = tool(ToolKind::BallEndMill, 4.0, 2.0);
+    let stack = Stack::of(&t, 0.0).unwrap();
+    let region = solidcraft_cam_surface::silhouette::outline(&floor, 2.0 + 0.02, Stop::NEVER).unwrap();
+    let set = Parallel {
+        stepover: 1.0,
+        angle: 0.0,
+        floor: -20.0,
+        tolerance: TOL,
+        link_z: 10.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+    };
+    // The part as facets, as the app reads it, the picked floor exact.
+    let faceted = facets_of(&body, 0.001, 0);
+    let run = |p: &dyn solidcraft_cam_surface::search::Surface| parallel(p, &stack, &region, &set, Stop::NEVER).unwrap().moves;
+    let high = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] > -4.9 && m.feed == set.feed).count();
+    assert!(high(&run(&faceted)) > 0, "without the pick the passes climb the walls: the test needs that");
+    let moves = run(&Picked { whole: &faceted, picked: &floor });
+    assert_eq!(high(&moves), 0, "{moves:?}");
+    let lifts = moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] > 0.0).count();
+    assert!(lifts <= 3, "{lifts} rapids up top");
+    // The whole floor the tool reaches is still passed over.
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for m in moves.iter().filter(|m| m.kind == MoveKind::Linear) {
+        for k in 0..2 {
+            lo[k] = lo[k].min(m.to[k]);
+            hi[k] = hi[k].max(m.to[k]);
+        }
+    }
+    assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
+}
+
+/// The steepest place of each face of a block, seen straight and from a frame tipped 10 degrees.
+#[test]
+fn the_steepest_place_of_faces_is_their_angle_from_level() {
+    let body = block_with_hole();
+    let steepest = |frame: &Frame| -> Vec<f64> {
+        let part = Part3d::read(&[body.record()], frame).unwrap();
+        let mut out: Vec<f64> = (0..body.record().faces.len())
+            .map(|f| {
+                let mut one = part.clone();
+                one.patches.retain(|p| p.face == f);
+                one.steepest().unwrap().to_degrees().round()
+            })
+            .collect();
+        out.sort_by(f64::total_cmp);
+        out
+    };
+    // The block's top and bottom and the hole's floor lie flat; four sides and the bore stand up.
+    assert_eq!(steepest(&Frame::IDENTITY), [0.0, 0.0, 0.0, 90.0, 90.0, 90.0, 90.0, 90.0]);
+    let (s, c) = 10f64.to_radians().sin_cos();
+    let tipped = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c]).unwrap();
+    let tipped = steepest(&tipped);
+    assert_eq!(tipped[..5], [10.0, 10.0, 10.0, 80.0, 80.0], "{tipped:?}");
+}
+
 #[test]
 fn a_helper_cap_over_a_hole_keeps_the_tool_up_and_without_it_the_tool_goes_in() {
     use solidcraft_cam_surface::Offset;
@@ -1209,28 +1282,46 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64, group: usize) -> solidc
 /// The area inside `loops` (holes run the other way and take theirs off) and their length.
 fn area_and_length(loops: &[Vec<[f64; 2]>]) -> (f64, f64) {
     let area = loops.iter().map(|lp| signed_area2(lp)).sum::<f64>() / 2.0;
-    let length = loops.iter().map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>()).sum();
+    let length = loops
+        .iter()
+        .map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>())
+        .sum();
     (area, length)
 }
 
 /// Roughing's quick level (every cell at once from the facets) beside the place-by-place one on
 /// the same facets: it never allows more, and at most about two cells less along the outline.
-fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface, stack: &Stack, z: f64, half: f64, cell: f64, what: &str) -> waterline::Level {
+fn assert_quick_level_within(
+    part: &dyn solidcraft_cam_surface::search::Surface,
+    stack: &Stack,
+    z: f64,
+    half: f64,
+    cell: f64,
+    what: &str,
+) -> waterline::Level {
     let by_place = waterline::level(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
     let quick = waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
     assert!(quick.unsettled.is_empty(), "{what}: the quick way leaves no cell unsettled");
     assert_eq!(quick.drops, 0, "{what}: the quick way was not taken");
     let ((a_place, len), (a_quick, _)) = (area_and_length(&by_place.loops), area_and_length(&quick.loops));
     assert!(a_quick <= a_place + 1e-6, "{what}: the quick way allows {a_quick} mm2, more than {a_place}");
-    assert!(a_quick >= a_place - 2.0 * cell * len - 1e-6, "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm");
+    assert!(
+        a_quick >= a_place - 2.0 * cell * len - 1e-6,
+        "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm"
+    );
     assert_eq!(quick.loops.len(), by_place.loops.len(), "{what}: as many loops");
     // No corner of the quick outline is more than one cell (across, along, or both: its diagonal)
     // from the place-by-place one.
     let far = farthest_from(&quick.loops, &by_place.loops);
-    assert!(far <= cell * 2f64.sqrt() + 1e-9, "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)");
+    assert!(
+        far <= cell * 2f64.sqrt() + 1e-9,
+        "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)"
+    );
     // The same on one core and on many.
     for cores in [1, 5] {
-        let again = solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER)).unwrap();
+        let again =
+            solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER))
+                .unwrap();
         assert_eq!(again.loops, quick.loops, "{what}: {cores} cores");
     }
     quick
@@ -1487,7 +1578,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
     // SurfCAM rows 188, 236 and 260 (2026-12-23): 3D Contour on the -X end of a bar cut two corner
     // arcs at each height and never the wall between them, and said nothing. +X was cut.
     use solidcraft_cam_model::MoveKind;
-    use solidcraft_cam_surface::steep::{contours, SteepShallow};
+    use solidcraft_cam_surface::steep::{SteepShallow, contours};
     let (lx, ly, h, r) = (152.4, 38.1, 12.7, 6.35);
     let bar = ok(solidcraft_kernel::box_solid(Vec3::new(-0.5 * lx, -0.5 * ly, 0.0), Vec3::new(0.5 * lx, 0.5 * ly, h)));
     let whole = Part3d::read(&[bar.record()], &Frame::IDENTITY).unwrap();
