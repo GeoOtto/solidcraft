@@ -822,7 +822,7 @@ fn a_cylinders_length_is_along_its_axis() {
     let mut s = Session::default();
     run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 40, "body_name": "Boss"}));
     run(&mut s, "sketch.create", json!({"plane": "XZ"}));
-    run(&mut s, "sketch.line", json!({"points": [[-20, 0], [20, 40], [20, 60], [-20, 60], [-20, 0]]}));
+    run(&mut s, "sketch.line", json!({"points": [[-20, 0], [20, -40], [20, -60], [-20, -60], [-20, 0]]}));
     run(&mut s, "sketch.finish", json!({}));
     run(&mut s, "solid.extrude", json!({"distance": 40, "direction": "symmetric", "operation": "cut"}));
     let pick = hole(&s, 5.0);
