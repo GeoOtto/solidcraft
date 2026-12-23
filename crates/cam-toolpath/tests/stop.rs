@@ -58,7 +58,7 @@ fn grid(n: u32) -> Vec<Vec2> {
 fn passes() -> Passes {
     Passes {
         top: 0.0,
-        bottom: -1.0 * IN,
+        bottom: -IN,
         stepdown: 0.05 * IN,
         stepover: 0.02 * IN,
         radial_stock_to_leave: 0.0,
