@@ -248,6 +248,10 @@ pub struct SetupUpdateParams {
     /// material or machine fills afresh every value the table filled in this setup's operations.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it. A changed material then fills from the
+    /// tool's own speeds or the built-in ones, marked so; a changed machine alone changes none.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,

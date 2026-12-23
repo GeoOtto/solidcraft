@@ -215,3 +215,36 @@ fn with_the_folder_gone_a_tap_feeds_its_pitch_and_a_saved_toolpath_is_unchanged(
     assert!(saved.shop_feeds.unreachable());
     assert_eq!((saved.spindle_rpm.as_str(), saved.cutting_feed.as_str(), saved.plunge_feed.as_str()), ("4321", "1234", "321"));
 }
+
+/// The setup form's Save asks beside the window whether the folder is there: gone, hanging and not
+/// answered yet are all "away", and it is asked again later.
+#[test]
+fn whether_the_folder_can_be_reached_is_asked_beside_the_window() {
+    let ctx = egui::Context::default();
+    let dir = gone("reach");
+    let folder = dir.to_string_lossy().into_owned();
+    let wait = |r: &mut Reach| {
+        for _ in 0..200 {
+            if r.waiting.as_ref().is_none_or(|w| w.get().is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        r.away(Some(&ctx), &folder)
+    };
+    let mut r = Reach::default();
+    r.away(Some(&ctx), &folder);
+    assert!(wait(&mut r), "not there");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(r.away(Some(&ctx), &folder), "not asked every frame");
+    r.asked = web_time::Instant::now().checked_sub(TRY_AGAIN * 2);
+    r.away(Some(&ctx), &folder);
+    assert!(!wait(&mut r), "back");
+    // A question that hangs: the last answer stands a little, then it counts as away.
+    r.waiting = Some(Arc::new(OnceLock::new()));
+    r.asked = Some(web_time::Instant::now());
+    assert!(!r.away(Some(&ctx), &folder));
+    r.asked = web_time::Instant::now().checked_sub(GIVE_UP * 2);
+    assert!(r.away(Some(&ctx), &folder));
+    std::fs::remove_dir_all(&dir).ok();
+}
