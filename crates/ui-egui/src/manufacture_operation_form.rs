@@ -5492,21 +5492,25 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     press
 }
 
-/// The stepdown row; whether Enter was accepted in it.
+/// The stepdown row; whether its value was changed.
 fn stepdown_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>, help: &str, hint: &str) -> bool {
+    let before = form.stepdown.clone();
     layout::watch(ui, hot, CutDim::Stepdown, |ui| {
         my_defaults::row(doc, ui, form, Own::Stepdown, |ui, form| {
             tip(ui, help, |ui| shop_row(doc, ui, form, ShopField::Stepdown, tr!("ui.cam_op_stepdown"), hint))
         })
-    })
+    });
+    form.stepdown != before
 }
 
-/// The stepover (or optimal load) row; whether Enter was accepted in it.
+/// The stepover (or optimal load) row; whether its value was changed.
 fn stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>, label: &str, help: &str) -> bool {
+    let before = form.stepover.clone();
     let own = if form.is_adaptive() { Own::OptimalLoad } else { Own::Stepover };
     layout::watch(ui, hot, CutDim::Stepover, |ui| {
         my_defaults::row(doc, ui, form, own, |ui, form| tip(ui, help, |ui| shop_row(doc, ui, form, ShopField::Stepover, label, "")))
-    })
+    });
+    form.stepover != before
 }
 
 /// The top or bottom, with a button to pick it on the model. While picking, what to click and a
@@ -5804,8 +5808,10 @@ fn round_end(doc: &Document, p: &Manufacture, form: &OperationForm) -> Option<f6
 }
 
 /// The cusp height row under a 3D finishing spacing, linked both ways: typing the height sets
-/// the spacing that leaves it, typing the spacing shows the height it leaves. A tool with no
-/// round end leaves no cusp: the row says so and takes no typing.
+/// the spacing that leaves it, typing the spacing shows the height it leaves; the one typed last
+/// (`typed`: the height) stays as typed and leads. A box row answers only Enter, so a change is
+/// told by the text: until 2026-12-23 each key typed in the height was put back (George). A tool
+/// with no round end leaves no cusp: the row says so and takes no typing.
 pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spacing: &mut String, cusp: &mut String, typed: &mut bool, which: Cusp) {
     let (label, help) = match which {
         Cusp::Floors => (tr!("ui.cam_op_cusp"), tr!("ui.cam_op_tip_cusp")),
@@ -5817,15 +5823,29 @@ pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spac
         return;
     };
     let read = |text: &str| length_input::eval(doc, text, ValueKind::Length).ok();
-    if *typed {
+    let lead = |cusp: &str, spacing: &mut String| {
         if let Some(s) = read(cusp).and_then(|h| solidcraft_cam_library::cusp::spacing(rho, h)) {
             *spacing = length_input::shown(doc, s);
         }
+    };
+    let left_by = |spacing: &str| {
+        let height = read(spacing).and_then(|s| solidcraft_cam_library::cusp::height(rho, s));
+        height.map(|h| length_input::shown(doc, h)).unwrap_or_default()
+    };
+    if *typed {
+        lead(cusp, spacing);
     } else {
-        *cusp = read(spacing).and_then(|s| solidcraft_cam_library::cusp::height(rho, s)).map(|h| length_input::shown(doc, h)).unwrap_or_default();
+        *cusp = left_by(spacing);
     }
-    if tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)) {
+    let before = cusp.clone();
+    let typing = crate::manufacture_page::typed_in(ui, |ui| tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)));
+    if *cusp != before {
         *typed = true;
+        lead(cusp, spacing);
+    } else if *typed && !typing && cusp.trim().is_empty() {
+        // Emptied and left: it shows what the spacing leaves again.
+        *typed = false;
+        *cusp = left_by(spacing);
     }
 }
 
