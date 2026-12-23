@@ -682,6 +682,81 @@ fn saved_production_layout_retries_small_startup_without_a_recovery_notice() {
     }
 }
 
+/// Takes `gone` out of every layout in a saved record, those kept as text included: what a build
+/// that didn't know these panels saved. Counts the panels taken out.
+fn without_panels(value: &mut serde_json::Value, gone: &[&str]) -> usize {
+    use serde_json::Value;
+    match value {
+        Value::String(text) if text.starts_with('{') && text.contains("\"instances\"") => {
+            let mut inner: Value = serde_json::from_str(text).unwrap();
+            let taken = without_panels(&mut inner, gone);
+            *text = inner.to_string();
+            taken
+        }
+        Value::Array(items) => items.iter_mut().map(|item| without_panels(item, gone)).sum(),
+        Value::Object(map) => {
+            let mut taken = 0;
+            if let Some(Value::Array(instances)) = map.get_mut("instances") {
+                let before = instances.len();
+                instances.retain(|panel| !gone.iter().any(|id| panel["id"] == *id));
+                taken += before - instances.len();
+            }
+            if let Some(Value::Array(sections)) = map.get_mut("sections") {
+                sections.retain(|section| {
+                    !section["tabs"].as_array().is_some_and(|tabs| tabs.iter().any(|tab| gone.iter().any(|id| tab == *id)))
+                });
+            }
+            if let Some(Value::Array(columns)) = map.get_mut("columns") {
+                columns.retain(|column| !gone.iter().any(|id| column["id"].as_str().is_some_and(|name| name.ends_with(id))));
+            }
+            taken + map.values_mut().map(|item| without_panels(item, gone)).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+/// A layout saved before the Tools and Print Callouts panels existed has two columns on the right,
+/// 305 and 250 wide, both narrower than either panel: their buttons showed nothing.
+#[test]
+fn a_layout_saved_before_the_wide_panels_still_opens_them() {
+    const NEW: [&str; 2] = ["manufacture-tools", "print-callouts"];
+    let mut h = crate::scenario::Harness::new();
+    let mut saved: serde_json::Value = serde_json::from_str(&h.app.prefs()).unwrap();
+    assert!(without_panels(&mut saved, &NEW) >= NEW.len());
+    *h.app = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+    h.app.load_prefs(&saved.to_string());
+    h.app.home.open = false;
+    h.frames(5);
+    let layout = |h: &crate::scenario::Harness| h.app.panel_runtime().unwrap().layout().layout().clone();
+    let old = layout(&h);
+    assert!(NEW.iter().all(|id| old.instances.iter().all(|panel| panel.id.0 != *id)), "the layout doesn't know them");
+    let right: Vec<f32> = old.columns.iter().filter(|column| column.zone == Zone::Right).map(|column| column.width).collect();
+    assert!(!right.is_empty() && right.iter().all(|width| *width < 320.0), "no column on the right holds them: {right:?}");
+    let width = |h: &crate::scenario::Harness, id: &str| {
+        let frame = h.app.universal_panel_frame()?;
+        let section = frame.layout.sections.iter().find(|section| section.instance.0 == id)?;
+        assert_eq!(section.zone, Zone::Right);
+        Some(crate::panel_runtime::egui_rect(section.outer).width())
+    };
+    h.app.start("cam.tools.library");
+    h.frames(30);
+    assert!(width(&h, "manufacture-tools").is_some_and(|width| width >= 320.0), "{:?}", width(&h, "manufacture-tools"));
+    h.app.start("print.rows");
+    h.frames(30);
+    assert!(width(&h, "print-callouts").is_some_and(|width| width >= 340.0), "{:?}", width(&h, "print-callouts"));
+    let now = layout(&h);
+    for column in &old.columns {
+        assert_eq!(now.columns.iter().find(|kept| kept.id == column.id), Some(column), "the user's own columns stay as they were");
+    }
+    for section in &old.sections {
+        assert_eq!(now.sections.iter().find(|kept| kept.id == section.id), Some(section), "and so do their panels");
+    }
+    // Reset Layout has both closed; a panel in use comes back with it.
+    h.app.run_panel_command("layout.reset", &serde_json::json!({})).unwrap();
+    h.frames(30);
+    assert!(NEW.iter().all(|id| width(&h, id).is_some()), "still there after Reset Layout");
+}
+
 /// Saved production preferences holding the user layout "Mine" and a 320-point browser column:
 /// the record 0.52 and 0.53 write (version 1, a plain JSON catalogue), as parsed JSON.
 fn saved_production_record_with_a_user_layout() -> (serde_json::Value, f32) {
