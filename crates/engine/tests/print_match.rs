@@ -1551,6 +1551,25 @@ fn the_size_that_reads_as_written_is_the_match() {
     assert_eq!(r["status"], "several", "{r}");
 }
 
+/// A row whose limits leave out a tolerance the print gives says so and waits for a person.
+#[test]
+fn a_printed_tolerance_left_out_of_the_limits_is_said() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    let callouts = json!([
+        {"number": 1, "page": 1, "kind": "dimension", "value": 1.575, "places": 3, "tolerances_left": ["+.005"], "lines": ["1.575 +.005"]},
+        {"number": 2, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"units": "in", "callouts": callouts}));
+    let said =
+        |r: &Value| r["notes"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().is_some_and(|n| n.starts_with("the print also gives +.005"))));
+    assert!(row(&reply, 1)["status"] == "matched" && said(row(&reply, 1)), "{reply}");
+    assert!(row(&reply, 2)["status"] == "matched" && !said(row(&reply, 2)), "{reply}");
+    let list = run(&mut s, "print.features", json!({"callouts": callouts, "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "in"}));
+    let status = |i: usize| list["list"]["features"][i]["status"].clone();
+    assert_eq!((status(0), status(1)), (json!("needs_review"), json!("confirmed")), "{list}");
+}
+
 /// Two sets of tapped holes modelled at one size, told apart by their count: each callout says
 /// only what holds of its own set, not what is wrong with the other (George's 102936-1007-0010).
 #[test]

@@ -42,6 +42,9 @@ pub struct CalloutIn {
     pub bracketed: Option<f64>,
     #[serde(default)]
     pub deviations: Option<[f64; 2]>,
+    /// Tolerances printed in the callout that are not in `deviations`, as printed.
+    #[serde(default)]
+    pub tolerances_left: Vec<String>,
     #[serde(default)]
     pub diameter_sign: bool,
     #[serde(default)]
