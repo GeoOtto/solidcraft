@@ -409,6 +409,16 @@ fn post_what_can_be(
     }
 }
 
+/// Whether `programs` cut nothing: every operation of `toolpaths` was `refused` by the post, or
+/// left out by the program itself with a warning.
+fn nothing_posted(toolpaths: &[Toolpath], programs: &[cam_post::Program], refused: &[(String, String)]) -> bool {
+    let left_out = |id: &str| {
+        refused.iter().any(|(r, _)| r == id)
+            || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
+    };
+    toolpaths.iter().all(|t| left_out(&t.operation))
+}
+
 /// `seconds` after 1970-01-01 as ISO 8601 UTC (`2026-12-05T21:30:00Z`); the civil date from the
 /// day count is the proleptic Gregorian one (H. Hinnant's `civil_from_days`).
 pub(crate) fn iso_utc(seconds: u64) -> String {
@@ -1134,6 +1144,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
     let (mut programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let cuts_nothing = nothing_posted(&toolpaths, &programs, &refused);
     let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
@@ -1162,8 +1173,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     if let Some(n) = &mut named {
         // With every operation left out the program would hold only their comments: it is not
         // written under a name the machinist runs, and what is in the folder stays as it is.
-        let left_out = |id: &str| programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id));
-        if toolpaths.iter().all(|t| left_out(&t.operation)) {
+        if cuts_nothing {
             post_notes.push("no operation was posted, so no program was written; the programs already in the folder were left there".into());
             programs.clear();
             n.archive.clear();

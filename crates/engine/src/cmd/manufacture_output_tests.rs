@@ -1072,6 +1072,32 @@ fn a_post_that_cuts_nothing_archives_nothing() {
 }
 
 #[test]
+fn operations_the_post_refused_count_with_those_a_program_left_out() {
+    let toolpath = |id: &str| Toolpath {
+        operation: id.into(),
+        tool: "t".into(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: Vec::new(),
+        findings: Vec::new(),
+        control_profile: None,
+    };
+    let both = [toolpath("a"), toolpath("b")];
+    let program = cam_post::Program {
+        number: 5001,
+        name: "a".into(),
+        text: String::new(),
+        hand_loaded_tool: None,
+        warnings: vec![cam_post::PostWarning { operation: Some("a".into()), text: "why".into(), left_out: true }],
+    };
+    let by_post = [("b".to_string(), "b is left out".to_string())];
+    assert!(nothing_posted(&both, std::slice::from_ref(&program), &by_post));
+    assert!(!nothing_posted(&both, std::slice::from_ref(&program), &[]));
+    assert!(!nothing_posted(&both, &[], &by_post));
+}
+
+#[test]
 fn a_replaced_programs_sheet_goes_to_the_archive_with_it() {
     let (mut s, setup, _) = session_with_setup("OP50-1A");
     with_machine(&mut s, &setup);
