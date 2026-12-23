@@ -38,7 +38,7 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::manual::{Word, words};
-use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, WorkOffset};
+use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
 
 use crate::format::comment_text;
 use crate::haas::MM_PER_INCH;
@@ -287,6 +287,7 @@ impl Reader {
             let text = rest[open + 1..open + close].trim().to_string();
             rest = &rest[open + close + 1..];
             if self.sections.contains(&text) {
+                self.out.sections.push(NcSection { line: self.line, name: text.clone() });
                 self.section = Some(text);
             } else if let Some(n) = by_hand(&text) {
                 self.tool = Some(n);

@@ -299,7 +299,13 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
         words = format!("{words} {w}.");
     }
     // The red lines say what was not checked; the notes keep only what they don't.
-    let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    let mut notes: Vec<String> = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    // The time is never shown as the whole time.
+    let leaves_out = strings(v, "cycle_time_leaves_out");
+    if !leaves_out.is_empty() {
+        // First, so it is never among the notes folded away.
+        notes.insert(0, tr!("manufacture.output.time_leaves_out", list = &leaves_out.join(", ")));
+    }
     Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
 }
 

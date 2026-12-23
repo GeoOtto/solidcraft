@@ -33,22 +33,16 @@ pub(crate) struct MachineLines {
     pub(crate) time: Option<NcTime>,
 }
 
-/// Names each section's operation in `time`: the program carries only the operation's comment, so
-/// sections are matched in the order the operations are posted, and a name used twice goes to the
-/// next operation of that name. Operations left out of the program are in no section.
-fn name_operations(time: &mut NcTime, setup: &Setup) {
-    let posted: Vec<(&str, String)> =
-        setup.operations.iter().filter(|o| !o.suppressed).map(|o| (o.id.as_str(), cam_post::haas::operation_comment(&o.name))).collect();
-    let mut next = 0;
-    for s in &mut time.sections {
-        let Some(name) = &s.name else { continue };
-        // From after the last one found, else (a hand-loaded tool's own program) from the start.
-        let at = (next..posted.len()).chain(0..next.min(posted.len())).find(|i| posted.get(*i).is_some_and(|(_, c)| c == name));
-        if let Some((id, _)) = at.and_then(|i| posted.get(i)) {
-            s.operation = Some((*id).to_string());
-            next = at.map_or(next, |i| i + 1);
-        }
-    }
+/// Names each section's operation in `time`. `posted` says which operations (by id) are in the
+/// program: one left out must not take the time of another of its name.
+pub(crate) fn name_operations(time: &mut NcTime, setup: &Setup, posted: &dyn Fn(&str) -> bool) {
+    let posted: Vec<(&str, String)> = setup
+        .operations
+        .iter()
+        .filter(|o| !o.suppressed && posted(&o.id))
+        .map(|o| (o.id.as_str(), cam_post::haas::operation_comment(&o.name)))
+        .collect();
+    time.name_operations(&posted);
 }
 
 /// The posted `programs` of `setup` checked on its machine, in `units`, asking `cancel` as the
@@ -160,9 +154,6 @@ pub(crate) fn check_programs(
                 out.notes.push(n);
             }
         }
-    }
-    if let Some(t) = &mut out.time {
-        name_operations(t, setup);
     }
     out
 }

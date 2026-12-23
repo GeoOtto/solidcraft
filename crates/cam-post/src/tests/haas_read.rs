@@ -649,3 +649,12 @@ fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
     let face = r.motions.iter().find(|m| m.section.as_deref() == Some("FACE A") && matches!(m.kind, NcMotionKind::Linear)).unwrap();
     assert!(face.unknown.contains(&'X') && face.unknown.contains(&'Y'), "{face:?}");
 }
+
+#[test]
+fn two_operations_of_one_name_in_a_row_are_two_starts() {
+    let m = vf2();
+    let text = "%\nO00001\nG20 G90 G54\n(FACE)\nG00 X0. Y0.\n(DRILL)\nG00 X1.\n(DRILL)\nG00 X2.\nM30\n%\n";
+    let r = crate::haas::read_back(text, &m, &["Face", "Drill", "Drill"]);
+    let starts: Vec<(usize, &str)> = r.sections.iter().map(|s| (s.line, s.name.as_str())).collect();
+    assert_eq!(starts, [(4, "FACE"), (6, "DRILL"), (8, "DRILL")]);
+}

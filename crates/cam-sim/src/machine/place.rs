@@ -359,7 +359,7 @@ mod tests {
             unknown: Vec::new(),
         };
         let opts = ReplayOptions { offsets: vec![(G54, O)], tool_lengths: vec![(1, L)], ..ReplayOptions::default() };
-        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new() }, m, &opts, &|| false).unwrap();
+        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new(), sections: Vec::new() }, m, &opts, &|| false).unwrap();
         r.samples.last().unwrap().joints.clone()
     }
 
