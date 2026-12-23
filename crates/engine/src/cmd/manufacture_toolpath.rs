@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sim::process::{OperationRun, ProcessEnds, ProcessOptions, SetupRun, StockModel};
 use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
+use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::thread::ThreadHole;
@@ -520,6 +521,8 @@ pub(crate) struct EdgeChains {
     pub closed: Vec<Region2>,
     pub used: Vec<String>,
     pub z: Option<f64>,
+    /// The height of every edge read.
+    pub heights: Vec<f64>,
     /// Picks left out, with why.
     pub left_out: Vec<(String, String)>,
     pub notes: Vec<Finding>,
@@ -532,7 +535,7 @@ const CHAIN_PROBE: f64 = 1e-3;
 /// How far either side, and a quarter of that above and below, [`edge_chains`] looks when the
 /// two sides read the same next to the edge (mm): an edge where a flat face runs smoothly into a
 /// radius has the same metal on both sides at first, and the radius falls away or rises further
-/// out (Fusion comparison part 8, 2026-12-22).
+/// out.
 const CHAIN_LOOK: [f64; 7] = [0.05, 0.2, 0.8, 2.0, 5.0, 12.0, 30.0];
 
 /// One picked edge on a loop of [`edge_chains`].
@@ -606,7 +609,7 @@ pub(crate) fn edge_chains(
 ) -> std::result::Result<EdgeChains, String> {
     use solidcraft_cam_toolpath::open_chain::OpenChain;
     use solidcraft_math::prelude::*;
-    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), used: Vec::new(), z: None, left_out: Vec::new(), notes: Vec::new() };
+    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), used: Vec::new(), z: None, heights: Vec::new(), left_out: Vec::new(), notes: Vec::new() };
     // Per loop: where it was read (its body, the face or which section, and its height), the area
     // it encloses (on the left of its segments), its height, and the edges picked on it.
     let mut loops: Vec<((String, usize, u64, usize, usize), Region2, f64, Vec<ChainPick>)> = Vec::new();
@@ -635,7 +638,7 @@ pub(crate) fn edge_chains(
             // The outlines the edge may run along, each with how far off them it may lie: the
             // flat face's it borders, else the part's own section at the edge's height, or just
             // below or above it where the kernel can't read one through the edge itself. So any
-            // level edge will do, whatever faces meet there (Iggy, comparison part 8: a circle
+            // level edge will do, whatever faces meet there (a circle
             // between a straight cylinder and a radius).
             let flat = faces.iter().map(|f| *f as usize).find(|f| {
                 matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
@@ -675,6 +678,7 @@ pub(crate) fn edge_chains(
                             None => loops.push((key, Region2 { outer: Loop2 { segs }, holes: Vec::new() }, z, vec![pick])),
                         }
                         out.z.get_or_insert(z);
+                        out.heights.push(z);
                         out.used.push(b.name.clone());
                         return Ok(());
                     }
@@ -1372,6 +1376,133 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
     (parts, findings)
 }
 
+/// How many heights a sloped or curved stretch of a picked body is read at between two of its
+/// levels, for [`standing_over`].
+const CURVED_READS: u32 = 8;
+
+/// `b` where it stands over `level` (a contour's or chamfer's picked edges), as the sections the
+/// operation keeps its cutter out of: an upright stretch once, exact over all its heights; a stretch with a sloped
+/// or curved face at single heights, exact at each, close together over `level` where the
+/// cutter's corner is (`corner`, its radius) and at a sideways cylinder's widest. Never more than
+/// the body, so no good cut is lost.
+fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::result::Result<Vec<OwnSection>, String> {
+    let all = b.body.edge_faces_and_points();
+    let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
+    let edges = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p))));
+    let mut levels: Vec<f64> = edges.map(|(lo, hi)| vec![lo, hi]).unwrap_or_default();
+    let mut sloped: Vec<(f64, f64)> = Vec::new();
+    for face in 0..b.body.face_count() {
+        match solidcraft_kernel::face_surface(&b.body, face) {
+            Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
+                levels.push(frame.height(point));
+                continue;
+            }
+            Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() < 1e-9 => continue,
+            Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9 => continue,
+            Some(FaceSurface::Cylinder { axis, origin, .. }) if dot(arr(axis.vec()), frame.z).abs() < 1e-9 => {
+                levels.push(frame.height(origin));
+            }
+            _ => {}
+        }
+        let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
+        let heights = (0..8).map(|c| {
+            let corner = [
+                if c & 1 == 0 { bx.min.x } else { bx.max.x },
+                if c & 2 == 0 { bx.min.y } else { bx.max.y },
+                if c & 4 == 0 { bx.min.z } else { bx.max.z },
+            ];
+            frame.point_in(corner)[2]
+        });
+        if let Some((lo, hi)) = span(heights) {
+            levels.extend([lo, hi]);
+            sloped.push((lo, hi));
+        }
+    }
+    let top = edges.map_or(level, |(_, hi)| hi);
+    let top = sloped.iter().map(|(_, hi)| *hi).fold(top, f64::max);
+    levels.retain(|z| z.is_finite() && *z > level + THIN_SLAB && *z <= top);
+    levels.push(level);
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
+    let clear = section_clearance(b);
+    let mut out = Vec::new();
+    for w in levels.windows(2) {
+        let [bottom, top] = [w[0], w[1]];
+        let height = top - bottom;
+        if !sloped.iter().any(|(lo, hi)| *lo < top - THIN_SLAB && *hi > bottom + THIN_SLAB) {
+            let regions = section_clear(frame, b, &[bottom + height * 0.5, bottom + height * 0.25, bottom + height * 0.75])?;
+            if !regions.is_empty() {
+                out.push(OwnSection { name: b.name.clone(), regions, bottom, top, over: None });
+            }
+            continue;
+        }
+        let inset = (height * 0.25).min(1e-3_f64.max(clear));
+        let mut up: Vec<f64> = (0..=CURVED_READS).map(|k| height * f64::from(k) / f64::from(CURVED_READS)).collect();
+        // The cutter's corner runs from the picked edges up, whatever slabs that crosses.
+        up.extend(corner_heights(corner).into_iter().map(|h| level + h - bottom).filter(|h| *h > 0.0 && *h < height));
+        // A height that can't be read is left to the ones beside it, unless none reads.
+        let (mut read, mut refused) = (false, None);
+        for h in up {
+            let z = bottom + h.clamp(inset, height - inset);
+            match section_clear(frame, b, &[z]) {
+                Ok(regions) => {
+                    read = true;
+                    if !regions.is_empty() {
+                        out.push(OwnSection { name: b.name.clone(), regions, bottom: z, top: z, over: None });
+                    }
+                }
+                Err(e) => refused = Some(e),
+            }
+        }
+        if let (false, Some(e)) = (read, refused) {
+            return Err(e);
+        }
+    }
+    Ok(out)
+}
+
+/// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
+/// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
+/// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
+/// finding, never a refusal.
+///
+/// A contour takes every pick to one depth, so it is kept out of what stands over them all; a
+/// chamfer (`each`) cuts each pick at its own height, kept out of what stands over that one.
+fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], levels: &[f64], each: bool) -> (Vec<OwnSection>, Vec<Finding>) {
+    let (mut own, mut findings) = (Vec::new(), Vec::new());
+    let mut levels = levels.to_vec();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
+    if !each {
+        levels.drain(..levels.len().saturating_sub(1));
+    }
+    let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
+        let sections = standing_over(frame, b, z, corner)?;
+        Ok(sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect())
+    };
+    let ball = tool.kind == solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
+    let corner = if ball { tool.diameter / 2.0 } else { tool.corner_radius };
+    let mut seen: Vec<&String> = Vec::new();
+    for name in picked {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        match levels.iter().map(|z| read(b, *z, corner)).collect::<std::result::Result<Vec<_>, _>>() {
+            Ok(sections) => own.extend(sections.into_iter().flatten()),
+            Err(e) => findings.push(Finding {
+                at: [0.0; 3],
+                kind: FindingKind::PartNotKept {
+                    body: name.clone(),
+                    why: format!("{name} could not be read over the picked edges ({e}), so the tool was not kept out of it there"),
+                },
+            }),
+        }
+    }
+    (own, findings)
+}
+
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
 /// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
 /// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
@@ -1480,6 +1611,12 @@ fn geometry(
                     }
                 }
             }
+            // Kept out of the picked bodies where they stand over the chains, as a closed contour is.
+            if *side != Side::On {
+                let (own, not_kept) = own_part(st, frame, tool, &read.used, &read.heights, false);
+                g.own_part = own;
+                read_notes.extend(not_kept);
+            }
             g.open_chains = read.chains;
             g.regions = read.closed;
             g.top = read.z;
@@ -1510,6 +1647,9 @@ fn geometry(
                     }
                 }
             }
+            let (own, not_kept) = own_part(st, frame, tool, &found.used, &g.region_tops, false);
+            g.own_part = own;
+            findings.extend(not_kept);
             g.regions = regions;
             g.top = z;
             used.extend(found.used);
@@ -1520,6 +1660,12 @@ fn geometry(
                 return Ok((g, used, findings));
             }
             let found = edge_loops(st, bodies, frame, edges, matches!(strategy, Strategy::Contour2d { .. }))?;
+            if !matches!(strategy, Strategy::Contour2d { side: Side::On, .. }) {
+                let tops: Vec<f64> = found.loops.iter().map(|(_, _, z)| *z).collect();
+                let (own, not_kept) = own_part(st, frame, tool, &found.used, &tops, matches!(strategy, Strategy::Chamfer2d { .. }));
+                g.own_part = own;
+                findings.extend(not_kept);
+            }
             // A chamfer cuts a picked hole's loop from inside (an opening: material outside
             // it); a contour follows every loop as an area, its side chosen by the operation.
             // Each loop keeps its own height: a chamfer cuts every pick at the height of the face
