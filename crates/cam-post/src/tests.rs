@@ -1190,7 +1190,12 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
         };
         let programs = crate::haas::post_programs(&job).unwrap();
         assert!(programs.iter().flat_map(|p| p.warnings.iter()).all(|w| !w.left_out), "nothing left out");
-        let warnings = programs.iter().flat_map(|p| p.warnings.iter()).filter(|w| ops.iter().any(|o| o.1 == "probe" && w.operation.as_deref() == Some(o.0))).map(|w| w.text.clone()).collect();
+        let warnings = programs
+            .iter()
+            .flat_map(|p| p.warnings.iter())
+            .filter(|w| ops.iter().any(|o| o.1 == "probe" && w.operation.as_deref() == Some(o.0)))
+            .map(|w| w.text.clone())
+            .collect();
         (warnings, programs.iter().map(|p| p.text.as_str()).collect())
     };
     let texts = |ops: &[Op<'_>]| post(ops).0;

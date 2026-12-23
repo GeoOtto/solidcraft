@@ -886,8 +886,7 @@ fn made<K: Regions>(
     // of its own); a checked fixture a strategy doesn't keep out of yet, at the fixture.
     let mut fixture_findings = Vec::new();
     if let Some(fx) = fixtures {
-        let at =
-            moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
+        let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
         if !keeps_out {
             fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));

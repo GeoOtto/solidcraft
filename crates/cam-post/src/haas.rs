@@ -49,8 +49,8 @@
 use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind,
-    OperationKind, ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind,
+    ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -229,7 +229,9 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
         let by_tool = |walls: bool| all.iter().take(i).rposition(|(s, b)| b.tool == id && (!walls || cuts_walls(s, b)));
         let before = by_tool(true).or_else(|| by_tool(false));
         let inverse = |name: &str| {
-            format!("corrects {t}, but `{name}` runs in Inverse wear: the correction goes the wrong way there (more in D{d} moves the tool toward the wall). Set that operation's compensation to Wear")
+            format!(
+                "corrects {t}, but `{name}` runs in Inverse wear: the correction goes the wrong way there (more in D{d} moves the tool toward the wall). Set that operation's compensation to Wear"
+            )
         };
         match before.and_then(|b| all.get(b)) {
             None => warn(format!("corrects {t}, but {t} cuts nothing before this probe: the size it measures is another tool's")),
