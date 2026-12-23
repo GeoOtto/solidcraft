@@ -2333,7 +2333,8 @@ fn round_the_island<K: Regions>(
 /// `chain` cut the other way round, conventional, where cutting both ways that saves the way back:
 /// the tool, at `here`, is nearer its end than its start, and that end lies a step from floor cut
 /// `before` it, as its start does. `None` cuts it as it is: a pass that runs along a wall for
-/// more than the step to the next one always climbs, as does a closed one.
+/// more than the step to the next one always climbs, as does a closed one. The tool must be eased
+/// into it from where it is: its new start may lie in stock, where a climbing pass's never does.
 fn turned_back<K: Regions>(
     kernel: &K,
     region: &Region2,
@@ -2368,6 +2369,20 @@ fn turned_back<K: Regions>(
         return Ok(None);
     }
     Ok(Some(Chain { segs: chain.segs.iter().rev().map(|s| s.reversed()).collect(), closed: false }))
+}
+
+/// Whether the tool steps from `from` to `to` without touching the stock `material` left by the
+/// fronts `before`.
+fn steps_clear<K: Regions>(kernel: &K, material: &[Region2], before: &[Region2], from: Vec2, to: Vec2, r: f64) -> Result<bool, ToolpathError> {
+    let edges = boundary_segs(before);
+    let n = (from.dist(to) / (0.25 * r)).ceil().clamp(1.0, 100.0) as usize;
+    for i in 0..=n {
+        let at = from + (to - from) * (i as f64 / n as f64);
+        if uncut_area(kernel, material, before, &edges, at, r)? > 1e-3 * r * r {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `slowed` (as [`slow_stretches`] gives it) with its stretches faster than a light cut kept so
@@ -3886,6 +3901,8 @@ fn cut_plan_spread<K: Regions>(
 /// the same share one ([`Kept`]).
 struct Worked {
     plan: Plan,
+    /// The stock at the level.
+    material: Vec<Region2>,
     /// Per piece, the load along its passes ([`measure_spread`]).
     measured: Vec<Vec<Sample>>,
     /// Per piece, [`pass_order`].
@@ -3934,7 +3951,7 @@ fn worked_out<K: Regions>(
     let t = slow_start();
     let found = grouped(findings_of(kernel, material, &plan, &measured, r, ae, 0.0, stop)?);
     slow_end(t, "clearing: notes on the load");
-    Ok(Worked { plan, measured, orders, found })
+    Ok(Worked { plan, material: material.to_vec(), measured, orders, found })
 }
 
 /// The moves of a worked-out plan at `levels`, from the top down, and its findings at the lowest.
@@ -3949,7 +3966,7 @@ fn cut_worked<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    let Worked { plan, measured, orders, found } = worked;
+    let Worked { plan, material, measured, orders, found } = worked;
     let pieces = &plan.pieces;
     let t = slow_start();
     let limit = side_cut_angle(ae, cutter.radius);
@@ -4021,7 +4038,31 @@ fn cut_worked<K: Regions>(
                     };
                     let Some(chain) = front.chains.get(c) else { continue };
                     let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
-                    let back = if feeds.both_ways && !piece.blended { turned_back(kernel, &piece.region, before, chain, here, ae)? } else { None };
+                    // A blended band's easing arcs and routed links' end legs keep to its front's
+                    // region, wider than where its links may run.
+                    let arcs_in: &[Region2] = if front.links.is_some() { &front.region } else { cleared };
+                    // Cut the other way round only where the tool stays down and is eased into it, or
+                    // steps to it clear of the stock: its start there is a step from floor already
+                    // cut, not on it as a climbing pass's is, so the tool can't come down there nor
+                    // step into it head on (Theo, 2026-12-23).
+                    let mut back =
+                        if feeds.both_ways && !piece.blended { turned_back(kernel, &piece.region, before, chain, here, ae)? } else { None };
+                    if let Some(first) = back.as_ref().and_then(|b| b.segs.first()) {
+                        let reached = match (here, last_end) {
+                            (Some(h), Some((e, t))) if h.dist(e) <= TOL => {
+                                let q = first.start();
+                                let arcs = lead_arcs(kernel, arcs_in, air, e, t, q, first.start_tangent(), cutter.radius, [last_back, true])?;
+                                match arcs.as_ref().and_then(|(out, into)| Some((out.last()?.end(), into.start()))) {
+                                    Some((from, to)) => link_inside(kernel, cleared, from, to)?,
+                                    None => link_inside(kernel, cleared, h, q)? && steps_clear(kernel, material, before, h, q, cutter.radius)?,
+                                }
+                            }
+                            _ => false,
+                        };
+                        if !reached {
+                            back = None;
+                        }
+                    }
                     let backs = [last_back, back.is_some()];
                     last_back = back.is_some();
                     let slow = slow_of(pi, k, c);
@@ -4030,9 +4071,6 @@ fn cut_worked<K: Regions>(
                         slow.iter().rev().map(|&(from, to, f)| ((total - to).max(0.0), (total - from).max(0.0), f)).collect::<Vec<_>>()
                     });
                     let (chain, slow) = (back.as_ref().unwrap_or(chain), slow_back.as_ref().unwrap_or(slow));
-                    // A blended band's easing arcs and routed links' end legs keep to its front's
-                    // region, wider than where its links may run.
-                    let arcs_in: &[Region2] = if front.links.is_some() { &front.region } else { cleared };
                     stop.check()?;
                     let slowed = &clear_on_swept(kernel, before, &chain.segs, slow, feeds.light_cuts)?;
                     // The pass without its short runs along the wall: see [`off_the_wall`].
@@ -4054,7 +4092,7 @@ fn cut_worked<K: Regions>(
                     // and links make rings round it (George 2026-12-16, "full rings round a
                     // boss", not passes chopped against it with links cut across).
                     let hug = match (here0, last_end) {
-                        (Some(h), Some((e, _))) if down && h.dist(e) <= TOL && !link_inside(kernel, cleared, h, q)? => {
+                        (Some(h), Some((e, _))) if down && back.is_none() && h.dist(e) <= TOL && !link_inside(kernel, cleared, h, q)? => {
                             round_the_island(kernel, &piece.region, cleared, h, q, cutter.radius * 2.0 * STAY_DOWN_DIAMETERS)?
                         }
                         _ => None,
