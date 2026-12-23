@@ -108,8 +108,8 @@ pub struct Piece {
     pub centre: Vec2,
     pub helix: f64,
     pub fronts: Vec<Front>,
-    /// The finish ring: every loop of the piece once round, after the last front, so the wall is
-    /// one pass at the wall offset. Empty when the fronts did not reach the whole piece.
+    /// The finish ring: the piece's walls once round, after the last front, where no pass ran
+    /// along them already ([`ring_left`]). Empty when the fronts did not reach the whole piece.
     pub ring: Vec<Chain>,
     /// A point of floor the fronts could not reach, left uncut (none when they reached it all).
     pub unreached: Option<Vec2>,
@@ -2133,7 +2133,7 @@ fn piece_plan_rounding<K: Regions>(
                         Some(s) => out_of_air(kernel, loops, s, stop)?,
                         None => loops,
                     };
-                    order(loops, &mut pos)
+                    order(ring_left(loops, &piece, &fronts, ae, 2.0 * r), &mut pos)
                 }
                 Some(_) => Vec::new(),
             };
@@ -3363,6 +3363,144 @@ fn out_of_air<K: Regions>(kernel: &K, loops: Vec<Chain>, air: &[Region2], stop: 
         );
     }
     Ok(out)
+}
+
+/// The finish ring without the wall its fronts' passes already ran along: a pass on the wall
+/// leaves it as the ring would, so going round again only cuts air (the Fusion comparison of
+/// 2026-12-23: levels with one or two passes of stock took nearly twice Fusion's length). A
+/// stretch with no more than `near` of such wall between it and the next is joined to it, and a
+/// loop left more than [`RING_WHOLE`] open is run whole.
+fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near: f64) -> Vec<Chain> {
+    let mut ran: Vec<Seg2> = Vec::new();
+    for c in fronts.iter().flat_map(|f| &f.chains) {
+        // The short runs at its ends are left off a pass (see [`off_the_wall`]).
+        let short = if c.closed { None } else { off_the_wall(region, &c.segs, WALL_RUN * ae) };
+        ran.extend(short.map_or_else(|| c.segs.clone(), |s| s.both));
+    }
+    let mut out = Vec::new();
+    for lp in ring {
+        // The loop in stretches, each run along already or not.
+        let mut parts: Vec<(Seg2, bool)> = Vec::new();
+        for w in &lp.segs {
+            let mut at = 0.0;
+            for (a, b) in shares_run(w, &ran) {
+                if (a - at) * w.length() > RING_GAP {
+                    parts.extend(share(w, at, a).map(|s| (s, false)));
+                    at = a;
+                }
+                parts.extend(share(w, at, b).map(|s| (s, true)));
+                at = b;
+            }
+            if at == 0.0 {
+                parts.push((*w, false));
+            } else if (1.0 - at) * w.length() > RING_GAP {
+                parts.extend(share(w, at, 1.0).map(|s| (s, false)));
+            }
+        }
+        let length = |of: &[(Seg2, bool)], ran: bool| of.iter().filter(|p| p.1 == ran).map(|p| p.0.length()).sum::<f64>();
+        let (left, whole) = (length(&parts, false), lp.segs.iter().map(|s| s.length()).sum::<f64>());
+        if left <= TOL {
+            continue;
+        }
+        if left > RING_WHOLE * whole {
+            out.push(lp);
+            continue;
+        }
+        // A closed loop is started after its longest stretch of wall run along already.
+        if lp.closed {
+            let n = parts.len();
+            let mut longest = (0.0, 0);
+            for i in (0..n).filter(|&i| parts[i].1 && !parts[(i + n - 1) % n].1) {
+                let len: f64 = (0..n).map(|k| &parts[(i + k) % n]).take_while(|p| p.1).map(|p| p.0.length()).sum();
+                if len > longest.0 {
+                    longest = (len, i);
+                }
+            }
+            parts.rotate_left(longest.1);
+        }
+        let mut open: Vec<Seg2> = Vec::new();
+        let mut between: Vec<Seg2> = Vec::new();
+        for (s, ran) in parts {
+            if ran {
+                between.push(s);
+                continue;
+            }
+            if !open.is_empty() && between.iter().map(|b| b.length()).sum::<f64>() > near {
+                out.push(Chain { segs: std::mem::take(&mut open), closed: false });
+            }
+            if !open.is_empty() {
+                open.append(&mut between);
+            }
+            between.clear();
+            open.push(s);
+        }
+        if !open.is_empty() {
+            out.push(Chain { segs: open, closed: false });
+        }
+    }
+    out
+}
+
+/// The most of a wall loop the fronts may leave for the finish ring to run only there.
+const RING_WHOLE: f64 = 0.6;
+
+/// A gap in the wall the passes ran along no longer than this is none, in mm.
+const RING_GAP: f64 = 1e-3;
+
+/// The share of `s` from `a` to `b` (0 to 1 along it).
+fn share(s: &Seg2, a: f64, b: f64) -> Option<Seg2> {
+    if a <= 0.0 && b >= 1.0 {
+        return Some(*s);
+    }
+    match *s {
+        Seg2::Line { a: p, b: q } => Some(Seg2::Line { a: p + (q - p) * a, b: p + (q - p) * b }),
+        Seg2::Arc { center, radius, start, sweep } => Some(Seg2::Arc { center, radius, start: start + sweep * a, sweep: sweep * (b - a) }),
+        _ => None,
+    }
+}
+
+/// The shares of `w` (0 to 1 along it, in order, none touching) that a segment of `ran` lies on.
+fn shares_run(w: &Seg2, ran: &[Seg2]) -> Vec<(f64, f64)> {
+    let len = w.length();
+    let along = |p: Vec2| -> Option<f64> {
+        if w.distance_to(p) > 1e-6 {
+            return None;
+        }
+        match *w {
+            Seg2::Line { a, b } => Some(((p - a).dot(b - a) / (b - a).dot(b - a)).clamp(0.0, 1.0)),
+            Seg2::Arc { center, start, sweep, .. } => {
+                if p.dist(w.start()) <= 1e-6 {
+                    return Some(0.0);
+                }
+                if p.dist(w.end()) <= 1e-6 {
+                    return Some(1.0);
+                }
+                arc_param(p - center, start, sweep)
+            }
+            _ => None,
+        }
+    };
+    let mut on: Vec<(f64, f64)> = Vec::new();
+    for s in ran.iter().filter(|s| s.length() > RING_GAP) {
+        let (Some(a), Some(m), Some(b)) = (along(s.start()), along(s.mid()), along(s.end())) else { continue };
+        // Across the start of a whole circle its ends say nothing: only a run as long as the
+        // shares between them counts.
+        let (lo, hi) = (a.min(m).min(b), a.max(m).max(b));
+        if s.length() >= len - 1e-6 {
+            on.push((0.0, 1.0));
+        } else if ((hi - lo) * len - s.length()).abs() <= 1e-4 {
+            on.push((lo, hi));
+        }
+    }
+    on.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in on {
+        match out.last_mut() {
+            Some(l) if (a - l.1) * len <= RING_GAP => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
 }
 
 /// The smallest piece of air a tool comes down into, as a multiple of the tool radius squared:
