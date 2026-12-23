@@ -83,6 +83,46 @@ fn a_tolerance_written_on_the_sizes_own_line_is_read() {
     assert_eq!((one("1-1/2").1, one("1-1/2").3), (Some(1.5), None));
     assert_eq!(one("1/4-20 UNC-2B").3, None);
     assert_eq!((one("2.362 +.005").1, one("2.362 +.005").3), (Some(2.362), None));
+    // Past a mixed fraction's second half, the value in the other unit, or TYP.
+    assert_eq!((one("1 3/4 \u{00B1}.01").1, one("1 3/4 \u{00B1}.01").3), (Some(1.75), Some([0.01, -0.01])));
+    assert_eq!(one("2.362 [60.0] \u{00B1}.005"), size(2.362, 3, [0.005, -0.005]));
+    assert_eq!(one("2.362 TYP \u{00B1}.005"), size(2.362, 3, [0.005, -0.005]));
+    // The other unit's own tolerance is not this one's.
+    assert_eq!(one("2.362 [60.0\u{00B1}0.1]").3, None);
+}
+
+/// A tolerance after a second number is that number's: never put on the first, where a wide one
+/// would pass a size that is out.
+#[test]
+fn a_tolerance_belongs_to_the_number_before_it() {
+    let one = |text: &str| {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        c.into_iter().next().unwrap()
+    };
+    for text in [".03 X 45\u{00B0}\u{00B1}1\u{00B0}", ".03 X 45\u{00B0} \u{00B1}1\u{00B0}"] {
+        let c = one(text);
+        assert_eq!((c.kind, c.value, c.degrees, c.deviations), (CalloutKind::Chamfer, Some(0.03), Some(45.0), None), "{text}");
+    }
+    let holes = [
+        "\u{00D8}.250 .50\u{00B1}.01 DEEP",
+        "\u{00D8}.250 .50 \u{00B1}.01 DEEP",
+        "\u{00D8}.250 .50 +.01 -.00 DEEP",
+        "\u{00D8}.250 \u{21A7}.50\u{00B1}.01",
+        "\u{00D8}.250 \u{21A7} .50 \u{00B1}.01",
+    ];
+    for text in holes {
+        let c = one(text);
+        assert_eq!((c.kind, c.value, c.depth, c.deviations), (CalloutKind::Hole, Some(0.25), Some(0.5), None), "{text}");
+    }
+    let c = one("\u{00D8}.250\u{00B1}.002 .50\u{00B1}.01 DEEP");
+    assert_eq!((c.value, c.depth, c.deviations), (Some(0.25), Some(0.5), Some([0.002, -0.002])));
+    let c = one("CBORE \u{00D8}.500\u{00B1}.005 .25 \u{00B1}.01 DEEP");
+    assert_eq!(c.counterbore, Some([Some(0.5), Some(0.25)]));
+    for text in ["45\u{00B0}\u{00B1}1\u{00B0}", "45\u{00B0} \u{00B1}1\u{00B0}"] {
+        let c = one(text);
+        assert_eq!((c.kind, c.value, c.deviations), (CalloutKind::Angle, Some(45.0), Some([1.0, -1.0])), "{text}");
+    }
 }
 
 #[test]

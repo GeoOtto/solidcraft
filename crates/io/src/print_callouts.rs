@@ -803,6 +803,32 @@ fn written_deviations(after: &[&str]) -> Option<[f64; 2]> {
     Some([a.max(b), a.min(b)])
 }
 
+/// A `±.005` that belongs to the value it follows. Only a value in the other unit in brackets, a
+/// unit or a word such as TYP may stand between them: after another number or an X the tolerance is
+/// that one's, as in `.03 X 45° ±1°` and `Ø.250 .50 ±.01 DEEP`.
+fn plus_minus_after(after: &[&str]) -> Option<f64> {
+    let mut in_brackets = false;
+    for w in after {
+        in_brackets |= w.starts_with('[');
+        if in_brackets {
+            in_brackets = !w.ends_with(']');
+            continue;
+        }
+        if let Some(t) = w.strip_prefix('\u{00B1}') {
+            return number(t);
+        }
+        if !matches!(w.trim_end_matches('.').to_ascii_uppercase().as_str(), "TYP" | "REF" | "BASIC" | "THRU" | "MM" | "IN" | "\u{00B0}") {
+            return None;
+        }
+    }
+    None
+}
+
+/// The depth before a DEEP: the last word that is neither in brackets nor a tolerance.
+fn depth_before(words: &[&str]) -> Option<f64> {
+    words.iter().rev().find(|w| !w.starts_with(['[', '\u{00B1}', '+', '-']) && !w.ends_with(']')).and_then(|w| number(w))
+}
+
 fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     let texts: Vec<String> = lines.iter().map(Line::text).collect();
     let all: Vec<&Piece> = lines.iter().flat_map(|l| l.pieces.iter().chain(&l.upper).chain(&l.lower)).collect();
@@ -915,6 +941,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         let is_count = up.ends_with('X') && up.len() > 1 && up[..up.len() - 1].chars().all(|c| c.is_ascii_digit()) || up.starts_with('(');
         !is_count && !is_thread(w) && !w.starts_with('[') && number(w.trim_start_matches(['\u{2300}', '\u{00D8}', 'R', 'C', 'r'])).is_some()
     });
+    let mut value_end = value_word.map_or(words.len(), |i| i + 1);
     if let Some(i) = value_word {
         let w = words[i];
         let body = w.trim_start_matches(['\u{2300}', '\u{00D8}']);
@@ -927,6 +954,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
             && frac < 1.0
         {
             c.value = c.value.map(|whole| whole + frac);
+            value_end = i + 2;
             c.fraction = true;
         }
         c.places = (!c.fraction).then(|| decimal_places(body)).flatten();
@@ -947,8 +975,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     }
     // Depth: "DEEP" after a value, or a depth sign before one.
     if let Some(i) = words.iter().position(|w| w.eq_ignore_ascii_case("DEEP")) {
-        // The value before it, past a bracketed value in the other unit.
-        c.depth = words[..i].iter().rev().find(|w| !w.starts_with('[') && !w.ends_with(']')).and_then(|w| number(w));
+        c.depth = depth_before(&words[..i]);
     }
     if let Some(i) = words.iter().position(|w| w.starts_with('\u{21A7}')) {
         c.depth = number(words[i].trim_start_matches('\u{21A7}')).or_else(|| words.get(i + 1).and_then(|w| number(w)));
@@ -957,8 +984,8 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     c.deviations = lines
         .iter()
         .find_map(|l| l.tols.first().map(|(_, d)| *d))
-        .or_else(|| value_word.and_then(|i| written_deviations(&words[i + 1..])))
-        .or_else(|| words.iter().find_map(|w| w.strip_prefix('\u{00B1}').and_then(number)).map(|t| [t, -t]));
+        .or_else(|| written_deviations(&words[value_end..]))
+        .or_else(|| plus_minus_after(&words[value_end..]).map(|t| [t, -t]));
     // A limit dimension: two values one over the other.
     if lines.len() >= 2
         && let (Some(a), Some(b)) = (number(&texts[0]), number(&texts[1]))
@@ -968,15 +995,15 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         c.limits = Some([a.min(b), a.max(b)]);
     }
     for (i, t) in texts.iter().enumerate() {
-        let ws: Vec<&str> = t.split_whitespace().collect();
+        let apart = apart_from_tolerance(t);
+        let ws: Vec<&str> = apart.split_whitespace().collect();
         let first_value = ws.iter().find_map(|w| number(w.trim_start_matches(['\u{2334}', '\u{2335}', '\u{2300}', '\u{00D8}'])));
         if cbore_line(t) {
             let depth = ws
                 .iter()
                 .position(|w| w.starts_with('\u{21A7}'))
                 .and_then(|k| number(ws[k].trim_start_matches('\u{21A7}')).or_else(|| ws.get(k + 1).and_then(|w| number(w))));
-            let depth =
-                depth.or_else(|| ws.iter().position(|w| w.eq_ignore_ascii_case("DEEP")).and_then(|k| k.checked_sub(1)).and_then(|k| number(ws[k])));
+            let depth = depth.or_else(|| ws.iter().position(|w| w.eq_ignore_ascii_case("DEEP")).and_then(|k| depth_before(&ws[..k])));
             c.counterbore = Some([first_value, depth]);
         } else if csk_line(i, t) {
             let degrees = ws.iter().filter(|w| w.ends_with('\u{00B0}')).find_map(|w| number(w.trim_end_matches('\u{00B0}')));
