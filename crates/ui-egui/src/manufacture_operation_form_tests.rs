@@ -1557,6 +1557,8 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     probe["kind"] = json!("probe");
     probe["description"] = json!("6 mm stylus");
     probe["diameter"] = json!(6.0);
+    // No feeds of its own, as in the shop's libraries: Save reads none of the boxes it does not show.
+    probe["presets"] = json!([]);
     run(&mut app, "cam.tools.add", json!({"tools": [probe]}));
     let p = program(&mut app);
 

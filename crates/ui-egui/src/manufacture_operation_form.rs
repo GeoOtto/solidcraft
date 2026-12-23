@@ -2927,23 +2927,24 @@ impl OperationForm {
         {
             return Err(warning);
         }
-        let rpm = exact("rpm", &self.spindle_rpm)
-            .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
-            .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
         let feed = |text: &str, label: String| eval_feed(doc, text).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()));
-        let mut plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
-        // A drill shows one feed, the one down the hole; it stands in for a cutting feed that
-        // nothing filled, or Save would stop on a box nobody can see (Vera, 2026-12-23).
-        let one_feed = self.strategy == StrategyChoice::Drill && self.kept_kind.is_none() && self.cutting_feed.trim().is_empty();
-        let mut cutting = if one_feed { plunge } else { feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())? };
-        self.unread_link()?;
-        let mut coolant = COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off);
-        let mut rpm = rpm;
-        if self.strategy.is_probe() && self.kept_kind.is_none() {
+        let (rpm, cutting, plunge, coolant) = if self.strategy.is_probe() && self.kept_kind.is_none() {
             // A probe is never spun and never wet (the probing plan): its one feed is the probe's.
+            // The boxes it does not show are not read, or Save would stop on one nobody can see.
             let probe_feed = feed(&self.probe_feed, tr!("ui.cam_op_probe_feed").to_string())?;
-            (rpm, cutting, plunge, coolant) = (0.0, probe_feed, probe_feed, Coolant::Off);
-        }
+            (0.0, probe_feed, probe_feed, Coolant::Off)
+        } else {
+            let rpm = exact("rpm", &self.spindle_rpm)
+                .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
+                .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
+            let plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
+            // A drill shows one feed, the one down the hole; it stands in for a cutting feed that
+            // nothing filled, or Save would stop on a box nobody can see (Vera, 2026-12-23).
+            let one_feed = self.strategy == StrategyChoice::Drill && self.kept_kind.is_none() && self.cutting_feed.trim().is_empty();
+            let cutting = if one_feed { plunge } else { feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())? };
+            self.unread_link()?;
+            (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
+        };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
         let mut p = json!({
             "tool": self.tool,
