@@ -785,10 +785,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         // With gripper or dovetail jaws, the first choice picks them by itself for the stock.
         let auto = u.def.jaw_sets.iter().any(|j| !j.grips.is_plain());
         jaw_tiles(ui, u, auto);
-        if u.jaw_set == 0 && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper) {
-            if ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip")) {
-                u.gripper = !u.gripper;
-            }
+        if u.jaw_set == 0
+            && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper)
+            && ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip"))
+        {
+            u.gripper = !u.gripper;
         }
     }
     if seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle) {
