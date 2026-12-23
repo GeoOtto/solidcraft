@@ -103,7 +103,10 @@ fn the_tables_edge_is_drawn_from_where_the_work_offset_is() {
     assert_eq!((edge.len(), edge.last()), (5, edge.first()));
     (table.round, table.size) = (true, [500.0, 500.0]);
     let edge = super::table_edge(&setup, &table).unwrap();
-    assert!(edge.iter().all(|p| (((p[0] - 30.0).powi(2) + (p[1] - 25.0).powi(2)).sqrt() - 250.0).abs() < 1e-9 && (p[2] + 80.0).abs() < 1e-9));
+    assert!(
+        edge.iter()
+            .all(|p| (((p[0] - 30.0) * (p[0] - 30.0) + (p[1] - 25.0) * (p[1] - 25.0)).sqrt() - 250.0).abs() < 1e-9 && (p[2] + 80.0).abs() < 1e-9)
+    );
 }
 
 #[test]
@@ -178,4 +181,31 @@ fn a_place_that_can_not_be_worked_out_never_refuses_the_rest_of_the_change() {
     assert_eq!(setup.offset_place, None);
     assert!(matches!(&setup.stock, solidcraft_doc::manufacture::model::Stock::Box { min, .. } if min[2] == -100.0));
     assert!(matches!(&setup.findings[..], [SetupFinding::OffsetPlaceDropped { why }] if why.contains("within")), "{:?}", setup.findings);
+}
+
+#[test]
+fn a_typed_place_goes_with_the_machine_it_was_typed_for() {
+    let mut s = Session::default();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines = super::super::manufacture_machines::shop_machines();
+    let typed = |x: f64| json!({"at": [x, -200.0, -400.0]});
+    let p = json!({
+        "machine": "haas-vf-2ss",
+        "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]},
+        "offset_place": typed(-300.0),
+    });
+    let id = s.execute("cam.setup.create", &p).unwrap()["setup"].clone();
+    // Posted for another machine, it is left out and said; the setup keeps it.
+    let mut posted = s.doc.manufacture.setups[0].clone();
+    assert_eq!(super::as_it_stands(&s, &posted), (posted.clone(), None));
+    posted.machine = Some("haas-vf-9".into());
+    let (now, dropped) = super::as_it_stands(&s, &posted);
+    assert!(now.offset_place.is_none() && dropped.is_some_and(|w| w.contains("another machine")));
+    // One typed with the new machine is for it.
+    s.execute("cam.setup.update", &json!({"setup": id, "machine": "haas-vf-9", "offset_place": typed(-500.0)})).unwrap();
+    is_at(s.doc.manufacture.setups[0].offset_place.as_ref(), [-500.0, -200.0, -400.0]);
+    assert!(s.doc.manufacture.setups[0].findings.is_empty());
+    s.execute("cam.setup.update", &json!({"setup": id, "machine": "haas-vf-2ss"})).unwrap();
+    let setup = &s.doc.manufacture.setups[0];
+    assert_eq!(setup.offset_place, None);
+    assert!(matches!(&setup.findings[..], [SetupFinding::OffsetPlaceDropped { .. }]), "{:?}", setup.findings);
 }

@@ -612,9 +612,9 @@ pub enum SetupFinding {
     /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
     /// takes it off.
     ZeroFollowed { from: String, by: f64 },
-    /// Where the work offset sits on the machine came from a fixture (`OffsetFrom::Fixture`) and
-    /// could not be worked out again (`why`), so the setup no longer says it: the offset's range is
-    /// checked instead. A note, not red: nothing is wrong with the setup. Saving the setup again
+    /// The setup no longer says where its work offset sits on the machine (`why`): it came from a
+    /// fixture (`OffsetFrom::Fixture`) and could not be worked out again, or was typed for another
+    /// machine. The offset's range is checked instead. A note, not red: nothing is wrong with the setup. Saving the setup again
     /// takes it off.
     OffsetPlaceDropped { why: String },
     /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
