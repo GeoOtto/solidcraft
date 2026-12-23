@@ -3743,17 +3743,14 @@ struct KeptStock {
     skipped: Vec<(String, String)>,
     options: ProcessOptions,
     ends: Arc<ProcessEnds>,
+    /// The memory the stocks of `ends` hold.
+    bytes: usize,
 }
 
 impl KeptStock {
     /// How many operations it simulated.
     fn ran(&self) -> usize {
         self.runs.iter().map(Vec::len).sum()
-    }
-
-    /// How many columns its stocks have.
-    fn columns(&self) -> usize {
-        self.ends.setups.iter().map(|s| s.end.dexels.dims()).map(|(nx, ny)| nx * ny).sum()
     }
 
     /// Whether it is the start of a job of `setups`, `shapes` and `runs`, exactly: its setups
@@ -3779,22 +3776,31 @@ impl KeptStock {
     }
 }
 
-/// How many stocks are kept for each open design whatever their size (each is one in-process
-/// stock for every setup of its chain), and at most.
+/// How many stocks are kept for the design being worked on whatever their size (each is one
+/// in-process stock for every setup of its chain), and at most.
 const MAX_KEPT_STOCKS: [usize; 2] = [3, 24];
 
-/// Past the first few of each design, the columns of every kept stock together (some 60 bytes
-/// each, so about half a gigabyte): a job of many operations that read the stock keeps the stock
-/// before each, so a change that leaves a stock as it was has nothing to cut again.
-const MOST_KEPT_COLUMNS: usize = 8_000_000;
+/// The memory all the kept stocks may hold past those: a job of many operations that read the
+/// stock keeps the stock before each, so a change that leaves a stock as it was has nothing to
+/// cut again.
+const MOST_KEPT_BYTES: usize = if cfg!(target_arch = "wasm32") { 128 << 20 } else { 512 << 20 };
 
-/// Lets go of the stocks used longest ago, past `most` for one design (the first few of each
-/// always stay) and past `columns` for all of them together.
-fn trim_stocks(kept: &mut Vec<KeptStock>, [few, most]: [usize; 2], columns: usize) {
+/// Lets go of the stocks used longest ago: those of `session`, the design being worked on, past
+/// `most`, then, while all of them hold over `bytes`, the other designs' and last its own, all but
+/// the `few` it used last.
+fn trim_stocks(kept: &mut Vec<KeptStock>, session: u64, [few, most]: [usize; 2], bytes: usize) {
     loop {
-        let mine = |s: u64| kept.iter().filter(|e| e.session == s).count();
-        let heavy = kept.iter().map(KeptStock::columns).sum::<usize>() > columns;
-        let Some(oldest) = kept.iter().position(|e| mine(e.session) > if heavy { few } else { most }) else { return };
+        let mine = kept.iter().filter(|e| e.session == session).count();
+        let heavy = kept.iter().map(|e| e.bytes).sum::<usize>() > bytes;
+        let of = |own: bool| kept.iter().position(|e| (e.session == session) == own);
+        let oldest = if mine > most {
+            of(true)
+        } else if heavy {
+            of(false).or_else(|| of(true).filter(|_| mine > few))
+        } else {
+            None
+        };
+        let Some(oldest) = oldest else { return };
         kept.remove(oldest);
     }
 }
@@ -3955,11 +3961,17 @@ pub(crate) fn kept_process(
     let began = web_time::Instant::now();
     // The kept stock that is the longest exact start of this job, to go on from.
     let prior = from.as_ref().and_then(|(setups, runs)| {
-        stocks()
+        let mut kept = stocks();
+        let (i, _) = kept
             .iter()
-            .filter(|e| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
-            .max_by_key(|e| e.ran())
-            .map(|e| (e.ran(), e.ends.clone()))
+            .enumerate()
+            .filter(|(_, e)| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
+            .max_by_key(|(_, e)| e.ran())?;
+        // Used now, so the last to be let go.
+        let e = kept.remove(i);
+        let found = (e.ran(), e.ends.clone());
+        kept.push(e);
+        Some(found)
     });
     // Said in the timing log (Bill's 102936: Simulate's stock check had no line of its own).
     let (all, moves): (usize, usize) = made.iter().flat_map(|(_, ops)| ops.iter()).fold((0, 0), |(n, m), (t, _, _)| (n + 1, m + t.moves.len()));
@@ -3983,8 +3995,9 @@ pub(crate) fn kept_process(
         return Err(STOPPED.into());
     }
     let seconds = began.elapsed().as_secs_f64();
-    let columns: usize = stock.iter().flat_map(|e| &e.setups).map(|s| s.end.dexels.dims()).map(|(nx, ny)| nx * ny).sum();
-    let said = format!("in-process stock ({columns} columns): {} of {all} operations simulated ({moves} moves in all, {from_kept} kept)", all.saturating_sub(from_kept));
+    let bytes: usize = stock.iter().flat_map(|e| &e.setups).map(|s| s.end.dexels.bytes()).sum();
+    let mb = bytes as f64 / 1e6;
+    let said = format!("in-process stock ({mb:.1} MB): {} of {all} operations simulated ({moves} moves in all, {from_kept} kept)", all.saturating_sub(from_kept));
     solidcraft_cam_surface::stage_times::print(&said, seconds);
     log::info!("{said}: {seconds:.2} s");
     let stock = Arc::new(stock.map_err(|e| e.to_string())?);
@@ -4001,8 +4014,9 @@ pub(crate) fn kept_process(
             skipped: skipped.to_vec(),
             options,
             ends: stock.clone(),
+            bytes,
         });
-        trim_stocks(&mut kept, MAX_KEPT_STOCKS, MOST_KEPT_COLUMNS);
+        trim_stocks(&mut kept, s.uid, MAX_KEPT_STOCKS, MOST_KEPT_BYTES);
     }
     Ok(stock)
 }

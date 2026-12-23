@@ -162,6 +162,14 @@ impl DexelStock {
         self.cell
     }
 
+    /// The memory it holds, in bytes (each column's list with the allocator's own share).
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        let column = size_of::<Vec<(f64, f64)>>();
+        let held = |c: &Vec<(f64, f64)>| if c.capacity() == 0 { 0 } else { c.capacity() * size_of::<(f64, f64)>() + 16 };
+        self.columns.capacity() * column + self.columns.iter().map(held).sum::<usize>()
+    }
+
     /// Columns along X and Y.
     #[must_use]
     pub fn dims(&self) -> (usize, usize) {
