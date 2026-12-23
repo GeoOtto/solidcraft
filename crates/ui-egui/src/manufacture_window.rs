@@ -54,7 +54,8 @@ pub struct SetupForm {
     /// The work material: picked from the shop's materials file, or typed.
     pub material: crate::manufacture_material::MaterialFields,
     /// What the view draws for the form now: the parameters it was made from, and the setup they
-    /// make (`None` when the engine refuses them).
+    /// make (`None` when the engine refuses them). The parameters are `Null` while a row is half typed:
+    /// what is drawn is then the setup before that.
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
     /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
     /// read, and its reading (`None` when the parameters make no setup).
@@ -1978,7 +1979,13 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
     // While the zero picks do not pin a point yet, the stock is still drawn, with zero where it
     // was.
     let Some(params) = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe)) else {
-        f.preview = None;
+        // A number half typed: the stock and the fixtures stay as last drawn instead of blinking
+        // off at every key. `Null` marks them old, for whatever takes the setup as it now stands.
+        // With no part picked there is nothing to draw round.
+        match &mut f.preview {
+            Some((was, Some(_))) if !f.place.part.is_empty() => *was = Value::Null,
+            drawn => *drawn = None,
+        }
         return;
     };
     // A fixture added to stand on the table gets its place from the setup the rest makes.
@@ -2171,7 +2178,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     });
     refresh_preview(app, f, shown);
     // Saved as one fixture from the setup as it now stands.
-    let made = f.preview.as_ref().filter(|(_, p)| p.is_some()).map(|(params, _)| params.clone());
+    let made = f.preview.as_ref().filter(|(params, p)| p.is_some() && !params.is_null()).map(|(params, _)| params.clone());
     crate::manufacture_fixture_build::settle_save(app, &mut f.workholding, made.as_ref());
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
