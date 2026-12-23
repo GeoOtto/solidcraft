@@ -121,11 +121,11 @@ fn the_job_is_set_read_and_checked_like_the_command_line() {
 }
 
 #[test]
-fn the_job_stays_when_another_design_is_opened() {
+fn the_job_goes_with_its_design_when_a_new_one_is_started() {
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.job.set", json!({"work_order": "26-1177"}));
     run(&mut s, "file.new", json!({}));
-    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], json!("26-1177"));
+    assert_eq!(run(&mut s, "cam.job", json!({}))["job"]["work_order"], Value::Null);
 }
 
 #[test]
