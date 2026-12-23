@@ -5,8 +5,8 @@ use cad_geom::det::DetMath;
 use std::f64::consts::{PI, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, HoleChamfer, Holder, HolderSegment, Move, MoveKind, Operation, OperationKind,
-    Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, FindingKind, HeavyBite, Holder, HolderSegment, HoleChamfer, Move, MoveKind,
+    Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
 use solidcraft_cam_toolpath::{
@@ -1387,7 +1387,8 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     let r = 0.1875 * inch;
     let ae = 0.015 * inch;
     let (w, h, gap) = (3.7 * inch, 2.0 * inch, 0.25 * inch);
-    let feeds = Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, link: 1901.6, link_gap: FREE_GAP };
+    let feeds =
+        Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, link: 1901.6, link_gap: FREE_GAP };
     let floor = vec![region(rect(-r - gap, -r - gap, w + r + gap, h + r + gap), vec![])];
     let tc = offset_regions(&K, &floor, -r).unwrap();
     let air = vec![region(rect(-gap, -gap, w + gap, h + gap), vec![rect(-r - 0.01, -r - 0.01, w + r + 0.01, h + r + 0.01)])];
@@ -2781,7 +2782,11 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
             // Links over cut floor run at the link feed (George 2026-12-22), never slowed; their
             // step into the next pass at the cutting feed.
             if m.role == solidcraft_cam_model::MoveRole::Link {
-                assert!((m.feed - solidcraft_cam_model::worked_out_free_feed(f.cutting)).abs() < 1e-9 || (m.feed - f.cutting).abs() < 1e-9, "{}", m.feed);
+                assert!(
+                    (m.feed - solidcraft_cam_model::worked_out_free_feed(f.cutting)).abs() < 1e-9 || (m.feed - f.cutting).abs() < 1e-9,
+                    "{}",
+                    m.feed
+                );
                 continue;
             }
             assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= adaptive::FEED_UP_MAX * f.cutting + 1e-9, "{}", m.feed);
