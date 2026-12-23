@@ -99,6 +99,11 @@ pub struct Rough3d {
     /// faces facing up, the stock to leave on them included; a level is added just above each
     /// one inside the levels' span, so the flat is cleared to its stock.
     pub flats: Vec<f64>,
+    /// Every flat face facing up, whether or not `flats` asks for levels of their own: its
+    /// height, and its height with the stock to leave on it. A level that falls on one is lifted
+    /// just off it ([`FLAT_ABOVE`]): exactly on it there is no room for the tool, and the whole
+    /// stepdown over it was left (Finn, 2026-12-22).
+    pub floors: Vec<[f64; 2]>,
 }
 
 /// The moves and what the strategy has to say about them.
@@ -188,6 +193,47 @@ fn flat_levels(zs: &[f64], flats: &[f64], s: &Rough3d) -> Vec<f64> {
     }
     out.sort_by(|a, b| b.total_cmp(a));
     out
+}
+
+/// `zs` (top down) with each level that falls on one of the `floors`, or in the stock to leave on
+/// it, lifted just off it. One that would then stand at the level above it is left as it is: that
+/// level cuts the floor.
+fn off_floors(zs: Vec<f64>, floors: &[[f64; 2]], s: &Rough3d) -> Vec<f64> {
+    let mut above = s.top;
+    zs.into_iter()
+        .map(|z| {
+            let lifted = floors
+                .iter()
+                .filter(|[floor, _]| z >= floor - 1e-6)
+                .map(|[_, left]| left + FLAT_ABOVE * s.tolerance)
+                .filter(|l| l.is_finite() && *l > z && *l < above - s.tolerance)
+                .fold(z, f64::max);
+            above = lifted;
+            lifted
+        })
+        .collect()
+}
+
+/// The note where flats are off and the levels leave stock standing on a flat face.
+pub const FLOOR_LEFT_NOTE: &str =
+    "Find flats is off: up to {} of stock stays on the flat face at height {}, between two levels. Turn Find flats on, or set a level there";
+
+/// The flat face the levels `zs` (top down) leave the most stock on, over what was asked and
+/// what a level just off it leaves, and how much: the lowest level above it is the last that can
+/// cut over it. `None` where no floor under the top is left with any.
+fn left_on_floors(zs: &[f64], s: &Rough3d) -> Option<(f64, f64)> {
+    let mut worst: Option<(f64, f64)> = None;
+    for &[floor, asked] in &s.floors {
+        if !(floor < s.top && floor >= s.bottom - 1e-6) {
+            continue;
+        }
+        let lowest = zs.iter().copied().filter(|z| *z >= floor - 1e-6).fold(s.top, f64::min);
+        let left = lowest - asked;
+        if left > (FLAT_ABOVE + 1.0) * s.tolerance && worst.is_none_or(|w| left > w.1) {
+            worst = Some((floor, left));
+        }
+    }
+    worst
 }
 
 /// The step-up heights between a level at `low` and the one above at `high`, from the bottom up:
@@ -399,7 +445,7 @@ fn rough_with<K: Regions + Sync>(
             return Err(ToolpathError::Parameter { name, value: v }.into());
         }
     }
-    let zs = levels(s.top, s.bottom, s.stepdown)?;
+    let zs = off_floors(levels(s.top, s.bottom, s.stepdown)?, &s.floors, s);
     let flats = flat_levels(&zs, &s.flats, s);
     if zs.len() + flats.len() > MAX_LEVELS {
         return Err(ToolpathError::TooManyPasses.into());
@@ -653,6 +699,11 @@ fn rough_with<K: Regions + Sync>(
     {
         out.findings.push(Finding { at: [0.0, 0.0, s.bottom], kind: FindingKind::note(nothing_cut(&quiet, zs.len()), &[s.top, s.bottom]) });
     }
+    if s.flats.is_empty()
+        && let Some((floor, left)) = left_on_floors(&zs, s)
+    {
+        out.findings.push(Finding { at: [0.0, 0.0, floor], kind: FindingKind::note(FLOOR_LEFT_NOTE, &[left, floor]) });
+    }
     // A corner or note met again on every level is listed once (Theo's `across_levels`).
     out.findings = crate::adaptive::across_levels(std::mem::take(&mut out.findings));
     Ok(out)
@@ -718,7 +769,7 @@ struct Beside {
     cover: Vec<Region2>,
     /// The fixtures alone: the tool may cut in beside the stock but never into them.
     fixture_cover: Vec<Region2>,
-    /// The level's bounds grown by the reach.
+    /// The level's bounds grown by the reach, less where the tool would cut stock the bounds keep.
     near: Vec<Region2>,
     /// Whether fixtures were there to check.
     checked: bool,
@@ -1512,6 +1563,24 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
             _ => false,
         };
-        Ok(Some(Beside { cover, fixture_cover, near: crate::remaining::grown(kernel, bounds, reach)?, checked }))
+        // Outside the boundary the tool may only touch stock that the cutter clears from inside it
+        // anyway. The whole reach joined the area here, so a region drawn well inside a plate was
+        // cut a cutter diameter past its edge, at every depth, and nothing said so (row 215 of the
+        // SurfCAM comparison, 2026-12-23).
+        let mut near = crate::remaining::grown(kernel, bounds, reach)?;
+        let r = self.cutter.radius;
+        let kept_stock = section_of(o.stock, z, top, tol)?;
+        if !kept_stock.is_empty() {
+            let cleared = crate::remaining::grown(kernel, bounds, r + tol + TOL_LINK)?;
+            let kept_stock = crate::remaining::combine(kernel, &kept_stock, &cleared, BoolOp::Cut)?;
+            if !kept_stock.is_empty() {
+                let off_limits = crate::remaining::grown(kernel, &kept_stock, r)?;
+                let off_limits = crate::remaining::combine(kernel, &off_limits, bounds, BoolOp::Cut)?;
+                if !off_limits.is_empty() {
+                    near = crate::remaining::combine(kernel, &near, &off_limits, BoolOp::Cut)?;
+                }
+            }
+        }
+        Ok(Some(Beside { cover, fixture_cover, near, checked }))
     }
 }
