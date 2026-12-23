@@ -1239,7 +1239,10 @@ pub(crate) fn paint(app: &crate::SolveApp, painter: &egui::Painter, proj: &crate
     let Some((_, Some(p))) = &f.preview else { return };
     let t = solidcraft_theme::Tokens::get();
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
-    let fill = t.accent.gamma_multiply(0.12);
+    // The in-process stock's own color, so the stock is one color from the setup to the last cut
+    // (George, 2026-12-23).
+    let stock = crate::prefs::cam_stock_colour(&app.preferences);
+    let fill = stock.gamma_multiply(0.12);
     for face in &p.stock_faces {
         let pts: Option<Vec<egui::Pos2>> = face.iter().map(|q| proj.to_screen(v(*q))).collect();
         if let Some(pts) = pts
@@ -1248,7 +1251,7 @@ pub(crate) fn paint(app: &crate::SolveApp, painter: &egui::Painter, proj: &crate
             painter.add(egui::Shape::convex_polygon(pts, fill, egui::Stroke::NONE));
         }
     }
-    let edge = egui::Stroke::new(1.5, t.accent);
+    let edge = egui::Stroke::new(1.5, stock);
     for [a, b] in &p.stock_edges {
         if let (Some(a), Some(b)) = (proj.to_screen(v(*a)), proj.to_screen(v(*b))) {
             painter.line_segment([a, b], edge);

@@ -1598,8 +1598,8 @@ pub fn dimension_colour(p: &Prefs, driven: bool) -> egui::Color32 {
     }
 }
 
-/// The colour Manufacture draws the in-process stock in: the user's colour when set, else the
-/// theme's yellow for the view (`cam_stock`).
+/// The colour Manufacture draws the stock in, in the setup form and in process: the user's colour
+/// when set, else the theme's yellow for the view (`cam_stock`).
 pub fn cam_stock_colour(p: &Prefs) -> egui::Color32 {
     match p.cam_stock_colour {
         Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
