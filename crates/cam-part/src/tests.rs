@@ -865,6 +865,33 @@ fn a_corner_radius_linking_over_a_dome_is_cleared_whole_and_every_gouge_is_still
 }
 
 #[test]
+fn a_chamfer_mill_flush_on_its_chamfer_is_cleared_whole() {
+    // Its side lies along the face at every height, so only thin bands clear it: a thousand a
+    // pose, a ninth of the time its search takes (Simone, 2026-12-23).
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let (corner, side) = (Vec2::new(40.0, 15.0), Vec2::new(35.0, 20.0));
+    let profile = solidcraft_math::Loop2::polygon(&[Vec2::ZERO, Vec2::new(40.0, 0.0), corner, side, Vec2::new(0.0, 20.0)]);
+    let up_z = solidcraft_math::Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::Z };
+    let block = solidcraft_kernel::extrude(&up_z, &[solidcraft_math::Region2 { outer: profile, holes: Vec::new() }], -30.0, 30.0).unwrap();
+    let facets = crate::FacetSolid::from_part(PartSolid::new(block).unwrap(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let mill = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(std::f64::consts::FRAC_PI_2), ..flat(12.0) };
+    // The cone's side on the chamfer's plane, `into` mm in.
+    let run = |into: f64| {
+        let x = 41.0 - into * std::f64::consts::SQRT_2;
+        let m = |kind, y: f64, z: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, z], axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let moves = vec![m(MoveKind::Rapid, -20.0, 40.0), m(MoveKind::Linear, -20.0, 14.0), m(MoveKind::Linear, 20.0, 14.0)];
+        check_part(&Toolpath { moves, ..wall_pass(0.0) }, &mill, Some(&facets), None, &opts).unwrap()
+    };
+    for into in [0.0, 0.004, 0.009] {
+        assert!(run(into).events.is_empty(), "{into}");
+    }
+    let r = run(0.0);
+    assert!(r.cells_searched < 300_000, "{} cells", r.cells_searched);
+    assert!(!run(0.02).events.is_empty());
+}
+
+#[test]
 fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
     // George's plate 102936: its STEP body's tolerance (0.01) gave the facets a slack of 0.0225,
     // more than the check's tolerance, so no pose of a finishing ball could be cleared whole on
