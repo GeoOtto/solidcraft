@@ -656,6 +656,22 @@ fn read_part(
             groups[face] = g + 1;
         }
     }
+    // A round face that came in as several pieces is cut whole: the pieces no group names go with
+    // the one that is named (a cone picked by one half was cut on that half only, 2026-12-22).
+    for (name, groups) in &mut bodies {
+        let Some(b) = st.body(name) else { continue };
+        for g in 1..=surfaces.len() {
+            let named: Vec<usize> = (0..groups.len()).filter(|f| groups[*f] == g).collect();
+            for face in super::manufacture_plane::whole_round_faces(&b.body, &named) {
+                if groups.len() <= face {
+                    groups.resize(face + 1, 0);
+                }
+                if groups[face] == 0 {
+                    groups[face] = g;
+                }
+            }
+        }
+    }
     let records: Vec<(&solidcraft_kernel::Body, Vec<usize>)> = bodies
         .iter()
         .filter_map(|(name, groups)| {
