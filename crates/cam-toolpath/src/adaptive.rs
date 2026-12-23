@@ -3366,6 +3366,8 @@ struct Step {
     c: usize,
     area: usize,
     before: usize,
+    /// Whether stock an earlier front was to take still stands within the tool's reach.
+    stands: bool,
 }
 
 /// The order the passes of `piece` are cut in, with the floor cut by each (George 2026-12-16, "cut
@@ -3379,8 +3381,12 @@ fn pass_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Resu
     let plain = || {
         let mut areas = vec![piece.first_swept()];
         areas.extend(piece.fronts.iter().map(|f| f.link_area().to_vec()));
-        let steps =
-            piece.fronts.iter().enumerate().flat_map(|(k, f)| (0..f.chains.len()).map(move |c| Step { k, c, area: k + 1, before: k })).collect();
+        let steps = piece
+            .fronts
+            .iter()
+            .enumerate()
+            .flat_map(|(k, f)| (0..f.chains.len()).map(move |c| Step { k, c, area: k + 1, before: k, stands: false }))
+            .collect();
         (steps, areas)
     };
     if piece.blended || piece.fronts.len() < 2 || piece.fronts.iter().any(|f| f.links.is_some()) {
@@ -3561,7 +3567,16 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Res
         areas.push(floor.clone());
         let area = areas.len() - 1;
         for c in order {
-            steps.push(Step { k, c, area, before: so_far });
+            let mut stands = false;
+            for f in low..k {
+                for (i, band) in bands[f].iter().enumerate() {
+                    if !stands && !done[f][i] {
+                        stop.check()?;
+                        stands = within(&piece.fronts[k].chains[c].segs, band, 2.0 * r);
+                    }
+                }
+            }
+            steps.push(Step { k, c, area, before: so_far, stands });
         }
         so_far = area;
     }
@@ -3574,6 +3589,62 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Res
 /// The rapid rate a lift is timed at against a link (mm/min): 1000 in/min, at or under every
 /// machine in the shop.
 pub const LIFT_RAPID: f64 = 25_400.0;
+
+/// Whether `segs` come within `reach` of the edge of `region`, to within a quarter of it.
+fn within(segs: &[Seg2], region: &Region2, reach: f64) -> bool {
+    let reach = 1.25 * reach;
+    let boxed = |s: &Seg2| match s {
+        Seg2::Arc { center, radius, .. } => (*center - Vec2::new(*radius, *radius), *center + Vec2::new(*radius, *radius)),
+        _ => {
+            let (a, b) = (s.start(), s.end());
+            (Vec2::new(a.x.min(b.x), a.y.min(b.y)), Vec2::new(a.x.max(b.x), a.y.max(b.y)))
+        }
+    };
+    let edges: Vec<(&Seg2, (Vec2, Vec2))> = region.loops().flat_map(|lp| &lp.segs).map(|e| (e, boxed(e))).collect();
+    segs.iter().any(|s| {
+        let (lo, hi) = boxed(s);
+        edges.iter().any(|(e, (a, b))| {
+            let near = a.x - hi.x < reach && lo.x - b.x < reach && a.y - hi.y < reach && lo.y - b.y < reach;
+            near && {
+                let n = (s.length() / (0.25 * reach)).ceil().clamp(1.0, 4096.0) as usize;
+                (0..=n).any(|q| e.distance_to(s.point_at(q as f64 / n as f64)) < reach)
+            }
+        })
+    })
+}
+
+/// [`measure`]'s `samples` of `piece` put right for the order its passes are cut in: it takes each
+/// front with the whole one before it cut, but where passes from two sides meet, one side runs
+/// ahead and the stock the other is to take still stands in front of the tool. It was taken for a
+/// light cut and bitten, .667 in wide for a .15 in load, at the light cut's feed (2026-12-23). Such
+/// passes ([`Step::stands`]) are measured again against the floor cut by then.
+#[allow(clippy::too_many_arguments)]
+fn measure_where_stock_stands<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    piece: &Piece,
+    samples: &mut [Sample],
+    steps: &[Step],
+    areas: &[Vec<Region2>],
+    r: f64,
+    stop: Stop,
+    spread: Option<Spread<'_>>,
+) -> Result<(), ToolpathError> {
+    let again: Vec<&Step> = steps.iter().filter(|s| s.stands).collect();
+    let job = |i: usize| -> Result<Vec<Sample>, ToolpathError> {
+        let Some(step) = again.get(i) else { return Err(ToolpathError::NoGeometry) };
+        let chain = piece.fronts.get(step.k).and_then(|f| f.chains.get(step.c));
+        let (Some(chain), Some(before)) = (chain, areas.get(step.before)) else { return Err(ToolpathError::NoGeometry) };
+        measure_front(kernel, floor, before, step.k, std::slice::from_ref(chain), r, sample_spacing(r), stop)
+    };
+    for (step, made) in again.iter().zip(spread_jobs(again.len(), spread, &job)) {
+        let mine = samples.iter_mut().filter(|s| s.front == step.k && s.chain == step.c);
+        for (old, new) in mine.zip(made?) {
+            old.angle = old.angle.max(new.angle);
+        }
+    }
+    Ok(())
+}
 
 /// The longest link worth staying down for instead of a lift `drop` above the floor and back,
 /// the link at `feeds.cutting`: a lift rapids up and across `d` at [`LIFT_RAPID`] and feeds back
@@ -3599,12 +3670,21 @@ fn cut_plan_spread<K: Regions>(
     let pieces = &plan.pieces;
     // One piece: its fronts are measured at once instead (several pieces already fill the threads).
     let fronts_at_once = if pieces.len() == 1 { spread } else { None };
-    let measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
+    let mut measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
         Some(p) => measure_spread(kernel, regions, p, cutter.radius, sample_spacing(cutter.radius), stop, fronts_at_once),
         None => Err(ToolpathError::NoGeometry),
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+    let orders = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
+        Some(p) => pass_order(kernel, p, cutter.radius, stop),
+        None => Err(ToolpathError::NoGeometry),
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+    for ((piece, samples), (steps, areas)) in pieces.iter().zip(&mut measured).zip(&orders) {
+        measure_where_stock_stands(kernel, regions, piece, samples, steps, areas, cutter.radius, stop, spread)?;
+    }
     let limit = side_cut_angle(ae, cutter.radius);
     let over = std::cell::RefCell::new(Vec::new());
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> = pieces.iter().zip(&measured).map(|(p, m)| slow_stretches(p, m, limit)).collect();
@@ -3653,14 +3733,13 @@ fn cut_plan_spread<K: Regions>(
             // Where the last chain ended at this level, and its direction there.
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);
             let mut last_end: Option<(Vec2, Vec2)> = None;
-            let (steps, areas) = pass_order(kernel, piece, cutter.radius, stop)?;
-            {
+            if let Some((steps, areas)) = orders.get(pi) {
                 // The stock as the passes written so far leave it, for what a link takes of it. The
                 // floor cut before a front holds every pass before it, but not a blended piece's,
                 // which says only where its links may run.
                 let mut standing: Option<(usize, crate::bite::Standing<'_, K>)> = None;
                 let mut written: Vec<Seg2> = Vec::new();
-                for step in &steps {
+                for step in steps {
                     let (k, c) = (step.k, step.c);
                     let (Some(front), Some(cleared), Some(before)) = (piece.fronts.get(k), areas.get(step.area), areas.get(step.before)) else {
                         continue;
