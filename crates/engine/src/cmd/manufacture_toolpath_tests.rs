@@ -974,8 +974,11 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
     let part = plate_from_step(0.01);
     assert!((part.body.tolerance() - 0.01).abs() < 1e-12, "{}", part.body.tolerance());
-    // The cause, as the kernel stands: refused 0.001 up, read 0.02 up.
-    assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("could not be read at one height"));
+    // The cause, as the kernel stands: refused 0.001 up, read 0.02 up. `section_clear` reads the
+    // lower one too, its curves' ends joined a little further apart.
+    let refused = resolve::section_regions(&Solidcore, &part.body, &frame.plane_at(0.001).unwrap());
+    assert!(refused.unwrap_err().to_string().contains("does not close"));
+    assert!(section_clear(&frame, &part, &[0.001]).is_ok());
     assert!(section_clear(&frame, &part, &[0.02]).is_ok());
     let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
     assert_eq!(p.len(), 1, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
