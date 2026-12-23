@@ -535,3 +535,20 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
     let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
     assert!(gouges(&check) > 0, "{check:?}");
 }
+
+#[test]
+fn a_part_whose_files_corners_are_looser_than_the_check_says_what_it_cannot_see() {
+    let block = solidcraft_kernel::build::box_solid(solidcraft_math::Vec3::ZERO, solidcraft_math::Vec3::new(40.0, 30.0, 20.0)).unwrap();
+    let note = |corner: f64, edge: f64| {
+        let mut record = block.record().clone();
+        record.vertices[3].tolerance = corner;
+        record.edges[5].tolerance = edge;
+        let body = solidcraft_kernel::Body::from_record(record).unwrap();
+        super::loose_corner_note("Plate", &body, 0.01, solidcraft_cam_sheet::DisplayUnits::Inches)
+    };
+    assert_eq!(note(0.01, 0.001), None, "no looser than the check");
+    let said = note(0.127, 0.001).unwrap();
+    assert!(said.contains("Plate") && said.contains("0.0050 in"), "{said}");
+    let said = note(0.001, 0.0508).unwrap();
+    assert!(said.contains("0.0020 in"), "{said}");
+}

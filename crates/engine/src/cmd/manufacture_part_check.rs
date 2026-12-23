@@ -276,6 +276,22 @@ pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
     notes
 }
 
+/// What the check cannot see on part body `name`: the kernel takes a point within a corner's or an
+/// edge's own tolerance of it as on the part, so where a file's are looser than the check's
+/// `tolerance` (mm) a gouge shallower than that, right there, is not found. `None` where none is.
+fn loose_corner_note(name: &str, body: &solidcraft_kernel::Body, tolerance: f64, units: solidcraft_cam_sheet::DisplayUnits) -> Option<String> {
+    if body.is_mesh() {
+        return None;
+    }
+    let corners = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v));
+    let edges = (0..body.edge_count()).filter_map(|e| body.edge_tolerance(e));
+    let loosest = corners.chain(edges).filter(|t| t.is_finite()).fold(0.0, f64::max);
+    (loosest > tolerance).then(|| {
+        let off = super::manufacture_output::length_words(loosest, units);
+        format!("some corners or edges of {name} are drawn up to {off} off, so a gouge smaller than that right at one of them is not seen")
+    })
+}
+
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
 /// them) against the setup's part bodies and fixture bodies. `cancel` is asked before each
 /// operation and often while one is checked; once it says true the operation it stopped in and
@@ -395,6 +411,8 @@ fn check_inner(
     if !missing.is_empty() {
         notes.push(format!("not in the design, so not checked: {}", missing.join(", ")));
     }
+    let units = super::manufacture_output::display_units(s);
+    notes.extend(su.part_bodies.iter().filter_map(|n| loose_corner_note(n, &st.body(n)?.body, base.tolerance, units)));
     // The library fixtures (vises, plates) are checked per operation below, against the boxes
     // the toolpaths keep out of (Bill, 2026-12-17: every op kept saying "not yet against the
     // setup's library fixtures").
