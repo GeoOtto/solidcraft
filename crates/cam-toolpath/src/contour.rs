@@ -99,7 +99,23 @@ pub fn contour_passes<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    contour_passes_around(kernel, regions, cutter, side, passes, stepovers, finish_passes, finish_stepover, tabs, entry, None, None, feeds, stop)
+    contour_passes_around(
+        kernel,
+        regions,
+        cutter,
+        side,
+        passes,
+        stepovers,
+        finish_passes,
+        finish_stepover,
+        None,
+        tabs,
+        entry,
+        None,
+        None,
+        feeds,
+        stop,
+    )
 }
 
 /// [`contour_passes`] among fixtures (cam-plan "Plan - Fixture keep-out", path following):
@@ -121,6 +137,10 @@ pub fn contour_passes<K: Regions>(
 /// than lifting and feeding down again is fed across. The passes
 /// that make the wall stay whole: every finishing pass, or with none the last roughing pass. Stock
 /// that can't be read leaves full laps, and a note says so.
+///
+/// The finishing passes go round at the full depth, or, where the wall is deeper than the tool's
+/// `flutes` (mm; `None`: not known), at as few even depths as stay within them, each pass all the
+/// way down before the next ([`crate::flute_levels`]).
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes_around<K: Regions>(
     kernel: &K,
@@ -131,6 +151,7 @@ pub fn contour_passes_around<K: Regions>(
     stepovers: u32,
     finish_passes: u32,
     finish_stepover: f64,
+    flutes: Option<f64>,
     tabs: Option<&Tabs>,
     entry: Option<Vec2>,
     keep: Option<&KeepOut>,
@@ -318,27 +339,35 @@ pub fn contour_passes_around<K: Regions>(
     {
         // The finishing band stands the whole height of the wall: enter on a lead from the
         // roughed side when one fits, else down a ramp from the top, else as contour does.
+        // Each loop goes all the way down before the next, so the tool goes round and down.
         path.section("finish", true);
         let mut plunged = None;
-        let fence = fence_at(z)?;
-        log.record = true;
+        let depths = crate::flute_levels(passes, flutes)?;
+        let fences = depths.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
         for (left, paths) in finish_left.iter().zip(&finish) {
             let Some(paths) = paths else { continue };
             let lead = finish_lead(*left);
-            let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-            let round = Round {
-                lead_radius: lead,
-                z_above: passes.top,
-                z,
-                lead_first: true,
-                fence: fence.as_deref(),
-                stock: None,
-                only: None,
-                steps_in: false,
-            };
-            let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
-            if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
-                plunged = plunged.or(entered);
+            for only in 0..paths.loops.len() {
+                let mut z_above = passes.top;
+                for (i, (&z, fence)) in depths.iter().zip(&fences).enumerate() {
+                    log.record = i + 1 == depths.len();
+                    let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
+                    let round = Round {
+                        lead_radius: lead,
+                        z_above,
+                        z,
+                        lead_first: true,
+                        fence: fence.as_deref(),
+                        stock: None,
+                        only: Some(only),
+                        steps_in: false,
+                    };
+                    let entered = pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
+                    if passes.lead_radius > MIN_LEAD && lead == 0.0 && passes.ramp_angle.is_none() {
+                        plunged = plunged.or(entered);
+                    }
+                    z_above = z;
+                }
             }
         }
         if let Some(p) = plunged {

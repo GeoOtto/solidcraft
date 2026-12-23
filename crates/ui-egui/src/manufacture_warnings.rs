@@ -24,7 +24,6 @@ pub(crate) enum Of {
     /// What the background check and the last Post found in a setup.
     Output(String),
     /// The warnings of the operation being typed in a form, as [`offer_draft`] gives them.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the operation form's warning row opens it (its own branch); remove this then"))]
     Draft,
 }
 
@@ -36,13 +35,18 @@ struct Popup {
     open: BTreeSet<String>,
     /// The place last shown, marked bigger in the view.
     spot: Option<[f64; 3]>,
+    /// The card this list is drawn in. A card reopens where it last was, so a form's list has its
+    /// own for each place the form can be, or it could reopen over the form's boxes.
+    card: egui::Id,
 }
 
 /// The warnings of a form's operation that is not saved yet.
 #[derive(Clone)]
 struct Draft {
     name: String,
-    findings: Arc<Vec<ShownFinding>>,
+    lines: Arc<Vec<Line>>,
+    /// The form, for the list to open beside it.
+    form: egui::Rect,
     pass: u64,
 }
 
@@ -56,7 +60,9 @@ fn draft_id() -> egui::Id {
 
 /// Opens the list of `of` (in place of the one shown).
 pub(crate) fn open(app: &SolveApp, ctx: &egui::Context, of: Of) {
-    let popup = Popup { document: app.session.document_id.clone(), of, open: BTreeSet::new(), spot: None };
+    let form = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|_| of == Of::Draft).map(|d| d.form);
+    let card = form.map_or_else(popup_id, |f| popup_id().with((f.left().round() as i32, f.right().round() as i32)));
+    let popup = Popup { document: app.session.document_id.clone(), of, open: BTreeSet::new(), spot: None, card };
     ctx.data_mut(|d| d.insert_temp(popup_id(), popup));
 }
 
@@ -74,11 +80,10 @@ fn close(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Popup>(popup_id()));
 }
 
-/// The findings of a form's operation, given each time the form is drawn; the list
+/// What to check on the operation of the form drawn in `form`, given each time the form is drawn; the list
 /// ([`Of::Draft`]) closes once they stop coming.
-#[cfg_attr(not(test), expect(dead_code, reason = "the operation form's warning row calls it (its own branch); remove this then"))]
-pub(crate) fn offer_draft(ctx: &egui::Context, name: &str, findings: Arc<Vec<ShownFinding>>) {
-    let draft = Draft { name: name.to_string(), findings, pass: ctx.cumulative_pass_nr() };
+pub(crate) fn offer_draft(ctx: &egui::Context, name: &str, lines: Arc<Vec<Line>>, form: egui::Rect) {
+    let draft = Draft { name: name.to_string(), lines, form, pass: ctx.cumulative_pass_nr() };
     ctx.data_mut(|d| d.insert_temp(draft_id(), draft));
 }
 
@@ -299,7 +304,6 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// The title and lines of `of`; None once there is no such operation, setup or form.
 fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec<Line>)> {
-    let unit = crate::length_input::unit(&app.session.doc).to_string();
     match of {
         Of::Operation(id) => {
             let name = app.session.doc.manufacture.setups.iter().flat_map(|s| &s.operations).find(|o| o.id == *id)?.name.clone();
@@ -311,8 +315,19 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
         }
         Of::Draft => {
             let draft = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|d| ctx.cumulative_pass_nr().saturating_sub(d.pass) <= 2)?;
-            Some((tr!("ui.cam.warnings.title", name = &draft.name).to_string(), finding_lines(&draft.findings, &unit)))
+            Some((tr!("ui.cam.warnings.title", name = &draft.name).to_string(), draft.lines.to_vec()))
         }
+    }
+}
+
+/// Where the list of a form in `form` opens: beside it, on the side with more room, so it never
+/// covers the boxes it is about.
+fn beside(form: egui::Rect, window: egui::Rect) -> (egui::Align2, egui::Pos2) {
+    let gap = solidcraft_theme::Tokens::get().space_16;
+    if form.left() - window.left() >= window.right() - form.right() {
+        (egui::Align2::RIGHT_TOP, egui::pos2(form.left() - gap, form.top()))
+    } else {
+        (egui::Align2::LEFT_TOP, egui::pos2(form.right() + gap, form.top()))
     }
 }
 
@@ -323,10 +338,11 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, mut popup: Popup) {
     };
     let groups = fold(lines);
     let mut go = None;
-    let (pivot, at) = crate::shell::floating_editor_anchor(app, ctx);
+    let form = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|_| popup.of == Of::Draft).map(|d| d.form);
+    let (pivot, at) = form.map_or_else(|| crate::shell::floating_editor_anchor(app, ctx), |form| beside(form, ctx.content_rect()));
     // `valid` is false so that Enter, which saves the open form, does nothing here.
     let (closed, action) =
-        ui_kit::Window::new(popup_id(), "warning", &title).placed(pivot, at).actions("", tr!("ui.close"), None).show(ctx, false, |ui| {
+        ui_kit::Window::new(popup.card, "warning", &title).placed(pivot, at).actions("", tr!("ui.close"), None).show(ctx, false, |ui| {
             if groups.is_empty() {
                 ui_kit::status_line(ui, tr!("ui.cam.warnings.none"), ui_kit::StatusTone::Dim);
             }

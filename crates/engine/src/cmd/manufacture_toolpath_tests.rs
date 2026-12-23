@@ -859,6 +859,12 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     assert!(done.answer.is_ok() && done.stopped.is_empty());
     assert!(out_of_date_operations(&s).is_empty());
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
+    // The depth of the passes follows the flutes (George, 2026-12-23): a tool with shorter ones is
+    // another toolpath.
+    let mut shorter = end_mill("T1");
+    shorter["flute_length"] = json!(shorter["flute_length"].as_f64().unwrap() / 2.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [shorter]}));
+    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
     assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
     let _ = never;
 }

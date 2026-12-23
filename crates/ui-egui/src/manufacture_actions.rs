@@ -563,11 +563,12 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
         .flat_map(|i| {
             let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
-            i.get("move_index")
-                .into_iter()
-                .chain(also)
-                .filter_map(|m| usize::try_from(m.as_u64()?).ok())
-                .map(move |move_index| PlayMark { operation: text(i, "operation"), move_index, red, text: text(i, "message") })
+            i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok()).map(move |move_index| PlayMark {
+                operation: text(i, "operation"),
+                move_index,
+                red,
+                text: text(i, "message"),
+            })
         })
         .collect()
 }
