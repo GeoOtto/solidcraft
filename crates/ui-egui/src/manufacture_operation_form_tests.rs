@@ -2351,6 +2351,57 @@ fn a_wall_click_picks_its_whole_loop_and_a_floor_is_left_out() {
     assert!(chamfer.geometry.iter().all(|r| (height(r, &app) - 20.0).abs() < 1e-9));
 }
 
+/// A pocket or 2D adaptive takes an edge of an opening where there is no floor: one click clears
+/// everything inside its loop, another edge of the same loop takes it out, and floors mix in.
+#[test]
+fn an_edge_of_an_opening_clears_everything_inside_it() {
+    let (mut app, setup) = job();
+    // A square window through the part, away from the hole.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 20, "corner": [30, 5, 0], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all = st.body("Part").unwrap().body.edge_faces_and_points();
+    let inside = |(_, pts): &(Vec<u32>, Vec<Vec3>), x: [f64; 2], y: [f64; 2]| {
+        pts.iter().all(|p| p.z.abs() < 1e-9 && p.x > x[0] - 1e-6 && p.x < x[1] + 1e-6 && p.y > y[0] - 1e-6 && p.y < y[1] + 1e-6)
+    };
+    let of = |x: [f64; 2], y: [f64; 2]| -> Vec<usize> { (0..all.len()).filter(|i| inside(&all[*i], x, y)).collect() };
+    let (window, hole) = (of([30.0, 36.0], [5.0, 13.0]), of([16.0, 24.0], [11.0, 19.0]));
+    assert_eq!(window.len(), 4);
+    let upright = (0..all.len()).find(|i| all[*i].1.iter().any(|p| p.z > 1.0) && all[*i].1.iter().any(|p| p.z < 1e-9)).unwrap();
+    let click = |app: &mut SolveApp, index: usize| {
+        run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+    };
+    for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        // Pointing at one side lights all four.
+        app.viewport.hover = Some(crate::viewport::Hit::Edge { body: "Part".into(), index: window[0], point: Vec3::new(0.0, 0.0, 0.0) });
+        preview_hover(&app, &mut form, false);
+        assert_eq!(form.hover_pick.1.len(), 4);
+        click(&mut app, window[0]);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
+        refresh_shown(&app, &mut form);
+        assert_eq!((form.shown.rows.len(), form.shown.rows[0].kind, form.shown.rows[0].sels.len()), (1, RowKind::Loop, 4));
+        assert!(form.shown.rows[0].label.starts_with("Inside edge loop 1 at Z 0"), "{}", form.shown.rows[0].label);
+        // The round hole's edge and a floor beside it.
+        click(&mut app, hole[0]);
+        live_pick(&mut app, &mut form, false);
+        let Sel::Face { index, .. } = top(&app) else { panic!("a face") };
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 3, "{:?} {:?}", form.geometry, form.note);
+        // Another side of the window takes the window out.
+        click(&mut app, window[2]);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 2);
+        // An upright edge says why it is not taken.
+        click(&mut app, upright);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 2);
+        assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_why_edge_not_level").as_ref()));
+    }
+}
+
 /// A new 3D operation starts at the shop's roughing or finishing tolerance and a new thread mill
 /// at its radial passes; a saved one off them says so in the More fold.
 #[test]
