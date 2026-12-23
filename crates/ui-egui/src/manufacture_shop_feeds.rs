@@ -271,10 +271,10 @@ impl Held {
         self.answer.is_none() && self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_READING)
     }
 
-    /// The folder the answer came from; `None` when there is no answer, or when the folder could not
-    /// be reached: what is shown then is saved as shown, never worked out again on OK.
+    /// The folder the answer came from or, with [`Held::unreachable`], should have; `None` when
+    /// there is no answer.
     pub(crate) fn folder(&self) -> Option<&str> {
-        self.answer.as_ref().filter(|a| a.folder != Folder::Unreachable).and(self.asked.as_ref()).map(|a| a.folder.as_str())
+        self.answer.as_ref().and(self.asked.as_ref()).map(|a| a.folder.as_str())
     }
 
     /// Fill in from the tool's own speeds or the app's, reading nothing from the drive.

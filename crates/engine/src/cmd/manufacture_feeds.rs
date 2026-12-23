@@ -146,17 +146,23 @@ impl Shop {
         shop
     }
 
-    /// While the shop's folder can't be reached, a number the call gives is saved as given: a built-in
-    /// one never takes the place of the shop's shown on the form just before it (Verify Vera,
-    /// 2026-12-23). `speeds` and `steps`: whether the call gave those.
-    pub(super) fn keep_given(&self, fields: &mut Vec<FeedField>, speeds: [bool; 3], steps: bool) {
-        if self.folder != FolderIs::Unreachable {
-            return;
+    /// The shop to fill `fields` of an operation from. `away`: the caller found the folder out of
+    /// reach and shows the values that stand in for the shop's, so they are worked out without
+    /// looking at it (a drive that hangs would hold the window). A folder found gone only now
+    /// fills no number the call gives: a built-in one never takes the place of the shop's shown on
+    /// the form just before. `speeds` and `steps`: whether the call gave those.
+    pub(super) fn to_fill(folder: &str, away: bool, fields: &mut Vec<FeedField>, speeds: [bool; 3], steps: bool) -> Arc<Shop> {
+        if away {
+            return Arc::new(Shop::read(folder, FolderIs::Unreachable));
         }
-        fields.retain(|f| match SPEEDS.iter().position(|s| s == f) {
-            Some(i) => !speeds.get(i).copied().unwrap_or(false),
-            None => !steps,
-        });
+        let shop = Shop::kept(folder, true);
+        if shop.folder == FolderIs::Unreachable {
+            fields.retain(|f| match SPEEDS.iter().position(|s| s == f) {
+                Some(i) => !speeds.get(i).copied().unwrap_or(false),
+                None => !steps,
+            });
+        }
+        shop
     }
 
     fn read(folder: &str, is: FolderIs) -> Shop {
@@ -440,6 +446,8 @@ pub(super) struct EditGave<'a> {
     pub kind: bool,
     pub speeds: [Option<f64>; 3],
     pub folder: Option<&'a str>,
+    /// The folder can't be reached.
+    pub away: bool,
     pub fill: &'a [FillField],
 }
 
@@ -490,8 +498,7 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
             }
         }
         if !fields.is_empty() {
-            let shop = Shop::kept(folder, true);
-            shop.keep_given(&mut fields, given.speeds.map(|v| v.is_some()), given.kind);
+            let shop = Shop::to_fill(folder, given.away, &mut fields, given.speeds.map(|v| v.is_some()), given.kind);
             fill(op, &fields, given.coolant, &shop, m, setup);
         }
     }
