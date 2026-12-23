@@ -1760,6 +1760,9 @@ fn strategy_toolpath(
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
+            // A named thread gives the sizes the operation leaves blank.
+            let (named, named_notes) = super::manufacture_thread_name::sized(op);
+            let op = &named;
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -1796,6 +1799,7 @@ fn strategy_toolpath(
                 }
             };
             raw.findings.extend(left);
+            raw.findings.extend(named_notes);
             Ok((Arc::new(raw), used, None))
         }
     }
