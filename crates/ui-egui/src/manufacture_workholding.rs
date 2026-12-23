@@ -15,11 +15,14 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
+use solidcraft_engine::doc::manufacture::model::{
+    FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset,
+};
 
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_fixture_build::{self as build, Build};
+use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::ui_kit;
 
 const TURNS: [QuarterTurn; 4] = [QuarterTurn::R0, QuarterTurn::R90, QuarterTurn::R180, QuarterTurn::R270];
@@ -144,7 +147,18 @@ const CUT_INTO: f64 = 3.175;
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 pub(crate) fn plain_config() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, cut: None }
+    FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+        cut: None,
+    }
 }
 
 fn turn_index(t: QuarterTurn) -> usize {
@@ -231,7 +245,12 @@ pub(crate) fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields)
     let id = FixtureUse::next_id(&def.id, &taken_ids(f));
     // The first use of a fixture is known by the fixture's id, as in every file so far.
     let beside = build::beside(f, seated(def));
-    UseFields { id: if id == def.id { String::new() } else { id }, table: beside.is_some(), place_beside: beside, ..use_fields(doc, def.clone(), &config, None) }
+    UseFields {
+        id: if id == def.id { String::new() } else { id },
+        table: beside.is_some(),
+        place_beside: beside,
+        ..use_fields(doc, def.clone(), &config, None)
+    }
 }
 
 /// A fixture's work offset as its row shows it: `G55`, `G154 P3`, blank for none.
@@ -306,7 +325,8 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     });
     let mut config = FixtureConfig {
         name: String::new(),
-        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()), plain_jaws: false,
+        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
+        plain_jaws: false,
         gripper: u.gripper && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper),
         opening: if u.def.slide.is_some() && u.opening == 1 { Opening::Value { mm: mm(&u.opening_value)? } } else { Opening::ToStock },
         grip: if seat && parallels.is_none() { own(&u.grip, &u.grip_shown)? } else { None },
@@ -578,6 +598,10 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields) {
 
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
+    // Only a right-click's menu says the shop's value: no file is read for a form left open.
+    let shop = ui_kit::row_menu_wanted(ui.ctx()).then(|| crate::manufacture_window::shop_defaults(app)).flatten();
+    let own = app.preferences.cam_my_defaults.clone();
+    let mut parallels = None;
     let doc = &app.session.doc;
     // What it can stand on: any other with a joint point that does not stand on this one.
     let others: Vec<(String, String)> = f.uses.get(i).map(|u| build::parents(f, u.use_id())).unwrap_or_default();
@@ -742,7 +766,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             }
             if u.parallels {
                 ui_kit::text(ui, tr!("ui.cam.fix_parallels_tip"), ui_kit::Text::Note("cam_fix_parallels_tip"));
-                ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
+                parallels = my_defaults::setup_row(doc, &own, shop.as_ref(), ui, Own::ParallelsHeight, &mut u.parallel_height, |ui, text| {
+                    ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), text);
+                });
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
                 ui_kit::hint_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"));
@@ -785,6 +811,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     if hold.is_some() {
         f.hold = hold;
         f.hold_note = None;
+    }
+    if let Some(ask) = parallels {
+        // Parallels ticked on another fixture of this setup start the same way.
+        f.parallels_height = f.uses.get(i).map(|u| u.parallel_height.clone()).unwrap_or_default();
+        my_defaults::setup_act(&app.session.doc, &mut app.preferences.cam_my_defaults, Own::ParallelsHeight, ask);
     }
     if save {
         save_config(app, f, i);

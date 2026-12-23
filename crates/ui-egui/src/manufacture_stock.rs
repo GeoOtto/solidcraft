@@ -17,6 +17,7 @@ use solidcraft_engine::doc::expr::Kind;
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::ui_kit;
 
 /// The stock types, in the picker's order, with their label ids.
@@ -683,14 +684,28 @@ pub fn drive_tenon_width(doc: &Document, f: &mut StockFields) {
     }
 }
 
+/// A length row a person can have their own default for (its right-click menu).
+fn own_row(app: &mut SolveApp, ui: &mut egui::Ui, field: Own, label: &str, text: &mut String) {
+    // Only a right-click's menu says the shop's value: no file is read for a form left open.
+    let shop = ui_kit::row_menu_wanted(ui.ctx()).then(|| crate::manufacture_window::shop_defaults(app)).flatten();
+    let doc = &app.session.doc;
+    let saved = &mut app.preferences.cam_my_defaults;
+    let asked = my_defaults::setup_row(doc, saved, shop.as_ref(), ui, field, text, |ui, text| {
+        ui_kit::expr_row(ui, label, text);
+    });
+    if let Some(ask) = asked {
+        my_defaults::setup_act(doc, saved, field, ask);
+    }
+}
+
 /// The tenon's rows under a dovetail blank's sizes.
-fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
+fn tenon_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     ui_kit::text(ui, tr!("ui.cam.tenon_note"), ui_kit::Text::Note("cam_tenon_note"));
     ui_kit::expr_row(ui, tr!("ui.cam.tenon_width"), &mut f.tenon_width);
     if f.tenon_width.trim().is_empty() {
         ui_kit::text(ui, tr!("ui.cam.tenon_width_blank"), ui_kit::Text::Note("cam_tenon_width_blank"));
     }
-    ui_kit::expr_row(ui, tr!("ui.cam.tenon_height"), &mut f.tenon_height);
+    own_row(app, ui, Own::TenonHeight, tr!("ui.cam.tenon_height"), &mut f.tenon_height);
     ui_kit::expr_row(ui, tr!("ui.cam.tenon_angle"), &mut f.tenon_angle);
     let along = [tr!("ui.cam.along_x").to_string(), tr!("ui.cam.along_y").to_string()];
     let along: Vec<&str> = along.iter().map(String::as_str).collect();
@@ -763,9 +778,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
             if t == StockType::RelativeTube {
                 ui_kit::expr_row(ui, tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter);
             }
-            ui_kit::expr_row(ui, tr!("ui.cam.stock_round_to"), &mut f.round_to);
+            own_row(app, ui, Own::StockRoundTo, tr!("ui.cam.stock_round_to"), &mut f.round_to);
             if t.dovetail() {
-                tenon_rows(ui, f);
+                tenon_rows(app, ui, f);
             }
         }
         _ => {
@@ -783,7 +798,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
             }
             ui_kit::expr_row(ui, tr!("ui.cam.stock_fixed_top"), &mut f.fixed_top);
             if t.dovetail() {
-                tenon_rows(ui, f);
+                tenon_rows(app, ui, f);
             }
         }
     }

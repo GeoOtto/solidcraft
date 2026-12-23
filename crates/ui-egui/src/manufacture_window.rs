@@ -192,7 +192,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
         "cam.setup.create" | "cam.setup.from_template" => {
             let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
-            let shop = shop_defaults(app);
+            let shop = setup_defaults(app);
             let mut form = new_setup_form(app, &p, n).seeded(&app.session.doc, shop);
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
@@ -346,6 +346,12 @@ pub(crate) fn shop_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library
     })();
     SHOP_DEFAULTS.with(|c| *c.borrow_mut() = Some((folder, web_time::Instant::now(), read.clone())));
     read
+}
+
+/// A setup form's starting values: the shop's, with the person's own over them.
+fn setup_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library::shop_defaults::ShopDefaults> {
+    let shop = shop_defaults(app);
+    crate::manufacture_my_defaults::over_shop(&app.session.doc, shop, &app.preferences.cam_my_defaults)
 }
 
 fn import_tools(app: &mut SolveApp) {
@@ -1308,7 +1314,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
         RowAction::EditSetup(id) => {
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
-                let shop = shop_defaults(app);
+                let shop = setup_defaults(app);
                 w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
