@@ -4691,8 +4691,8 @@ fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_tha
     }
 }
 
-/// A [`Slab`] shown by a reader whose walls stand `.1` out and whose sections add `.14`.
-struct SkinnedSlab(Vec<Region2>);
+/// A [`Slab`] shown by a reader whose walls stand this far out and whose sections add `.14`.
+struct SkinnedSlab(Vec<Region2>, f64);
 
 impl solidcraft_cam_toolpath::remaining::Remaining for SkinnedSlab {
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
@@ -4702,7 +4702,7 @@ impl solidcraft_cam_toolpath::remaining::Remaining for SkinnedSlab {
         Some(0.0)
     }
     fn wall_skin(&self) -> f64 {
-        0.1
+        self.1
     }
     fn section_spread(&self, _tol: f64) -> f64 {
         0.14
@@ -4728,9 +4728,35 @@ fn a_contour_pass_that_only_touches_what_the_stocks_reader_adds_is_left_out() {
     let made = |stock: &dyn solidcraft_cam_toolpath::remaining::Remaining| {
         generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, Some(stock), None, Stop::NEVER).unwrap().moves
     };
-    let shown = SkinnedSlab(vec![region(rect(-2.2, -2.2, 62.2, 42.2), vec![])]);
+    let shown = SkinnedSlab(vec![region(rect(-2.2, -2.2, 62.2, 42.2), vec![])], 0.1);
     assert_eq!(made(&shown), made(&Slab(vec![region(rect(-2.0, -2.0, 62.0, 42.0), vec![])])));
     assert!(made(&Slab(shown.0.clone())) != made(&shown), "read as it is shown, the tips are cut");
+}
+
+#[test]
+fn the_last_roughing_pass_before_a_finish_is_cut_where_stock_may_stand() {
+    // Verify Vera, 2026-12-23: three roughing passes and a .010 in finish, the stock shown .02 in
+    // outside what the last roughing pass cuts, less than its reader adds. The finish takes the
+    // wall's whole height at once, so that pass goes round; those farther out cut air and do not.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: passes(0.0, -10.0, 5.0, 1.5),
+        side: Side::Outside,
+        stepovers: 3,
+        finish_passes: 1,
+        finish_stepover: 0.254,
+        tabs: None,
+        entry: None,
+        open_chain: false,
+    };
+    let out = 0.254 + 0.508;
+    let shown = SkinnedSlab(vec![region(rect(-out, -out, 60.0 + out, 40.0 + out), vec![])], 0.4);
+    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, Some(&shown), None, Stop::NEVER).unwrap();
+    let r = tool().diameter / 2.0;
+    let lap = 200.0 + 2.0 * PI * (r + 0.254);
+    let fed = fed_at(&tp, -5.0);
+    assert!((lap - 0.01..lap + 1.0).contains(&fed), "one lap at the first depth: {fed} for {lap}");
 }
 
 /// The moves after the first one 5 mm down to the first one 10 mm down, of a contour round a 60 x

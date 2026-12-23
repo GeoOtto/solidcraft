@@ -263,7 +263,12 @@ pub fn contour_passes_around<K: Regions>(
         // The stock from this depth up to the one above: what stood higher went at the depths
         // above, whose passes are the same.
         let band_top = if i == 0 { remaining.and_then(|r| r.top()).map_or(z_above, |t| t.max(z_above)) } else { z_above };
-        let reach = match remaining.map(|r| stock_reach(kernel, r, z, band_top.max(z), cutter.radius, stop)).transpose() {
+        let read = |r: &dyn Remaining| {
+            // The last roughing pass before a finish leaves it nothing ([`stock_reach`]).
+            let to_finish = if finish.is_empty() { None } else { Some(stock_reach(kernel, r, z, band_top.max(z), cutter.radius, false, stop)?) };
+            Ok::<_, ToolpathError>((stock_reach(kernel, r, z, band_top.max(z), cutter.radius, true, stop)?, to_finish))
+        };
+        let reach = match remaining.map(read).transpose() {
             Ok(reach) => reach,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             Err(why) => {
@@ -287,7 +292,11 @@ pub fn contour_passes_around<K: Regions>(
                 let Some(paths) = paths else { continue };
                 let wall = finish.is_empty() && k + 1 == rough.len();
                 let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
-                let stock = reach.as_ref().filter(|_| !wall).map(|(touch, reach)| clip::InStock { touch, reach, short });
+                let more = rough[k + 1..].iter().any(Option::is_some);
+                let stock = reach.as_ref().filter(|_| !wall).map(|(skinned, to_finish)| {
+                    let (touch, reach) = to_finish.as_ref().filter(|_| !more).unwrap_or(skinned);
+                    clip::InStock { touch, reach, short }
+                });
                 let round = Round {
                     lead_radius: passes.lead_radius,
                     z_above,
@@ -507,22 +516,24 @@ const STOCK_TOL: f64 = 0.1;
 const FLOOR_CUT: f64 = 1e-3;
 
 /// The tool centres where a tool of radius `radius` could touch `remaining` in the band
-/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more. Material no
-/// deeper than the stock's own excess (its skin and what a section adds) may not be there, so it is
-/// not a touch: a pass goes round no corner in the air, and the next one takes what there was.
+/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more. With `skin`,
+/// material no deeper than the stock's own excess (its skin and what a section adds) is not a touch,
+/// as it may not be there: a pass goes round no corner in the air, and the roughing pass after it
+/// takes what there was. A finish takes the wall's whole height at once, so nothing is left to it.
 fn stock_reach<K: Regions>(
     kernel: &K,
     remaining: &dyn Remaining,
     low: f64,
     high: f64,
     radius: f64,
+    skin: bool,
     stop: Stop,
 ) -> Result<(Vec<Region2>, Vec<Region2>), ToolpathError> {
     let section = section_of(remaining, (low + FLOOR_CUT).min(high), high, STOCK_TOL)?;
     if section.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let skin = crate::rough3d::wall_skin_allowed(remaining.wall_skin(), remaining.section_spread(STOCK_TOL));
+    let skin = if skin { crate::rough3d::wall_skin_allowed(remaining.wall_skin(), remaining.section_spread(STOCK_TOL)) } else { 0.0 };
     let touch = grown(kernel, &section, (radius - skin).max(0.5 * radius))?;
     stop.check()?;
     Ok((touch, grown(kernel, &section, radius + STOCK_MARGIN)?))
