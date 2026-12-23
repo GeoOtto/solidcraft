@@ -379,16 +379,15 @@ fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mu
         (false, _) => tr!("ui.print_rows.units_in"),
     };
     let scan = print["rows"].as_array().is_some_and(|r| r.iter().any(|r| r["scan"] == true));
-    ui.horizontal_wrapped(|ui| {
-        ui_kit::text(ui, text, ui_kit::Text::Note("print_rows_units"));
-        if scan {
-            return;
-        }
+    // The line and its press one under the other, as the zero's are: beside each other a long line
+    // pushes the press out of a narrow panel.
+    ui_kit::text(ui, text, ui_kit::Text::Note("print_rows_units"));
+    if !scan {
         let (label, units) = if metric { (tr!("ui.print_rows.read_in_in"), "in") } else { (tr!("ui.print_rows.read_in_mm"), "mm") };
         if tip(ui_kit::icon_label_action(ui, label, Some("refresh"), !busy, false), tr!("ui.print_rows.read_in_tip")).clicked() {
             *ask = Some(Ask::ReadIn { plane, units });
         }
-    });
+    }
     let kept = print["rows"].as_array().into_iter().flatten().filter(|r| r["state"] == "accepted" && r["read_in"].is_string()).count();
     if kept > 0 {
         let count = kept.to_string();
