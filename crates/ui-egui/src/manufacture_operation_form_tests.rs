@@ -1835,7 +1835,7 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     let dir = std::env::temp_dir().join(format!("solidcraft-drill-r-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("r.nc");
-    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
+    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "machine": "haas-vf-2ss", "program_number": 1}));
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     // The setup's zero is the stock's top, 1 mm (.0394 in) over the hole: R is .25 in over the hole.
