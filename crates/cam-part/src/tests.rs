@@ -1477,3 +1477,104 @@ fn a_counterbore_cut_a_hair_past_its_floor_or_wall_is_cleared_whole() {
         assert!(!run(into, down).events.is_empty(), "{into} {down}");
     }
 }
+
+/// Parts of every kind of face, each one body.
+fn parts_of_every_face() -> Vec<(&'static str, solidcraft_kernel::Body)> {
+    use solidcraft_kernel::build::{loft, sphere};
+    use solidcraft_math::{Loop2, Plane, PlaneGeom};
+    let block = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 20.0)).unwrap();
+    let square = Loop2::polygon(&[Vec2::new(-20.0, -20.0), Vec2::new(20.0, -20.0), Vec2::new(20.0, 20.0), Vec2::new(-20.0, 20.0)]);
+    vec![
+        ("fillet", solidcraft_kernel::fillet_radii(&block, &[(Vec3::new(40.0, 15.0, 20.0), 5.0)]).unwrap()),
+        ("round", cylinder(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 12.0, 20.0).unwrap()),
+        ("hollow", {
+            let hole = cylinder(Vec3::new(15.0, 15.0, 8.0), Vec3::new(0.0, 0.0, 1.0), 6.0, 20.0).unwrap();
+            solidcraft_kernel::boolean(&block, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+        }),
+        ("cut ball", solidcraft_kernel::boolean(&sphere(Vec3::ZERO, 12.0).unwrap(), &block, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()),
+        ("loft", loft(&[(Plane::XY, square), (Plane::XY.offset(40.0), Loop2::circle(Vec2::ZERO, 10.0))]).unwrap()),
+    ]
+}
+
+#[test]
+fn a_part_with_a_face_left_bare_measures_as_with_all_its_facets() {
+    let (chord, gate) = (0.00125, 0.01);
+    let mut dice = Dice(39);
+    for (name, body) in parts_of_every_face() {
+        let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+        let whole = crate::FacetSolid::from_part(solid(), chord, gate).unwrap();
+        assert_eq!(whole.bare_faces(), 0);
+        let (lo, hi) = whole.bounds();
+        let size = hi - lo;
+        for face in 0..body.face_count() {
+            let part = crate::FacetSolid::with_bare_faces(solid(), chord, gate, &[face]).unwrap_or_else(|e| panic!("{name} face {face}: {e}"));
+            assert_eq!(part.bare_faces(), 1);
+            let (mut asked, mut told) = (0, 0);
+            for k in 0..600 {
+                // Anywhere round the part, and hard against its surface.
+                let at = |d: &mut Dice, a: f64, l: f64| d.between(a - 0.2 * l, a + 1.2 * l);
+                let mut p = Vec3::new(at(&mut dice, lo.x, size.x), at(&mut dice, lo.y, size.y), at(&mut dice, lo.z, size.z));
+                if k % 2 == 0 {
+                    let near = body.closest_to_point(&(0..body.face_count()).collect::<Vec<_>>(), &[], [p.x, p.y, p.z]).unwrap().unwrap().to;
+                    p = Vec3::new(near[0], near[1], near[2]) + dice.unit() * dice.between(0.0, 0.08);
+                }
+                let (truth, slack) = whole.mesh_distance(p);
+                let (low, high) = part.between(p);
+                assert!(
+                    low <= truth + slack / 2.0 + 1e-9 && truth - slack / 2.0 <= high + 1e-9,
+                    "{name} face {face} {p:?}: {truth} not in {low}..{high}"
+                );
+                asked += usize::from(part.asks_the_exact_part(p));
+                told += 1;
+                // A gouge is one on both, and as deep.
+                let (got, want) = (part.signed_distance(p).unwrap(), whole.signed_distance(p).unwrap());
+                assert_eq!(got < -gate, want < -gate, "{name} face {face} {p:?}: {got} not {want}");
+                assert!(got >= -gate || (got - want).abs() <= slack + 1e-4, "{name} face {face} {p:?}: {got} deep, not {want}");
+                // A tool said to be clear of the part is (its facets come nowhere in it).
+                let (axis, r, h) = (dice.unit(), dice.between(0.1, 6.0), dice.between(0.5, 30.0));
+                if let Some(Ok(true)) = part.misses_cylinder(p, axis, 0.0, h, r) {
+                    for _ in 0..20 {
+                        let side = axis.cross(dice.unit());
+                        let q = p + axis * dice.between(0.0, h) + side.normalized().unwrap_or(axis) * (dice.next() * r);
+                        if (q - p).dot(axis) <= h {
+                            assert!(whole.mesh_distance(q).0 > 0.0, "{name} face {face}: {q:?} is in the part");
+                        }
+                    }
+                }
+            }
+            println!("{name} face {face}: the exact part asked at {asked} of {told}");
+        }
+    }
+}
+
+#[test]
+fn a_check_on_a_part_with_a_bare_face_finds_what_it_finds_with_all_its_facets() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    // 0.5 into the plate, so the two join along the boss's round.
+    let boss = cylinder(Vec3::new(57.0, 56.0, 17.5), Vec3::Z, 20.0, 12.5).unwrap();
+    let body = solidcraft_kernel::boolean(&plate, &boss, solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+    let whole = crate::FacetSolid::from_part(solid(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let tool = flat(6.35);
+    let moves = |t: &Toolpath, on: &dyn Obstacle| {
+        let began = std::time::Instant::now();
+        let r = check_part(t, &tool, Some(on), None, &opts).unwrap();
+        (r.events.iter().map(|e| e.move_index).collect::<Vec<_>>(), r.cells_searched, began.elapsed())
+    };
+    for (into, degrees) in [(0.0, 90.0), (0.05, 6.0)] {
+        let t = round_the_boss(18.0, into, degrees);
+        let want = moves(&t, &whole);
+        assert_eq!(want.0.is_empty(), into == 0.0, "{:?}", want.0);
+        println!("{into} into the boss: all facets {} cells {:?}", want.1, want.2);
+        for face in 0..body.face_count() {
+            let part = crate::FacetSolid::with_bare_faces(solid(), opts.tolerance / 8.0, opts.tolerance, &[face]).unwrap();
+            let got = moves(&t, &part);
+            println!("  face {face} bare: {} cells {:?}", got.1, got.2);
+            // Clear of it, each tool position is still cleared whole, not cell by cell.
+            assert!(into > 0.0 || got.1 < 2_000, "face {face} bare: {} cells", got.1);
+            assert_eq!(got.0, want.0, "{into} into the boss, face {face} bare");
+        }
+    }
+}

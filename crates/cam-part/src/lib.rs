@@ -326,6 +326,15 @@ impl PartSolid {
         Some(ask)
     }
 
+    /// How far `p` is from the faces `faces` of body `member`, as the kernel solves it; `None`
+    /// when it cannot.
+    pub(crate) fn member_distance(&self, member: usize, faces: &[usize], p: Vec3) -> Option<f64> {
+        let m = self.members.get(member)?;
+        let lease = self.lease().ok()?;
+        let near = lease.body(member, m).closest_to_point(faces, &[], [p.x, p.y, p.z]).ok()??;
+        near.distance.is_finite().then_some(near.distance)
+    }
+
     /// The part as if its bodies were modelled to `mm` (an imported STEP's tolerance), its
     /// faces meeting at their edges only to within that: tests only.
     #[cfg(test)]
