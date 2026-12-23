@@ -2280,8 +2280,6 @@ mod tests {
         }
     }
 
-    /// The in-process stock is yellow in both themes, apart from the blue the toolpath is drawn
-    /// in (George, 2026-12-09: "the blue blends in with the toolpath").
     /// George, 2026-12-23: "i think the light blue is too light for toolpaths".
     #[test]
     fn cutting_moves_are_a_deep_blue_in_both_themes() {
@@ -2296,6 +2294,8 @@ mod tests {
         }
     }
 
+    /// The in-process stock is yellow in both themes, apart from the blue the toolpath is drawn
+    /// in (George, 2026-12-09: "the blue blends in with the toolpath").
     #[test]
     fn cam_stock_is_yellow_and_apart_from_the_toolpath_in_both_themes() {
         for t in [Tokens::light(), Tokens::dark()] {
