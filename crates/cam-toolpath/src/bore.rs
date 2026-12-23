@@ -120,6 +120,20 @@ pub fn first_edge(r: f64, corner: f64) -> f64 {
     r + (0.95 * flat).max(0.5 * r)
 }
 
+/// The edge radius of the first ring cut from solid on the way to `end`, rings `step` apart: the
+/// widest that still cuts the centre ([`first_edge`]) when that is the wall and no finishing
+/// passes are asked for, so one ring clears the hole. Otherwise no wider than leaves the same
+/// number of rings after it, for the shorter way round, and never under half the tool's radius
+/// out (SurfCAM row 236: a .4331 hole's first helix would be .089 in out where .047 does).
+fn first_ring(end: f64, step: f64, r: f64, corner: f64, finishing: u32) -> f64 {
+    let widest = first_edge(r, corner);
+    if widest >= end {
+        return if finishing > 1 { 1.5 * r } else { widest };
+    }
+    let after = ((end - widest) / step).ceil().max(1.0);
+    (end - after * step + 1e-9).clamp(1.5 * r, widest)
+}
+
 /// The edge radii of `count` rings counted in from `end` at `step`, in cutting order (inside
 /// out), the last span split into `finishing` equal steps. Rings that would cut nothing (within
 /// the radius `open` already there) or have no orbit for a tool of radius `r` are left off; the
@@ -173,8 +187,7 @@ fn inside_edges(end: f64, pilot: Option<f64>, spec: &BoreSpec, tool: &Tool, step
         // the first ring is as wide as still cuts the centre. Where that is the wall it is
         // the only one, unless finishing passes are asked for.
         None => {
-            let first =
-                if spec.finishing_passes > 1 && first_edge(r, tool.corner_radius) >= end { 1.5 * r } else { first_edge(r, tool.corner_radius) };
+            let first = first_ring(end, step, r, tool.corner_radius, spec.finishing_passes);
             if first >= end {
                 vec![end]
             } else {
