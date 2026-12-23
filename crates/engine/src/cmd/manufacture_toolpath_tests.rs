@@ -4785,6 +4785,7 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     }
     let wall = |s: &Session, r: f64| face_named(s, move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-6));
     let (far, near) = (wall(&s, 4.0), wall(&s, 2.0));
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 16.0).abs() < 1e-9));
     let mut tools = [tool_of("wide", 7, "drill", 5.0), tool_of("narrow", 8, "drill", 4.0), tool_of("small", 9, "flat_end_mill", 4.0)];
     for t in &mut tools[..2] {
         t["tip_angle"] = json!(118.0_f64.to_radians());
@@ -4804,8 +4805,11 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
         k["strategy"] = json!(strategy);
         k["passes"]["stepover"] = json!(2.0);
         k["passes"]["bottom"] = json!(10.0);
-        if strategy == "parallel3d" {
-            k["angle"] = json!(0.0);
+        match strategy {
+            "parallel3d" => k["angle"] = json!(0.0),
+            "steep_shallow3d" => k["slope"] = json!(30f64.to_radians()),
+            "flow3d" | "blend3d" => k["faces"] = json!([top]),
+            _ => {}
         }
         k
     };
@@ -4822,7 +4826,8 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     let rest = add_op_with(&mut s, &setup, "small", boss_rough(true));
     let parallel = add_op(&mut s, &setup, finish("parallel3d"));
     let contour = add_op(&mut s, &setup, finish("contour3d"));
-    let all = [&unmade, &wide, &deep, &first, &drilled, &rest, &parallel, &contour].map(Clone::clone);
+    let [steep, flow, blend] = ["steep_shallow3d", "flow3d", "blend3d"].map(|k| add_op(&mut s, &setup, finish(k)));
+    let all = [&unmade, &wide, &deep, &first, &drilled, &rest, &parallel, &contour, &steep, &flow, &blend].map(Clone::clone);
 
     // The toolpaths kept now, and those the finishing ones were fed from.
     let made = |s: &mut Session| {
@@ -4847,16 +4852,17 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     let only_fed = |a: &(Arc<Toolpath>, Option<Arc<Unfed>>), b: &(Arc<Toolpath>, Option<Arc<Unfed>>)| {
         a.1.as_ref().zip(b.1.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
     };
-    let (d, r, p, c) = (4, 5, 6, 7);
+    let (d, r, finishers) = (4, 5, 6..11);
+    let every = || [d, r].into_iter().chain(finishers.clone());
 
     let one = made(&mut s);
-    assert!([one[d].0.moves.len(), one[r].0.moves.len(), one[p].0.moves.len(), one[c].0.moves.len()].iter().all(|n| *n > 0));
+    assert!(every().all(|i| !one[i].0.moves.is_empty()));
     fresh(&mut s, &one, "as first made");
 
     // Another feed: the same stock, everything after it kept.
     run(&mut s, "cam.operation.update", json!({"operation": deep, "cutting_feed": 321.0}));
     let fed = made(&mut s);
-    assert!([d, r, p, c].iter().all(|&i| kept(&one[i], &fed[i])), "a feed leaves the same stock");
+    assert!(every().all(|i| kept(&one[i], &fed[i])), "a feed leaves the same stock");
     fresh(&mut s, &fed, "another feed");
 
     // Deeper, away from the drill and under all the rest roughing reads.
@@ -4864,7 +4870,7 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     let deeper = made(&mut s);
     assert!(kept(&fed[d], &deeper[d]), "the drill's own hole is as it was");
     assert!(kept(&fed[r], &deeper[r]), "the rest roughing's levels are as they were");
-    assert!(only_fed(&fed[p], &deeper[p]) && only_fed(&fed[c], &deeper[c]));
+    assert!(finishers.clone().all(|i| only_fed(&fed[i], &deeper[i])), "the finishing passes are only fed again");
     fresh(&mut s, &deeper, "bored deeper");
 
     // A wider drill on the very same path: more is cut, still away from the other hole.
@@ -4876,11 +4882,26 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     assert!(kept(&deeper[d], &wider[d]));
     fresh(&mut s, &wider, "a wider drill");
 
+    // Over the other hole: its drill has less to go through now, and is made again.
+    run(&mut s, "cam.operation.update", json!({"operation": wide, "kind": drill(&near)}));
+    let moved = made(&mut s);
+    assert!(*moved[d].0 != *wider[d].0, "the drill starts down the hole already there");
+    fresh(&mut s, &moved, "the wide drill over the other hole");
+    // And run after it: the hole is whole again when it comes.
+    run(&mut s, "cam.operation.move", json!({"operation": wide}));
+    let after = made(&mut s);
+    assert!(*after[d].0 != *moved[d].0, "the order counts");
+    fresh(&mut s, &after, "in another order");
+    run(&mut s, "cam.operation.move", json!({"operation": wide, "before": deep}));
+    run(&mut s, "cam.operation.update", json!({"operation": wide, "kind": drill(&far)}));
+    let put_back = made(&mut s);
+    assert!(every().all(|i| *put_back[i].0 == *wider[i].0), "put back as it was");
+
     // The operation nothing could be made for renamed: those that name it name it as it is now.
     run(&mut s, "cam.operation.update", json!({"operation": unmade, "name": "Another name"}));
     let renamed = made(&mut s);
     let names = |t: &Toolpath| t.findings.iter().any(|f| matches!(&f.kind, FindingKind::RestSkipped { operation, .. } if operation == "Another name"));
-    assert!([d, r, p, c].iter().all(|&i| names(&renamed[i].0)));
+    assert!(every().all(|i| names(&renamed[i].0)));
     fresh(&mut s, &renamed, "renamed");
 
     // The roughing switched off: material stands over the drill again.
@@ -4895,5 +4916,5 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
     assert!(start(&over) > start(&renamed[d].0) + 1.0, "{} over {}", start(&over), start(&renamed[d].0));
     switch(&mut s, false);
     let back = made(&mut s);
-    assert!([d, r, p, c].iter().all(|&i| *back[i].0 == *renamed[i].0), "back as it was");
+    assert!(every().all(|i| *back[i].0 == *renamed[i].0), "back as it was");
 }
