@@ -276,24 +276,14 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
 /// round it stands as a post the next tool runs into (SurfCAM round part, 2026-12-23). Only where
 /// the part itself stands above the floor (a boss, an island) is kept. A round hole open at the
 /// floor's edge (half in a wall) is a bite out of the outline: its disc is cleared too, up to the
-/// wall.
+/// wall, and nothing beyond it (Verify Vera, 2026-12-23: a curved slot's inner side is such an arc
+/// round whatever its middle holds).
 fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Vec<Region2>, String> {
+    use solidcraft_math::prelude::*;
     let mut regions = floor(frame, b, face, reference)?;
     // An outline runs with its area on the left, so an arc turning right bites into it.
-    let bites = |r: &Region2| -> Vec<Region2> {
-        let mut found: Vec<Region2> = Vec::new();
-        for s in &r.outer.segs {
-            if let Seg2::Arc { center, radius, sweep, .. } = *s
-                && sweep < 0.0
-            {
-                let disc = Region2 { outer: Loop2::circle(center, radius), holes: Vec::new() };
-                if !found.iter().any(|f| same_loop(f, &disc)) {
-                    found.push(disc);
-                }
-            }
-        }
-        found
-    };
+    let bites =
+        |r: &Region2| -> Vec<Seg2> { r.outer.segs.iter().filter(|s| matches!(s, Seg2::Arc { sweep, .. } if *sweep < 0.0)).copied().collect() };
     if regions.iter().all(|r| r.holes.is_empty() && bites(r).is_empty()) {
         return Ok(regions);
     }
@@ -303,12 +293,26 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
     // Nothing of the part above the floor at all reads as an empty section.
     let above = section_clear(frame, b, &[at + up, at + 3.0 * up, at + 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?;
     let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
+    // The holes of the part just below the floor, read only where an outline is bitten into.
+    let below = match regions.iter().all(|r| bites(r).is_empty()) {
+        true => Vec::new(),
+        false => section_clear(frame, b, &[at - up, at - 3.0 * up, at - 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?,
+    };
     let mut out = Vec::with_capacity(regions.len());
     for mut region in regions.drain(..) {
         let mut standing = Vec::new();
-        let mut open = bites(&region);
-        if !open.is_empty() && !above.is_empty() {
-            open = cut(&open, &above, solidcraft_kernel_api::BoolOp::Cut)?;
+        let mut open: Vec<Region2> = Vec::new();
+        for arc in bites(&region) {
+            let Seg2::Arc { center, radius, .. } = arc else { continue };
+            if !below.iter().flat_map(|r| &r.holes).any(|lp| fills_disc(lp, center, radius)) {
+                continue;
+            }
+            let disc = [Region2 { outer: Loop2::circle(center, radius), holes: Vec::new() }];
+            let pieces = if above.is_empty() { disc.to_vec() } else { cut(&disc, &above, solidcraft_kernel_api::BoolOp::Cut)? };
+            // What the wall parts from the floor is not the floor's.
+            open.extend(
+                pieces.into_iter().filter(|p| matches!(Solidcore.region_place(p, arc.mid()), Ok(RegionPlace::Inside | RegionPlace::Boundary))),
+            );
         }
         for lp in std::mem::take(&mut region.holes) {
             let Some(segs) = lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() else {
@@ -340,6 +344,16 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
         out.extend(area);
     }
     Ok(out)
+}
+
+/// Whether the hole `lp` is the round one of `radius` about `center`, or most of it (a chamfered
+/// mouth, a flat).
+fn fills_disc(lp: &Loop2, center: Vec2, radius: f64) -> bool {
+    use solidcraft_math::prelude::*;
+    let near = 1e-2;
+    !lp.segs.is_empty()
+        && lp.segs.iter().all(|s| [s.start(), s.mid()].iter().all(|p| p.dist(center) <= radius + near))
+        && Region2 { outer: lp.clone(), holes: Vec::new() }.area().abs() >= 0.5 * std::f64::consts::PI * radius * radius
 }
 
 /// Whether `region` lies in `other`: a lower floor picked beside the one it opens in, which already
@@ -410,7 +424,8 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
     for reference in faces {
         // A pick that could not be read is already named in red.
         let Ok((b, face)) = locate(st, &setup.part_bodies, reference, RefKind::Face) else { continue };
-        let Ok(regions) = cleared_floor(frame, b, face, reference) else { continue };
+        // From outside the picks are the part that stays, read as they are.
+        let Ok(regions) = (if outside { floor(frame, b, face, reference) } else { cleared_floor(frame, b, face, reference) }) else { continue };
         for region in &regions {
             let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
             if (!left.most && kept_off) || (outside && !walls_beside(frame, b, face, region)) {
@@ -1260,8 +1275,11 @@ fn geometry(
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
+            // From outside the picks are the part that stays: filling their holes and inside
+            // corners would leave stock there (Verify Vera, 2026-12-23).
+            let read = if from_outside { floor } else { cleared_floor };
             for reference in faces {
-                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((cleared_floor(frame, b, i, reference)?, b, i))) {
+                match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((read(frame, b, i, reference)?, b, i))) {
                     Ok((regions, b, i)) => {
                         // From outside reads the picks as the part that stays: a floor closed in
                         // by the part's own walls (a counterbore's) is no part outline, and the
