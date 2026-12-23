@@ -1826,6 +1826,31 @@ fn a_face_that_comes_down_over_the_stock_says_so() {
     assert_eq!([said(None), said(Some(1.0)), said(Some(0.99)), said(Some(0.0))], [0, 0, 1, 1]);
 }
 
+/// A picked face smaller than the stock (Verify Vera): the passes run past the pick, but the tool
+/// comes down over the stock beside it, and that is said. Past the stock's edge by half the tool,
+/// or above everything the stock holds, nothing is.
+#[test]
+fn a_picked_face_smaller_than_the_stock_says_the_tool_comes_down_on_it() {
+    const IN: f64 = 25.4;
+    let said = |x0: f64, extension: f64, bottom: f64| {
+        let mut su = setup();
+        su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [6.0 * IN, 3.0 * IN, 0.0], tenon: None };
+        let mut mill = tool();
+        (mill.diameter, mill.shaft_diameter) = (2.0 * IN, 2.0 * IN);
+        let top = bottom + 0.1 * IN;
+        let passes = Passes { retract_height: top + 0.2 * IN, clearance_height: top + 0.6 * IN, ..passes(top, bottom, 0.05 * IN, 1.4 * IN) };
+        let ends = Some(solidcraft_cam_model::FaceEnds { extension: extension * IN, arc_radius: 0.0 });
+        let geo = Geometry { regions: vec![region(rect(x0 * IN, 0.0, 6.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
+        let tp = generate_with(&K, &su, &op(Strategy::Face { passes, ends }), &mill, &geo, None, None, Stop::NEVER).unwrap();
+        let notes = tp.findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.as_str()) } else { None });
+        notes.filter(|t| t.contains("smaller than the stock")).map(|t| t.contains("short of")).collect::<Vec<_>>()
+    };
+    assert_eq!(said(2.0, 1.1, -0.1 * IN), [true], "down on solid stock");
+    assert_eq!(said(0.5, 1.1, -0.1 * IN), [false], "its edge over the stock");
+    assert!(said(0.05, 1.1, -0.1 * IN).is_empty() && said(0.0, 1.1, -0.1 * IN).is_empty());
+    assert!(said(2.0, 1.1, 0.0).is_empty(), "nothing stands there");
+}
+
 /// A width of a whole number of stepovers: the last row still hangs over the far edge, so stock
 /// a hair over size keeps no fin there, and no row is added. As wide as one stepover, one row.
 #[test]
