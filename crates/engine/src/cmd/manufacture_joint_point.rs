@@ -11,7 +11,7 @@ use solidcraft_doc::manufacture::model::{Frame, Setup, Vec3 as Point, Wcs};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::manufacture::from_wcs;
-use super::manufacture_fixture_edit::{Picked, face_corners, flat_face, hole_axis, hole_down_to, pick_on};
+use super::manufacture_fixture_edit::{Picked, face_corners, flat_face, hole_axis, hole_down_to, is_hole, pick_on};
 use super::manufacture_fixture_solids::{design_to_wcs, read_model_for_picture};
 use crate::schema::manufacture_fixtures::FaceRef;
 
@@ -86,7 +86,7 @@ pub fn joint_from_click(setup: &Setup, stock_box: Option<StockBox>, folder: &Pat
     let seen = back.vector(along);
     let seen = [seen.x, seen.y, seen.z];
     // A click down a hole means the hole, whatever is at its bottom.
-    let down = if hit.surface == "round" { Some(hit.face) } else { hole_down_to(body, hit.face, hit.point, seen) };
+    let down = if hit.surface == "round" { Some(hit.face).filter(|f| is_hole(body, *f)) } else { hole_down_to(body, hit.face, hit.point, seen) };
     let face = FaceRef { body: hit.body.clone(), face: down.unwrap_or(hit.face) };
     let (middle, off) = match hit.surface {
         _ if down.is_some() => {
