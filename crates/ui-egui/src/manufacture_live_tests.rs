@@ -495,4 +495,16 @@ fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
         turn_to(&mut h, StrategyChoice::Face);
         wait_shown(&mut h);
     }
+
+    // With live updates off the form makes none, and the saved one goes and comes back the same.
+    h.app.manufacture.as_mut().unwrap().live_on = false;
+    let saved_drawn = |h: &mut Harness| {
+        h.frame();
+        crate::manufacture_toolpath_view::drawn_toolpaths(&h.app, &h.ctx).iter().any(|t| t.operation == op.id)
+    };
+    assert!(saved_drawn(&mut h));
+    turn_to(&mut h, StrategyChoice::Drill);
+    assert!(!saved_drawn(&mut h), "the saved Face is not drawn for a Drill");
+    turn_to(&mut h, StrategyChoice::Face);
+    assert!(saved_drawn(&mut h));
 }
