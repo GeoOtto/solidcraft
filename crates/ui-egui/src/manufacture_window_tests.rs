@@ -508,7 +508,9 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let ops: Vec<String> = (0..4)
         .map(|_| {
-            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": {"stepover": 6.0, "stepdown": 1.0, "top": 25.4, "bottom": 24.4}});
+            let passes = json!({"top": 25.4, "bottom": 24.4, "stepdown": 1.0, "stepover": 6.0, "radial_stock_to_leave": 0.0,
+                "axial_stock_to_leave": 0.0, "clearance_height": 45.0, "retract_height": 35.0, "ramp_angle": null, "lead_radius": 0.0});
+            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
             let p = json!({"setup": setup, "tool": "em", "kind": kind, "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
             h.app.run("cam.operation.create", p).unwrap()["operation"].as_str().unwrap().to_string()
         })
