@@ -18,6 +18,7 @@ use solidcraft_doc::display_units::{length_number, unit_scale};
 use solidcraft_doc::ids::ObjectId;
 use solidcraft_doc::manufacture::model::{Setup, Stock};
 use solidcraft_doc::{FeatureKind, ModelBody, ModelState};
+use solidcraft_kernel::probe::probe;
 use solidcraft_kernel::{FaceSurface, axes, face_surface};
 use solidcraft_kernel_api::Vec3;
 
@@ -197,10 +198,13 @@ fn copied_from(s: &Session, body: &str) -> Option<String> {
 
 /// Whether the metal is outside this round face (a hole) rather than inside it (a boss).
 fn is_hole(b: &ModelBody, face: usize, on: Vec3, origin: Vec3, axis: Vec3) -> Option<bool> {
-    let n = b.body.face_normal_at(face, on).ok().flatten()?;
+    Some(faces_axis(b.body.face_normal_at(face, on).ok().flatten()?, on, origin, axis))
+}
+
+/// Whether the way out of the metal, `n`, at `on` is toward the axis: the inside of a hole.
+fn faces_axis(n: Vec3, on: Vec3, origin: Vec3, axis: Vec3) -> bool {
     let d = on - origin;
-    let out = d - axis * d.dot(axis);
-    Some(n.dot(out) < 0.0)
+    n.dot(d - axis * d.dot(axis)) < 0.0
 }
 
 fn on_axis(p: Vec3, origin: Vec3, axis: Vec3) -> bool {
@@ -650,86 +654,112 @@ pub fn short_of_part(s: &Session, copies: &[String]) -> Vec<ShortFace> {
     let mut out = Vec::new();
     for copy in copies {
         let Some((part, copy)) = copied_from(s, copy).and_then(|p| Some((st.body(&p)?, st.body(copy)?))) else { continue };
-        let theirs: Vec<(FaceSurface, usize)> =
-            (0..part.body.face_count()).filter_map(|i| face_surface(&part.body, i).map(|f| (f, i))).collect();
-        let names = solidcraft_doc::naming::face_names(copy);
-        for (index, spot) in solidcraft_doc::naming::face_spots(copy).into_iter().enumerate() {
-            let (Some(spot), Some(name)) = (spot, names.get(index)) else { continue };
-            let Some(n) = copy.body.face_normal_at(index, spot.point).ok().flatten() else { continue };
-            let surface = face_surface(&copy.body, index);
-            if surface.as_ref().is_none_or(|own| !unmoved(part, &theirs, own, spot.point, n)) {
-                let face = Picked { body: copy.name.clone(), name: name.clone(), index, point: spot.point, surface };
-                out.extend(short_face(part, copy, &theirs, &face, n));
-            }
+        for found in out_past(part, copy, &round_and_flat(copy)) {
+            out.extend(short_face(part, copy, found));
         }
     }
     out
 }
 
-/// Whether the part has a face where the copy's face `own` is at `p`, looking the same way (`n`).
-fn unmoved(part: &ModelBody, theirs: &[(FaceSurface, usize)], own: &FaceSurface, p: Vec3, n: Vec3) -> bool {
-    theirs.iter().any(|(f, i)| {
-        let same = match (own, f) {
-            (FaceSurface::Plane { .. }, FaceSurface::Plane { normal, point }) => {
-                along(normal.vec(), n) && (*point - p).dot(n).abs() <= NO_MOVE
-            }
-            (FaceSurface::Cylinder { origin, axis, radius }, FaceSurface::Cylinder { origin: o, axis: a, radius: r }) => {
-                (radius - r).abs() <= NO_MOVE && along(a.vec(), axis.vec()) && on_axis(*o, *origin, axis.vec())
-            }
-            _ => false,
+/// A flat or round face of a copy: where it is, and the way out of the metal there.
+struct CopyFace {
+    index: usize,
+    point: Vec3,
+    n: Vec3,
+    surface: FaceSurface,
+}
+
+/// The copy's flat and round faces, read in one kernel session: a session costs several times
+/// what a question in it does.
+fn round_and_flat(copy: &ModelBody) -> Vec<CopyFace> {
+    let spots: Vec<(usize, Vec3, FaceSurface)> = solidcraft_doc::naming::face_spots(copy)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, spot)| spot.and_then(|spot| Some((i, spot.point, spot.surface?))))
+        .filter(|(_, _, f)| matches!(f, FaceSurface::Plane { .. } | FaceSurface::Cylinder { .. }))
+        .collect();
+    probe(&copy.body, "casting faces", |k| {
+        let read = |(index, point, surface): (usize, Vec3, FaceSurface)| {
+            let n = Vec3::from(k.outward_normal(index, point.into())?).normalized()?;
+            Some(CopyFace { index, point, n, surface })
         };
-        same && part.body.face_normal_at(*i, p).ok().flatten().is_some_and(|m| m.dot(n) > 1.0 - SAME_SIZE)
+        spots.into_iter().filter_map(read).collect()
+    })
+    .unwrap_or_default()
+}
+
+/// One of the copy's faces with the part's faces that lie out past it, looking the same way: how
+/// far out, and a round one's diameter. Nearest first.
+struct Past<'a> {
+    face: &'a CopyFace,
+    theirs: Vec<(f64, Option<f64>)>,
+}
+
+/// The copy's faces that are not where the part has them, with the part's faces past each.
+fn out_past<'a>(part: &ModelBody, copy: &ModelBody, faces: &'a [CopyFace]) -> Vec<Past<'a>> {
+    let theirs: Vec<(usize, FaceSurface)> = (0..part.body.face_count()).filter_map(|i| face_surface(&part.body, i).map(|f| (i, f))).collect();
+    probe(&part.body, "casting against the part", |k| {
+        let mut out = Vec::new();
+        for face in faces {
+            let mut there: Vec<(usize, f64, Option<f64>)> = theirs.iter().filter_map(|(i, f)| past(face, f).map(|(by, d)| (*i, by, d))).collect();
+            there.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut looks_the_same_way = |i: usize, by: f64| {
+                let n = k.outward_normal(i, (face.point + face.n * by).into());
+                n.and_then(|n| Vec3::from(n).normalized()).is_some_and(|n| n.dot(face.n) > 1.0 - SAME_SIZE)
+            };
+            if there.iter().any(|(i, by, _)| by.abs() <= NO_MOVE && looks_the_same_way(*i, *by)) {
+                continue;
+            }
+            there.retain(|(i, by, _)| *by > SHORT && looks_the_same_way(*i, *by));
+            if !there.is_empty() {
+                out.push(Past { face, theirs: there.into_iter().map(|(_, by, d)| (by, d)).collect() });
+            }
+        }
+        out
+    })
+    .unwrap_or_else(|e| {
+        log::warn!("{} is not held against the part: {e}", copy.name);
+        Vec::new()
     })
 }
 
-/// How far the part stands out past the copy's `face`, along `n`: out of the casting's metal
-/// there, to where the part has the same face.
-fn short_face(part: &ModelBody, copy: &ModelBody, theirs: &[(FaceSurface, usize)], face: &Picked, n: Vec3) -> Option<ShortFace> {
-    let stands_out = |by: f64| {
-        let halfway = face.point + n * (by / 2.0);
-        part.body.contains(halfway) && !copy.body.contains(halfway)
-    };
-    // The nearest of the part's faces that lies that far out and looks the same way.
-    let faces_there = |i: usize, by: f64| {
-        let at = face.point + n * by;
-        part.body.face_normal_at(i, at).ok().flatten().is_some_and(|m| m.dot(n) > 1.0 - SAME_SIZE)
-            && !part.body.contains(at + n * (SHORT / 2.0))
-    };
-    let nearest = |found: Vec<(f64, f64)>| found.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
-    let named = |kind: &str, side: Option<String>, diameter: Option<f64>, by: f64| ShortFace {
-        face: format_geometry_ref(&face.body, &face.name),
-        kind: kind.to_string(),
-        side,
-        diameter,
-        by,
-    };
-    match face.surface? {
-        FaceSurface::Plane { .. } => {
-            let there = theirs.iter().filter_map(|(f, i)| match f {
-                FaceSurface::Plane { normal, point } if along(normal.vec(), n) => {
-                    let by = (*point - face.point).dot(n);
-                    (by > SHORT && faces_there(*i, by) && stands_out(by)).then_some((by, 0.0))
-                }
-                _ => None,
-            });
-            let (by, _) = nearest(there.collect())?;
-            let side = [(n.x, "X"), (n.y, "Y"), (n.z, "Z")].into_iter().find(|(c, _)| c.abs() > 1.0 - SAME_SIZE);
-            Some(named("flat", side.map(|(c, a)| format!("{}{a}", if c > 0.0 { "+" } else { "-" })), None, by))
+/// How far out of the copy's `face` the part's surface `theirs` is, when it is the same kind of
+/// surface the same way round, and a round one's diameter.
+fn past(face: &CopyFace, theirs: &FaceSurface) -> Option<(f64, Option<f64>)> {
+    match (&face.surface, theirs) {
+        (FaceSurface::Plane { .. }, FaceSurface::Plane { normal, point }) if along(normal.vec(), face.n) => {
+            Some(((*point - face.point).dot(face.n), None))
         }
-        FaceSurface::Cylinder { origin, axis, radius } => {
-            let hole = is_hole(copy, face.index, face.point, origin, axis.vec())?;
-            let there = theirs.iter().filter_map(|(f, i)| match f {
-                FaceSurface::Cylinder { origin: o, axis: a, radius: r } if along(a.vec(), axis.vec()) && on_axis(*o, origin, axis.vec()) => {
-                    let by = if hole { radius - r } else { r - radius };
-                    (by > SHORT && faces_there(*i, by) && stands_out(by)).then_some((by, 2.0 * r))
-                }
-                _ => None,
-            });
-            let (by, diameter) = nearest(there.collect())?;
-            Some(named(if hole { "hole" } else { "boss" }, None, Some(diameter), by))
+        (FaceSurface::Cylinder { origin, axis, radius }, FaceSurface::Cylinder { origin: o, axis: a, radius: r })
+            if along(a.vec(), axis.vec()) && on_axis(*o, *origin, axis.vec()) =>
+        {
+            Some((if faces_axis(face.n, face.point, *origin, axis.vec()) { radius - r } else { r - radius }, Some(2.0 * r)))
         }
         _ => None,
     }
+}
+
+/// The nearest of the part's faces past the copy's that has the part's metal in front of it and
+/// none of the copy's.
+fn short_face(part: &ModelBody, copy: &ModelBody, Past { face, theirs }: Past<'_>) -> Option<ShortFace> {
+    let (by, diameter) = theirs.into_iter().find(|(by, _)| {
+        let halfway = face.point + face.n * (by / 2.0);
+        part.body.contains(halfway) && !copy.body.contains(halfway) && !part.body.contains(face.point + face.n * (by + SHORT / 2.0))
+    })?;
+    let n = face.n;
+    let (kind, side) = match &face.surface {
+        FaceSurface::Cylinder { origin, axis, .. } if faces_axis(n, face.point, *origin, axis.vec()) => ("hole", None),
+        FaceSurface::Cylinder { .. } => ("boss", None),
+        _ => ("flat", [(n.x, "X"), (n.y, "Y"), (n.z, "Z")].into_iter().find(|(c, _)| c.abs() > 1.0 - SAME_SIZE)),
+    };
+    let name = solidcraft_doc::naming::face_names(copy).get(face.index)?.clone();
+    Some(ShortFace {
+        face: format_geometry_ref(&copy.name, &name),
+        kind: kind.to_string(),
+        side: side.map(|(c, a)| format!("{}{a}", if c > 0.0 { "+" } else { "-" })),
+        diameter,
+        by,
+    })
 }
 
 /// The changes made to `copies`, as the setup form lists them.
