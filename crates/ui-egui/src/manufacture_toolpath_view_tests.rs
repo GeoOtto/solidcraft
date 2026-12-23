@@ -94,9 +94,9 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     // generated again (George, 2026-12-08).
     h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
     let colours = painted(&h);
-    assert!(!colours.is_empty() && !colours.contains(&t.accent) && colours.contains(&faded(t.accent)), "faded, not gone");
+    assert!(!colours.is_empty() && !colours.contains(&cut) && colours.contains(&faded(cut)), "faded, not gone");
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
-    assert!(painted(&h).contains(&t.accent));
+    assert!(painted(&h).contains(&cut));
     // Coloured by feed only while the window's tick box is on: cuts leave the accent colour for
     // the feed scale, rapids keep theirs, and the legend corner gets the key.
     assert!(feed_legend(&h.app).is_none());
