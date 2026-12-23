@@ -366,6 +366,7 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     f.loaded = Some(list_param(doc, &f).unwrap_or(Value::Null));
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
     f.design_was = Some(f.design.clone());
+    f.build.on_machine = crate::manufacture_on_machine::OnMachine::opened(&s["offset_place"]);
     f
 }
 
@@ -443,6 +444,11 @@ pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
 }
 
 pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
+    serde_json::to_value(uses_of(doc, f)?).map_err(|e| e.to_string())
+}
+
+/// The fixtures the fields make, those still being placed left out.
+pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<FixtureUse>, String> {
     let mut out = Vec::with_capacity(f.uses.len());
     let waiting = build::waiting(f);
     for u in &f.uses {
@@ -453,10 +459,9 @@ pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value,
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
         let at = if u.table { Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?) } else { None };
         let offset = typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone() };
-        out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
+        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone() });
     }
-    Ok(Value::Array(out))
+    Ok(out)
 }
 
 /// The `workholding` parameter the fields make. `None` when an edit leaves the fixtures as they
@@ -590,6 +595,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut takes_stock = false;
     let hold_note = f.hold_note.clone();
     let mut hold = None;
+    let mut joints_were = None;
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u);
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
@@ -602,6 +608,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
             let configs = std::mem::take(&mut u.def.configs);
+            joints_were = Some(std::mem::take(&mut u.def.stations));
             u.def = FixtureDef { configs, ..lib.clone() };
         }
     }
@@ -764,6 +771,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         u.config = 0;
     }
     let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
+    if let Some(were) = joints_were {
+        build::keep_on(f, &id, &were);
+    }
     if moving {
         f.build.moving = Some(id.clone());
     } else if f.build.moving.as_ref() == Some(&id) {

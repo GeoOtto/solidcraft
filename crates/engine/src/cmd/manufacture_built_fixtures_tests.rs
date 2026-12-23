@@ -208,3 +208,52 @@ fn a_bad_file_is_named_and_the_rest_still_read() {
     }
     assert!(s.execute("cam.fixtures.built.save", &json!({"folder": path(&dir), "setup": "nope", "uses": ["vise"], "name": "a"})).is_err());
 }
+
+#[test]
+fn a_saved_stack_asks_for_its_fixture_number_and_keeps_the_answer() {
+    let dir = folder();
+    let mut s = Session::default();
+    let params = |more: Value| {
+        let mut p = json!({"folder": path(&dir), "setup": setup_params(&dir), "uses": ["vise", "riser", "vise-2"], "name": "Two vises"});
+        for (k, v) in more.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
+    let typed = |p: Value| serde_json::from_value(p).unwrap();
+    // Off until the ProShop side reads it: refused in words, nothing written.
+    if !super::PROSHOP_READS_BUILT {
+        assert!(refused(&mut s, "cam.fixtures.built.save", params(json!({"number": {"ask": "new"}}))).contains("ProShop can't be asked"));
+    }
+    let saved = super::save_built(&s, typed(params(json!({"number": {"ask": "new"}}))), true).unwrap();
+    assert_eq!((&saved["asked"], saved.get("ask_problem")), (&json!(true), None));
+    let records = || -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir.path().join("proshop-pending")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let record: Value = serde_json::from_slice(&std::fs::read(dir.path().join("proshop-pending").join(&records()[0])).unwrap()).unwrap();
+    assert_eq!((&record["built"], &record["sha256"], &record["model"]), (&json!(true), &saved["sha256"], &json!("built/two-vises.json")));
+    assert_eq!(
+        run(&mut s, "cam.fixtures.built.numbers", json!({"folder": path(&dir)}))["fixtures"],
+        json!([{"id": "two-vises", "name": "Two vises"}])
+    );
+
+    // ProShop answers: the number goes in the file, and a later save keeps it and asks nothing.
+    let link = "https://shop.example/fixtures/FX77";
+    let answer = json!({
+        "format": "millmold-fixture-answer", "version": 1, "fixture": "two-vises", "record": records()[0],
+        "fixture_number": "FX77", "proshop": link, "answered": "2099-01-01T00:00:00Z",
+    });
+    std::fs::create_dir_all(dir.path().join("proshop-answers")).unwrap();
+    std::fs::write(dir.path().join("proshop-answers").join(&records()[0]), answer.to_string()).unwrap();
+    let said = run(&mut s, "cam.fixtures.built.numbers", json!({"folder": path(&dir)}));
+    assert_eq!(said, json!({"fixtures": [{"id": "two-vises", "name": "Two vises", "number": "FX77", "proshop": link}], "problems": []}));
+    let listed = run(&mut s, "cam.fixtures.built", json!({"folder": path(&dir)}));
+    assert_eq!(listed["fixtures"][0]["number"], "FX77");
+    let again = params(json!({"id": "two-vises", "was": listed["hashes"][0]}));
+    let kept = run(&mut s, "cam.fixtures.built.save", again);
+    assert_eq!((&kept["fixture"]["number"], &kept["fixture"]["proshop"], &kept["asked"]), (&json!("FX77"), &json!(link), &json!(false)));
+    assert_eq!(records().len(), 1);
+}

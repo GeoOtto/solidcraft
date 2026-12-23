@@ -639,6 +639,7 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         tool_library: None,
         tool_setter: None,
         timing: Default::default(),
+        table: None,
     }
 }
 

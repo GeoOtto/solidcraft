@@ -68,6 +68,13 @@ pub struct BuiltFixture {
     /// Its record page in ProShop (`https://` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proshop: Option<String>,
+    /// Its fixture number in ProShop, as ProShop answered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    /// When a save of it first asked ProShop for a number ([`crate::saved::is_time`]): its own
+    /// saves are the ones from then on, and asking again with the same time makes no second record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
     /// The bottom one first.
     pub pieces: Vec<Piece>,
 }
@@ -107,6 +114,12 @@ pub fn check(b: &BuiltFixture) -> Result<(), String> {
     named("its name", &b.name)?;
     if b.proshop.as_deref().is_some_and(|l| !crate::edit::proshop_link_is_valid(l)) {
         return Err("its ProShop link must start with https://".into());
+    }
+    if let Some(n) = &b.number {
+        named("its fixture number", n)?;
+    }
+    if b.asked.as_deref().is_some_and(|t| !crate::saved::is_time(t)) {
+        return Err("the time it asked for a number is not written as 2026-12-22T14:05:09Z".into());
     }
     if b.pieces.is_empty() || b.pieces.len() > MAX_PIECES {
         return Err(format!("it must have 1 to {MAX_PIECES} pieces"));
@@ -404,7 +417,16 @@ pub fn from_uses(
         pieces.push(Piece { id, of, config: kept(&u.config, on), joint });
     }
     let (id, name, proshop) = head;
-    let b = BuiltFixture { format: FORMAT.into(), version: VERSION, id: id.into(), name: name.into(), proshop: proshop.map(Into::into), pieces };
+    let b = BuiltFixture {
+        format: FORMAT.into(),
+        version: VERSION,
+        id: id.into(),
+        name: name.into(),
+        proshop: proshop.map(Into::into),
+        number: None,
+        asked: None,
+        pieces,
+    };
     check(&b)?;
     Ok(b)
 }

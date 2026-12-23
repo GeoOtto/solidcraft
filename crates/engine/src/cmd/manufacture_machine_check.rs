@@ -14,7 +14,7 @@ use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sheet::SheetUnits;
 use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, NcTime, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, NcTime, OffsetFrom, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -72,11 +72,20 @@ pub(crate) fn check_programs(
     // The probing ranges are gone then, so say where the check put the offset (Verify Vera, #445).
     if let Some(p) = &setup.offset_place {
         out.notes.push(format!(
-            "Checked on the machine with {} at X {}, Y {}, Z {} (typed in the setup): the check holds only if the offset is set there",
+            "Checked on the machine with {} at X {}, Y {}, Z {} ({}): the check holds only if the offset is set there",
             offset_name(setup.wcs.offset),
             length_words(p.at[0], units),
             length_words(p.at[1], units),
-            length_words(p.at[2], units)
+            length_words(p.at[2], units),
+            match &p.from {
+                OffsetFrom::Typed => "typed in the setup".to_string(),
+                OffsetFrom::Fixture { use_id, .. } => {
+                    let name = setup.workholding.iter().find(|u| u.use_id() == use_id).map_or(use_id.as_str(), |u| u.def.name.as_str());
+                    let measured = super::manufacture_on_machine::table(m, &machine.id).is_none_or(|t| t.measured);
+                    let nominal = if measured { "" } else { "; the table's place is the maker's number, not measured on this machine" };
+                    format!("worked out from where {name} is set on the table{nominal}")
+                }
+            }
         ));
     }
     let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();

@@ -34,7 +34,7 @@ fn vise() -> FixtureDef {
     def("vise", FixtureKind::Vise, true, 0)
 }
 
-fn riser() -> FixtureDef {
+pub(crate) fn riser() -> FixtureDef {
     def("riser", FixtureKind::Plate, false, 3)
 }
 
@@ -141,6 +141,21 @@ fn a_riser_alone_is_said_to_be_a_guess_until_a_vise_is_on_it_or_its_place_is_typ
     assert_eq!(guessed(&f), None);
     assert_eq!(guessed(&built(&[riser(), vise()])), None);
     assert_eq!(guessed(&built(&[vise()])), None);
+    // A clamp on it holds no stock, nor does a vise standing idle.
+    assert_eq!(guessed(&built(&[riser(), def("clamp", FixtureKind::Custom, false, 0)])), Some("RISER"));
+    let mut f = built(&[riser(), vise()]);
+    f.uses[1].idle = true;
+    assert_eq!(guessed(&f), Some("RISER"));
+}
+
+#[test]
+fn what_stands_on_a_joint_point_the_library_no_longer_has_stays_where_it_was() {
+    let mut f = built(&[riser(), vise(), vise()]);
+    let were = f.uses[0].def.stations.clone();
+    f.uses[0].def.stations.truncate(1);
+    keep_on(&mut f, "riser", &were);
+    assert_eq!((f.uses[1].station, f.uses[1].on_at), (1, None), "its joint point is still there");
+    assert_eq!(f.uses[2].on_at, Some(were[1]));
 }
 
 /// The pieces of a saved "two vises on a riser", as the engine hands them over.
