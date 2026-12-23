@@ -57,12 +57,18 @@ pub(crate) fn haas_head() -> Vec<MachineBody> {
 /// Z home the gauge line is 525.6 mm over the platter, and the MRZP puts B 474.8 mm under home.
 pub(crate) const B_OVER_PLATTER: f64 = 2.0 * INCH;
 
+/// The Z of a UMC platter's top, machine coordinates: [`B_OVER_PLATTER`] under the B centerline, or
+/// Haas's published 4.0 in under the spindle nose at the bottom of Z travel (`z_travel_in`),
+/// whichever is higher.
+pub(crate) fn umc_platter_top(pivot: Vec3, z_travel_in: f64) -> f64 {
+    (pivot[2] - B_OVER_PLATTER).max(-(z_travel_in + 4.0) * INCH)
+}
+
 /// A UMC's platter (on C) and the trunnion cradle under it (on B). `pivot` is where B and C meet
-/// (MRZP), `platter_dia_mm` Haas's platter size. The platter's top is [`B_OVER_PLATTER`] under
-/// the B centerline, or Haas's published 4.0 in under the spindle nose at the bottom of Z travel
-/// (`z_travel_in`), whichever is higher: the higher platter is the safe side for the check.
+/// (MRZP), `platter_dia_mm` Haas's platter size. Its top is [`umc_platter_top`]:
+/// the higher of its two figures, the safe side for the check.
 pub(crate) fn umc_table(pivot: Vec3, platter_dia_mm: f64, z_travel_in: f64) -> Vec<MachineBody> {
-    let top = (pivot[2] - B_OVER_PLATTER).max(-(z_travel_in + 4.0) * INCH);
+    let top = umc_platter_top(pivot, z_travel_in);
     let r = platter_dia_mm / 2.0;
     let bottom = top - PLATTER_THICKNESS;
     vec![
