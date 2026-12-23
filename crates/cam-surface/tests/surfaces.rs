@@ -549,14 +549,23 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
         let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
         assert!(plan.findings.is_empty(), "{:?}", plan.findings);
         let mut at: Option<[f64; 3]> = None;
-        let (mut stayed_down, mut cuts) = (0, 0);
+        let (mut stayed_down, mut cuts, mut crossed) = (0, 0, 0);
         for m in &plan.moves {
             let q = m.to;
             if let Some(p) = at {
                 if m.kind == MoveKind::Rapid {
-                    // Rapids are straight lifts, straight drops, or cross above the whole sphere.
+                    // Rapids are straight lifts, straight drops, or cross level: above the whole
+                    // sphere, or just over what lies between, never closer than half a millimetre.
                     let flat = (q[0] - p[0]).hypot(q[1] - p[1]);
-                    assert!(flat < 1e-9 || (p[2] >= s - 1e-9 && q[2] >= s - 1e-9), "rapid {p:?} -> {q:?} crosses low");
+                    assert!(flat < 1e-9 || p[2] == q[2], "rapid {p:?} -> {q:?} slants");
+                    if flat >= 1e-9 && p[2] < s - 1e-9 {
+                        crossed += 1;
+                        for i in 0..=2000 {
+                            let t = f64::from(i) / 2000.0;
+                            let (x, y) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t);
+                            assert!(p[2] >= truth(x, y) + 0.5, "rapid {p:?} -> {q:?} passes {} over the part at ({x}, {y})", p[2] - truth(x, y));
+                        }
+                    }
                 } else {
                     cuts += 1;
                     let n = ((q[0] - p[0]).hypot(q[1] - p[1]) / 0.002).ceil().max(1.0) as usize;
@@ -575,6 +584,7 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
             at = Some(q);
         }
         assert!(cuts > 100, "{direction:?}: only {cuts} feed moves");
+        assert!(crossed > 0, "{direction:?}: every rapid crosses above the whole sphere");
         match direction {
             CutDirection::Both => assert!(stayed_down > 0, "both ways never stayed down"),
             _ => assert_eq!(stayed_down, 0, "one way stayed down across passes"),

@@ -978,7 +978,7 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
 /// the link height every time (George, 2026-12-09: "it lifts every time when going both ways
 /// instead of doing a small arc").
 #[test]
-fn both_ways_passes_link_low_instead_of_at_the_link_height() {
+fn passes_link_low_instead_of_at_the_link_height() {
     let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 15.0));
     let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
     let part = Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY).unwrap();
@@ -990,10 +990,10 @@ fn both_ways_passes_link_low_instead_of_at_the_link_height() {
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
         plan.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to[2] >= set.link_z - 1e-9).count()
     };
-    // One way must go back across for every parallel pass; both ways stays down or hops low over
-    // the boss for nearly all of them.
+    // Both ways stays down or hops low over the boss; one way goes back over the floor just cut
+    // for its next pass, low too. Only the few longest ways round go up.
     let (one, both) = (ups(CutDirection::Climb), ups(CutDirection::Both));
-    assert!(both * 3 < one, "both ways went up to the link height {both} times, one way {one}");
+    assert!(one <= 8 && both <= 8, "to the link height: both ways {both} times, one way {one}");
 }
 
 /// Contours down several holes finish one hole before the next, staying down from one height to

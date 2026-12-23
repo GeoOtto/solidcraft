@@ -13,7 +13,7 @@
 //! a height above the whole part's bounds, and come down over the next pass's start, the last
 //! stretch at the plunge feed.
 
-use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole};
 
 use crate::path::follow;
 use crate::search::MoveCheck;
@@ -301,12 +301,21 @@ fn link(
             out.moves.push(mv(MoveKind::Linear, to, s.feed));
             return Ok(());
         }
-        out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
     }
-    out.moves.push(mv(MoveKind::Rapid, [to[0], to[1], link_z], 0.0));
+    // Just over what lies between where that is clear, else over everything.
+    let low = match last {
+        Some(end) => crate::steep::low_hop(part, stack, end, to, link_z, s.tolerance, stop)?,
+        None => None,
+    };
+    let (link_z, role) = low.map_or((link_z, MoveRole::default()), |h| (h, MoveRole::Link));
+    let mut rapid = |to: [f64; 3]| out.moves.push(Move { role, ..mv(MoveKind::Rapid, to, 0.0) });
+    if let Some(end) = last {
+        rapid([end[0], end[1], link_z]);
+    }
+    rapid([to[0], to[1], link_z]);
     let from = to[2] + s.plunge_from;
     if from < link_z {
-        out.moves.push(mv(MoveKind::Rapid, [to[0], to[1], from], 0.0));
+        rapid([to[0], to[1], from]);
     }
     out.moves.push(mv(MoveKind::Linear, to, s.plunge_feed));
     Ok(())

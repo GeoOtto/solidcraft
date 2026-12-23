@@ -28,13 +28,13 @@
 //! **Shallow passes.** As [`crate::parallel`]: straight lines followed over the part, kept only in
 //! the shallow cells (grown) and where the tool touches the part (the tip above the floor).
 //!
-//! **Links** lift straight up to the link height, cross and come down over the next start, the
-//! last stretch at the plunge feed, as parallel's do; the next pass close by is reached staying
-//! down. Steep contours go down one hole, boss or wall at a time.
+//! **Links** lift just over what lies between (to the link height where nothing lower is clear),
+//! cross and come down over the next start, the last stretch at the plunge feed, as parallel's do;
+//! the next pass close by is reached staying down. Steep contours go down one hole, boss or wall at a time.
 //! Each pass with its link is checked by [`crate::verify::verify`] before it is kept; one that
 //! fails is left out and named, so the rest of the toolpath is still made (George, 2026-12-06).
 
-use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole};
 
 use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
@@ -397,14 +397,12 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
     let Some(&first) = pts.first() else { return (section, 0) };
     match (how, at) {
         (Link::Stay, Some(_)) => section.push(mv(MoveKind::Linear, first, s.feed)),
-        // At the feed, not a rapid: the roughing may have left stock above the part this
-        // close to it, and only the part is proved here.
-        (Link::Low(h), Some(end)) if h < link_z => {
-            if end[2] < h {
-                section.push(mv(MoveKind::Linear, [end[0], end[1], h], s.feed));
+        // A lift as any other, only lower: whoever knows the stock left lifts it over that.
+        (Link::Low(h), Some(_)) if h < link_z => {
+            link(at, first, h, s, &mut section);
+            for m in &mut section {
+                m.role = MoveRole::Link;
             }
-            section.push(mv(MoveKind::Linear, [first[0], first[1], h], s.feed));
-            section.push(mv(MoveKind::Linear, first, s.plunge_feed));
         }
         _ => link(at, first, link_z, s, &mut section),
     }
@@ -420,17 +418,44 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
 enum Link {
     /// Straight on at the feed (the next pass close by).
     Stay,
-    /// Up to this height, across and down at the feed: just over both ends.
+    /// Up to this height, across and down: just over what lies between.
     Low(f64),
     /// Up to the link height, across and down.
     High,
 }
 
-/// The least rise of a low hop over the higher end (mm).
-const LOW_HOP: f64 = 1.0;
+/// How far over the higher end a low hop goes across (mm): the first of these clear of the part all
+/// the way.
+const LOW_HOPS: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
 
-/// The longest gap a low hop crosses, in tool diameters.
-const LOW_HOP_TOOLS: f64 = 4.0;
+/// How far (mm) over the part a low hop stays all the way across: 0.02 in.
+const HOP_CLEAR: f64 = 0.508;
+
+/// The height, under `link_z`, a tool at `end` may cross at to over `to`: the lowest of
+/// [`LOW_HOPS`] over the higher of the two proved [`HOP_CLEAR`] clear of the part. A lift to the link height goes
+/// over the raw stock's top and back for every pass (P-4142, 2026-12-23: 12,600 of them).
+pub(crate) fn low_hop(
+    part: &dyn Surface,
+    stack: &Stack,
+    end: [f64; 3],
+    to: [f64; 3],
+    link_z: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> Result<Option<f64>, SurfaceError> {
+    for rise in LOW_HOPS {
+        let h = end[2].max(to[2]) + rise;
+        if h >= link_z {
+            return Ok(None);
+        }
+        // Clear from a little lower: a rapid never skims the part it hops over.
+        let low = h - HOP_CLEAR;
+        if part.check_move(stack, [end[0], end[1], low], [to[0], to[1], low], 0.25 * tolerance, stop)? == MoveCheck::Clear {
+            return Ok(Some(h));
+        }
+    }
+    Ok(None)
+}
 
 /// Whether the pass starting at `first` may be reached from `at` by staying down (George,
 /// 2026-12-09: cutting both ways "it lifts every time ... instead of doing a small arc"): the
@@ -461,15 +486,13 @@ fn prove_pass(
     if may_stay(region, s, at, pts.first()) {
         tries.push(Link::Stay);
     }
-    // Else, both ways, a hop just over both ends (George: over a hole "staying low", not to
-    // the retract).
-    // Only over a short gap (a hole, a slot): a long one goes faster at the rapid up top.
-    let reach = stack.pieces.first().map_or(0.0, |p| p.radius);
-    if let (Some(end), Some(to)) = (at, pts.first())
-        && s.direction == CutDirection::Both
-        && (to[0] - end[0]).hypot(to[1] - end[1]) <= LOW_HOP_TOOLS * 2.0 * reach + 2.0 * s.stepover
+    // Else a hop just over what lies between (George: over a hole "staying low", not to the
+    // retract), whichever way the passes run.
+    let tolerance = check.first().copied().unwrap_or(s.tolerance);
+    if let (Some(end), Some(&to)) = (at, pts.first())
+        && let Some(h) = low_hop(part, stack, end, to, link_z, tolerance, stop)?
     {
-        tries.push(Link::Low(end[2].max(to[2]) + s.plunge_from.max(LOW_HOP)));
+        tries.push(Link::Low(h));
     }
     for how in tries {
         let (section, cut_from) = section_of(at, pts, link_z, s, how);
