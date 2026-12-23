@@ -145,6 +145,8 @@ pub(crate) fn tick(
     }
     // A value that doesn't read keeps the last toolpath, faded.
     let Some((setup, op)) = draft else {
+        // Typed back as it was, its toolpath is looked for again (Verify Vera).
+        live.looked = None;
         if let Some((_, current)) = &mut live.shown {
             *current = false;
         }
