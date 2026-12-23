@@ -886,6 +886,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::ImportOriginalActive { original } => {
             ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
         }
+        FindingKind::DeepFirstCut { over, depth } => (
+            "deep_first_cut",
+            format!("The first pass cuts {} deep: {} of stock still stands over its top", length(*depth, units, true), length(*over, units, true)),
+        ),
         FindingKind::ImportCutsDeeper { by, cell, at_least } => (
             "import_cuts_deeper",
             format!(

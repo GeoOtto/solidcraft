@@ -243,3 +243,338 @@ fn stock_that_cant_be_measured_is_faced_from_the_part_box_and_held_red() {
     );
     assert!(red.is_some_and(|f| f.kind.holds_post()), "{g}");
 }
+
+/// Vera and Iggy (2026-12-23): with raw stock standing over the part, the moves between two
+/// pockets ran through it at rapid, at the form's own heights (.400 and .200 in over the part).
+mod raw_stock {
+    use solidcraft_doc::manufacture::model::compensation_spans;
+    use solidcraft_doc::manufacture::model::{CompSide, Move, MoveKind};
+    use solidcraft_kernel::FaceSurface;
+
+    use super::*;
+    use crate::cmd::manufacture_over_stock::{Standing, lift};
+    use crate::cmd::manufacture_surface::StockTops;
+    use crate::cmd::manufacture_toolpath::format_geometry_ref;
+
+    const IN: f64 = 25.4;
+
+    fn tool(id: &str, number: u32, kind: &str, diameter: f64, tip: Option<f64>) -> Value {
+        json!({"id": id, "number": number, "length_offset": number, "diameter_offset": number, "kind": kind, "description": id, "vendor": null,
+            "product_id": null, "diameter": diameter * IN, "corner_radius": 0.0, "tip_angle": tip.map(f64::to_radians), "flute_length": 1.5 * IN,
+            "shoulder_length": 1.6 * IN, "body_length": 2.0 * IN, "overall_length": 4.0 * IN, "shaft_diameter": diameter * IN, "flutes": 3,
+            "thread_pitch": if kind == "thread_mill" { json!(IN / 20.0) } else { json!(null) }, "material": "carbide", "coolant": "flood", "holder": null, "presets": []})
+    }
+
+    fn faces(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> Vec<String> {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        (0..names.len())
+            .filter(|i| solidcraft_kernel::face_surface(&b.body, *i).is_some_and(|f| pick(&f)))
+            .map(|i| format_geometry_ref("Part", &names[i]))
+            .collect()
+    }
+
+    fn edges(s: &Session, pick: impl Fn([f64; 3]) -> bool) -> Vec<String> {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let all = b.body.edge_faces_and_points();
+        let picked = all.iter().enumerate().filter(|(_, (_, pts))| pts.len() >= 2 && pts.iter().all(|p| pick([p.x / IN, p.y / IN, p.z / IN])));
+        picked.map(|(i, _)| format_geometry_ref("Part", &names[i])).collect()
+    }
+
+    /// An inch plate 6 x 4 x 1 with two pockets .5 deep, a bore and two .25 holes, stock standing
+    /// `over` in over it.
+    fn job(over: f64) -> (Session, String) {
+        let mut s = Session::default();
+        run(&mut s, "document.units", json!({"units": "in"}));
+        run(&mut s, "solid.box", json!({"length": 6, "width": 4, "height": 1, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        for x in [0.75, 3.75] {
+            let corner = [x * IN, 1.25 * IN, 0.5 * IN];
+            run(&mut s, "solid.box", json!({"length": 1.5, "width": 1.5, "height": 0.5, "corner": corner, "operation": "cut", "targets": ["Part"]}));
+        }
+        for (r, x, y) in [(0.5, 3.0, 3.3), (0.125, 0.4, 0.4), (0.125, 5.6, 0.4)] {
+            let base = [x * IN, y * IN, IN];
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"radius": r, "height": 1, "base": base, "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+            );
+        }
+        let tools = [
+            tool("em", 1, "flat_end_mill", 0.5, None),
+            tool("dr", 2, "drill", 0.25, Some(118.0)),
+            tool("ch", 3, "chamfer_mill", 0.5, Some(90.0)),
+            tool("fm", 4, "face_mill", 3.0, None),
+            tool("tm", 5, "thread_mill", 0.18, None),
+        ];
+        run(&mut s, "cam.tools.add", json!({"tools": tools}));
+        let stock = json!({"side": 0.0, "top": over * IN, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": stock}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        (s, setup)
+    }
+
+    /// The form's own heights: retract .200 and clearance .400 in over `top`.
+    fn heights(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Value {
+        json!({"top": top * IN, "bottom": bottom * IN, "stepdown": stepdown * IN, "stepover": stepover * IN, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": (top + 0.4) * IN, "retract_height": (top + 0.2) * IN, "ramp_angle": null,
+            "lead_radius": 0.0})
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    /// Each operation: its name, tool, kind, and how deep its first pass goes in on its own.
+    fn operations(s: &Session) -> Vec<(&'static str, &'static str, Value, Option<f64>)> {
+        let floors = faces(s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && near(point.z / IN, 0.5)));
+        let bore = faces(s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if near(radius / IN, 0.5)));
+        let holes = faces(s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if near(radius / IN, 0.125)));
+        let low = edges(s, |p| near(p[2], 0.5));
+        let ends = [0.0, 6.0].map(|x| edges(s, |p| near(p[2], 1.0) && near(p[0], x))).concat();
+        let rims = edges(s, |p| near(p[2], 1.0) && p[1] > 1.2 && p[1] < 2.8 && p[0] > 0.1 && p[0] < 5.9);
+        assert_eq!((floors.len(), bore.is_empty(), holes.len(), low.len(), ends.len(), rims.len()), (2, false, 2, 8, 2, 8));
+        let cut = |v: Value| {
+            let mut v = v;
+            v["kind"] = json!("three_axis");
+            v
+        };
+        vec![
+            ("pocket", "em", cut(json!({"strategy": "pocket2d", "faces": floors, "passes": heights(1.0, 0.5, 0.25, 0.2)})), Some(0.25)),
+            (
+                "adaptive",
+                "em",
+                cut(json!({"strategy": "adaptive2d", "faces": floors, "passes": heights(1.0, 0.5, 0.5, 0.05), "optimal_load": 0.05 * IN})),
+                Some(0.5),
+            ),
+            (
+                "contour",
+                "em",
+                cut(json!({"strategy": "contour2d", "edges": low, "passes": heights(1.0, 0.5, 0.5, 0.2), "side": "inside"})),
+                Some(0.5),
+            ),
+            ("slot", "em", cut(json!({"strategy": "slot", "edges": ends, "passes": heights(1.0, 0.75, 0.25, 0.2)})), Some(0.25)),
+            ("trace", "em", cut(json!({"strategy": "trace", "curves": ends, "passes": heights(1.0, 0.95, 0.05, 0.2)})), Some(0.05)),
+            ("bore", "em", cut(json!({"strategy": "bore", "holes": bore, "internal": true, "passes": heights(1.0, 0.0, 0.1, 0.2)})), None),
+            ("chamfer", "ch", cut(json!({"strategy": "chamfer2d", "edges": rims, "width": 0.03 * IN, "tip_offset": 0.02 * IN})), None),
+            (
+                "drill",
+                "dr",
+                cut(json!({"strategy": "drill", "holes": holes, "cycle": {"cycle": "drill", "dwell_s": 0.0}, "feed_height": 0.3 * IN})),
+                None,
+            ),
+            ("thread", "tm", cut(json!({"strategy": "thread_mill", "holes": holes, "internal": true, "pitch": IN / 20.0})), None),
+            (
+                "engrave",
+                "em",
+                cut(json!({"strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [2.8 * IN, 0.3 * IN], "top": IN,
+                    "face": null, "height": 0.2 * IN, "depth": 0.01 * IN, "angle": 0.0, "clearance": 0.1 * IN, "sharp_corners": false})),
+                None,
+            ),
+        ]
+    }
+
+    fn add(s: &mut Session, setup: &str, tool: &str, kind: &Value) -> String {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+        run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    }
+
+    fn moves(s: &mut Session, op: &str) -> Vec<Move> {
+        let t = run(s, "cam.toolpath", json!({"operation": op}));
+        serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap()
+    }
+
+    /// The lowest a rapid runs, in inches, and (over, depth) of the red first-pass line.
+    fn made(s: &mut Session, setup: &str, tool: &str, kind: &Value) -> (Vec<Move>, f64, Option<(f64, f64)>, bool) {
+        let op = add(s, setup, tool, kind);
+        let g = generated(s, &op);
+        let found = g["findings"].as_array().unwrap();
+        let deep = found
+            .iter()
+            .find(|f| f["kind"] == json!("deep_first_cut"))
+            .map(|f| (f["over"].as_f64().unwrap() / IN, f["depth"].as_f64().unwrap() / IN));
+        let said = found.iter().any(|f| f["text"].as_str().is_some_and(|t| t.starts_with("Retract raised to")));
+        let m = moves(s, &op);
+        // A drill's canned cycle comes back up at rapid by itself: only moves down and across.
+        let mut at = m[0].to;
+        let mut low = f64::INFINITY;
+        for q in &m {
+            if let MoveKind::TextEngrave { strokes, .. } = &q.kind {
+                low = strokes.iter().filter(|q| matches!(q.kind, MoveKind::Rapid)).map(|q| q.to[2] / IN).fold(low, f64::min);
+            }
+        }
+        for q in &m {
+            if matches!(q.kind, MoveKind::Rapid) && (q.to[2] <= at[2]) {
+                low = low.min(q.to[2] / IN);
+            }
+            at = q.to;
+        }
+        (m, low, deep, said)
+    }
+
+    #[test]
+    fn no_2d_operation_rapids_through_stock_standing_over_the_part() {
+        let (mut s, setup) = job(0.5);
+        for (name, tool, kind, first) in operations(&s) {
+            let (moves, low, deep, said) = made(&mut s, &setup, tool, &kind);
+            assert!(low >= 1.5 + 0.09, "{name}: a rapid runs at {low}, the stock stands to 1.5");
+            let lifted = first.is_some() || ["thread", "engrave"].contains(&name);
+            assert_eq!(said, lifted, "{name}: heights lifted, said");
+            // Up, across, down: the control runs a slanted rapid as a dogleg.
+            if said {
+                assert_eq!(slant(&moves), None, "{name}");
+            }
+            // In and out over all of the raw stock, for what crosses there after it.
+            assert!(moves[0].to[2] / IN >= 1.9 - 1e-6 || !lifted, "{name}: {:?}", moves[0]);
+            // The whole .500 over it comes off with its first pass: said, with the depth.
+            match (first, deep) {
+                (Some(own), Some((over, depth))) => {
+                    assert!(near(over, 0.5) && near(depth, 0.5 + own), "{name}: {over} over, {depth} deep");
+                }
+                (None, None) => {}
+                other => panic!("{name}: {other:?}"),
+            }
+            let done = s.doc.manufacture.setups[0].operations[0].id.clone();
+            run(&mut s, "cam.operation.delete", json!({"operation": done}));
+        }
+    }
+
+    /// The first rapid that goes across and up or down at once.
+    fn slant(moves: &[Move]) -> Option<[Move; 2]> {
+        let real: Vec<&Move> = moves.iter().filter(|m| !m.kind.is_marker()).collect();
+        let slants = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-3 && (a[2] - b[2]).abs() > 1e-3;
+        let found = real.windows(2).find(|w| matches!(w[1].kind, MoveKind::Rapid) && slants(w[0].to, w[1].to))?;
+        Some([found[0].clone(), found[1].clone()])
+    }
+
+    #[test]
+    fn a_lift_goes_up_across_and_down_and_stays_out_of_cutter_compensation() {
+        let m = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: Default::default() };
+        let on = |side| MoveKind::Compensation { side };
+        use MoveKind::{Linear, Rapid};
+        // The part's top at 25, stock to 40; the way over to the second cut is a slant.
+        let mut moves = vec![
+            m(Rapid, [0.0, 0.0, 60.0]),
+            m(Rapid, [0.0, 0.0, 30.0]),
+            m(Linear, [0.0, 0.0, 20.0]),
+            m(on(Some(CompSide::Left)), [0.0, 0.0, 20.0]),
+            m(Linear, [5.0, 0.0, 20.0]),
+            m(Linear, [5.0, 20.0, 20.0]),
+            m(on(None), [5.0, 20.0, 20.0]),
+            m(Linear, [0.0, 20.0, 20.0]),
+            m(Rapid, [50.0, 0.0, 30.0]),
+            m(on(Some(CompSide::Left)), [50.0, 0.0, 30.0]),
+            m(Linear, [55.0, 0.0, 20.0]),
+            m(on(None), [55.0, 0.0, 20.0]),
+            m(Linear, [50.0, 0.0, 20.0]),
+            m(Rapid, [50.0, 0.0, 60.0]),
+        ];
+        let was = moves.clone();
+        let over = Standing { tops: StockTops::Raw(40.0), skin: 0.0, edge: 0.0, raw_top: 40.0, radius: 6.0, blind: false };
+        assert!(lift(&mut moves, &over, 25.0, 300.0).is_some());
+        let spans = compensation_spans(&moves).unwrap();
+        assert_eq!(spans.len(), 2);
+        // The first span as it was, move for move.
+        let first = |all: &[Move]| all[compensation_spans(all).unwrap()[0].lead_in - 1..].iter().take(5).cloned().collect::<Vec<_>>();
+        assert_eq!(first(&was), first(&moves));
+        // Up, across, down to a tenth over the stock, then fed to where the lead-in starts.
+        let between: Vec<_> = moves[spans[0].lead_out + 1..spans[1].lead_in - 1].iter().map(|m| (m.kind == Rapid, m.to)).collect();
+        let (z, start) = (40.0 + 5.08, 40.0 + 2.54);
+        assert_eq!(between, [(true, [0.0, 20.0, z]), (true, [50.0, 0.0, z]), (true, [50.0, 0.0, start]), (false, [50.0, 0.0, 30.0])]);
+        assert_eq!(slant(&moves), None);
+    }
+
+    /// The end of the plate milled from the side, .5 of stock standing over it that way.
+    #[test]
+    fn a_tilted_operation_is_lifted_along_its_own_tool() {
+        let (mut s, setup) = job(0.0);
+        let stock = json!({"side": 0.5 * IN, "top": 0.0, "bottom": 0.0});
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": stock}));
+        let ends = [0.0, 4.0].map(|y| edges(&s, |p| near(p[0], 6.0) && near(p[1], y))).concat();
+        assert_eq!(ends.len(), 2);
+        let kind = json!({"kind": "positional", "origin": [6.0 * IN, 0.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [1.0, 0.0, 0.0],
+            "strategy": {"strategy": "trace", "curves": ends, "passes": heights(0.0, -0.05, 0.05, 0.2)}});
+        let (m, low, _, said) = made(&mut s, &setup, "em", &kind);
+        assert!(said && low >= 0.5 + 0.09, "a rapid runs at {low}, the stock stands to .5");
+        assert_eq!(slant(&m), None);
+    }
+
+    /// Finn and Lou (2026-12-23): two threads well under the stock's top, and a two-start thread
+    /// on a boss, whose tool goes round the boss at rapid between its starts.
+    #[test]
+    fn a_thread_mill_goes_between_holes_and_round_a_boss_over_the_stock() {
+        let (mut s, setup) = job(1.2);
+        let (_, tool, kind, _) = operations(&s).into_iter().find(|o| o.0 == "thread").unwrap();
+        let (m, low, _, said) = made(&mut s, &setup, tool, &kind);
+        assert!(said && low >= 2.2 + 0.09 && slant(&m).is_none(), "it runs at {low}, the stock stands to 2.2");
+
+        let boss =
+            json!({"radius": 0.4, "height": 0.8, "base": [3.0 * IN, 2.0 * IN, IN], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]});
+        let (mut s, setup) = job(0.0);
+        run(&mut s, "solid.cylinder", boss);
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 0.0, "top": 0.5 * IN, "bottom": 0.0}}));
+        let round = faces(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if near(radius / IN, 0.4)));
+        assert_eq!(round.len(), 1);
+        let kind = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": round, "internal": false, "pitch": IN / 20.0, "starts": 2});
+        let (m, low, _, said) = made(&mut s, &setup, "tm", &kind);
+        assert!(said && low >= 2.3 + 0.09 && slant(&m).is_none(), "it runs at {low}, the stock stands to 2.3");
+    }
+
+    #[test]
+    fn a_pocket_is_lifted_again_when_the_face_before_it_is_deleted() {
+        let (mut s, setup) = job(0.5);
+        let face = json!({"kind": "three_axis", "strategy": "face", "passes": heights(1.5, 1.0, 0.25, 2.0)});
+        let first = add(&mut s, &setup, "fm", &face);
+        generated(&mut s, &first);
+        let (_, tool, kind, _) = operations(&s).swap_remove(0);
+        let pocket = add(&mut s, &setup, tool, &kind);
+        generated(&mut s, &pocket);
+        let across = |m: &[Move]| {
+            m.windows(2)
+                .filter(|w| w[1].to[0] != w[0].to[0] && matches!(w[1].kind, MoveKind::Rapid))
+                .map(|w| w[1].to[2] / IN)
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(near(across(&moves(&mut s, &pocket)), 1.2));
+        run(&mut s, "cam.operation.delete", json!({"operation": first}));
+        generated(&mut s, &pocket);
+        assert!(near(across(&moves(&mut s, &pocket)), 1.7));
+    }
+
+    #[test]
+    fn stock_faced_off_first_changes_no_height() {
+        let face = json!({"kind": "three_axis", "strategy": "face", "passes": heights(1.5, 1.0, 0.25, 2.2)});
+        let milling = operations(&job(0.0).0).into_iter().filter(|o| o.3.is_some());
+        for (name, tool, kind, _) in milling {
+            let ((mut a, on_flush), (mut b, on_raw)) = (job(0.0), job(0.5));
+            // The one made last cut the stock it is about: gone before the next.
+            let drop_last = |b: &mut Session| {
+                let done = b.doc.manufacture.setups[0].operations[1].id.clone();
+                run(b, "cam.operation.delete", json!({"operation": done}));
+            };
+            let mut kind = kind;
+            let first = add(&mut b, &on_raw, "fm", &face);
+            generated(&mut b, &first);
+            let (plain, _, none, _) = made(&mut a, &on_flush, tool, &kind);
+            let (faced, _, deep, said) = made(&mut b, &on_raw, tool, &kind);
+            assert_eq!((none, deep, said), (None, None, false), "{name}");
+            // The way in and out is over the raw stock's top; every move between is the same.
+            assert!(near(faced[0].to[2] / IN, 1.9) && near(faced[faced.len() - 1].to[2] / IN, 1.9), "{name}");
+            let between = |m: &[Move]| m[1..m.len() - 1].to_vec();
+            assert_eq!(between(&plain), between(&faced), "{name}: the same moves as on stock with nothing over it");
+            drop_last(&mut b);
+            // Rows that stop right at the plate's edge leave nothing standing there either.
+            let mut edge = face.clone();
+            edge["passes"]["stepover"] = json!(2.0 * IN);
+            run(&mut b, "cam.operation.update", json!({"operation": first, "kind": edge}));
+            assert_eq!(made(&mut b, &on_raw, tool, &kind).2, None, "{name}");
+            drop_last(&mut b);
+            // A height typed under the faced stock's top is lifted too.
+            kind["passes"]["retract_height"] = json!(IN);
+            let (_, low, _, said) = made(&mut b, &on_raw, tool, &kind);
+            assert!(said && low > 1.05, "{name}: typed at the part's top, it runs at {low}");
+        }
+    }
+}

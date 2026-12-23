@@ -335,6 +335,7 @@ mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_output;
+mod manufacture_over_stock;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
 mod manufacture_pictures;

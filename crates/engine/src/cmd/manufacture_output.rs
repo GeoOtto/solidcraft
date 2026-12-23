@@ -584,6 +584,11 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ImportOriginalActive { original } => {
                     format!("{op} and its original imported toolpath {original} are both on, so both would cut")
                 }
+                FindingKind::DeepFirstCut { over, depth } => format!(
+                    "{op}'s first pass cuts {} deep: {} of stock still stands over its top. Face the stock off first, or raise the top",
+                    length_in(*depth, units),
+                    length_in(*over, units)
+                ),
                 FindingKind::ImportCutsDeeper { by, at_least, .. } => {
                     format!("{op} cuts {} {} deeper or wider than its original imported toolpath", if *at_least { "at least" } else { "up to" }, length_in(*by, units))
                 }
