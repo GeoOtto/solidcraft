@@ -152,7 +152,7 @@ use Field as F;
 use StrategyChoice as S;
 
 impl Field {
-    pub(crate) const ALL: [Field; 48] = [
+    pub(crate) const ALL: &[Field] = &[
         F::WallStock,
         F::FloorStock,
         F::Stepdown,
@@ -581,7 +581,7 @@ pub(crate) enum Group {
 /// The box a kept key is for; `None` for one this version does not know.
 pub(crate) fn of_key(key: &str) -> Option<(Group, Field)> {
     let (group, name) = key.split_once('.')?;
-    let field = Field::ALL.into_iter().find(|f| f.word() == name)?;
+    let field = Field::ALL.iter().copied().find(|f| f.word() == name)?;
     let group = match group {
         "setup" => Group::Setup,
         "all" => Group::Every,
@@ -719,7 +719,7 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
             }
         }
         None if form.editing.is_some() => {
-            form.mine.typed = Field::ALL.into_iter().collect();
+            form.mine.typed = Field::ALL.iter().copied().collect();
             return;
         }
         None => {}
@@ -731,7 +731,7 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
         };
         lift(doc, form, [own(F::Clearance), own(F::Retract)]);
     }
-    for field in Field::ALL {
+    for &field in Field::ALL {
         if field.every() || !field.applies(now.1) || form.mine.typed.contains(&field) || follows_cusp(form, field) {
             continue;
         }
@@ -1182,6 +1182,10 @@ pub(crate) fn shop_words(doc: &Document, group: Group, field: Field, shop: Optio
         Group::Every => S::Pocket,
         Group::Setup => return words(doc, field, &Amount::Mm(setup_shop(field, shop))),
     };
+    // Roughing's stock to leave is rounded and capped: its rule is said, not one tool's amount.
+    if matches!(field, F::WallStock | F::FloorStock) && strategy.roughs() {
+        return words(doc, field, &Amount::OfDiameter(crate::manufacture_operation_form::ROUGH_LEAVES_OF_DIAMETER));
+    }
     let mut form = plain(doc, strategy, shop.cloned());
     if field.every() {
         let (clearance, retract) = form.above(doc);

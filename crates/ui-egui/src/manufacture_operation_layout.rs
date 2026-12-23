@@ -160,9 +160,13 @@ pub(crate) fn header(ui: &mut egui::Ui, form: &mut OperationForm) -> bool {
         solidcraft_ui_kit::tint::icon(ui.painter(), shown, picture(form.strategy), 1.0);
         ui.vertical(|ui| {
             let help = tr!("ui.cam_op_tip_name");
-            ui_kit::named_control(ui, tr!("ui.cam_op_name"), |ui| {
-                ui.spacing_mut().text_edit_width = ui.available_width();
-                ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
+            // Known by its name, not by what is drawn above it, so it keeps the cursor as a row does.
+            let known_by = egui::UiBuilder::new().scope_id(ui.scope_id().with("cam_op_name"));
+            ui.scope_builder(known_by, |ui| {
+                ui_kit::named_control(ui, tr!("ui.cam_op_name"), |ui| {
+                    ui.spacing_mut().text_edit_width = ui.available_width();
+                    ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
+                })
             });
             ui.horizontal(|ui| {
                 ui_kit::text(ui, form.strategy.label(), ui_kit::Text::Inline);

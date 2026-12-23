@@ -67,8 +67,9 @@ pub fn with_row_menu<R>(ui: &mut Ui, id: Id, items: Vec<Item>, add: impl FnOnce(
     let pass = ctx.cumulative_pass_nr();
     let text_box = ctx.data(|d| d.get_temp::<(u64, Rect)>(id.with(BOX))).filter(|(at, _)| *at == pass).map(|(_, r)| r);
     let mut picked = ctx.data_mut(|d| d.remove_temp::<Item>(id.with(PICKED)));
+    // Sensed with no entries too: a press is judged by what was under the pointer the frame before.
+    let row = ui.interact(rect, id.with("row"), Sense::hover());
     if !items.is_empty() && ui.is_enabled() {
-        let row = ui.interact(rect, id.with("row"), Sense::hover());
         let in_box = text_box.is_some_and(|b| ctx.pointer_interact_pos().is_some_and(|p| b.contains(p)));
         if Menu::response_is_open(&row) || (!in_box && Menu::context_active(&row)) {
             picked = picked.or(Menu::context_items(&row, &items));

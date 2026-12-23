@@ -60,7 +60,7 @@ fn every_box_is_kept_under_a_word_of_its_own_that_reads_back() {
     let types: BTreeSet<&str> = S::ALL.iter().map(|s| word(*s)).collect();
     assert_eq!(types.len(), S::ALL.len(), "{types:?}");
     let (mut app, setup) = job();
-    for field in Field::ALL {
+    for &field in Field::ALL {
         if field.on_setup() {
             assert_eq!(of_key(&key(field, S::Face)), Some((Group::Setup, field)));
             continue;
@@ -333,9 +333,10 @@ fn the_shops_value_is_said_as_the_shop_has_it() {
     let shop = |s, f| shop_words(doc, Group::Type(s), f, None);
     assert_eq!(shop(S::Pocket, F::Stepover), "40% of tool diameter");
     assert_eq!(shop(S::Face, F::Stepover), "70% of tool diameter");
-    assert_eq!(shop(S::Pocket, F::Ramp), "Off");
+    assert_eq!(shop(S::Adaptive3d, F::WallStock), "4% of tool diameter");
+    assert_eq!(shop(S::Pocket, F::Ramp), "off");
     for &s in S::ALL {
-        for field in Field::ALL.into_iter().filter(|f| f.applies(s)) {
+        for field in Field::ALL.iter().copied().filter(|f| f.applies(s)) {
             let said = shop(s, field);
             assert!(!said.contains("NaN"), "{s:?} {field:?}: {said}");
         }
@@ -392,6 +393,19 @@ fn at(h: &Harness, text: &str) -> egui::Pos2 {
     pos(h.widget(text).unwrap_or_else(|| panic!("`{text}` is on screen")))
 }
 
+/// Turn the wheel over the form until the row `text` is well inside it, and say where it is.
+fn reveal(h: &mut Harness, text: &str) -> egui::Pos2 {
+    for _ in 0..40 {
+        let row = at(h, text);
+        if (420.0..820.0).contains(&row.y) {
+            return row;
+        }
+        h.call("ui.scroll", json!({"x": 1400.0, "y": 600.0, "delta": if row.y < 420.0 { 80 } else { -80 }}));
+        h.frames(20);
+    }
+    panic!("`{text}` could not be scrolled into the form: at {:?}", at(h, text));
+}
+
 /// George's picture, by the mouse: right-click the box, pick the share, and the next new pocket
 /// opens with it, marked, for whatever tool; Back takes it out.
 #[test]
@@ -404,7 +418,7 @@ fn a_right_click_on_the_box_makes_it_the_default_and_takes_it_back() {
     open(&mut h, form);
     let label = tr!("ui.cam_op_radial_stock");
     // On the label: the whole row answers, and nothing is a default yet.
-    let row = at(&h, label);
+    let row = reveal(&mut h, label);
     click(&mut h, row, egui::PointerButton::Secondary);
     let make = tr!("ui.cam_my_make", value = &length_input::shown(&h.app.session.doc, 0.0123 * 25.4)).to_string();
     let item = at(&h, &make);
@@ -427,6 +441,7 @@ fn a_right_click_on_the_box_makes_it_the_default_and_takes_it_back() {
     open(&mut h, again);
     let doc = h.app.session.doc.clone();
     near(mm(&doc, &shown(&mut h).radial_stock.clone()), 0.0123 * 25.4);
+    reveal(&mut h, label);
     let mark = crate::scenario::handle_at("cam:my-default:radial_stock").expect("the mark");
     // Right-click in the box itself, where the text menu lives too: both are there.
     click(&mut h, mark - egui::vec2(20.0, 0.0), egui::PointerButton::Secondary);
@@ -487,7 +502,7 @@ fn pictures_of_the_menu_the_mark_and_the_list() {
     let mut h = Harness::new();
     *h.app = app;
     open(&mut h, form);
-    let row = at(&h, tr!("ui.cam_op_stepover"));
+    let row = reveal(&mut h, tr!("ui.cam_op_stepover"));
     click(&mut h, row, egui::PointerButton::Secondary);
     picture(&mut h, &dir.join("1-right-click.png"));
     let share = tr!("ui.cam_my_make", value = &words(&h.app.session.doc, F::Stepover, &Amount::OfDiameter(0.45))).to_string();
@@ -503,6 +518,14 @@ fn pictures_of_the_menu_the_mark_and_the_list() {
     h.app.manufacture = None;
     crate::prefs::open_at(&mut h.app, crate::prefs::PAGE_MANUFACTURE);
     h.frames(4);
+    for _ in 0..60 {
+        let page = crate::scenario::rect_of("prefs:page_body").expect("the page");
+        if crate::scenario::rect_of("prefs:cam_mine_reset_all").is_some_and(|b| page.top() + 20.0 <= b.top() && b.bottom() + 20.0 <= page.bottom()) {
+            break;
+        }
+        h.call("ui.scroll", json!({"x": page.center().x, "y": page.center().y, "delta": -80}));
+        h.frames(20);
+    }
     picture(&mut h, &dir.join("3-list.png"));
 }
 
@@ -511,7 +534,7 @@ fn picture(h: &mut Harness, to: &std::path::Path) {
     crate::icons::clear_texture_cache(&h.ctx);
     h.ctx.set_pixels_per_point(2.0);
     let mut textures = std::collections::HashMap::new();
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, h.size);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
     for last in [false, false, true] {
         let mut output = h.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), focused: true, ..Default::default() }, |ui| {
             h.app.logic(ui.ctx());

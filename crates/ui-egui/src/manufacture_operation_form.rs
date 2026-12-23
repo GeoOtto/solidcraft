@@ -76,7 +76,7 @@ pub enum StrategyChoice {
 
 impl StrategyChoice {
     /// Whether the type only roughs (George's RGH): another operation finishes after it.
-    fn roughs(self) -> bool {
+    pub(crate) fn roughs(self) -> bool {
         matches!(self, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d)
     }
 

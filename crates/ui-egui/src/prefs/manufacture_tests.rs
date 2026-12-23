@@ -128,11 +128,27 @@ fn a_refused_save_reads_again_and_a_broken_file_is_saved_over() {
     assert!(app.prefs_window.cam_defaults.bad.is_empty());
 }
 
+/// Turn the wheel over the page until `target` is inside it.
+fn reveal(h: &mut crate::scenario::Harness, target: &str) {
+    for _ in 0..60 {
+        let page = crate::scenario::rect_of("prefs:page_body").expect("the page").shrink(20.0);
+        let at = crate::scenario::rect_of(target).unwrap_or_else(|| panic!("{target} is drawn"));
+        if page.top() <= at.top() && at.bottom() <= page.bottom() {
+            return;
+        }
+        let delta = if at.top() < page.top() { 80 } else { -80 };
+        h.call("ui.scroll", serde_json::json!({"x": page.center().x, "y": page.center().y, "delta": delta}));
+        h.frames(20);
+    }
+    panic!("{target} could not be scrolled into the page: {:?}", crate::scenario::rect_of(target));
+}
+
 /// The person's own defaults: listed by toolpath type, changed by typing, taken back one at a
 /// time or all together, and put back.
 #[test]
 fn my_defaults_are_listed_changed_and_reset() {
     let press = |h: &mut crate::scenario::Harness, target: &str| {
+        reveal(h, target);
         h.step(&serde_json::json!({"click": {"handle": target}})).unwrap_or_else(|e| panic!("{target}: {e}"));
         h.frames(3);
     };

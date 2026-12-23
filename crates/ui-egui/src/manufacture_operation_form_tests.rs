@@ -3126,7 +3126,7 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
         }
         let ctx = egui::Context::default();
-        let mut frame = |app: &mut SolveApp, generating: bool, extra: bool, events: Vec<egui::Event>| {
+        let frame = |app: &mut SolveApp, generating: bool, extra: bool, events: Vec<egui::Event>| {
             app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 if extra {
