@@ -4646,6 +4646,12 @@ fn left_for(help: &str, after: Option<&After>) -> String {
 pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(String, ui_kit::StatusTone)> {
     let (Some(fit), Some(tool)) = (form.tool_fit.read, doc.manufacture.tool(&form.tool)) else { return Vec::new() };
     let len = |mm: f64| length_input::shown(doc, mm);
+    // The widest place is measured to .001 mm: shown to that, or to a ten-thousandth of an inch.
+    let measured = |mm: f64| {
+        let inch = length_input::unit(doc) == "in";
+        let step = if inch { 0.00254 } else { 0.001 };
+        len((mm / step).round() * step)
+    };
     let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0).max(0.0);
     let needs = len(tool.diameter + 2.0 * stock);
     let mut out = Vec::new();
@@ -4654,10 +4660,10 @@ pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(Strin
         if fit.pockets < 2 { line } else { tr!("ui.cam_op_fit_in_pockets", line = &line, count = &count.to_string(), all = &fit.pockets.to_string()) }
     };
     if let Some((count, width)) = fit.shut {
-        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &len(width)), count), ui_kit::StatusTone::Warning));
+        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &measured(width)), count), ui_kit::StatusTone::Warning));
     }
     if let Some((count, width)) = fit.necked {
-        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &len(width)), count), ui_kit::StatusTone::Warning));
+        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &measured(width)), count), ui_kit::StatusTone::Warning));
     }
     let corners = match (fit.tight, fit.sharp) {
         (None, 0) => return out,
