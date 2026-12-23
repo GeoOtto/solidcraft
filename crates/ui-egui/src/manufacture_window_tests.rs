@@ -666,9 +666,26 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     f.stock.tenon_width.clear();
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.tenon_width, inch(0.8));
-    // A tube: its outside around the part, its bore half of that.
-    f.stock.kind = index_of(StockType::FixedTube);
+    // The tenon is under the part, so a dovetail blank's height has it too: 0.5 + 0.08.
+    f.stock.size[2].clear();
     fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size[2], inch(0.58));
+    // Extra on top around the part stays on top, and the bottom's stays at the bottom.
+    assert_eq!(f.stock.fixed_top, inch(0.0));
+    (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
+    f.stock.size[2].clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.125"));
+    // One typed stays.
+    f.stock.size[2].clear();
+    f.stock.fixed_top = "0.05".into();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.05"));
+    // A tube: its outside around the part, its bore half of that; its top as the box's.
+    f.stock.kind = index_of(StockType::FixedTube);
+    f.stock.fixed_top = inch(0.0);
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.fixed_top, "0.125");
     assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
     let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
     assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
@@ -733,4 +750,34 @@ fn a_stock_from_selection_takes_bodies_and_components() {
     let e = crate::manufacture_stock::edit_fields(&h.app.session.doc, &json!({"id": "s", "stock": stock}), f.stock.bodies.clone(), vec![]);
     assert_eq!((e.stock_type(), &e.picked), (StockType::Body, &f.stock.picked));
     assert_eq!(crate::manufacture_stock::stock_param(&h.app.session.doc, &e).unwrap(), None);
+}
+
+/// A picked stock body that is gone from the design shows in the list, ticked and marked as gone,
+/// and once unticked the setup saves (Verify Vera on #683).
+#[test]
+fn a_stock_body_gone_from_the_design_can_be_unticked() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    let mut last = Value::Null;
+    for (name, size) in [("Part", 1.0), ("Blank", 2.0), ("Tab", 0.5)] {
+        last = h.app.run("solid.box", json!({"length": size, "width": size, "height": size, "body_name": name})).unwrap()["feature"].clone();
+    }
+    let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
+    h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock})).unwrap();
+    h.app.run("timeline.delete", json!({"feature": last.to_string()})).unwrap();
+    let program = h.app.run("cam.program", json!({})).unwrap();
+    let setup = &program["setups"][0];
+    let bodies: Vec<String> = ["Part", "Blank"].map(String::from).to_vec();
+    let mut f = crate::manufacture_stock::edit_fields(&h.app.session.doc, setup, bodies, vec![]);
+    let rows = [("Part", false), ("Blank", false), ("Tab", true)].map(|(b, gone)| (b.to_string(), gone));
+    assert_eq!(f.body_rows(), rows);
+    assert_eq!(f.picked, ["Blank", "Tab"], "still ticked, so opening the form changes nothing");
+    assert_eq!(crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap(), None);
+    f.toggle_picked(&["Tab".to_string()]);
+    assert_eq!(f.body_rows(), rows[..2]);
+    let (key, stock) = crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap().unwrap();
+    h.app.run("cam.setup.update", json!({"setup": setup["id"], key: stock})).unwrap();
+    let saved = h.app.run("cam.program", json!({})).unwrap();
+    assert_eq!(saved["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
 }
