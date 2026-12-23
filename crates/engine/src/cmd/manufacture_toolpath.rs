@@ -578,14 +578,22 @@ fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
 /// 2026-12-20). Each edge lies on a flat face at right angles to the tool axis, as for
 /// [`edge_loops`]; the edges picked on one loop of that face are joined end to end into runs.
 /// Picks covering a whole loop give that loop's area (cut round as a closed contour, with a
-/// note). The side of each run that is air at its height is read exactly from the bodies' sections
+/// note), read for its air side like a run: a hole is cut from inside, an outline from outside,
+/// in one operation. The side of each run that is air at its height is read exactly from the bodies' sections
 /// just above and just below it: the air side meets less material. A run whose sides read the
 /// same (both air, both metal), a run on a mesh body, or a fork (three or more ends at one point)
 /// is left out with the reason. `side` then places the tool: `Outside` on the air side, `On`
 /// on the edge; `Inside` (the metal side, which is the part) leaves every run out red.
+///
+/// `groups` (a chamfer's) gives each pick's group: a run never crosses from one group to another,
+/// so edges under chamfers of two sizes are two runs. Its whole loops are handed back unread in
+/// [`EdgeChains::closed_picks`], since a chamfer reads its own loops' sides ([`edge_loops`]).
 pub(crate) struct EdgeChains {
     pub chains: Vec<solidcraft_cam_toolpath::open_chain::OpenChain>,
+    /// The whole loops picked whose air is outside them (or cut on the line).
     pub closed: Vec<Region2>,
+    /// The whole loops picked whose air is inside them: holes and pocket walls.
+    pub closed_openings: Vec<Region2>,
     pub used: Vec<String>,
     pub z: Option<f64>,
     /// The height of every edge read.
@@ -677,10 +685,11 @@ pub(crate) fn edge_chains(
     frame: &Frame,
     edges: &[String],
     side: Side,
+    groups: Option<&dyn Fn(&str) -> usize>,
 ) -> std::result::Result<EdgeChains, String> {
     use solidcraft_cam_toolpath::open_chain::OpenChain;
     use solidcraft_math::prelude::*;
-    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), used: Vec::new(), z: None, heights: Vec::new(), at: Vec::new(), closed_picks: Vec::new(), left_out: Vec::new(), notes: Vec::new() };
+    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), closed_openings: Vec::new(), used: Vec::new(), z: None, heights: Vec::new(), at: Vec::new(), closed_picks: Vec::new(), left_out: Vec::new(), notes: Vec::new() };
     // Per loop: where it was read (its body, the face or which section, and its height), the area
     // it encloses (on the left of its segments), its height, and the edges picked on it.
     let mut loops: Vec<((String, usize, u64, usize, usize), Region2, f64, Vec<ChainPick>)> = Vec::new();
@@ -764,33 +773,33 @@ pub(crate) fn edge_chains(
     if out.z.is_none() {
         return Ok(out);
     }
-    // Runs of picked segments, end to end along each loop, with the picks they hold.
-    let mut runs: Vec<(Region2, Vec<Seg2>, Vec<String>, f64, String)> = Vec::new();
+    // Runs of picked segments, end to end along each loop, with the picks they hold. The last
+    // field: the whole loop is picked.
+    let mut runs: Vec<(Region2, Vec<Seg2>, Vec<String>, f64, String, bool)> = Vec::new();
     for ((body, ..), area, z, picks) in &loops {
         let segs = cut_at_picks(&area.outer.segs, picks);
-        let picked: Vec<bool> = segs.iter().map(|g| picks.iter().any(|p| p.covers(g))).collect();
+        // The group of the edge picked along each segment (none: not picked).
+        let picked: Vec<Option<usize>> =
+            segs.iter().map(|g| picks.iter().find(|p| p.covers(g)).map(|p| groups.map_or(0, |of| of(&p.reference)))).collect();
         let n = segs.len();
         let is = |i: usize| picked[i % n];
-        if (0..n).all(is) {
-            out.closed.push(area.clone());
-            out.closed_picks.extend(picks.iter().map(|p| p.reference.clone()));
-            out.notes.push(Finding {
-                at: [segs[0].start().x, segs[0].start().y, *z],
-                kind: FindingKind::note("The picked edges close a whole loop, so it is cut all the way round as a closed contour", &[]),
-            });
+        if (0..n).all(|i| is(i).is_some() && is(i) == is(0)) {
+            let names = picks.iter().map(|p| p.reference.clone()).collect();
+            runs.push((area.clone(), segs, names, *z, body.clone(), true));
             continue;
         }
-        // Start just after an unpicked segment, so no run wraps round the loop's first one.
-        let Some(gap) = (0..n).find(|i| !is(*i)) else { continue };
+        // Start where one run ends, so none wraps round the loop's first segment.
+        let Some(gap) = (0..n).find(|i| is(*i) != is(*i + 1)) else { continue };
         let mut k = 1;
         while k <= n {
-            if !is(gap + k) {
+            let group = is(gap + k);
+            if group.is_none() {
                 k += 1;
                 continue;
             }
             let mut run = Vec::new();
             let mut names: Vec<String> = Vec::new();
-            while k <= n && is(gap + k) {
+            while k <= n && is(gap + k) == group {
                 let g = segs[(gap + k) % n];
                 run.push(g);
                 for p in picks.iter().filter(|p| p.covers(&g)) {
@@ -800,11 +809,11 @@ pub(crate) fn edge_chains(
                 }
                 k += 1;
             }
-            runs.push((area.clone(), run, names, *z, body.clone()));
+            runs.push((area.clone(), run, names, *z, body.clone(), false));
         }
     }
     // A fork: three or more run ends at one point.
-    let ends: Vec<Vec2> = runs.iter().flat_map(|r| [r.1[0].start(), r.1[r.1.len() - 1].end()]).collect();
+    let ends: Vec<Vec2> = runs.iter().filter(|r| !r.5).flat_map(|r| [r.1[0].start(), r.1[r.1.len() - 1].end()]).collect();
     let forked = |p: Vec2| ends.iter().filter(|q| near(**q, p)).count() >= 3;
     // The bodies' sections `up` above (below, when negative) height `z`.
     let mut solids: Vec<&ModelBody> = Vec::new();
@@ -835,20 +844,24 @@ pub(crate) fn edge_chains(
             .map(|r| !r.is_empty())
             .map_err(|e| format!("the open contour's sides: {e}"))
     };
-    for (area, segs, names, z, body) in runs {
+    for (area, segs, names, z, body, whole) in runs {
         let leave = |out: &mut EdgeChains, why: &str| {
             for n in &names {
                 out.left_out.push((n.clone(), why.to_string()));
             }
         };
+        if whole && groups.is_some() {
+            out.closed_picks.extend(names);
+            continue;
+        }
         let (s, e) = (segs[0].start(), segs[segs.len() - 1].end());
-        if forked(s) || forked(e) {
+        if !whole && (forked(s) || forked(e)) {
             leave(&mut out, "this pick meets two other picked edges at one corner, so the open contour cannot tell which way to run");
             continue;
         }
         // Metal is read from the part, so the metal side of a part edge is the part itself: an
         // offset there would cut into it (Verify Vera on #577: Inside is left out red).
-        if side == Side::Inside {
+        if side == Side::Inside && !whole {
             leave(&mut out, "Inside puts the tool in the part on an open chain: pick Outside or On");
             continue;
         }
@@ -912,6 +925,22 @@ pub(crate) fn edge_chains(
             }
             let air_outside = right < left;
             outside_area = air_outside;
+        }
+        if whole {
+            // Inside asks for the inside of the loop: right for a hole, in the part for an outline.
+            if side == Side::Inside && outside_area {
+                leave(&mut out, "Inside puts the tool in the part here, as the air is outside this loop: pick Outside or On");
+                continue;
+            }
+            let text = if outside_area || on {
+                "The picked edges close a whole loop, so it is cut all the way round as a closed contour"
+            } else {
+                "The picked edges close a whole loop, so it is cut all the way round, inside it where the air is"
+            };
+            out.notes.push(Finding { at: [s.x, s.y, z], kind: FindingKind::note(text, &[]) });
+            out.closed_picks.extend(names);
+            if outside_area { out.closed.push(area) } else { out.closed_openings.push(area) }
+            continue;
         }
         out.at.push((z, names.first().cloned().unwrap_or_default()));
         out.chains.push(OpenChain { area, chain: segs, outside_area, on });
@@ -1657,7 +1686,7 @@ fn geometry(
             }
         }
         Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
-            let read = edge_chains(st, bodies, frame, edges, *side)?;
+            let read = edge_chains(st, bodies, frame, edges, *side, None)?;
             for (reference, why) in &read.left_out {
                 leave_out(reference, why.clone());
             }
@@ -1692,6 +1721,7 @@ fn geometry(
             }
             g.open_chains = read.chains;
             g.regions = read.closed;
+            g.openings = read.closed_openings;
             g.top = read.z;
             left.extend(read.notes);
             used.extend(read.used);
@@ -1738,25 +1768,57 @@ fn geometry(
             let mut edges = edges.clone();
             let (mut chained, mut chamfers_met) = (Vec::new(), Vec::new());
             if let Strategy::Chamfer2d { open_chain: true, .. } = strategy {
-                let read = edge_chains(st, bodies, frame, &edges, Side::Outside)?;
-                for (reference, why) in &read.left_out {
-                    leave_out(reference, why.clone());
-                }
-                for ((z, reference), chain) in read.at.into_iter().zip(read.chains) {
-                    let level = match chamfer_edge(st, bodies, frame, &reference, z)? {
-                        ChamferEdge::Flat => (z, 0.0),
-                        ChamferEdge::Under(m) => {
-                            chamfers_met.push((m.at, m.angle));
-                            (m.top, m.across)
+                // Each pick's own level first, so one that can't be chamfered is left out alone and
+                // a run never carries one edge's size on to the next.
+                let mut levels: Vec<(f64, f64, Option<([f64; 3], f64)>)> = Vec::new();
+                let mut group: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+                for reference in std::mem::take(&mut edges) {
+                    let read = locate(st, bodies, &reference, RefKind::Edge).and_then(|(b, i)| {
+                        let all = b.body.edge_faces_and_points();
+                        let pts = all.get(i).map(|(_, pts)| pts.as_slice()).unwrap_or_default();
+                        let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
+                        if hi - lo > 1e-6 {
+                            return Err(format!("`{reference}` is not level: a 2D chamfer follows edges at right angles to the tool axis"));
                         }
-                        ChamferEdge::Other => {
+                        let z = (lo + hi) / 2.0;
+                        Ok((z, chamfer_edge(st, bodies, frame, &reference, z)?))
+                    });
+                    let level = match read {
+                        Ok((z, ChamferEdge::Flat)) => (z, 0.0, None),
+                        Ok((_, ChamferEdge::Under(m))) => (m.top, m.across, Some((m.at, m.angle))),
+                        Ok((_, ChamferEdge::Other)) => {
                             let why = "this pick is not on a flat face square to the tool axis or along the bottom of a modelled chamfer: pick an edge of a flat face";
                             leave_out(&reference, why.to_string());
                             continue;
                         }
+                        Err(why) => {
+                            leave_out(&reference, why);
+                            continue;
+                        }
                     };
-                    g.top.get_or_insert(level.0);
-                    g.chain_levels.push(level);
+                    let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
+                    let known = levels.iter().position(|l| {
+                        same(l.0, level.0) && same(l.1, level.1) && l.2.map(|m| m.1).zip(level.2.map(|m| m.1)).map_or(l.2.is_some() == level.2.is_some(), |(a, b)| same(a, b))
+                    });
+                    group.insert(
+                        reference.clone(),
+                        known.unwrap_or_else(|| {
+                            levels.push(level);
+                            levels.len() - 1
+                        }),
+                    );
+                    edges.push(reference);
+                }
+                let of = |reference: &str| group.get(reference).copied().unwrap_or(0);
+                let read = edge_chains(st, bodies, frame, &edges, Side::Outside, Some(&of))?;
+                for (reference, why) in &read.left_out {
+                    leave_out(reference, why.clone());
+                }
+                for ((z, reference), chain) in read.at.into_iter().zip(read.chains) {
+                    let (top, across, met) = levels.get(of(&reference)).copied().unwrap_or((z, 0.0, None));
+                    chamfers_met.extend(met);
+                    g.top.get_or_insert(top);
+                    g.chain_levels.push((top, across));
                     g.open_chains.push(chain);
                 }
                 chained = read.used;
@@ -3703,6 +3765,22 @@ pub(crate) fn asked_chamfer(
         let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i), g.opening_chamfers.get(i))));
         for (r, opening, z, modelled) in picks {
             let c = one(r, opening, z.copied().unwrap_or(top), modelled.copied().unwrap_or(0.0))?;
+            all = Some(match all {
+                Some(a) => a.join(c).map_err(|e| e.to_string())?,
+                None => c,
+            });
+        }
+        // Edges chamfered on their own: only what is asked along them, so a cut into the rest of
+        // the loop is still a gouge.
+        for (i, oc) in g.open_chains.iter().enumerate() {
+            let (z, modelled) = g.chain_levels.get(i).copied().unwrap_or((top, 0.0));
+            let whole = *width + if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+            let (down, round) = match (profile.is_chamfer(), pointed) {
+                (true, Some(half)) => (whole / half.tan(), false),
+                (true, None) => (whole, false),
+                (false, _) => (whole, true),
+            };
+            let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round).map_err(|e| e.to_string())?;
             all = Some(match all {
                 Some(a) => a.join(c).map_err(|e| e.to_string())?,
                 None => c,
