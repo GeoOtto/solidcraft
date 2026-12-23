@@ -15,8 +15,6 @@ const TILE: f32 = 70.0;
 /// What a picture button shows: an icon by name, or a small drawing of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Art<'a> {
-    /// For the operation forms' page, which joins later.
-    #[allow(dead_code)]
     Icon(&'a str),
     Drawn(fn(&egui::Painter, Rect)),
 }
@@ -254,8 +252,6 @@ pub(crate) fn beside_picture<C, D, R>(
 }
 
 /// A row of picture buttons for a short choice, a dropdown where they don't fit.
-/// For the operation forms' page, which joins later.
-#[allow(dead_code)]
 pub(crate) fn picture_choice(ui: &mut egui::Ui, label: &str, options: &[&str], icons: &[&str], at: &mut usize) {
     // The label over the pictures, so three fit in a narrow panel.
     ui_kit::with_labels_above(ui, |ui| {
