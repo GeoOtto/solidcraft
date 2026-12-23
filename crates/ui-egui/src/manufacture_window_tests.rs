@@ -628,10 +628,8 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
     assert!(shown(&mut h), "unfolded, they are back");
 }
 
-/// Simulate on a job opened with its toolpaths generated live reaches a playing playback, and its
-/// check runs after (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10: it sat on "Getting the
-/// simulation ready" for good).
-fn simulate_plays_the_setup(wait_for_live: bool) {
+/// A job just opened in the Manufacture tab, two facing operations with no toolpaths yet.
+fn two_faces() -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
@@ -657,31 +655,41 @@ fn simulate_plays_the_setup(wait_for_live: bool) {
             )
             .unwrap();
     }
-    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
-        for _ in 0..1200 {
-            h.frames(1);
-            if done(h) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    h
+}
+
+/// Draws frames until `done`, a minute at most.
+fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
+    for _ in 0..1200 {
+        h.frames(1);
+        if done(h) {
+            return;
         }
-        panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
-    };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
+}
+
+/// Simulate on a job opened with its toolpaths generated live reaches a playing playback, and its
+/// check runs after (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10: it sat on "Getting the
+/// simulation ready" for good).
+fn simulate_plays_the_setup(wait_for_live: bool) {
+    let mut h = two_faces();
     // Live updates make both toolpaths once the design has sat still for the pause.
     if wait_for_live {
-        wait(&mut h, "toolpaths made on open", &|h| {
+        wait_for(&mut h, "toolpaths made on open", &|h| {
             solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
                 && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
         });
     } else {
         // Pressed while the live generate still runs: the playback waits for it.
-        wait(&mut h, "a live generate running", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()));
+        wait_for(&mut h, "a live generate running", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()));
     }
     crate::scenario::clear_handles();
     h.frames(2);
     h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
-    wait(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
-    wait(&mut h, "the check run after it", &|h| {
+    wait_for(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    wait_for(&mut h, "the check run after it", &|h| {
         h.app.manufacture_actions.check_after.is_none()
             && h.app.manufacture_actions.check.running.is_none()
             && h.app.manufacture_actions.check.done.is_some()
@@ -697,6 +705,41 @@ fn simulate_after_the_live_toolpaths_are_made_plays_the_setup() {
 #[test]
 fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done() {
     simulate_plays_the_setup(false);
+}
+
+/// A generate that starts or ends while someone reaches for Simulate must not slide Stop under
+/// the pointer: its lines go under the two buttons, and how far along each toolpath is goes on
+/// its own row.
+#[test]
+fn simulate_and_post_stay_put_while_toolpaths_are_made() {
+    let mut h = two_faces();
+    let making = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some());
+    let at = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        crate::scenario::handle_at("cam:simulate").expect("the Simulate button is drawn")
+    };
+    wait_for(&mut h, "the first generate", &making);
+    wait_for(&mut h, "its toolpaths", &|h| {
+        !making(h) && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+    });
+    let still = at(&mut h);
+    // A change to the first has it made again.
+    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
+    let mut seen = 0;
+    for _ in 0..1200 {
+        let now = at(&mut h);
+        assert_eq!(now, still, "Simulate moved, a generate running: {}", making(&h));
+        if making(&h) {
+            assert!(crate::scenario::handle_at("cam:generate-stop").is_none_or(|stop| stop.y > now.y), "Stop goes under Simulate");
+            seen += 1;
+        } else if seen > 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the change was never made: {seen} frames");
 }
 
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
