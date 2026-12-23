@@ -328,13 +328,16 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
     let (body, name) = geometry.rsplit_once("::").ok_or_else(|| bad(cmd, format!("{field} must be \"<body>::<vertex or edge name>\"")))?;
     let st = s.world_state()?;
     let b = st.body(body).ok_or_else(|| bad(cmd, format!("{field}: no body named {body:?}")))?;
+    // The round edge first: the point where a full circle closes carries the edge's own name.
+    if let Some(center) = super::manufacture_zero::round_edge_center(b, name) {
+        return Ok(to_wcs(wcs, center));
+    }
     let point = if let Some(i) = solidcraft_doc::naming::vertex_names(b).iter().position(|n| n == name) {
         b.body.vertex_point(i).ok_or_else(|| bad(cmd, format!("{field}: vertex {name:?} has no point")))?
     } else if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
-        match (solidcraft_kernel::edge_circle(&b.body, i), near) {
-            (Some(circle), _) => circle.center,
+        match near {
             // A straight edge gives the corner it was clicked nearer.
-            (None, Some(near)) => {
+            Some(near) => {
                 let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).powi(2)).sum::<f64>();
                 let end = b
                     .body
@@ -349,7 +352,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
                     .ok_or_else(|| bad(cmd, format!("{field}: edge {name:?} has no ends")))?;
                 return Ok(to_wcs(wcs, end));
             }
-            (None, None) => return Err(bad(cmd, format!("{field}: edge {name:?} is not round: pick a corner or a round edge"))),
+            None => return Err(bad(cmd, format!("{field}: edge {name:?} is not round: pick a corner or a round edge"))),
         }
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
