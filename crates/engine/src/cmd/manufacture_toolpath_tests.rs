@@ -1543,7 +1543,7 @@ fn edge_points_a_hair_off_their_loop_still_lie_on_it() {
 }
 
 /// The edge of `Part` whose read points all pass `on`.
-fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
+pub(crate) fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let names = solidcraft_doc::naming::edge_names(b);
