@@ -116,6 +116,9 @@ pub struct MeasuredCounts {
     pub angles: usize,
     /// Hole positions measured: centre to face, centre to centre, bolt circles.
     pub positions: usize,
+    /// Chamfer faces measured: a slanted flat face between two flat faces, or a cone between
+    /// two round edges.
+    pub chamfers: usize,
 }
 
 /// One callout's match.
@@ -127,7 +130,7 @@ pub struct MatchRow {
     /// `matched` (one size of the model is within the callout's limits), `several` (more than one
     /// is: a person picks), `outside` (the nearest sizes are listed, none within the limits),
     /// `unmatched` (nothing near), `not_a_size` (a note, a frame, the title block) or
-    /// `not_matched_yet` (a kind the match does not read yet, such as a chamfer).
+    /// `not_matched_yet` (a kind the match does not read yet).
     pub status: String,
     /// The callout's value in mm.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -169,6 +172,9 @@ pub struct Candidate {
     /// For a hole: where each hole starts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<[f64; 3]>,
+    /// For a chamfer: its angle to the face its leg is measured along, degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degrees: Option<f64>,
 }
 
 /// A face of the model.

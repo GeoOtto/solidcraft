@@ -848,6 +848,21 @@ fn a_millimetre_field_is_a_length_in_the_designs_units() {
     }
 }
 
+/// Draws frames until the dialog's preview has answered for the inputs it shows, then a few more.
+/// The answer moves the dialog's rows, and it is asked for only once the inputs have stood still
+/// for a moment of real time: after a fixed number of frames a click on a busy machine can land
+/// on the row beside the one it was aimed at.
+fn frames_until_previewed(h: &mut crate::scenario::Harness) {
+    let began = std::time::Instant::now();
+    h.frame();
+    while h.app.preview.answer().is_none() {
+        assert!(began.elapsed() < std::time::Duration::from_secs(60), "the preview did not answer");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.frames_after_preview(1);
+    }
+    h.frames(3);
+}
+
 #[test]
 fn identically_titled_plugin_options_edit_independent_drafts() {
     let mut h = crate::scenario::Harness::new();
@@ -859,10 +874,11 @@ fn identically_titled_plugin_options_edit_independent_drafts() {
     }});
     h.app.plugin_menu.listed = vec![listed("fixture", vec![command])];
     open_entry(&mut h.app, 0, 0);
-    h.frames(3);
+    frames_until_previewed(&mut h);
     h.step(&json!({"click":{"handle":"plugin_dialog:field:outer"}})).unwrap();
     let payload = |h: &crate::scenario::Harness| params(h.app.plugin_menu.dialog().unwrap().fields.as_ref().unwrap()).unwrap();
     assert_eq!(payload(&h), json!({"inner":false,"outer":true}));
+    frames_until_previewed(&mut h);
     h.step(&json!({"click":{"handle":"plugin_dialog:field:inner"}})).unwrap();
     assert_eq!(payload(&h), json!({"inner":true,"outer":true}));
 }
