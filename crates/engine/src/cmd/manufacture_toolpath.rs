@@ -342,6 +342,48 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
     Ok(out)
 }
 
+/// The areas a pocket or adaptive clears inside the closed loop the picked edge `reference` runs
+/// along (a through opening's bottom edge, where there is no floor to pick; George's comparison
+/// parts, 2026-12-22): all of it but what the part itself stands over it, at any height the
+/// tool comes down through (an opening smaller higher up, a boss). With `stays` (from outside,
+/// which reads its picks as the part that stays) the loop is the part's outline, taken whole.
+/// Also the body, and whether the loop goes round an opening rather than round the part.
+fn cleared_loop(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: &Tool,
+    reference: &str,
+    stays: bool,
+) -> std::result::Result<(Vec<Region2>, String, bool), String> {
+    let found = edge_loops(st, bodies, frame, &[reference.to_string()])?;
+    let name = found.used.first().cloned().ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+    let opening = found.loops.iter().any(|(_, hole, _)| *hole);
+    let mut area: Vec<Region2> = found.loops.iter().map(|(r, _, _)| r.clone()).collect();
+    if stays {
+        return Ok((area, name, opening));
+    }
+    let b = st.body(&name).ok_or_else(|| format!("`{reference}`: body {name:?} is no longer in the design"))?;
+    let z = found.loops.iter().map(|(_, _, z)| *z).fold(f64::NEG_INFINITY, f64::max);
+    let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
+    for over in standing_over(frame, b, z, tool.corner_radius)? {
+        // A wall straight up from the loop leaves nothing between it and the section.
+        if cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Intersect)?.is_empty() {
+            continue;
+        }
+        area = cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Cut)?;
+        if area.is_empty() {
+            return Err(format!("`{reference}` goes round the part itself, so there is nothing to clear inside it: pick an edge of the opening"));
+        }
+    }
+    Ok((area, name, opening))
+}
+
+/// Whether a reference a pocket was given is an edge: a loop to clear inside, not a floor.
+fn names_edge(st: &ModelState, bodies: &[String], reference: &str) -> bool {
+    locate(st, bodies, reference, RefKind::Face).is_err() && locate(st, bodies, reference, RefKind::Edge).is_ok()
+}
+
 /// Whether `region` lies in `other`: a lower floor picked beside the one it opens in, which already
 /// clears it.
 fn lies_in(region: &Region2, other: &Region2) -> bool {
@@ -1260,20 +1302,36 @@ fn geometry(
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
+            let read_as_part = |what: &str| Finding {
+                at: [0.0; 3],
+                kind: FindingKind::note(
+                    format!(
+                        "From outside clears the stock around what you picked: the picks are read as the part that stays, and this {what} is closed in by the part's walls"
+                    ),
+                    &[],
+                ),
+            };
             for reference in faces {
+                if names_edge(st, bodies, reference) {
+                    match cleared_loop(st, bodies, frame, tool, reference, from_outside) {
+                        Ok((regions, body, opening)) => {
+                            if from_outside && opening {
+                                read_notes.push(read_as_part("loop"));
+                            }
+                            g.regions.extend(regions);
+                            used.push(body);
+                        }
+                        Err(why) => leave_out(reference, why),
+                    }
+                    continue;
+                }
                 match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((cleared_floor(frame, b, i, reference)?, b, i))) {
                     Ok((regions, b, i)) => {
                         // From outside reads the picks as the part that stays: a floor closed in
                         // by the part's own walls (a counterbore's) is no part outline, and the
                         // stock all round it would be cleared (Iggy 2026-12-16, Bill's face 31).
                         if from_outside && regions.iter().any(|r| closed_in(frame, b, i, r)) {
-                            read_notes.push(Finding {
-                                at: [0.0; 3],
-                                kind: FindingKind::note(
-                                    "From outside clears the stock around what you picked: the picks are read as the part that stays, and this floor is closed in by the part's walls",
-                                    &[],
-                                ),
-                            });
+                            read_notes.push(read_as_part("floor"));
                         }
                         g.regions.extend(regions);
                         used.push(b.name.clone());
