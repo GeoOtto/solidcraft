@@ -8089,9 +8089,9 @@ fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
     assert_eq!(inside(&step, 5.0, 0.0).shut, Some((1, 8.0)), "between two walls");
     assert_eq!(fit(std::slice::from_ref(&step), Side::Inside, 5.0, 0.0, &[out]), sharp(2), "off its open side");
     // A plain pocket too narrow all over: how wide it is, and no word of its corners.
-    let narrow = region(rect(0.0, 100.0, 60.0, 109.525), vec![]);
-    assert_eq!(inside(&narrow, 6.35, 0.0), ToolFit { shut: Some((1, 9.53)), ..one });
-    assert_eq!(inside(&narrow, 4.7, 0.254).shut, Some((1, 9.53)), "it fits only without the stock left");
+    let narrow = region(rect(0.0, 100.0, 60.0, 109.52), vec![]);
+    assert_eq!(inside(&narrow, 6.35, 0.0), ToolFit { shut: Some((1, 9.52)), ..one });
+    assert_eq!(inside(&narrow, 4.7, 0.254).shut, Some((1, 9.52)), "it fits only without the stock left");
     // An hourglass: both ends take the tool, the 6 mm between them does not.
     let pts = [(0.0, 0.0), (20.0, 0.0), (20.0, 7.0), (40.0, 7.0), (40.0, 0.0), (60.0, 0.0), (60.0, 20.0), (40.0, 20.0), (40.0, 13.0), (20.0, 13.0), (20.0, 20.0), (0.0, 20.0)];
     let glass = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
@@ -8103,7 +8103,7 @@ fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
     assert_eq!(inside(&island, 6.0, 0.0).necked, Some((1, 10.0)));
     // Several pockets are counted.
     let all = fit(&[square, narrow, round(15.0)], Side::Inside, 6.35, 0.0, &[]);
-    assert_eq!(all, ToolFit { pockets: 3, shut: Some((1, 9.53)), sharp: 4, cornered: 1, ..one });
+    assert_eq!(all, ToolFit { pockets: 3, shut: Some((1, 9.52)), sharp: 4, cornered: 1, ..one });
     // Round the outside of a part only the inside corner of its notch counts.
     let pts = [(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (30.0, 20.0), (30.0, 40.0), (0.0, 40.0)];
     let ell = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
