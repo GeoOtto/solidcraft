@@ -12,11 +12,12 @@
 //! `G-Code` folder, and each setup's program and sheet go in its `OP<n>` folder inside it, which
 //! is made when missing. The sheet folder itself is never made: a missing one is refused.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, SheetUnits};
+use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
 use model::{FindingKind, Setup, Toolpath};
@@ -50,7 +51,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<OP<n> part WO>.nc); machine?: machine id; program_number?: 1-99999 (default the op number) → folder, program, sheet, lines, warnings"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage) → folder, program, sheet, lines, warnings"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .icon("cam_program")
         .contract(&JOB)
@@ -240,11 +241,13 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 }
 
 /// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or
-/// more when a tool is loaded by hand (each such tool gets a program of its own).
+/// more when a tool is loaded by hand (each such tool gets a program of its own). They take
+/// `numbers` in order, and past those the next free ones that are not in `others`.
 fn post_program(
     m: &Manufacture,
     setup: &Setup,
-    program_number: u32,
+    numbers: &[u32],
+    others: &BTreeSet<u32>,
     comment: &str,
     toolpaths: &[Toolpath],
 ) -> std::result::Result<Vec<cam_post::Program>, String> {
@@ -262,7 +265,8 @@ fn post_program(
         ));
     }
     let kinematics = rotary.then(|| cam_kinematics::TableTable::new(machine, cam_kinematics::table_table::WorkOffset::default()).ok()).flatten();
-    let job = cam_post::PostJob {
+    let program_number = numbers.first().copied().ok_or("the setup has no program number")?;
+    let mut job = cam_post::PostJob {
         program_number,
         comment: comment.to_string(),
         machine,
@@ -272,6 +276,19 @@ fn post_program(
         options: machine.post_defaults.clone(),
         program_names: Vec::new(),
     };
+    let pieces = cam_post::plan_programs(&job).map_err(|e| e.to_string())?;
+    if pieces.len() > 1 {
+        let mut taken: BTreeSet<u32> = others.iter().chain(numbers).copied().collect();
+        let mut last = program_number;
+        for (i, piece) in pieces.iter().enumerate() {
+            last = match numbers.get(i) {
+                Some(n) => *n,
+                None => filing::next_free_number(last, &taken).ok_or("every program number is taken")?,
+            };
+            taken.insert(last);
+            job.program_names.push((last, cam_post::haas::program_name(comment, piece.hand_loaded_tool)));
+        }
+    }
     cam_post::post_programs(&job).map_err(|e| e.to_string())
 }
 
@@ -281,14 +298,15 @@ fn post_program(
 fn post_what_can_be(
     m: &Manufacture,
     setup: &Setup,
-    program_number: u32,
+    numbers: &[u32],
+    others: &BTreeSet<u32>,
     comment: &str,
     toolpaths: &[Toolpath],
 ) -> std::result::Result<(Vec<cam_post::Program>, Vec<String>), String> {
     if toolpaths.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let whole = match post_program(m, setup, program_number, comment, toolpaths) {
+    let whole = match post_program(m, setup, numbers, others, comment, toolpaths) {
         Ok(p) => return Ok((p, Vec::new())),
         Err(e) => e,
     };
@@ -297,7 +315,7 @@ fn post_what_can_be(
     let mut kept = Vec::new();
     let mut left_out = Vec::new();
     for t in toolpaths {
-        match post_program(m, setup, program_number, comment, std::slice::from_ref(t)) {
+        match post_program(m, setup, numbers, others, comment, std::slice::from_ref(t)) {
             Ok(_) => kept.push(t.clone()),
             Err(e) => left_out.push(format!("{} is left out of the program: {e}", name_of(&t.operation))),
         }
@@ -306,7 +324,7 @@ fn post_what_can_be(
         // Nothing posts alone either: a reason of the whole setup (its machine), so refused.
         return Err(whole);
     }
-    match post_program(m, setup, program_number, comment, &kept) {
+    match post_program(m, setup, numbers, others, comment, &kept) {
         Ok(p) => Ok((p, left_out)),
         Err(e) => Err(e),
     }
@@ -848,8 +866,13 @@ pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
     setup.op_number.or_else(|| sheet::op_number_in(&setup.name)).or(job.op_number)
 }
 
+/// The folder in the job's sheet folder for programs of a setup with no op number, beside the
+/// `OP<n>` ones.
+const NO_OP_FOLDER: &str = "No op number";
+
 /// Where a post writes: the program file and the folder it is in. `path` wins; else the job's
-/// sheet folder's `OP<n>` folder, with the file named like the sheet.
+/// sheet folder's `OP<n>` folder ([`NO_OP_FOLDER`] when the setup has no op number), with the
+/// file named like the sheet.
 pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: Option<u32>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
     if let Some(path) = path {
         let path = path.trim();
@@ -868,13 +891,12 @@ pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: O
         .sheet_folder
         .as_deref()
         .ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
-    let op = op.ok_or_else(|| bad(cmd, "the setup has no op number: give it one (or OP<n> in its name), or give `path`"))?;
-    let folder = Path::new(base).join(format!("OP{op}"));
+    let folder = Path::new(base).join(op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| format!("OP{op}")));
     let file = folder.join(format!("{stem}.{ext}"));
     Ok((folder, file))
 }
 
-fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
+pub(super) fn io_error(path: &Path, e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(format!("{}: {e}", path.display()))
 }
 
@@ -906,7 +928,7 @@ fn folder_can_be_had(cmd: &str, folder: &Path, make: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let text = path.to_string_lossy();
     solidcraft_io::vfs::check_new(&text).map_err(|e| io_error(path, e))?;
     solidcraft_io::write_atomic(path, bytes, false).map_err(|e| io_error(path, e))
@@ -931,23 +953,27 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
     }
     let op = op_number(&setup, &s.cam_job);
-    let number = match r.program_number.or(op) {
-        Some(n) if (1..=MAX_PROGRAM_NUMBER).contains(&n) => n,
-        Some(_) => return Err(bad(CMD, format!("`program_number` must be 1 to {MAX_PROGRAM_NUMBER}"))),
-        None => return Err(bad(CMD, "give `program_number`, or an op number on the setup")),
-    };
     let units = sheet_units(s, r.dual_units);
+    let mut warnings = Vec::new();
+    // The shop's program name and O number (proshop-project #14), no number used twice in the job.
+    let names = super::manufacture_program_names::program_names(s, &setup, r.program_number).map_err(|e| bad(CMD, e))?;
+    warnings.extend(names.notes);
     (w.progress)(OutputStep::Toolpaths);
     let (shared, mut left_out) = made_toolpaths(s, &setup)?;
     let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
-    // The sheet's own name gives the files' stem (`OP50 ACME-1234 26-1177`).
-    let draft = build_sheet(s, &setup, &toolpaths, None, units);
-    let named = sheet::file_name(&draft);
-    let stem = named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string();
+    // The files' stem: the shop's program name when the part and op are known, else the sheet's
+    // own name (`OP50 ACME-1234 26-1177`).
+    let stem = names.name.and_then(|name| filing::file_stem(&name.to_string()));
+    let stem = stem.unwrap_or_else(|| {
+        let named = sheet::file_name(&build_sheet(s, &setup, &toolpaths, None, units));
+        named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string()
+    });
     let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
-    let mut warnings = Vec::new();
+    // The program sits on its own in the op's folder; the sheet and its pictures go in a folder
+    // inside it (George, 2026-12-22).
+    let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
     // What the control can't be given is left out, said in red, and the rest is posted.
-    let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, number, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
+    let (programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &stem, &toolpaths).map_err(|e| bad(CMD, e))?;
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
@@ -957,6 +983,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
     let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
     post_notes.extend(on_machine.alerts);
+    // Said for the op's own folder, where the other setup's program is moved to the archive.
+    if r.path.is_none() || r.program_number.is_some() || op.is_none() {
+        post_notes.extend(names.alerts);
+    }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
     // What a check found before is a list with its worst first: said ahead of the rest.
@@ -1023,7 +1053,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         .map(|(i, p)| if i == 0 { file.clone() } else { folder.join(format!("{file_stem} O{}.{ext}", p.number)) })
         .collect();
     let program_record = sheet::Program {
-        number: Some(number),
+        number: programs.first().map(|p| p.number).or(names.numbers.first().copied()),
         comment: (!programs.is_empty()).then(|| stem.clone()),
         file: files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()),
         post: (!programs.is_empty())
@@ -1033,10 +1063,23 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // Checked before anything is written: a sheet that can't be made writes nothing.
     sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
-    let mut lines = 0;
+    ensure_folder(CMD, &sheet_folder, true)?;
+    // In the op's folder a different program of the same name goes to the archive first; a file
+    // named in `path` is written as asked.
+    if r.path.is_none() {
+        let named: Vec<(String, &str)> = files
+            .iter()
+            .zip(&programs)
+            .filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str())))
+            .collect();
+        warnings.extend(super::manufacture_filing::file_programs(op, &folder, &named)?);
+    } else {
+        for (path, program) in files.iter().zip(&programs) {
+            write_file(path, program.text.as_bytes())?;
+        }
+    }
+    let lines = programs.iter().map(|p| p.text.lines().count()).sum();
     for (path, program) in files.iter().zip(&programs) {
-        write_file(path, program.text.as_bytes())?;
-        lines += program.text.lines().count();
         if let Some(t) = program.hand_loaded_tool {
             warnings.push(format!("T{t} is loaded by hand: its program is {}", path.display()));
         }
@@ -1045,7 +1088,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // A picture never stops the post: one that can't be drawn or written is a warning.
     let mut pictures = super::manufacture_pictures::make_pictures(s, &setup, &file_stem, w.cancel);
     for (name, bytes) in std::mem::take(&mut pictures.files) {
-        match write_file(&folder.join(&name), &bytes) {
+        match write_file(&sheet_folder.join(&name), &bytes) {
             Ok(()) => pictures.files.push((name, Vec::new())),
             Err(e) => {
                 pictures.warnings.push(format!("The picture {name} was not written: {e}"));
@@ -1060,7 +1103,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     warnings.extend(pictures.warnings);
     // The machinist reading the sheet sees the same red lines first.
     built.warnings.splice(0..0, alerts.iter().map(|a| format!("WARNING: {a}")));
-    let sheet_path = folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
+    let sheet_path = sheet_folder.join(format!("{file_stem}{}", sheet::SHEET_FILE_SUFFIX));
     let json = sheet::to_json(&built).map_err(|e| bad(CMD, e))?;
     write_file(&sheet_path, json.as_bytes())?;
     let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();

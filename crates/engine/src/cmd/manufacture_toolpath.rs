@@ -3064,6 +3064,9 @@ fn strategy_toolpath(
             None => {
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
+                // A named thread gives the sizes the operation leaves blank.
+                let (named, named_notes) = super::manufacture_thread_name::sized(op);
+                let op = &*named;
                 let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
                 used.extend(others.iter().map(|o| o.name.clone()));
                 geometry.other_parts = others;
@@ -3117,6 +3120,7 @@ fn strategy_toolpath(
                     let text = format!("Roughing passes cut full laps: the stock left could not be read ({why})");
                     raw.findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
                 }
+                raw.findings.extend(named_notes);
                 (raw, used)
             }
         };

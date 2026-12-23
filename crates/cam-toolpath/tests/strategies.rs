@@ -2553,6 +2553,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
             radial_passes: 1,
             spring_pass: false,
             direction: Default::default(),
+            feed_at: Default::default(),
         }),
         &tool(),
         &geo,
@@ -5037,6 +5038,7 @@ fn a_thread_mill_orbit_is_checked_against_a_clamp_not_only_the_hole_axis() {
         radial_passes: 1,
         spring_pass: false,
         direction: Default::default(),
+        feed_at: Default::default(),
     };
     let threads = Geometry { threads: vec![ThreadHole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: 20.0 }], ..Default::default() };
     let open = generate_with(&K, &setup(), &op(s.clone()), &mill, &threads, None, None, Stop::NEVER).unwrap();
