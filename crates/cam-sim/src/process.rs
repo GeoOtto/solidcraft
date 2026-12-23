@@ -113,6 +113,14 @@ impl InProcessStock {
         Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
     }
 
+    /// The material as a picture in the design's coordinates ([`DexelStock::picture`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn picture(&self, max_triangles: usize) -> Result<crate::StockPicture, SimError> {
+        Ok(self.dexels.picture(max_triangles)?.moved(&self.frame))
+    }
+
     /// The stock read in another frame, given as a motion from it to the design's (a
     /// [`toolpath_frame`] or a [`wcs_frame`]).
     #[must_use]
