@@ -1038,6 +1038,14 @@ fn made<K: Regions>(
                     moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
                 findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_MOST_NOTE, &[*optimal_load, most]) });
             }
+            let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
+            let ridge = adaptive::floor_ridge(cutter.radius, corner, load);
+            let floor = passes.bottom + passes.axial_stock_to_leave;
+            if ridge > adaptive::FLOOR_RIDGE_LEAST
+                && let Some(cut) = moves.iter().find(|m| !m.kind.is_marker() && m.to[2] <= floor + geom2::TOL)
+            {
+                findings.push(Finding { at: cut.to, kind: FindingKind::note(adaptive::FLOOR_RIDGE_NOTE, &[ridge]) });
+            }
             moves
         }
         Strategy::ThreadMill {

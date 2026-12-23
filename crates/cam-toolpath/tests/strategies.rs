@@ -5785,6 +5785,43 @@ fn an_adaptive_load_past_the_most_is_cut_at_the_most_and_said() {
     }
 }
 
+#[test]
+fn an_adaptive_load_wider_than_the_flat_of_the_tool_says_its_ridges() {
+    // Verify Vera, 2026-12-23: a .75 in bull nose with a .12 in corner at .600 in passes over .09 in
+    // of floor with its corners alone, and leaves .0088 in there. By hand: .12 - sqrt(.12^2 - .045^2).
+    let i = 25.4;
+    assert!((adaptive::floor_ridge(0.375 * i, 0.12 * i, 0.6 * i) / i - 0.008_757).abs() < 1e-6);
+    // A ball .5 in across at .1 in: .25 - sqrt(.25^2 - .05^2).
+    assert!((adaptive::floor_ridge(0.25 * i, 0.25 * i, 0.1 * i) / i - 0.005_051).abs() < 1e-6);
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 6.0 * i, 4.0 * i), vec![])], ..Default::default() };
+    let ridge = |corner: f64, load: f64| {
+        let mut t = tool();
+        (t.diameter, t.shaft_diameter, t.corner_radius) = (0.75 * i, 0.75 * i, corner * i);
+        t.kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { ToolKind::FlatEndMill };
+        let s = Strategy::Adaptive2d {
+            faces: vec![],
+            passes: passes(0.0, -6.0, 3.0, 0.0),
+            optimal_load: load * i,
+            from_outside: false,
+            heavy_bite: Default::default(),
+            rest: false,
+        };
+        let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+        let said: Vec<(f64, f64)> = tp
+            .findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == adaptive::FLOOR_RIDGE_NOTE => Some((lengths[0] / i, f.at[2])),
+                _ => None,
+            })
+            .collect();
+        said
+    };
+    let said = ridge(0.12, 0.6);
+    assert!(said.len() == 1 && (said[0].0 - 0.008_757).abs() < 1e-6 && said[0].1 == -6.0, "{said:?}");
+    assert!(ridge(0.12, 0.5).is_empty() && ridge(0.0, 0.6).is_empty());
+}
+
 /// Another part body of the setup as one box prism, `a..b`.
 fn other_part(name: &str, a: [f64; 3], b: [f64; 3]) -> solidcraft_cam_toolpath::probe::Obstacle {
     solidcraft_cam_toolpath::probe::Obstacle {

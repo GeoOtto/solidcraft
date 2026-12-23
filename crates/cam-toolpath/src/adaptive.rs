@@ -1864,6 +1864,22 @@ pub fn most_load(style: FrontStyle) -> f64 {
 /// See [`most_load`].
 pub const MOST_LOAD: f64 = 1.6;
 
+/// Ridges on the floor lower than this (mm, .001 in) are not said.
+pub const FLOOR_RIDGE_LEAST: f64 = 0.0254;
+
+/// Said where passes stand wider apart than the flat of the tool's end: its length is
+/// [`floor_ridge`].
+pub const FLOOR_RIDGE_NOTE: &str = "The side load is wider than the flat of the tool's end: ridges up to {} high stay on the floor between passes";
+
+/// The height (mm) of the ridge that stays on the floor midway between two straight passes `load`
+/// apart, by a tool of radius `r` whose corner radius is `corner` (`r` for a ball): 0 where the flat of
+/// its end covers it.
+pub fn floor_ridge(r: f64, corner: f64, load: f64) -> f64 {
+    let corner = corner.clamp(0.0, r.max(0.0));
+    let past = (load / 2.0 - (r - corner)).clamp(0.0, corner);
+    corner - (corner * corner - past * past).max(0.0).sqrt()
+}
+
 /// How much narrower a front is tried again when it would leave a post standing.
 const POST_NARROWER: f64 = 0.9;
 
