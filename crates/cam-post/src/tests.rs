@@ -1239,7 +1239,7 @@ fn a_tool_correction_warns_where_it_would_be_wrong_or_do_nothing() {
     let (t, program) = post(&[("MIXED SFN", "em", wear, true, 0.005), probe, ("MIXED FN", "em", wear, true, 0.0)]);
     let has = |words: &[&str]| t.iter().filter(|w| words.iter().all(|x| w.contains(x))).count();
     assert_eq!((has(&["corrects T1", "some loops of `MIXED SFN`"]), has(&["corrects T1", "some loops of `MIXED FN`"])), (1, 1), "{t:?}");
-    assert_eq!(has(&["some loops got G41/G42", "a probe's correction"]), 2, "{t:?}");
+    assert_eq!(has(&["the one at", "is cut without G41"]), 2, "{t:?}");
     assert!(program.contains("T1. V0. U0.005"), "{program}");
     // Inverse wear corrects the wrong way, before the probe and after it.
     let t = texts(&[("SFN", "em", inverse, true, 0.005), probe, ("FN", "em", inverse, true, 0.0)]);
@@ -2061,8 +2061,8 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
             "{warnings:?}"
         );
     }
-    // One loop with comp and one without: G41 is posted where it was placed, and the split is
-    // said in red. With every loop placed there is nothing to say.
+    // One loop with comp and one without: G41 is posted where it was placed, and the other
+    // is named by its place in red. With every loop placed there is nothing to say.
     for left_off in [true, false] {
         let mut some = tp(square(0.25));
         if left_off {
@@ -2073,8 +2073,8 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
         s.operations = vec![operation("Contour", Compensation::Wear)];
         let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[some], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((text.matches("G41").count(), text.matches("G40 X").count()), (1, 1), "{text}");
-        let said =
-            warnings.iter().filter(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains("some loops got G41/G42")).count();
+        let named = "the one at X0. Y0. is cut without G41";
+        let said = warnings.iter().filter(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(named)).count();
         assert_eq!(said, usize::from(left_off), "{warnings:?}");
     }
     // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
