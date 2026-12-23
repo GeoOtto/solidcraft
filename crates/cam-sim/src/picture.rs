@@ -86,6 +86,28 @@ struct Local {
     at: [f64; 3],
 }
 
+/// A face of a stepped surface: a column's end at one height or a wall between two, and which
+/// way along its axis it faces (+1 or -1).
+#[derive(Clone, Copy)]
+struct Step {
+    z0: f64,
+    z1: f64,
+    sign: f64,
+}
+
+/// The steps by grid cell, those of cell k at `start[k]..start[k + 1]`.
+#[derive(Default)]
+struct Steps {
+    start: Vec<usize>,
+    steps: Vec<Step>,
+}
+
+impl Steps {
+    fn at(&self, cell: usize) -> &[Step] {
+        self.start.get(cell).zip(self.start.get(cell + 1)).and_then(|(&a, &b)| self.steps.get(a..b)).unwrap_or(&[])
+    }
+}
+
 struct Columns<'a> {
     stock: &'a DexelStock,
     nx: i64,
@@ -96,15 +118,56 @@ struct Columns<'a> {
     /// By column: which ends of its intervals are part of a flat, bit 2k for interval k's bottom
     /// and 2k + 1 for its top (the first 32 intervals; the rest count as no flat).
     flats: Vec<u64>,
+    /// The steps of the surfaces that are no flat and no straight wall: the columns' ends, the
+    /// walls across X (on their column's low side) and the walls across Y.
+    steps: [Steps; 3],
 }
 
 impl<'a> Columns<'a> {
     fn of(stock: &'a DexelStock) -> Columns<'a> {
         let (nx, ny) = stock.dims();
         let (cell, (x, y)) = (stock.cell(), stock.center(0, 0));
-        let mut c = Columns { stock, nx: nx as i64, ny: ny as i64, cell, origin: [x - cell / 2.0, y - cell / 2.0], flats: vec![0; nx * ny] };
+        let mut c = Columns {
+            stock,
+            nx: nx as i64,
+            ny: ny as i64,
+            cell,
+            origin: [x - cell / 2.0, y - cell / 2.0],
+            flats: vec![0; nx * ny],
+            steps: Default::default(),
+        };
         c.find_flats();
+        c.steps = [c.steps(|i, j| c.ends(i, j)), c.steps(|i, j| c.walls(true, i, j)), c.steps(|i, j| c.walls(false, j, i))];
         c
+    }
+
+    /// The steps at every cell, and past the last column and row for the walls there.
+    fn steps(&self, at: impl Fn(i64, i64) -> Vec<Step> + Sync) -> Steps {
+        let row = |j: usize| (0..=self.nx).map(|i| at(i, j as i64)).collect::<Vec<_>>();
+        let mut out = Steps { start: vec![0], steps: Vec::new() };
+        for steps in solidcraft_cam_par::map(self.ny as usize + 1, row).into_iter().flatten() {
+            out.steps.extend(steps);
+            out.start.push(out.steps.len());
+        }
+        out
+    }
+
+    /// The ends of column (i, j) that are no part of a flat.
+    fn ends(&self, i: i64, j: i64) -> Vec<Step> {
+        let ends = self.col(i, j).iter().enumerate().flat_map(|(k, &(a, b))| [(k, false, a), (k, true, b)]);
+        ends.filter(|&(k, top, _)| !self.is_flat(i, j, k, top)).map(|(_, top, z)| Step { z0: z, z1: z, sign: if top { 1.0 } else { -1.0 } }).collect()
+    }
+
+    /// The walls on grid line `line` beside `at` that don't run straight.
+    fn walls(&self, across_x: bool, line: i64, at: i64) -> Vec<Step> {
+        let [p, q] = Self::sides(across_x, line, at).map(|(i, j)| self.col(i, j));
+        if p == q {
+            return Vec::new();
+        }
+        let all = only_in(p, q).map(|w| (w, 1.0)).chain(only_in(q, p).map(|w| (w, -1.0)));
+        all.filter(|((z0, z1), _)| !self.straight(across_x, line, at, (z0 + z1) / 2.0, STRAIGHT))
+            .map(|((z0, z1), sign)| Step { z0, z1, sign })
+            .collect()
     }
 
     fn col(&self, i: i64, j: i64) -> &[(f64, f64)] {
@@ -199,40 +262,33 @@ impl<'a> Columns<'a> {
         let (c, half) = (self.cell, REACH as f64 * self.cell);
         let (lo, hi) = (z - half, z + half);
         let (mut sum, mut mid, mut area) = ([0.0f64; 3], [0.0f64; 3], 0.0);
-        let mut add = |n: [f64; 3], a: f64, p: [f64; 3]| {
+        let mut add = |axis: usize, sign: f64, a: f64, p: [f64; 3]| {
             area += a;
+            sum[axis] += sign * a;
             for k in 0..3 {
-                sum[k] += n[k] * a;
                 mid[k] += p[k] * a;
             }
         };
+        let near = |k: usize, di: i64, dj: i64| {
+            let (x, y) = (i + di, j + dj);
+            let inside = x >= 0 && y >= 0 && x <= self.nx && y <= self.ny;
+            self.steps.get(k).filter(|_| inside).map_or(&[][..], |s| s.at((y * (self.nx + 1) + x) as usize))
+        };
         for dj in -REACH..REACH {
             for di in -REACH..REACH {
-                for (k, &(a, b)) in self.col(i + di, j + dj).iter().enumerate() {
-                    for (top, e) in [(false, a), (true, b)] {
-                        if lo < e && e < hi && !self.is_flat(i + di, j + dj, k, top) {
-                            add([0.0, 0.0, if top { 1.0 } else { -1.0 }], c * c, [(di as f64 + 0.5) * c, (dj as f64 + 0.5) * c, e - z]);
-                        }
-                    }
+                let (x, y) = (di as f64 * c, dj as f64 * c);
+                for e in near(0, di, dj).iter().filter(|e| lo < e.z0 && e.z0 < hi) {
+                    add(2, e.sign, c * c, [x + c / 2.0, y + c / 2.0, e.z0 - z]);
                 }
-            }
-        }
-        for across_x in [true, false] {
-            let (line0, at0) = if across_x { (i, j) } else { (j, i) };
-            for dl in -REACH + 1..REACH {
-                for da in -REACH..REACH {
-                    let [p, q] = Self::sides(across_x, line0 + dl, at0 + da).map(|(x, y)| self.col(x, y));
-                    if p == q {
+                for (axis, line, p) in [(0, di, [x, y + c / 2.0]), (1, dj, [x + c / 2.0, y])] {
+                    // The walls on the far sides are left out as those on the near ones are.
+                    if line == -REACH {
                         continue;
                     }
-                    for (from, to, sign) in [(p, q, 1.0), (q, p, -1.0)] {
-                        for (z0, z1) in only_in(from, to) {
-                            let (z0, z1) = (z0.max(lo), z1.min(hi));
-                            if z1 <= z0 || self.straight(across_x, line0 + dl, at0 + da, (z0 + z1) / 2.0, STRAIGHT) {
-                                continue;
-                            }
-                            let (l, m, h) = (dl as f64 * c, (da as f64 + 0.5) * c, (z0 + z1) / 2.0 - z);
-                            if across_x { add([sign, 0.0, 0.0], c * (z1 - z0), [l, m, h]) } else { add([0.0, sign, 0.0], c * (z1 - z0), [m, l, h]) }
+                    for w in near(1 + axis, di, dj) {
+                        let (z0, z1) = (w.z0.max(lo), w.z1.min(hi));
+                        if z0 < z1 {
+                            add(axis, w.sign, c * (z1 - z0), [p[0], p[1], (z0 + z1) / 2.0 - z]);
                         }
                     }
                 }
