@@ -842,7 +842,17 @@ pub fn settle_places(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
     let folder = (!f.folder.is_empty()).then(|| std::path::PathBuf::from(&f.folder));
     for u in f.uses.iter_mut() {
         let Some(beside) = u.place_beside.take() else { continue };
-        let found = solidcraft_engine::cmd::manufacture_fixture_solids::table_place(&app.session, params, &beside, folder.as_deref());
+        // Itself as it will stand, so its own width is what keeps it clear of the other.
+        let new = config_of(&app.session.doc, u).ok().map(|config| FixtureUse {
+            id: u.use_id().to_string(),
+            def: u.def.clone(),
+            config,
+            at: None,
+            offset: None,
+            idle: u.idle,
+            group: None,
+        });
+        let found = solidcraft_engine::cmd::manufacture_fixture_solids::table_place(&app.session, params, &beside, new.as_ref(), folder.as_deref());
         let len = |mm: f64| length_input::shown(&app.session.doc, mm);
         let at = found.unwrap_or(Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
         (u.table_x, u.table_y, u.table_z) = (len(at.origin[0]), len(at.origin[1]), len(at.origin[2]));

@@ -226,10 +226,16 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
     // 3b. A plate or riser with nothing on it and no place: drawn where the stock would sit on it
     //     (its first joint point, else its own origin, at the middle of the stock's bottom) while
     //     nothing holds the stock, and beside the last one when there is one already. That place
-    //     is a guess, and said to be one; it moves under the vise put on it next.
-    let mut last = (0..workholding.len()).rev().find(|&i| placed[i].is_some() && workholding[i].config.on.is_none() && is_bare_kind(&workholding[i]));
+    //     is a guess, and said to be one; it moves under the vise put on it next. Only one under
+    //     what holds the stock, or earlier in the list, is stood beside: a plate added later on a
+    //     place of its own does not move the ones before it.
+    let stands_alone = |i: usize| workholding[i].config.on.is_none() && is_bare_kind(&workholding[i]);
+    let mut last = (0..workholding.len()).rev().find(|&i| placed[i].is_some() && stands_alone(i) && workholding[i].at.is_none());
     for (i, u) in workholding.iter().enumerate() {
         let carries = workholding.iter().any(|o| o.config.on.as_ref().is_some_and(|m| m.fixture == u.use_id()));
+        if placed[i].is_some() && u.at.is_some() && !u.idle && stands_alone(i) {
+            last = Some(i);
+        }
         if placed[i].is_some() || carries || u.idle || u.config.on.is_some() || !is_bare_kind(u) {
             continue;
         }

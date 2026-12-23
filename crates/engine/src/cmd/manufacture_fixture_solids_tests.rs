@@ -467,11 +467,17 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
     let params = json!({"stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [one]});
     // The vise's mount (its model's origin, under the jaws) is at (30, 0, -80); its bodies span
     // 120 mm along X, so the next starts 120 + 25.4 further along.
-    let at = table_place(&s, &params, "vise", Some(dir.path())).unwrap();
+    let at = table_place(&s, &params, "vise", None, Some(dir.path())).unwrap();
     assert!(near(Vec3::new(at.origin[0], at.origin[1], at.origin[2]), [30.0 + 120.0 + TABLE_GAP, 0.0, -80.0]), "{at:?}");
     assert_eq!((at.x_axis, at.z_axis), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    // Drawn 200 mm further along its own X, the new one starts that much nearer: the gap between
+    // the two is what is kept, not the step.
+    let mut far = one.clone();
+    far.def.mounts = vec![Frame { origin: [-200.0, 0.0, 0.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }];
+    let at = table_place(&s, &params, "vise", Some(&far), Some(dir.path())).unwrap();
+    assert!((at.origin[0] - (30.0 + 120.0 + TABLE_GAP - 200.0)).abs() < 1e-6, "{at:?}");
     // Its model can't be read: a fixed step.
-    let at = table_place(&s, &params, "vise", None).unwrap();
+    let at = table_place(&s, &params, "vise", None, None).unwrap();
     assert!((at.origin[0] - (30.0 + TABLE_STEP_UNMEASURED)).abs() < 1e-9, "{at:?}");
     // Placed there, it stands idle beside the first and nothing is held twice.
     let mut two = params.clone();
@@ -479,7 +485,7 @@ fn a_vise_added_to_stand_on_the_table_starts_beside_the_one_holding_the_stock() 
     let setup = super::super::manufacture::setup_preview(&s, &two).unwrap();
     let solids = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.findings.is_empty() && solids.unchecked.is_empty(), "{:?} {:?}", solids.findings, solids.unchecked);
-    assert!(table_place(&s, &params, "kurt", None).unwrap_err().contains("kurt"));
+    assert!(table_place(&s, &params, "kurt", None, None).unwrap_err().contains("kurt"));
 }
 
 /// Soft jaw plates in their own file, `jaws.step`, drawn 50 mm below where they sit on the test

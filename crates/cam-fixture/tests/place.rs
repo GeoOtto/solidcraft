@@ -346,6 +346,12 @@ fn two_plates_picked_first_stand_side_by_side() {
     assert!((p.fixtures[1].frame.origin[0] - p.fixtures[0].frame.origin[0] - 554.0).abs() < 1e-9);
     assert_eq!(p.findings, [SetupFinding::PlaceGuessed { fixture: "plate-2".into() }]);
 
+    // One added after it on a place of its own leaves the first where it was.
+    let mut placed = second();
+    placed.at = Some(f([600.0, 0.0, -25.0], X, Z));
+    let p2 = place(&[uses(plate(), config(QuarterTurn::R0, None)), placed], &stock(), None).unwrap();
+    assert_eq!(p2.fixtures[0].frame.origin, at(0));
+
     // A typed place is no guess.
     let mut typed = uses(plate(), config(QuarterTurn::R0, None));
     typed.at = Some(f([5.0, 6.0, -200.0], X, Z));

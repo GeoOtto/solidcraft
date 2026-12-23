@@ -20,7 +20,7 @@ pub use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::{PlacedParallel, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse, Frame, JawSet, ModelRef, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawSet, ModelRef, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -540,14 +540,15 @@ pub const TABLE_GAP: f64 = 25.4;
 pub const TABLE_STEP_UNMEASURED: f64 = 254.0;
 
 /// Where a fixture added to stand idle on the table starts: on the table beside use `beside`
-/// of the setup the setup form's parameters `params` make, moved along the WCS's X past it by
-/// its own width (its model's exact box, read from `folder`) and [`TABLE_GAP`], or by
-/// [`TABLE_STEP_UNMEASURED`] when the model can't be read. A place to start from, typed over
-/// or dragged afterwards; nothing changes.
+/// of the setup the setup form's parameters `params` make, moved along the WCS's X past it until
+/// their models (exact boxes, read from `folder`) are [`TABLE_GAP`] apart. `new` is the fixture
+/// added; without it, or when its model can't be read, it is taken to be as wide as `beside`,
+/// and by [`TABLE_STEP_UNMEASURED`] when that model can't be read either. A place to start
+/// from, typed over or dragged afterwards; nothing changes.
 ///
 /// # Errors
 /// In words: the parameters refused, `beside` not in the workholding, or not placed.
-pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str, folder: Option<&Path>) -> Result<Frame, String> {
+pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str, new: Option<&FixtureUse>, folder: Option<&Path>) -> Result<Frame, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.setup.create", s, &setup.wcs, &setup.stock, 0).ok(),
@@ -556,16 +557,24 @@ pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str,
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let at = solidcraft_cam_fixture::mount_place(&setup.workholding, &placed, beside)
         .ok_or_else(|| format!("fixture {beside:?} is not placed in this setup"))?;
-    let read = |o: &FixtureUse| o.use_id() == beside;
-    let width = solids_where(&setup.workholding, &setup.stock, folder, stock_box, &|| false, true, &read).ok().and_then(|solids| {
+    // The least and greatest X of one use's model as it stands.
+    let span = |uses: &[FixtureUse], id: &str| -> Option<(f64, f64)> {
+        let solids = solids_where(uses, &setup.stock, folder, stock_box, &|| false, true, &|o| o.use_id() == id).ok()?;
         let mut span: Option<(f64, f64)> = None;
-        for b in solids.solids.iter().filter(|x| x.fixture == beside) {
+        for b in solids.solids.iter().filter(|x| x.fixture == id) {
             let bb = b.solid.exact_bounds().ok()?;
             span = Some(span.map_or((bb.min.x, bb.max.x), |(lo, hi)| (lo.min(bb.min.x), hi.max(bb.max.x))));
         }
-        span.map(|(lo, hi)| hi - lo)
+        span
+    };
+    let step = span(&setup.workholding, beside).map_or(TABLE_STEP_UNMEASURED, |(lo, hi)| {
+        // Stood where `beside` is, how far its near side is short of where that one starts.
+        let near = new.and_then(|n| {
+            let there = FixtureUse { at: Some(at), config: FixtureConfig { on: None, ..n.config.clone() }, ..n.clone() };
+            span(std::slice::from_ref(&there), there.use_id())
+        });
+        hi - near.map_or(lo, |(near, _)| near) + TABLE_GAP
     });
-    let step = width.map_or(TABLE_STEP_UNMEASURED, |w| w + TABLE_GAP);
     Ok(Frame { origin: [at.origin[0] + step, at.origin[1], at.origin[2]], ..at })
 }
 

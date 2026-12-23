@@ -82,24 +82,44 @@ pub struct NewPlate {
 }
 
 impl NewPlate {
-    fn new(doc: &Document) -> Self {
+    pub(crate) fn new(doc: &Document) -> Self {
         let shown = |mm| length_input::shown(doc, mm);
         // 8 x 8 x 1.5 in: the least round size round four studs.
         Self { name: String::new(), length: shown(203.2), width: shown(203.2), thickness: shown(38.1), along: 0, across: 0 }
     }
 
-    /// The parameters of `cam.fixtures.new_plate`.
-    fn params(&self, doc: &Document, folder: &str) -> Result<Value, String> {
+    /// The length, width and thickness typed, mm.
+    fn sizes(&self, doc: &Document) -> Result<[f64; 3], String> {
         let mm = |text: &str, label: &str| {
             length_input::no_definition(text, label)?;
             length_input::eval(doc, text, Kind::Length).map_err(|e| format!("{label}: {e}"))
         };
+        Ok([
+            mm(&self.length, tr!("ui.cam.fix_plate_length"))?,
+            mm(&self.width, tr!("ui.cam.fix_plate_width"))?,
+            mm(&self.thickness, tr!("ui.cam.fix_plate_thickness"))?,
+        ])
+    }
+
+    /// The name a plate left without one gets: its sizes, numbered when the library has that one.
+    pub(crate) fn auto_name(&self, doc: &Document, library: &[FixtureDef]) -> Option<String> {
+        let [length, width, thickness] = self.sizes(doc).ok()?.map(|mm| length_input::shown(doc, mm));
+        let name = tr!("ui.cam.fix_plate_auto", length = length.as_str(), width = width.as_str(), thickness = thickness.as_str()).to_string();
+        let free = |n: &String| !library.iter().any(|d| d.name.trim().eq_ignore_ascii_case(n));
+        std::iter::once(name.clone()).chain((2..=library.len() + 2).map(|k| format!("{name} ({k})"))).find(free)
+    }
+
+    /// The parameters of `cam.fixtures.new_plate`.
+    fn params(&self, doc: &Document, folder: &str, library: &[FixtureDef]) -> Result<Value, String> {
+        let [length, width, thickness] = self.sizes(doc)?;
+        let typed = self.name.trim();
+        let name = if typed.is_empty() { self.auto_name(doc, library).unwrap_or_default() } else { typed.to_string() };
         Ok(json!({
             "folder": folder,
-            "name": self.name.trim(),
-            "length": mm(&self.length, tr!("ui.cam.fix_plate_length"))?,
-            "width": mm(&self.width, tr!("ui.cam.fix_plate_width"))?,
-            "thickness": mm(&self.thickness, tr!("ui.cam.fix_plate_thickness"))?,
+            "name": name,
+            "length": length,
+            "width": width,
+            "thickness": thickness,
             "studs_along": self.along + 2,
             "studs_across": self.across + 2,
         }))
@@ -426,8 +446,11 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         }
         None => {}
     }
-    if let Some(name) = guessed(f) {
-        ui_kit::text(ui, &tr!("ui.cam.fix_place_guessed", name = name), ui_kit::Text::Error("cam_fix_place_guessed"));
+    // Not over a list being picked from: the vise that ends the guess is the next press there.
+    if f.build.kind == 0
+        && let Some(name) = guessed(f)
+    {
+        ui_kit::status_line(ui, &tr!("ui.cam.fix_place_guessed", name = name), ui_kit::StatusTone::Warning);
     }
     let Some(kind) = f.build.kind.checked_sub(1) else {
         show_notes(ui, f);
@@ -477,7 +500,8 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
 /// put in the setup like one picked from it.
 fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     let form = f.build.plate.get_or_insert_with(|| NewPlate::new(&app.session.doc));
-    ui_kit::text_row(ui, tr!("ui.cam.fix_plate_name"), &mut form.name, "");
+    let auto = form.auto_name(&app.session.doc, &f.library).unwrap_or_default();
+    ui_kit::text_row(ui, tr!("ui.cam.fix_plate_name"), &mut form.name, &auto);
     ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_length"), &mut form.length);
     ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_width"), &mut form.width);
     ui_kit::expr_row(ui, tr!("ui.cam.fix_plate_thickness"), &mut form.thickness);
@@ -485,7 +509,7 @@ fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFiel
     ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_along"), "cam_fix_plate_along", &mut form.along, &counts);
     ui_kit::choice_row(ui, tr!("ui.cam.fix_plate_across"), "cam_fix_plate_across", &mut form.across, &counts);
     ui_kit::text(ui, tr!("ui.cam.fix_plate_tip"), ui_kit::Text::Note("cam_fix_plate_tip"));
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", !form.name.trim().is_empty(), false).clicked() {
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_make"), "plus", true, false).clicked() {
         make_plate(app, f);
     }
 }
@@ -494,7 +518,7 @@ fn make_plate(app: &mut SolveApp, f: &mut WorkholdingFields) {
     f.build.notes.clear();
     let Some(form) = &f.build.plate else { return };
     let made = form
-        .params(&app.session.doc, &f.folder)
+        .params(&app.session.doc, &f.folder, &f.library)
         .and_then(|p| {
             app.session.execute("cam.fixtures.new_plate", &p).map_err(|e| crate::manufacture_window::shop_error(&e.to_string()).to_string())
         })

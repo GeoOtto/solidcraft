@@ -176,3 +176,14 @@ fn a_saved_fixture_comes_in_with_its_first_vise_holding_the_stock_and_a_second_s
     assert_eq!(f.uses[3].place_beside.as_deref(), Some("two/riser"));
     assert_eq!(f.uses.iter().filter(|u| u.holds()).count(), 1);
 }
+
+#[test]
+fn a_plate_left_without_a_name_is_named_by_its_sizes() {
+    let (doc, mut library) = (Document::default(), vec![riser()]);
+    let plate = NewPlate::new(&doc);
+    let first = plate.auto_name(&doc, &library).unwrap();
+    assert!(first.contains(&plate.length) && first.contains(&plate.thickness), "{first}");
+    library.push(FixtureDef { name: first.clone(), ..riser() });
+    assert_eq!(plate.auto_name(&doc, &library), Some(format!("{first} (2)")));
+    assert_eq!(NewPlate { length: "eight".into(), ..plate }.auto_name(&doc, &library), None);
+}
