@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::manufacture_casting::{casting_changes, short_of_part};
 use solidcraft_engine::doc::expr::Kind;
+use solidcraft_engine::kernel::query::Query;
 use solidcraft_engine::kernel::{FaceSurface, face_surface};
 use solidcraft_engine::schema::manufacture_casting::{CastingChange, ShortFace};
 
@@ -246,7 +247,7 @@ fn rim_of(app: &SolveApp, clicked: &Sel) -> Option<Sel> {
     let Sel::Edge { body, index, point } = clicked else { return None };
     let st = app.session.model.state();
     let b = &st.body(body)?.body;
-    let topology = b.topology();
+    let topology = Query::of(b);
     if topology.edge_is_line(*index) {
         return None;
     }
