@@ -267,7 +267,7 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
         let b = st.body("Part").unwrap();
         let names = solidcraft_doc::naming::edge_names(b);
         let outside = |x: f64, y: f64| x.abs() < 1e-9 || (x - 60.0).abs() < 1e-9 || y.abs() < 1e-9 || (y - 40.0).abs() < 1e-9;
-        let rim = |x: f64, y: f64| (((x - 45.0).powi(2) + (y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6;
+        let rim = |x: f64, y: f64| (cad_geom::det::hypot(x - 45.0, y - 20.0) - 3.0).abs() < 1e-6;
         b.body
             .edge_faces_and_points()
             .iter()
@@ -389,7 +389,7 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
         part_edge(&s, |p| (p.y - 40.0).abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
         part_edge(&s, |p| p.x.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
         part_edge(&s, |p| (p.x - 60.0).abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
-        part_edge(&s, |p| (p.z - 19.5).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6),
+        part_edge(&s, |p| (p.z - 19.5).abs() < 1e-9 && (cad_geom::det::hypot(p.x - 45.0, p.y - 20.0) - 3.0).abs() < 1e-6),
     ]
     .into();
     // 0.254 mm (0.010 in) past the model, as on George's MD995101S.
