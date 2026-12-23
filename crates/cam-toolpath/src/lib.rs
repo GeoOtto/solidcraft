@@ -620,6 +620,10 @@ fn made<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
+            // A load past the tool's radius is cut at the radius and said, never refused
+            // (George's go-through rule; P-4142's benchmark, 2026-12-22, as 3D adaptive does).
+            let over = optimal_load.is_finite() && *optimal_load > cutter.radius;
+            let load = if over { cutter.radius } else { *optimal_load };
             // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
             // "choose either").
             // George 2026-12-16 ("cut like Fusion", his card): passes grown from the entry, not

@@ -2,5 +2,33 @@
   "en": {
     "ui.cam.finding.manual_pass_through": "{lines} typed NC lines posted as typed, not checked or simulated.",
     "ui.cam.finding.manual_pass_through_moves": "{lines} typed NC lines posted as typed, not checked or simulated. They can move the machine or change the tool: run them single block the first time."
+  },
+  "ar": {
+    "ui.cam.finding.manual_pass_through": "{lines} سطر NC مكتوب نُشر كما كُتب، دون فحص أو محاكاة.",
+    "ui.cam.finding.manual_pass_through_moves": "{lines} سطر NC مكتوب نُشر كما كُتب، دون فحص أو محاكاة. قد تحرّك الماكينة أو تغيّر الأداة: شغّلها كتلةً كتلة في المرة الأولى."
+  },
+  "de": {
+    "ui.cam.finding.manual_pass_through": "{lines} eingegebene NC-Zeilen wie eingegeben ausgegeben, nicht geprüft oder simuliert.",
+    "ui.cam.finding.manual_pass_through_moves": "{lines} eingegebene NC-Zeilen wie eingegeben ausgegeben, nicht geprüft oder simuliert. Sie können die Maschine bewegen oder das Werkzeug wechseln: beim ersten Mal im Einzelsatz fahren."
+  },
+  "he": {
+    "ui.cam.finding.manual_pass_through": "{lines} שורות NC מוקלדות פורסמו כפי שהוקלדו, ללא בדיקה או סימולציה.",
+    "ui.cam.finding.manual_pass_through_moves": "{lines} שורות NC מוקלדות פורסמו כפי שהוקלדו, ללא בדיקה או סימולציה. הן עלולות להזיז את המכונה או להחליף כלי: הריצו אותן בלוק אחר בלוק בפעם הראשונה."
+  },
+  "ja": {
+    "ui.cam.finding.manual_pass_through": "入力された NC {lines} 行を入力どおりに出力しました。チェックもシミュレーションもしていません。",
+    "ui.cam.finding.manual_pass_through_moves": "入力された NC {lines} 行を入力どおりに出力しました。チェックもシミュレーションもしていません。機械を動かしたり工具を交換したりする場合があります。初回はシングルブロックで実行してください。"
+  },
+  "ko": {
+    "ui.cam.finding.manual_pass_through": "입력한 NC {lines}줄을 입력한 그대로 출력했습니다. 검사나 시뮬레이션은 하지 않았습니다.",
+    "ui.cam.finding.manual_pass_through_moves": "입력한 NC {lines}줄을 입력한 그대로 출력했습니다. 검사나 시뮬레이션은 하지 않았습니다. 기계를 움직이거나 공구를 바꿀 수 있으니 처음에는 싱글 블록으로 실행하세요."
+  },
+  "vi": {
+    "ui.cam.finding.manual_pass_through": "{lines} dòng NC nhập tay được xuất đúng như đã nhập, không kiểm tra hay mô phỏng.",
+    "ui.cam.finding.manual_pass_through_moves": "{lines} dòng NC nhập tay được xuất đúng như đã nhập, không kiểm tra hay mô phỏng. Chúng có thể di chuyển máy hoặc đổi dao: lần đầu hãy chạy từng khối một."
+  },
+  "zh": {
+    "ui.cam.finding.manual_pass_through": "{lines} 行手动输入的 NC 按原样输出，未检查也未仿真。",
+    "ui.cam.finding.manual_pass_through_moves": "{lines} 行手动输入的 NC 按原样输出，未检查也未仿真。它们可能移动机床或换刀：第一次请用单段运行。"
   }
 }

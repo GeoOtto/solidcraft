@@ -3,7 +3,9 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_engrave::{self as engrave, EngraveError, font};
-use solidcraft_cam_model::{Compensation, Coolant, Engrave, EngraveContent, FindingKind, LeftOutChar, MoveKind, Operation, OperationKind, Passes, Strategy};
+use solidcraft_cam_model::{
+    Compensation, Coolant, Engrave, EngraveContent, FindingKind, LeftOutChar, MoveKind, Operation, OperationKind, Passes, Strategy,
+};
 
 const EPS: f64 = 1e-9;
 
@@ -307,10 +309,7 @@ fn a_character_the_cycle_cannot_cut_is_left_out_the_rest_is_cut_and_post_holds()
     let MoveKind::TextEngrave { strokes: clean_strokes, .. } = &clean[1].kind else { panic!("{clean:?}") };
     assert_eq!(strokes, clean_strokes);
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
-    assert_eq!(
-        tp.findings[0].kind,
-        FindingKind::EngraveCharsLeftOut { cut: "AB".into(), left_out: vec![LeftOutChar { place: 2, character: '\\' }] }
-    );
+    assert_eq!(tp.findings[0].kind, FindingKind::EngraveCharsLeftOut { cut: "AB".into(), left_out: vec![LeftOutChar { place: 2, character: '\\' }] });
     assert_eq!(left_out_words(&tp.findings[0].kind), "Engraving \"AB\" (left out: \\ (character 2); the engraving cycle can't cut it).");
     // At the face, where the backslash would have started: after "A" along the baseline.
     let after_a = engrave::text_length("A", 6.0);
@@ -330,7 +329,8 @@ fn a_character_the_cycle_cannot_cut_is_left_out_the_rest_is_cut_and_post_holds()
     assert!(close(tp.findings[0].at, [10.0, 20.0, 5.0]));
 
     // A long run is counted past ten.
-    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text(&format!("A{}", "°".repeat(12)))))))).unwrap_or_else(|e| panic!("{e}"));
+    let tp = engrave::toolpath(&operation(OperationKind::ThreeAxis(Strategy::Engrave(job(text(&format!("A{}", "°".repeat(12))))))))
+        .unwrap_or_else(|e| panic!("{e}"));
     let words = left_out_words(&tp.findings[0].kind);
     assert!(words.contains("° (character 11), and 2 more;"), "{words}");
 

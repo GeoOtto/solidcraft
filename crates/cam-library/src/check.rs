@@ -337,6 +337,32 @@ fn degrees(angle: f64) -> String {
     if d.is_finite() { format!("{} degrees", (d * 1000.0).round() / 1000.0) } else { format!("{angle} rad") }
 }
 
+/// A chamfer mill's point as another program states it: Fusion gives the angle of one side from
+/// the tool's axis, where [`Tool::tip_angle`] is the angle across the point. A chamfer mill with
+/// only the side angle gets its point from it (45 degrees a side is a 90 degree point), and the
+/// side angle is cleared, which every strategy would refuse on a pointed tool. When both are given
+/// and disagree, the point is kept as given and a warning names both numbers.
+pub fn point_from_side_angle(index: usize, tool: &mut Tool) -> Option<Problem> {
+    if tool.kind != ToolKind::ChamferMill {
+        return None;
+    }
+    // Anything that isn't a side angle stays for `check_tool` to refuse.
+    let side = tool.taper_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < FRAC_PI_2)?;
+    tool.taper_angle = None;
+    let point = *tool.tip_angle.get_or_insert(2.0 * side);
+    if (point - 2.0 * side).abs() <= crate::lookup::ANGLE_TOLERANCE {
+        return None;
+    }
+    let message = format!(
+        "is {} across the point, but its side angle of {} makes {}; {} is used, check the tool",
+        degrees(point),
+        degrees(side),
+        degrees(2.0 * side),
+        degrees(point)
+    );
+    Some(Problem::warning(Some(ToolRef::of(index, tool)), "tip_angle", message))
+}
+
 /// Tools with a point, whose tip angle matters to a toolpath.
 fn needs_tip_angle(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::ChamferMill | ToolKind::CounterSink)
