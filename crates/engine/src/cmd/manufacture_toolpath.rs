@@ -3061,7 +3061,8 @@ pub(crate) fn asked_hole_cuts(
 }
 
 /// The least a tap drill may leave under its thread's major diameter, in pitches: 0.7 of one is
-/// about 54% of a full thread, less than any tap drill leaves.
+/// about 54% of a full thread, less than a cutting tap's drill leaves. A form tap's drill leaves
+/// about 0.45, so past the model it stays a gouge: the safe side.
 const SHALLOWEST_TAP_DRILL: f64 = 0.7;
 
 /// The material a drill takes past the modelled hole, out to its own size, at the holes that
@@ -3119,6 +3120,7 @@ pub(crate) fn threads_key(m: &solidcraft_doc::manufacture::Manufacture, setup: &
     let threads: Vec<_> = setup
         .operations
         .iter()
+        .filter(|o| !o.suppressed)
         .filter(|o| match strategy(o) {
             Some(Strategy::Drill { cycle, .. }) => matches!(cycle, solidcraft_doc::manufacture::model::DrillCycle::Tap { .. }),
             Some(Strategy::ThreadMill { .. }) => true,
@@ -3140,12 +3142,13 @@ struct ThreadedHole {
     pitch: f64,
 }
 
-/// The holes the tapping and internal thread milling operations of `setup` picked. An operation
+/// The holes the tapping and internal thread milling operations of `setup` picked, those switched
+/// off left out: they thread nothing. An operation
 /// that cannot be read gives none: its holes are then checked as modelled.
 fn threaded_holes(st: &ModelState, m: &solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<ThreadedHole> {
     use solidcraft_doc::manufacture::model::DrillCycle;
     let mut out = Vec::new();
-    for op in &setup.operations {
+    for op in setup.operations.iter().filter(|o| !o.suppressed) {
         let strategy = match &op.kind {
             OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
             OperationKind::MultiAxis(_) => continue,
