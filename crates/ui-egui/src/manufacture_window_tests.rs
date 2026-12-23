@@ -469,6 +469,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         fixture_files: Default::default(),
         live_generating: false,
         adopt: None,
+        warned: None,
         folded: Vec::new(),
         queued_generate: None,
     };

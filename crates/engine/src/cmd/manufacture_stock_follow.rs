@@ -5,8 +5,10 @@
 
 use solidcraft_doc::manufacture as mfg;
 use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Vec3};
+use solidcraft_doc::{Document, ModelState};
 
-use super::manufacture::{manufacture, part_bounds};
+use super::manufacture::{manufacture, part_bounds, part_bounds_in};
+use super::manufacture_zero::{ZeroCheck, check_setup};
 use crate::params::bad;
 use crate::{Result, Session};
 
@@ -19,9 +21,9 @@ const SAME: f64 = 1e-6;
 /// rounding, half a thousandth of an inch, as the setup form has it.
 const PAST: f64 = 0.0127;
 
-/// The stock `setup`'s rule makes around its part as it is now; `None` when that is the stock it
-/// has. A tube keeps its bore and a dovetail blank its tenon.
-pub(super) fn refitted(cmd: &str, s: &Session, setup: &Setup) -> Result<Option<Stock>> {
+/// The stock `setup`'s rule makes around its part as `st` has it. A tube keeps its bore and a
+/// dovetail blank its tenon.
+fn wanted(cmd: &str, st: &ModelState, setup: &Setup) -> Result<Stock> {
     let rule = setup.stock_rule.ok_or_else(|| bad(cmd, "this setup's stock has fixed sizes: there is nothing to size again"))?;
     let (inner, tenon) = match setup.stock {
         Stock::Tube { inner_radius, .. } => (Some(inner_radius), None),
@@ -29,37 +31,77 @@ pub(super) fn refitted(cmd: &str, s: &Session, setup: &Setup) -> Result<Option<S
         _ => (None, None),
     };
     let made = |e: String| bad(cmd, format!("the part bodies make no stock: {e}"));
-    let stock = rule.stock_around(part_bounds(cmd, s, &setup.wcs, &setup.part_bodies)?, inner, tenon).map_err(made)?;
+    let stock = rule.stock_around(part_bounds_in(cmd, st, &setup.wcs, &setup.part_bodies)?, inner, tenon).map_err(made)?;
     mfg::check_stock(&stock).map_err(made)?;
+    Ok(stock)
+}
+
+/// `setup` with the stock its rule makes around its part as `st` has it, its fixtures and heights
+/// gone along; `None` when it has that stock already.
+pub(super) fn refitted(cmd: &str, s: &Session, st: &ModelState, setup: &Setup) -> Result<Option<Setup>> {
+    let stock = wanted(cmd, st, setup)?;
     if same(&stock, &setup.stock) {
         return Ok(None);
     }
     // The setup's fixtures must still hold the new stock.
     mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(cmd, e))?;
-    Ok(Some(stock))
+    let mut fitted = Setup { stock, ..setup.clone() };
+    // The fixtures hold it elsewhere, so zero is elsewhere on the machine.
+    super::manufacture_on_machine::settle(s, &mut fitted, None);
+    let under = super::manufacture_heights::follow_stock_top(st, setup, &mut fitted);
+    fitted.note_not_followed(under, "the stock's top is now over a height you typed".into());
+    Ok(Some(fitted))
 }
 
-/// `setup` holding `stock`: the fixtures hold it elsewhere, so zero is elsewhere on the machine.
-pub(super) fn holding(s: &Session, setup: &Setup, stock: Stock) -> Setup {
-    let mut fitted = Setup { stock, ..setup.clone() };
-    super::manufacture_on_machine::settle(s, &mut fitted, None);
-    fitted
+/// Whether any setup's stock follows the part.
+pub(crate) fn any_follows(doc: &Document) -> bool {
+    doc.manufacture.setups.iter().any(|x| x.stock_rule.is_some())
+}
+
+/// Whether the part is now what the whole design makes: not while the history is rolled back, as it
+/// is under an open sketch, and not while a drag or a sketch still waits to be evaluated.
+fn whole(s: &Session) -> bool {
+    s.doc.marker.is_none() && s.active_sketch.is_none() && !s.live_drag && !s.sketch_finish_pending && !s.model.is_stale()
+}
+
+/// A feature of the design that failed: the part may lack what it made.
+fn failed(s: &Session) -> Option<&str> {
+    s.model.results.iter().find(|r| r.error.is_some()).map(|r| r.name.as_str())
 }
 
 /// After a change to the design, sizes every setup's stock that follows the part again, in the
-/// change's own undo step. Never refuses the change: a stock that can't be made, or that the
-/// setup's fixtures can't hold, stays as it was, and what the part does past it is said
-/// ([`part_past_stock`]). Nothing follows while the history is rolled back, as it is under an open
-/// sketch: the part is then only what the features before the marker make. Whether the design
-/// changed.
-pub(crate) fn follow_part(s: &mut Session) -> bool {
-    if s.doc.marker.is_some() || s.active_sketch.is_some() {
+/// change's own undo step, where the change altered a body of the setup (against `before`, the
+/// design as it was; every setup where that is not known). Never refuses the change: a stock that
+/// can't be made or that the fixtures can't hold stays as it was, as does every stock while the
+/// history is rolled back or a feature has failed, and that is said ([`stock_finding`]). Whether
+/// the design changed.
+pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool {
+    const CMD: &str = "cam.setup.refit_stock";
+    if !any_follows(&s.doc) || !whole(s) || failed(s).is_some() {
         return false;
     }
-    let setups = &s.doc.manufacture.setups;
-    let fitted: Vec<(usize, Setup)> = (setups.iter().enumerate().filter(|(_, x)| x.stock_rule.is_some()))
-        .filter_map(|(i, x)| refitted("cam.setup.refit_stock", s, x).ok().flatten().map(|stock| (i, holding(s, x, stock))))
-        .collect();
+    let Ok(now) = s.world_state() else { return false };
+    let untouched = |x: &Setup| {
+        before.is_some_and(|was| {
+            x.part_bodies.iter().all(|name| match (was.body(name), now.body(name)) {
+                (Some(a), Some(b)) => a.body.same_shape(&b.body),
+                _ => false,
+            })
+        })
+    };
+    let mut fitted = Vec::new();
+    for (i, x) in s.doc.manufacture.setups.iter().enumerate().filter(|(_, x)| x.stock_rule.is_some()) {
+        if untouched(x) {
+            continue;
+        }
+        let Ok(Some(mut next)) = refitted(CMD, s, &now, x) else { continue };
+        // Behind before this change: an older design, whose stock nobody saw move.
+        if before.is_some_and(|was| wanted(CMD, was, x).is_ok_and(|had| !same(&had, &x.stock))) {
+            next.findings.retain(|f| !matches!(f, SetupFinding::StockCaughtUp { .. }));
+            next.findings.push(SetupFinding::StockCaughtUp { from: sizes(&x.stock), to: sizes(&next.stock) });
+        }
+        fitted.push((i, next));
+    }
     if fitted.is_empty() {
         return false;
     }
@@ -70,6 +112,46 @@ pub(crate) fn follow_part(s: &mut Session) -> bool {
         }
     }
     true
+}
+
+/// A stock's sizes (mm): length, width and height, or a round one's diameter and length.
+fn sizes(stock: &Stock) -> Vec<f64> {
+    match stock {
+        Stock::Box { min, max, .. } => max.iter().zip(min).map(|(a, b)| a - b).collect(),
+        Stock::Cylinder { radius: r, z_min, z_max, .. } | Stock::Tube { outer_radius: r, z_min, z_max, .. } => vec![2.0 * r, z_max - z_min],
+        _ => Vec::new(),
+    }
+}
+
+/// What is wrong between `setup`'s stock and its part in the design as it is now: stock that
+/// follows the part and is not the size it asks for, with why, or typed stock the part sticks out
+/// of. `None` when they agree, and while the design is not wholly built.
+pub(crate) fn stock_finding(s: &Session, setup: &Setup) -> Option<SetupFinding> {
+    const CMD: &str = "cam.setup.refit_stock";
+    if !whole(s) {
+        return None;
+    }
+    if setup.stock_rule.is_none() {
+        return part_past_stock(s, setup);
+    }
+    let st = s.world_state().ok()?;
+    let stock = wanted(CMD, &st, setup).ok()?;
+    if same(&stock, &setup.stock) {
+        return None;
+    }
+    let why = match (failed(s), mfg::check_workholding(&setup.workholding, &stock)) {
+        (Some(feature), _) => format!("{feature} failed"),
+        (None, Err(why)) => why,
+        (None, Ok(())) => String::new(),
+    };
+    Some(SetupFinding::StockBehind { has: sizes(&setup.stock), wants: sizes(&stock), why })
+}
+
+/// What the Manufacture tree says under `setup`: its stock against its part ([`stock_finding`]) and
+/// its zero against what it was picked from. `None` while the design is not wholly built, when
+/// neither can be told.
+pub fn standing(s: &Session, setup: &Setup) -> Option<(Option<SetupFinding>, ZeroCheck)> {
+    whole(s).then(|| (stock_finding(s, setup), check_setup(s, setup)))
 }
 
 /// Whether two stocks of the same kind have the same sizes in the same place, to [`SAME`].
@@ -95,7 +177,7 @@ fn same(a: &Stock, b: &Stock) -> bool {
 /// now; `None` when it is inside, and where it can't be measured (the setup's bodies say that
 /// themselves). Round stock is held against the part's reach from the stock's middle along X and
 /// Y, which a round part never passes by mistake.
-pub(crate) fn part_past_stock(s: &Session, setup: &Setup) -> Option<SetupFinding> {
+fn part_past_stock(s: &Session, setup: &Setup) -> Option<SetupFinding> {
     let (lo, hi) = match &setup.stock {
         Stock::Box { min, max, .. } => (*min, *max),
         Stock::Cylinder { center: c, radius: r, z_min, z_max } | Stock::Tube { center: c, outer_radius: r, z_min, z_max, .. } => {

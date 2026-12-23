@@ -203,6 +203,56 @@ fn span_of(st: &ModelState, names: &[String], frame: &Frame) -> Option<(f64, f64
     span
 }
 
+/// How far over a level a height may be and still be that level (mm): the forms write lengths to
+/// four places in inches.
+const ON_LEVEL: f64 = 3e-3;
+
+/// Takes the operations of `now` along with the top of its stock, from where it was in `was`: a
+/// top that lay on the stock's top stays on it, and a clearance or retract nobody typed goes up as
+/// far as the stock does (never down). A typed height stays. Gives the ids of the operations that
+/// started over the stock, or ran their rapids over it, and no longer do.
+pub(super) fn follow_stock_top(st: &ModelState, was: &Setup, now: &mut Setup) -> Vec<String> {
+    let mut under = Vec::new();
+    let mut operations = std::mem::take(&mut now.operations);
+    for op in &mut operations {
+        let Ok(frame) = Frame::of_operation(&was.wcs, op) else { continue };
+        let (Some((_, old)), Some((_, new))) = (stock_span(st, was, op, &frame), stock_span(st, now, op, &frame)) else { continue };
+        let up = new - old;
+        if up.abs() <= 1e-6 {
+            continue;
+        }
+        let Some(p) = passes_mut(&mut op.kind) else { continue };
+        let before = [p.top, p.clearance_height, p.retract_height];
+        let on_top = (p.top - old).abs() <= ON_LEVEL;
+        match p.height_refs.as_deref_mut() {
+            Some(refs) => {
+                if refs.top.from == HeightFrom::Absolute && on_top {
+                    refs.top.offset += up;
+                }
+                for r in [&mut refs.clearance, &mut refs.retract] {
+                    if r.from == HeightFrom::Absolute && r.follows {
+                        r.offset += up.max(0.0);
+                    }
+                }
+            }
+            None if on_top => p.top += up,
+            None => {}
+        }
+        // The saved heights are what the references give, as Update Heights leaves them.
+        if let Some(Ok(h)) = resolve(st, now, op)
+            && let Some(p) = passes_mut(&mut op.kind)
+        {
+            set_heights(p, h);
+        }
+        let after = passes_of(&op.kind).map(|p| [p.top, p.clearance_height, p.retract_height]);
+        if after.is_some_and(|after| before.iter().zip(after).any(|(b, a)| *b >= old - ON_LEVEL && a < new - ON_LEVEL)) {
+            under.push(op.id.clone());
+        }
+    }
+    now.operations = operations;
+    under
+}
+
 /// The stock's lowest and highest points along the operation's tool axis.
 fn stock_span(st: &ModelState, setup: &Setup, op: &Operation, frame: &Frame) -> Option<(f64, f64)> {
     match &setup.stock {

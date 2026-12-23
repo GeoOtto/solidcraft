@@ -119,3 +119,120 @@ fn a_part_the_fixtures_cant_hold_is_still_changed() {
     s.doc_mut().manufacture.setups[0].part_bodies = vec!["Part".into()];
     assert!(part_past_stock(&s, &s.doc.manufacture.setups[0]).is_some());
 }
+
+/// The heights of a setup's operation: top, clearance and retract, in.
+fn heights(s: &Session, setup: usize, op: usize) -> [f64; 3] {
+    let p = super::super::manufacture_heights::passes_of(&s.doc.manufacture.setups[setup].operations[op].kind).unwrap();
+    [p.top, p.clearance_height, p.retract_height].map(|z| z / 25.4)
+}
+
+/// Gives an operation the heights the form saves: a top on the stock's top at `top`, a clearance
+/// and retract over it, theirs nobody's or typed.
+fn set_heights(s: &mut Session, op: usize, top: f64, nobody_typed: bool) {
+    use solidcraft_doc::manufacture::model::{HeightFrom, HeightRef, HeightRefs};
+    let kind = &mut s.doc_mut().manufacture.setups[0].operations[op].kind;
+    let p = super::super::manufacture_heights::passes_mut(kind).unwrap();
+    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
+    p.height_refs = Some(Box::new(HeightRefs {
+        top: at(top, false),
+        bottom: at(top - 0.1, false),
+        clearance: at(top + 0.6, nobody_typed),
+        retract: at(top + 0.2, nobody_typed),
+    }));
+    (p.top, p.bottom, p.clearance_height, p.retract_height) = (top * 25.4, (top - 0.1) * 25.4, (top + 0.6) * 25.4, (top + 0.2) * 25.4);
+}
+
+/// Verify Vera, 2026-12-23: the part grows 1 in up. A top on the stock's top and rapids nobody
+/// typed go up with it, so Face starts on the new top and no rapid runs through the new stock; a
+/// typed rapid stays where it was typed and the operation is named.
+#[test]
+fn heights_go_up_with_the_stocks_top_and_typed_ones_are_said() {
+    let (mut s, feature) = plate();
+    run(
+        &mut s,
+        "cam.tools.add",
+        json!({"tools": [{"id": "fm", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "face_mill", "description": "fm", "vendor": null,
+            "product_id": null, "diameter": 76.2, "corner_radius": 0.0, "tip_angle": null, "flute_length": 38.1, "shoulder_length": 40.0,
+            "body_length": 50.8, "overall_length": 101.6, "shaft_diameter": 76.2, "flutes": 5, "thread_pitch": null, "material": "carbide",
+            "coolant": "flood", "holder": null, "presets": []}]}),
+    );
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"top": 0.05}}))["setup"].clone();
+    for _ in 0..2 {
+        let passes = json!({"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 40.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+            "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 0.0});
+        let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+        let p = json!({"setup": setup, "tool": "fm", "kind": kind, "spindle_rpm": 1000.0, "cutting_feed": 250.0, "plunge_feed": 100.0});
+        run(&mut s, "cam.operation.create", p);
+    }
+    let top = match &s.doc.manufacture.setups[0].stock {
+        Stock::Box { max, .. } => max[2] / 25.4,
+        other => panic!("{other:?}"),
+    };
+    set_heights(&mut s, 0, top, true);
+    set_heights(&mut s, 1, top, false);
+
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 2}}));
+    assert!(close(size(&s, 0), [12.0, 4.0, 2.05]), "{:?}", size(&s, 0));
+    assert!(close(heights(&s, 0, 0), [top + 1.0, top + 1.6, top + 1.2]), "all go along: {:?}", heights(&s, 0, 0));
+    assert!(close(heights(&s, 0, 1), [top + 1.0, top + 0.6, top + 0.2]), "the typed rapids stay: {:?}", heights(&s, 0, 1));
+    let setup = &s.doc.manufacture.setups[0];
+    let second = setup.operations[1].id.clone();
+    assert!(
+        matches!(&setup.findings[..], [SetupFinding::OperationsNotFollowed { operations, .. }] if *operations == [second]),
+        "only the typed one is named: {:?}",
+        setup.findings
+    );
+
+    // Down again: the top goes back on the stock, and no rapid comes down by itself.
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 1}}));
+    assert!(close(heights(&s, 0, 0), [top, top + 1.6, top + 1.2]), "{:?}", heights(&s, 0, 0));
+}
+
+/// A design whose part changed before stock followed it says so until then, is sized again with
+/// the next change to the part, and says from what to what.
+#[test]
+fn stock_an_older_design_left_behind_catches_up_and_says_so() {
+    let (mut s, feature) = plate();
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 0.125}}));
+    if let Stock::Box { max, .. } = &mut s.doc_mut().manufacture.setups[0].stock {
+        max[0] -= 25.4;
+    }
+    let behind = |s: &Session| stock_finding(s, &s.doc.manufacture.setups[0]);
+    assert!(matches!(behind(&s), Some(SetupFinding::StockBehind { why, .. }) if why.is_empty()), "{:?}", behind(&s));
+    run(&mut s, "document.units", json!({"units": "mm"}));
+    run(&mut s, "document.units", json!({"units": "in"}));
+    assert!(close(size(&s, 0), [11.25, 4.25, 1.0]), "nothing of the part changed: {:?}", size(&s, 0));
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"length": 15}}));
+    assert!(close(size(&s, 0), [15.25, 4.25, 1.0]));
+    assert_eq!(behind(&s), None);
+    let said = s.doc.manufacture.setups[0].findings.clone();
+    assert!(
+        matches!(&said[..], [SetupFinding::StockCaughtUp { from, to }] if (from[0] / 25.4 - 11.25).abs() < 1e-6 && (to[0] / 25.4 - 15.25).abs() < 1e-6),
+        "{said:?}"
+    );
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"length": 14}}));
+    assert_eq!(s.doc.manufacture.setups[0].findings, said, "a stock that keeps up says nothing new");
+}
+
+/// A feature of the part that fails, and a history rolled back, leave the stock: the part then
+/// lacks what they make.
+#[test]
+fn a_failed_feature_or_a_rolled_back_history_leaves_the_stock() {
+    let (mut s, feature) = plate();
+    run(&mut s, "solid.box", json!({"length": 3, "width": 4, "height": 1, "corner": [304.8, 0.0, 0.0], "operation": "join", "body_name": "Part"}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 0.125}}));
+    let was = size(&s, 0);
+    run(&mut s, "timeline.roll_to", json!({"feature": feature}));
+    assert!(close(size(&s, 0), was), "rolled back: {:?}", size(&s, 0));
+    assert_eq!(stock_finding(&s, &s.doc.manufacture.setups[0]), None, "nothing is said of half a part");
+    run(&mut s, "timeline.rollback", json!({"position": "end"}));
+    assert!(close(size(&s, 0), was), "and back at the end: {:?}", size(&s, 0));
+
+    run(&mut s, "solid.fillet", json!({"edges": [[100.0, 0.0, 25.4]], "radius": 0.1, "name": "Rounded"}));
+    let rounded = json!(s.doc.features.last().unwrap().id);
+    run(&mut s, "timeline.edit", json!({"feature": rounded, "set": {"radius": 50}, "allow_errors": true}));
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"width": 6}, "allow_errors": true}));
+    assert!(close(size(&s, 0), was), "a feature failed: {:?}", size(&s, 0));
+    let said = stock_finding(&s, &s.doc.manufacture.setups[0]);
+    assert!(matches!(&said, Some(SetupFinding::StockBehind { why, .. }) if why == "Rounded failed"), "{said:?}");
+}

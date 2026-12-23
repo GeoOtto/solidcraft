@@ -121,6 +121,9 @@ pub struct ManufactureWindow {
     /// The drag that picks several operations in the tree, while the button is held (George,
     /// 2026-12-23: "i cant drag select toolpaths").
     pub(crate) sweep: Option<Sweep>,
+    /// What each setup's row says of its stock and zero ([`setup_warnings`]), and the design it was
+    /// worked out from.
+    warned: Option<((u64, u64), Vec<Vec<String>>)>,
     /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
     pub folded: Vec<String>,
 }
@@ -199,6 +202,7 @@ pub fn open(app: &mut SolveApp) {
         fixture_files: Default::default(),
         live_generating: false,
         adopt: None,
+        warned: None,
         folded: Vec::new(),
         queued_generate: None,
     });
@@ -1664,6 +1668,60 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
 /// How strongly a line is drawn that tells of the check before the last change.
 const FADED: f32 = 0.45;
 
+/// Sizes in the design's unit, as the shop writes them: `4.5 in x 2.25 in x 1 in`.
+fn sizes_shown(app: &SolveApp, mm: impl Iterator<Item = f64>) -> String {
+    mm.map(|v| crate::length_input::shown(&app.session.doc, v)).collect::<Vec<_>>().join(" x ")
+}
+
+/// What is wrong with each setup's zero, stock and saved heights, for the red lines under its row
+/// (Verify Vera, 2026-12-23: a zero that is off its picks belongs on the setup in the tree, not
+/// only in its form). Worked out once per change to the design; while it is being dragged or
+/// sketched the last lines stay.
+fn setup_warnings(app: &SolveApp, w: &mut ManufactureWindow) -> Vec<Vec<String>> {
+    use solidcraft_engine::cmd::manufacture_stock_follow::standing;
+    use solidcraft_engine::cmd::manufacture_zero::ZeroCheck;
+    use solidcraft_engine::doc::manufacture::model::SetupFinding;
+    let now = (app.session.uid, app.session.doc_revision());
+    if let Some((was, lines)) = &w.warned
+        && *was == now
+    {
+        return lines.clone();
+    }
+    let shown = |mm: f64| crate::length_input::shown(&app.session.doc, mm);
+    let mut all = Vec::new();
+    for setup in &app.session.doc.manufacture.setups {
+        let Some((stock, zero)) = standing(&app.session, setup) else {
+            return w.warned.as_ref().filter(|(was, _)| was.0 == now.0).map(|(_, lines)| lines.clone()).unwrap_or_default();
+        };
+        let mut lines = Vec::new();
+        match zero {
+            ZeroCheck::Holds => {}
+            ZeroCheck::Moved { by } => lines.push(tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")).to_string()),
+            ZeroCheck::Unresolved(why) => lines.push(tr!("ui.cam.zero_unread", why = &why).to_string()),
+        }
+        match stock {
+            Some(SetupFinding::PartPastStock { by }) => lines.push(tr!("ui.cam.setup_part_past_stock", by = &shown(by)).to_string()),
+            Some(SetupFinding::StockBehind { has, wants, why }) => {
+                let (has, wants) = (sizes_shown(app, has.into_iter()), sizes_shown(app, wants.into_iter()));
+                lines.push(if why.is_empty() {
+                    tr!("ui.cam.setup_stock_behind", has = &has, wants = &wants).to_string()
+                } else {
+                    tr!("ui.cam.setup_stock_behind_why", has = &has, wants = &wants, why = &why).to_string()
+                });
+            }
+            _ => {}
+        }
+        for f in &setup.findings {
+            if let SetupFinding::OperationsNotFollowed { operations, .. } = f {
+                lines.push(tr!("ui.cam.setup_not_followed", count = &operations.len().to_string()).to_string());
+            }
+        }
+        all.push(lines);
+    }
+    w.warned = Some((now, all.clone()));
+    all
+}
+
 fn program_view(
     app: &mut SolveApp,
     ui: &mut egui::Ui,
@@ -1685,6 +1743,7 @@ fn program_view(
     if setups.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
+    let warned = setup_warnings(app, w);
     let mut asked = None;
     // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
     let mut sweep_from = false;
@@ -1740,6 +1799,14 @@ fn program_view(
         if let Some(a) = row_menu(&row, setup_menu(&id)) {
             asked = Some(a);
         }
+        for f in s["findings"].as_array().into_iter().flatten().filter(|f| f["kind"] == "stock_caught_up") {
+            let size = |v: &Value| sizes_shown(app, v.as_array().into_iter().flatten().filter_map(Value::as_f64));
+            let words = tr!("ui.cam.setup_stock_caught_up", from = &size(&f["from"]), to = &size(&f["to"]));
+            ui.horizontal(|ui| {
+                ui.add_space(indent * 2.0);
+                ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_stock_caught_up_{id}")));
+            });
+        }
         // A zero that followed an earlier setup's says so under the setup, until it is saved.
         for f in s["findings"].as_array().into_iter().flatten().filter(|f| f["kind"] == "zero_followed") {
             let by = crate::length_input::shown(&app.session.doc, f["by"].as_f64().unwrap_or_default());
@@ -1747,6 +1814,12 @@ fn program_view(
             ui.horizontal(|ui| {
                 ui.add_space(indent * 2.0);
                 ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_zero_followed_{id}")));
+            });
+        }
+        for (i, words) in warned.get(si).into_iter().flatten().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_space(indent * 2.0);
+                ui_kit::text(ui, words, ui_kit::Text::Error(&format!("cam_setup_warning_{id}_{i}")));
             });
         }
         // Above a setup's row is the end of the setup before it; below it, this setup's start.

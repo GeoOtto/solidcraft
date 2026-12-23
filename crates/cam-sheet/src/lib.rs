@@ -753,6 +753,13 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::PartPastStock { by } => {
             ("part_past_stock", format!("The part sticks out of the stock by {}: check the stock's size", length(*by, units, true)))
         }
+        SetupFinding::StockBehind { has, wants, why } => {
+            let why = if why.is_empty() { "update the stock".to_string() } else { why.clone() };
+            ("stock_behind", format!("The stock is {}, the part now wants {}: {why}", size(has, units), size(wants, units)))
+        }
+        SetupFinding::StockCaughtUp { from, to } => {
+            ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -1033,6 +1040,11 @@ fn length(mm: f64, units: SheetUnits, unit: bool) -> String {
         return "?".to_string();
     }
     if unit { units.write(|u| length_one(mm, u, true)) } else { length_one(mm, units.first, false) }
+}
+
+/// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
+fn size(mm: &[f64], units: SheetUnits) -> String {
+    mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
 fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {

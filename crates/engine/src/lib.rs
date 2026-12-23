@@ -5200,10 +5200,12 @@ impl Session {
         }
     }
 
-    /// Sizes the stock that follows the part again; it changes no geometry.
-    fn follow_part_stock(&mut self) {
+    /// Sizes the stock that follows the part again; it changes no geometry. `before` is the design
+    /// as it was before the change, where that is known: only setups whose part it changed are
+    /// looked at.
+    fn follow_part_stock(&mut self, before: Option<&solidcraft_doc::ModelState>) {
         let previous = self.doc.clone();
-        if cmd::manufacture_stock_follow::follow_part(self) {
+        if cmd::manufacture_stock_follow::follow_part(self, before) {
             self.refresh_render(&previous);
         }
     }
@@ -5212,7 +5214,7 @@ impl Session {
     /// into the sketch's own undo step. A design saved in between stays saved.
     pub(crate) fn follow_finished_sketch(&mut self) {
         if self.is_dirty() {
-            self.follow_part_stock();
+            self.follow_part_stock(None);
         }
     }
 
@@ -5894,6 +5896,16 @@ impl Session {
             && !matches!(spec.id, "edit.undo" | "edit.redo" | "edit.restore_checkpoint" | "file.save" | "file.save_as");
         // Only hold a strong handle when tracking copy appearances on non-live edits: live drag
         // frames rely on `Arc::make_mut` updating `ModelState` in place (strong=1, weak=0).
+        // The part as it was, for the stock that follows it. A sketch being edited has the history
+        // rolled back, and a drag has moved the part already: what is built then is not it.
+        let whole = self.doc.marker.is_none()
+            && self.active_sketch.is_none()
+            && !self.live_drag
+            && !self.model.is_stale()
+            && !self.sketch_finish_pending;
+        let part_before = (track_copy_appearances && whole && !spec.id.starts_with("cam.") && cmd::manufacture_stock_follow::any_follows(&self.doc))
+            .then(|| self.world_state().ok())
+            .flatten();
         let before_state = track_copy_appearances.then(|| self.model.state());
         let previous_copies = if track_copy_appearances { self.snapshot_copy_bodies() } else { std::collections::HashMap::new() };
         // Undo, redo, a rolled-back batch or a cancelled sketch may have put back a design with an
@@ -6146,7 +6158,7 @@ impl Session {
                         // is followed once it is.
                         let part_may_change = !render_only && !spec.id.starts_with("cam.");
                         if part_may_change && !self.sketch_finish_pending && self.replacements == replacements {
-                            self.follow_part_stock();
+                            self.follow_part_stock(part_before.as_deref());
                         }
                     }
                     if pin {
