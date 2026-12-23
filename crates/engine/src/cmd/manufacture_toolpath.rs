@@ -617,6 +617,9 @@ const CHAIN_PROBE: f64 = 1e-3;
 /// out.
 const CHAIN_LOOK: [f64; 7] = [0.05, 0.2, 0.8, 2.0, 5.0, 12.0, 30.0];
 
+/// A side read this far or farther from its edge (mm) is said, so it is checked.
+const CHAIN_FAR: f64 = 5.0;
+
 /// One picked edge on a loop of [`edge_chains`].
 struct ChainPick {
     /// The edge as a line or an arc, when it is one.
@@ -908,6 +911,11 @@ pub(crate) fn edge_chains(
                     let (Ok(l), Ok(r)) = (share(&inner), share(&outer)) else { continue };
                     if (l - r).abs() > 0.1 {
                         (left, right) = (l, r);
+                        // Read that far out, something else may have answered (Verify Vera on #695).
+                        if width >= CHAIN_FAR {
+                            let text = "Which side is air was read {} away from this edge: check the side";
+                            out.notes.push(Finding { at: [s.x, s.y, z], kind: FindingKind::note(text, &[width]) });
+                        }
                         break;
                     }
                 }
