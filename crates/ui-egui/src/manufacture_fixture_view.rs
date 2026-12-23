@@ -189,13 +189,34 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
         setup.workholding = uses()?;
-        return Some((setup, None));
+        return Some((followed(app, setup), None));
     }
     let setup = match w.pick.as_ref()? {
         Pick::Setup(id) => mfg.setup(id).cloned(),
         Pick::Operation(op) => mfg.find_operation(op).and_then(|(si, _)| mfg.setups.get(si)).cloned(),
     };
-    setup.map(|s| (s, None))
+    setup.map(|s| (followed(app, s), None))
+}
+
+/// `setup` with its joined vises where the points they are joined to are now. Kept till the design
+/// or the setup changes: this is asked every frame.
+fn followed(app: &SolveApp, setup: Setup) -> Setup {
+    static KEPT: Mutex<Option<(String, Setup)>> = Mutex::new(None);
+    if setup.workholding.iter().all(|u| u.joined.is_none()) {
+        return setup;
+    }
+    let key = serde_json::to_string(&(app.session.document_id.to_string(), app.session.doc_revision(), &setup)).ok();
+    let mut kept = KEPT.lock().ok();
+    if let Some((k, now)) = kept.as_deref().and_then(Option::as_ref)
+        && Some(k) == key.as_ref()
+    {
+        return now.clone();
+    }
+    let now = solidcraft_engine::cmd::manufacture_stock_joint::follow(&app.session, &setup).into_owned();
+    if let (Some(kept), Some(key)) = (kept.as_deref_mut(), key) {
+        *kept = Some((key, now.clone()));
+    }
+    now
 }
 
 /// Whether a drawing is being worked out on its thread now: one at a time, so typing in a size box

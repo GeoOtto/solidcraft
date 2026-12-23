@@ -157,6 +157,9 @@ impl Setup {
             if let Some(at) = &mut u.at {
                 at.origin = [at.origin[0] - d[0], at.origin[1] - d[1], at.origin[2] - d[2]];
             }
+            if let Some(j) = &mut u.joined {
+                j.at = [j.at[0] - d[0], j.at[1] - d[1], j.at[2] - d[2]];
+            }
         }
         Ok(())
     }

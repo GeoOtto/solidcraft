@@ -75,7 +75,7 @@ fn p(q: Vec3) -> Point {
 }
 
 /// The nearest face of `body` the ray meets: how far along `d`, the face and the spot.
-fn nearest(body: &Body, o: Vec3, d: Vec3) -> Option<(f64, usize, Vec3)> {
+pub(super) fn nearest(body: &Body, o: Vec3, d: Vec3) -> Option<(f64, usize, Vec3)> {
     let hit = body.fire_ray(o, d).ok().flatten()?;
     Some((distance_along(p(o), p(d), p(hit.point)), hit.face, hit.point))
 }
@@ -267,6 +267,7 @@ pub fn probe_pick(s: &Session, setup: &Setup, on: ProbeOn, origin: Point, direct
     }
     let (o, d) = (v(origin), v(direction));
     let along = |at: Point| distance_along(origin, direction, at);
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let library = match s.cam_fixture_folder.as_deref() {
         Some(folder) if !setup.workholding.is_empty() => {
             fixture_from_click(&setup.workholding, &setup.stock, fixture_stock_box(s, setup), &setup.wcs, Path::new(folder), origin, direction)?
@@ -575,6 +576,7 @@ pub(super) fn read(
         return Ok(Vec::new());
     }
     let folder = s.cam_fixture_folder.as_deref().map(Path::new);
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let standing = Standing::new(st, setup, folder, fixture_stock_box(s, setup), &|| stopped(stop));
     if stopped(stop) {
         return Err(STOPPED.into());
