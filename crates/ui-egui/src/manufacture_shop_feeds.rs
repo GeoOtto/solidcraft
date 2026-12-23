@@ -57,6 +57,8 @@ pub(crate) enum Source {
     NearestSize,
     /// The table has nothing for it: the tool's own speeds and feeds.
     ToolPreset,
+    /// Worked out from the shop's materials file for the material and what the tool is made of.
+    MaterialsFile,
     /// Nor has the tool: the app's own starting value.
     BuiltIn,
 }
@@ -134,6 +136,7 @@ impl ShopFeeds {
                 "shop_row" => Source::ShopTable,
                 "nearest_diameter" => Source::NearestSize,
                 "tool_preset" => Source::ToolPreset,
+                "materials_file" => Source::MaterialsFile,
                 "built_in" => Source::BuiltIn,
                 _ => return None,
             };
@@ -141,7 +144,7 @@ impl ShopFeeds {
             let why = Why {
                 kind: why["tool_kind"].as_str().and_then(tool_kind),
                 diameter: positive(&why["diameter"]),
-                material: words(&why["material"]),
+                material: words(&why["material"]).or_else(|| words(&v["from"]["material"])),
                 parts: why["parts"].as_u64().filter(|n| *n > 0),
             };
             Some(ShopValue { value: positive(&v["value"])?, from, why })
@@ -293,6 +296,7 @@ pub(crate) fn why_text(doc: &Document, v: &ShopValue) -> String {
         Source::ShopTable => tr!("ui.cam_shop_feeds_table"),
         Source::NearestSize => tr!("ui.cam_shop_feeds_nearest"),
         Source::ToolPreset => return tr!("ui.cam_shop_feeds_preset").to_string(),
+        Source::MaterialsFile => tr!("ui.cam_shop_feeds_materials"),
         Source::BuiltIn => return tr!("ui.cam_shop_feeds_built_in").to_string(),
     };
     let mut lines = vec![source.to_string()];
@@ -322,9 +326,11 @@ pub(crate) fn row(
     let Some((value, shown, holds)) = shop else { return ui_kit::marked_expr_row(ui, label, text, hint, None) };
     let why = why_text(doc, value);
     let (icon, tip) = match (holds, value.from) {
-        (true, Source::ShopTable | Source::NearestSize) => ("library", why),
+        (true, Source::ShopTable | Source::NearestSize | Source::MaterialsFile) => ("library", why),
         (true, Source::ToolPreset | Source::BuiltIn) => ("cam_tool", why),
-        (false, Source::ShopTable | Source::NearestSize) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use", value = shown))),
+        (false, Source::ShopTable | Source::NearestSize | Source::MaterialsFile) => {
+            ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use", value = shown)))
+        }
         (false, Source::ToolPreset) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use_preset", value = shown))),
         (false, Source::BuiltIn) => ("reset", format!("{}\n{why}", tr!("ui.cam_shop_feeds_use_built_in", value = shown))),
     };

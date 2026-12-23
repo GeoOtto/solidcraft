@@ -1411,21 +1411,27 @@ impl OperationForm {
         }
     }
 
-    /// A new answer from the table: fill every box the person has not typed in. The app's own
-    /// starting value never replaces the tool's preset, and a contour keeps its one full-depth
+    /// A new answer from the table: fill every box the person has not typed in. The answer already
+    /// puts the tool's preset for the material before the app's own speeds; the app's own stepdown
+    /// or stepover never replaces one the tool gives. A contour keeps its one full-depth
     /// pass (George, 2026-12-07): there the table's stepdown is only offered.
     pub(crate) fn take_shop(&mut self, doc: &Document) {
         if self.shop_as_saved {
             return;
         }
-        let preset = doc.manufacture.tool(&self.tool).is_some_and(|t| !t.presets.is_empty());
+        let preset = doc.manufacture.tool(&self.tool).and_then(|t| t.presets.first());
         for (i, field) in ShopField::ALL.into_iter().enumerate() {
             if field == ShopField::Stepdown && self.strategy == StrategyChoice::Contour {
                 continue;
             }
             let Some((value, _)) = self.shop_value(doc, field) else { continue };
             let ours = self.shop_filled.get(i).and_then(Option::as_ref) == Some(self.shop_text(field));
-            if ours && !(preset && value.from == Source::BuiltIn) {
+            let tools_own = match field {
+                ShopField::Stepdown => preset.is_some_and(|p| p.stepdown.is_some()),
+                ShopField::Stepover => preset.is_some_and(|p| p.stepover.is_some()),
+                _ => false,
+            };
+            if ours && !(tools_own && value.from == Source::BuiltIn) {
                 self.use_shop(doc, field);
             }
         }
