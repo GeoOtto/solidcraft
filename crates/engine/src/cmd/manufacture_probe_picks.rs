@@ -75,7 +75,7 @@ fn p(q: Vec3) -> Point {
 }
 
 /// The nearest face of `body` the ray meets: how far along `d`, the face and the spot.
-fn nearest(body: &Body, o: Vec3, d: Vec3) -> Option<(f64, usize, Vec3)> {
+pub(super) fn nearest(body: &Body, o: Vec3, d: Vec3) -> Option<(f64, usize, Vec3)> {
     let hit = body.fire_ray(o, d).ok().flatten()?;
     Some((distance_along(p(o), p(d), p(hit.point)), hit.face, hit.point))
 }

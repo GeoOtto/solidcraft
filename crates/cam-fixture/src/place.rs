@@ -1030,8 +1030,10 @@ pub fn hold_stock_in(workholding: &[FixtureUse], stock: &Stock, stand_in: Option
         }
         if id == holder {
             u.idle = false;
-        } else if old.as_ref() == Some(&id) && u.at.is_none() {
-            u.idle = true;
+        } else if old.as_ref() == Some(&id) {
+            // It holds nothing now, so nothing joins it to the stock.
+            u.joined = None;
+            u.idle = u.at.is_none() || u.idle;
         }
     }
     // The table keeps its direction under the machine: of the new holder's four turns, the one that

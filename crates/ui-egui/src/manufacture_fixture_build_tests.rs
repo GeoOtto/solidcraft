@@ -225,7 +225,7 @@ fn a_plate_left_without_a_name_is_named_by_its_sizes() {
 }
 
 /// The setup form open on a 40 x 30 x 20 block: a new setup, or one already saved.
-fn setup_open(saved: bool) -> crate::scenario::Harness {
+pub(crate) fn setup_open(saved: bool) -> crate::scenario::Harness {
     use crate::manufacture_window as window;
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
@@ -243,7 +243,7 @@ fn setup_open(saved: bool) -> crate::scenario::Harness {
 }
 
 /// Changes the open form's rows as `change` does, then draws the setup again.
-fn typed(h: &mut crate::scenario::Harness, change: impl FnOnce(&Document, &mut crate::manufacture_window::SetupForm)) {
+pub(crate) fn typed(h: &mut crate::scenario::Harness, change: impl FnOnce(&Document, &mut crate::manufacture_window::SetupForm)) {
     let Some(Form::Setup(mut f)) = h.app.manufacture.as_mut().and_then(|w| w.form.take()) else { panic!("the setup form") };
     change(&h.app.session.doc, &mut f);
     crate::manufacture_window::refresh_preview(&h.app, &mut f, None);

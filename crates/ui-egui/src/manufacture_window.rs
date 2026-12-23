@@ -2334,6 +2334,7 @@ fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> (Check
     let mut items = crate::manufacture_workholding::missing(&f.workholding);
     if let Some((_, Some(drawn))) = f.preview.as_ref().filter(|(was, _)| !was.is_null()) {
         items.extend(crate::manufacture_workholding::jaws_above(doc, &f.workholding, &drawn.jaws_above));
+        items.extend(crate::manufacture_stock_joint::said(doc, &f.workholding, &drawn.joined));
     }
     // What Save would stop on comes first: the rest is only to look at.
     let line = if let Err(why) = setup_params(doc, f) {

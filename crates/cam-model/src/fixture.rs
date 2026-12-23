@@ -501,7 +501,10 @@ pub struct JawPoint {
 /// (a base plate alone, or every vise standing idle).
 #[must_use]
 pub fn holding_use(workholding: &[FixtureUse]) -> Option<&FixtureUse> {
-    workholding.iter().find(|u| u.def.seat.is_some() && u.at.is_none() && !u.idle)
+    let holds = |u: &&FixtureUse| u.def.seat.is_some() && u.at.is_none() && !u.idle;
+    // The one placed by itself first: one joined beside it doesn't take the work offset from it by
+    // standing above it in the list.
+    workholding.iter().filter(holds).find(|u| u.joined.is_none()).or_else(|| workholding.iter().find(holds))
 }
 
 impl FixtureUse {

@@ -93,7 +93,7 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdi
     let Some(making) = f.build.joint.as_mut() else {
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_joint_new"), "plus", true, false).clicked() {
             f.build.joint = Some(Making::Click(None));
-            f.build.moving = None;
+            (f.build.moving, f.build.joining) = (None, None);
         }
         return;
     };

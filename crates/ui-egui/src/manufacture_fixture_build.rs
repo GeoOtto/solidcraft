@@ -48,6 +48,8 @@ pub struct Build {
     pub target: Option<At>,
     /// A new joint point being made.
     pub joint: Option<crate::manufacture_joint_make::Making>,
+    /// A vise being joined to the part or stock.
+    pub joining: Option<crate::manufacture_stock_joint::Joining>,
     /// Where the bottom piece stands on the machine's table.
     pub on_machine: crate::manufacture_on_machine::OnMachine,
     /// The piece the next joint point clicked is for (a use id).
@@ -295,14 +297,16 @@ pub(crate) fn take_stock(f: &mut WorkholdingFields, id: &str) {
 
 /// The bottom piece under the stock's vise goes where the stock is, so it has no place of its own
 /// on the table; every other bottom piece has one.
-fn settle_bottoms(f: &mut WorkholdingFields) {
-    let Some(holder) = f.uses.iter().find(|u| u.holds()).map(|u| u.use_id().to_string()) else { return };
+pub(crate) fn settle_bottoms(f: &mut WorkholdingFields) {
+    // Several when vises are joined to one part, each on a riser of its own say.
+    let under: Vec<String> = f.uses.iter().filter(|u| u.holds()).map(|u| bottom(f, u.use_id())).collect();
+    let Some((holder, _)) = crate::manufacture_workholding::holder_of(f) else { return };
     let under_stock = bottom(f, &holder);
     for u in &mut f.uses {
         if u.on.is_some() {
             continue;
         }
-        if u.use_id() == under_stock {
+        if under.iter().any(|b| b == u.use_id()) {
             (u.table, u.place_beside, u.at) = (false, None, None);
         } else if !u.table {
             u.table = true;
@@ -335,13 +339,21 @@ pub(crate) fn remove(f: &mut WorkholdingFields, i: usize) {
     if i >= f.uses.len() {
         return;
     }
+    let held = crate::manufacture_workholding::holder_of(f).map(|(id, _)| id);
     let gone = f.uses.remove(i);
     let id = gone.use_id().to_string();
     f.retired.push(id.clone());
     if gone.holds()
+        && !f.uses.iter().any(UseFields::holds)
         && let Some(next) = f.uses.iter().find(|u| seated(&u.def)).map(|u| u.use_id().to_string())
     {
         take_stock(f, &next);
+    } else if held.as_deref() == Some(id.as_str())
+        && let Some((next, _)) = crate::manufacture_workholding::holder_of(f)
+        && let Some(u) = find_mut(f, &next)
+    {
+        // One joined to the same part ran in its offset: the setup keeps it.
+        u.offset.clone_from(&gone.offset);
     }
     let orphans: Vec<String> = f.uses.iter().filter(|u| u.on.as_deref() == Some(id.as_str())).map(|u| u.use_id().to_string()).collect();
     for o in orphans {
@@ -357,6 +369,7 @@ pub(crate) fn remove(f: &mut WorkholdingFields, i: usize) {
     f.build.target.take_if(|(on, _)| *on == id);
     f.build.moving.take_if(|m| *m == id);
     f.build.joint = None;
+    f.build.joining = None;
     f.saved = None;
 }
 
@@ -698,6 +711,9 @@ fn over(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<At> {
 
 /// Whether a press at `p` is on a joint point: the view then neither orbits nor selects.
 pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
+    if crate::manufacture_stock_joint::joining(app).is_some() {
+        return crate::manufacture_stock_joint::owns_pointer(app, proj, p);
+    }
     crate::manufacture_joint_make::waiting(app) || over(app, proj, p).is_some()
 }
 
@@ -718,6 +734,10 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     let making = crate::manufacture_joint_make::waiting(app);
     crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_joint_make::show(app, ui, painter, proj));
     crate::manufacture_on_machine::show(app, painter, proj);
+    // The jaws' own points are up while a vise is joined, not the joint points things stand on.
+    if crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_stock_joint::show(app, ui, painter, proj)) {
+        return;
+    }
     let Some((f, joints)) = form(app) else { return };
     if joints.is_empty() {
         return;
