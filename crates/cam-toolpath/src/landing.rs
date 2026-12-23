@@ -25,7 +25,8 @@ const CHORD: f64 = 0.1;
 /// Every feed straight down at `plunge` that ends on floor the moves before it cut goes at `fast`
 /// to [`LANDING`] above its end, the rest at `plunge`. `radius` is the tool's, `corner` its corner
 /// radius: only the flat of its end leaves a floor, so a ball's way down is left as it is, and so
-/// is that of a corner taller than the landing.
+/// is that of a corner taller than the landing. It must run last: a step that takes moves out
+/// afterwards (a fixture's keep-out) takes out the cuts the way down is proved from.
 pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge: f64, fast: f64, stop: Stop) -> Result<(), ToolpathError> {
     let flat = radius - corner.max(0.0);
     // A square's half diagonal: a square whose middle is this far inside a floor is all on it.
