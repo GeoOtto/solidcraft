@@ -1266,6 +1266,21 @@ fn name_part(ui: &egui::Ui, label: &str, row: egui::Rect, indent: f32) -> egui::
     egui::Rect::from_x_y_ranges(left..=right.min(row.right()).max(left), row.y_range())
 }
 
+/// The In-process stock box, right under Simulate and Post: one fixed place, so nothing that comes
+/// and goes with a picked toolpath (the color key, Generate's lines) pushes it down a small screen
+/// (George's laptop, 2026-12-23).
+fn stock_box(ui: &mut egui::Ui) {
+    let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
+    let tick = ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock"));
+    crate::scenario::publish_target("cam:show-stock", tick.rect);
+    if tick.changed() {
+        crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
+    }
+    if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
+        ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
+    }
+}
+
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
 /// or how many the last Stop left; then how long the `picked` operation's toolpath took.
 fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow, picked: Option<&str>) {
@@ -1785,6 +1800,7 @@ fn program_view(
     // running Simulate or Post keeps its line and Stop.
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
         crate::manufacture_actions::buttons(app, ui, target.as_deref());
+        stock_box(ui);
         // Under the buttons, so they stay where they are as a Generate starts and ends.
         generate_lines(app, ui, program, w, picked_operation.as_deref());
         crate::manufacture_actions::show(app, ui, target.as_deref());
@@ -1797,13 +1813,6 @@ fn program_view(
         ui_kit::checkbox(ui, tr!("ui.cam.color_by_feed"), &mut w.feed_colours);
         crate::manufacture_toolpath_view::colour_key(app, ui);
         ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths"));
-        let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
-        if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
-            crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
-        }
-        if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
-            ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
-        }
     });
     crate::manufacture_print_rows::panel_section(app, ui);
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {

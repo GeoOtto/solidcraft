@@ -862,28 +862,34 @@ fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done
 /// the pointer: its lines go under the two buttons, and how far along each toolpath is goes on
 /// its own row.
 #[test]
-fn simulate_and_post_stay_put_while_toolpaths_are_made() {
+fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
     let mut h = two_faces();
     let making = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some());
     let at = |h: &mut Harness| {
         crate::scenario::clear_handles();
         h.frames(1);
-        crate::scenario::handle_at("cam:simulate").expect("the Simulate button is drawn")
+        let shown = |id: &str| crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn"));
+        (shown("cam:simulate"), shown("cam:show-stock"))
     };
     wait_for(&mut h, "the first generate", &making);
     wait_for(&mut h, "its toolpaths", &|h| {
         !making(h) && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
     });
     let still = at(&mut h);
-    // A change to the first has it made again.
+    assert!(still.1.y > still.0.y, "the In-process stock box is under Simulate");
+    // Picking a toolpath brings its color key and its time up under them.
     let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(first.clone()));
+    h.frames(2);
+    assert_eq!(at(&mut h), still, "a picked toolpath moved them");
+    // A change to the first has it made again.
     h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
     let mut seen = 0;
     for _ in 0..1200 {
         let now = at(&mut h);
-        assert_eq!(now, still, "Simulate moved, a generate running: {}", making(&h));
+        assert_eq!(now, still, "Simulate or the stock box moved, a generate running: {}", making(&h));
         if making(&h) {
-            assert!(crate::scenario::handle_at("cam:generate-stop").is_none_or(|stop| stop.y > now.y), "Stop goes under Simulate");
+            assert!(crate::scenario::handle_at("cam:generate-stop").is_none_or(|stop| stop.y > now.1.y), "Stop goes under them");
             seen += 1;
         } else if seen > 0 {
             return;
