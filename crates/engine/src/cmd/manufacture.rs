@@ -492,6 +492,9 @@ fn followed_words(setups: &[Setup], picks: &[model::ZeroPick], moved: &[String])
 /// Where `picks` put `setup`'s zero, in design coordinates, against the design and program as they
 /// stand, or why they do not, in words.
 fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick]) -> std::result::Result<[f64; 3], String> {
+    // A vise joined to the part stands where that is from this setup's zero, not from the one it was
+    // sent with.
+    let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let st = s.world_state().map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),

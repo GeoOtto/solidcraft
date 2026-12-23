@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{DatumKind, FixtureDatum, FixtureUse, Frame, JawPoint, JointMiss, StockJoint};
+use solidcraft_doc::manufacture::model::{DatumKind, FixtureDatum, FixtureDef, FixtureUse, Frame, JawPoint, JointMiss, StockJoint};
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
 use super::*;
@@ -148,12 +148,9 @@ fn jaws_joined_past_the_stock_are_said_in_the_form_and_the_vise_is_still_drawn()
     assert!(made.made.is_some());
 }
 
-/// The zero picked on the joined vise itself: neither moves the other. The part changes, both go
-/// with it in one pass, and stay put on the next.
-#[test]
-fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
-    let dir = folder();
-    let mut def = vise(&write_vise(dir.path()));
+/// The shared vise with two named places: the middle of its bed, and along its jaws.
+fn vise_with_places(dir: &std::path::Path) -> FixtureDef {
+    let mut def = vise(&write_vise(dir));
     let seat = def.seat.as_ref().unwrap().frame;
     let datum = |id: &str, z_axis: Point, x_axis: Point| FixtureDatum {
         id: id.into(),
@@ -164,15 +161,27 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
         on_fixed_jaw: false,
     };
     def.datums = vec![datum("bed", [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), datum("center", [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])];
+    def
+}
+
+fn on_vise(datum: &str) -> Value {
+    json!({"on": "datum", "fixture": "vise", "datum": datum})
+}
+
+/// The zero picked on the joined vise itself: neither moves the other. The part changes, both go
+/// with it in one pass, and stay put on the next.
+#[test]
+fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
+    let dir = folder();
+    let def = vise_with_places(dir.path());
     let mut s = job();
     let t = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
     let joined = Some(StockJoint { point: JawPoint::default(), to: t.to, at: t.at, offset: [0.0; 2], keep_grip: false });
     let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
-    let on = |d: &str| json!({"on": "datum", "fixture": "vise", "datum": d});
     let front = json!({"on": "stock", "geometry": {"kind": "face", "name": "-y"}});
-    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [on("center"), front, on("bed")]}}}));
+    run(&mut s, "cam.setup.update", json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [on_vise("center"), front, on_vise("bed")]}}}));
     let origin = |s: &Session| setup(s).wcs.origin;
     // The middle of the jaws' top is at the corner, and the bed 40 mm under it.
     assert!(same(origin(&s), [50.0, 0.0, -45.0]), "{:?}", origin(&s));
@@ -182,7 +191,9 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
     let block = s.doc.features[0].id;
     run(&mut s, "timeline.edit", json!({"feature": block, "set": {"length": 45}}));
     for pass in 0..2 {
-        run(&mut s, "cam.setup.update", json!({"setup": id}));
+        // An update that changes nothing is refused: then both stayed put.
+        let again = s.execute("cam.setup.update", &json!({"setup": id}));
+        assert_eq!(again.is_err(), pass == 1, "{again:?}");
         assert!(same(origin(&s), [55.0, 0.0, -45.0]), "pass {pass}: {:?}", origin(&s));
         assert!(same(corner(&s), [55.0, 10.0, -5.0]), "pass {pass}: {:?}", corner(&s));
     }
@@ -221,4 +232,24 @@ fn two_vises_hold_one_part_each_at_its_own_corner() {
     assert!((middle("left")[0] - 100.0).abs() < 1e-6 && (middle("right")[0] - 500.0).abs() < 1e-6, "{:?} {:?}", middle("left"), middle("right"));
     let placed = place(&su.workholding, &su.stock, None).unwrap();
     assert!(!placed.findings.iter().any(|f| matches!(f, SetupFinding::StockHeldTwice { .. })), "{:?}", placed.findings);
+}
+
+/// A new setup made in one call (Vera, 2026-12-23): the vise was clicked while the form drew another
+/// zero, and the zero is picked on that vise. It is read where the vise stands, not where the sent
+/// place would put it from the default zero.
+#[test]
+fn a_new_setups_zero_on_a_vise_joined_from_another_zero_is_the_vises_own() {
+    let dir = folder();
+    let def = vise_with_places(dir.path());
+    let mut s = job();
+    let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap().to;
+    let joined = Some(StockJoint { point: JawPoint::default(), to, at: [-300.0, 70.0, 25.0], offset: [0.0; 2], keep_grip: false });
+    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
+    let front = json!({"on": "stock", "geometry": {"kind": "face", "name": "-y"}});
+    let picks = json!([on_vise("center"), front, on_vise("bed")]);
+    run(&mut s, "cam.setup.create", json!({"workholding": [u], "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
+    let made = s.doc.manufacture.setups.last().unwrap();
+    assert!((made.wcs.origin[0] - 50.0).abs() < 1e-6 && (made.wcs.origin[2] + 45.0).abs() < 1e-6, "{:?}", made.wcs.origin);
+    let corner = joined_at(made)[0].1;
+    assert!(same(corner, [50.0, 10.0, -5.0]), "stored from the new zero: {corner:?}");
 }
