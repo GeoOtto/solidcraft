@@ -19,7 +19,7 @@ use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 
-use super::manufacture_toolpath::toolpath_of;
+use super::manufacture_toolpath::{is_probing, toolpath_of};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -132,6 +132,8 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
     for ss in &done.setups {
         for op in &ss.operations {
             match &op.report {
+                // A probe cuts nothing, so the stock lacks nothing of it.
+                Err(_) if mfg.find_operation(&op.operation).is_some_and(|(a, b)| is_probing(&mfg.setups[a].operations[b])) => {}
                 Err(_) => out.push(format!("'{}' could not be followed to its end, so the stock shows only part of its cut", op_name(&op.operation))),
                 Ok(r) => {
                     if let Some(first) = r.left_out.first() {

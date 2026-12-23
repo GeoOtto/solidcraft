@@ -77,7 +77,7 @@ fn hole_face(s: &Session) -> String {
 }
 
 /// The edge along the plate's front bottom (y = 0, z = 0).
-fn front_bottom_edge(s: &Session) -> String {
+pub(crate) fn front_bottom_edge(s: &Session) -> String {
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();
     let names = solidcraft_doc::naming::edge_names(b);
@@ -806,7 +806,7 @@ fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
 }
 
 /// The shop's 6 mm probe, in the CAM model's JSON.
-fn probe_tool(id: &str) -> Value {
+pub(crate) fn probe_tool(id: &str) -> Value {
     json!({
         "id": id, "number": 24, "length_offset": 24, "diameter_offset": 24,
         "kind": "probe", "description": "6 mm probe", "vendor": null, "product_id": null,

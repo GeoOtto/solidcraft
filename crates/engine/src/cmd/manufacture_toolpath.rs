@@ -1295,6 +1295,12 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     Some((h.finish(), setup.id.clone()))
 }
 
+/// Whether `op` is a probe operation: it measures and cuts nothing, so there is no cut of it for
+/// the stock or the part check to look at.
+pub(crate) fn is_probing(op: &Operation) -> bool {
+    matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
+}
+
 /// Hash of operation `op_id`'s hand edits.
 fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
     let (si, oi) = s.doc.manufacture.find_operation(op_id)?;
