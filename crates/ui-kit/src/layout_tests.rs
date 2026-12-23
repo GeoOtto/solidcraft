@@ -918,6 +918,7 @@ fn list_row_with_detail_wraps_narrow_and_stays_single_line_when_wide() {
 fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
     let ctx = crate::test_support::context();
     let mut typed = [String::from("a"), String::from("b"), String::from("c")];
+    let mut name = String::from("OP10");
     let mut frame = |lines: usize, events: Vec<egui::Event>| {
         let mut ids = Vec::new();
         crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
@@ -929,6 +930,8 @@ fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
                 for (label, value) in ["Stepover", "Stock", "Stock"].into_iter().zip(typed.iter_mut()) {
                     ids.push(row(ui, label, |ui| ui.add(egui::TextEdit::singleline(value)).id));
                 }
+                // A box with no label beside it, as a form's name.
+                ids.push(named_control(ui, "Name", |ui| ui.add(egui::TextEdit::singleline(&mut name)).id));
             });
         });
         (ids, typed.clone())
