@@ -768,8 +768,8 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
     let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
     h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock})).unwrap();
     h.app.run("timeline.delete", json!({"feature": last.to_string()})).unwrap();
-    let program = h.app.run("cam.program", json!({})).unwrap();
-    let setup = &program["setups"][0];
+    let answer = h.app.run("cam.program", json!({})).unwrap();
+    let setup = &answer["program"]["setups"][0];
     let bodies: Vec<String> = ["Part", "Blank"].map(String::from).to_vec();
     let mut f = crate::manufacture_stock::edit_fields(&h.app.session.doc, setup, bodies, vec![]);
     let rows = [("Part", false), ("Blank", false), ("Tab", true)].map(|(b, gone)| (b.to_string(), gone));
@@ -781,5 +781,5 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
     let (key, stock) = crate::manufacture_stock::stock_param(&h.app.session.doc, &f).unwrap().unwrap();
     h.app.run("cam.setup.update", json!({"setup": setup["id"], key: stock})).unwrap();
     let saved = h.app.run("cam.program", json!({})).unwrap();
-    assert_eq!(saved["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
+    assert_eq!(saved["program"]["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
 }
