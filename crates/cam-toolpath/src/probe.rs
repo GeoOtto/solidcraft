@@ -71,14 +71,9 @@ pub struct ToolBand {
     pub to: f64,
 }
 
-/// Why the setup's library workholding is not checked against a probing toolpath: its models
-/// are read only where a fixture library folder is given, and probing is not given one yet.
-pub const WORKHOLDING_NOT_PASSED: &str = "library workholding isn't passed to probing yet";
-
-/// The note on a probing of the workholding alone that the stock or the part would stop: it is
-/// still made, for a vise probed before the stock goes in (go-through rule).
-pub const EMPTY_FIXTURE_NOTE: &str =
-    "This probes the fixture where the stock sits when it is loaded: run it with the fixture empty, or the probe comes down on the stock";
+/// Why a library fixture is not checked against a probing toolpath: its models are read only
+/// where a fixture library folder is given, and from there only as they were when it was added.
+pub const WORKHOLDING_NOT_PASSED: &str = "its model could not be read for the probe's moves";
 
 /// One [`FindingKind::FixtureUnchecked`] per fixture in the setup's `workholding`, named by its
 /// use id (`FixtureUse::use_id`, INTERFACES: everything that names a fixture inside a setup

@@ -826,6 +826,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::ProbeEmptyFixture => {
+            ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
             "chamfer_width_unconfirmed",

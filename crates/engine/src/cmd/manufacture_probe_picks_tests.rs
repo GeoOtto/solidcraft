@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use solidcraft_cam_toolpath::probe::EMPTY_FIXTURE_NOTE;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, Move, MoveKind, Parallels, Toolpath};
 
@@ -105,8 +104,7 @@ fn faults(t: &Toolpath) -> Vec<&FindingKind> {
 }
 
 fn says_empty(t: &Toolpath) -> bool {
-    let note = FindingKind::note(EMPTY_FIXTURE_NOTE, &[]);
-    t.findings.iter().any(|f| f.kind == note)
+    t.findings.iter().any(|f| f.kind == FindingKind::ProbeEmptyFixture && f.kind.holds_post())
 }
 
 #[test]
@@ -220,4 +218,52 @@ fn a_body_as_the_stock_is_measured_on_its_own_faces() {
     let side = clicked(&s, ProbeOn::Stock, [200.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
     let t = probed(&mut s, "surface_x", &[side]);
     assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -7.0]) && faults(&t).is_empty(), "{t:?}");
+}
+
+#[test]
+fn a_fixture_the_kernel_cannot_section_is_named_and_takes_no_cycle_away() {
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let stl = dir.path().join("block.stl");
+    let mut block = Session::default();
+    run(&mut block, "solid.box", json!({"length": 200, "width": 200, "height": 60, "corner": [-70, -70, -50], "body_name": "Block"}));
+    run(&mut block, "file.export", json!({"path": stl.to_string_lossy()}));
+    run(&mut s, "file.insert_mesh", json!({"path": stl.to_string_lossy()}));
+    let st = s.world_state().unwrap();
+    let su = setup(&s);
+    let mut solids = fixture_solids(su, Some(dir.path()), None, &|| false).unwrap();
+    let mesh = st.bodies.iter().find(|b| b.body.is_mesh()).expect("the mesh");
+    solids.solids[0].solid = mesh.body.clone();
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let mut around = Around { frame: &frame, reach: None, floor: -40.0, obstacles: Vec::new() };
+    let standing = Standing::new(&st, su, Some(dir.path()), None, &|| false);
+    let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, None).unwrap();
+    assert!(matches!(&said[..], [FindingKind::FixtureUnchecked { fixture, .. }] if fixture == "vise"), "{said:?}");
+    // The box round it all would stand over the blank; the two bodies that read are still there.
+    assert!(around.obstacles.len() == 2 && around.obstacles.iter().all(|o| o.top < 0.0), "{:?}", around.obstacles);
+}
+
+#[test]
+fn a_jaw_probing_goes_out_of_date_when_the_stock_it_closes_on_changes_in_an_earlier_setup() {
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let mut second = setup(&s).clone();
+    second.id = "second".into();
+    second.stock = Stock::FromSetup { setup: setup(&s).id.clone(), cuts: vec![] };
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups.push(second);
+    let jaw = ZeroPick::Fixture { fixture: "vise".into(), body: "Moving".into(), geometry: face("Moving:face:0") };
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": "second", "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_y", "target": [], "picks": [jaw]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let key = |s: &Session| super::super::manufacture_toolpath::key_of(s, &op).unwrap().0;
+    let before = key(&s);
+    assert_eq!(before, key(&s));
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 40.0, 0.0], tenon: None };
+    assert_ne!(before, key(&s), "the jaw closed 10 mm further");
 }

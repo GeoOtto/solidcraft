@@ -753,6 +753,24 @@ fn post_probe(offset: u32, tp: Toolpath, options: PostOptions) -> Result<String,
 }
 
 #[test]
+fn a_probing_made_for_an_empty_fixture_says_so_in_the_program() {
+    let moves = || {
+        vec![
+            rapid(p(0.0, 0.0, 1.0)),
+            probe_at(p(0.0, 0.0, 0.25), solidcraft_cam_model::ProbeCycle::Surface { axis: solidcraft_cam_model::ProbeAxis::Z, target: 0.0 }),
+            rapid(p(0.0, 0.0, 1.0)),
+        ]
+    };
+    let mut tp = probe_path("Probe vise", moves());
+    let plain = post_probe(54, tp.clone(), PostOptions::default()).unwrap();
+    assert!(!plain.contains("MUST BE EMPTY"), "{plain}");
+    tp.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind: solidcraft_cam_model::FindingKind::ProbeEmptyFixture });
+    let text = post_probe(54, tp, PostOptions::default()).unwrap();
+    let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what} in {text}"));
+    assert!(at("(FIXTURE MUST BE EMPTY - NO STOCK IN IT)") < at("G65 P9832"), "{text}");
+}
+
+#[test]
 fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups_offset_and_turns_it_off() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // The block's top at Z0: down to 0.4 in above it protected, then P9811 Z0. with Q0.4 (10.16 mm),
@@ -3097,7 +3115,8 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
         rapid(p(1.0, 1.0, 1.0)),
     ];
-    let text = run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let text =
+        run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     assert_block(&text, &["G00 G90 G55 X1. Y1.", "G43 H24 Z1.", "G55", "G65 P9832", "G65 P9810 X1. Y1. Z0.4 F40.", "G65 P9811 Z0. Q0.4 S2."]);
     for other in ["G54", "G56", "S1.", "S3."] {
         assert!(!text.split_whitespace().any(|w| w == other), "{other} in:\n{text}");
@@ -3131,11 +3150,16 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
         vec![
             rapid(p(2.0, 1.0, 1.0)),
             guarded(p(2.0, 1.0, -0.25)),
-            probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 0.75 * IN }, ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 }),
+            probe_updating(
+                p(2.0, 1.0, -0.25),
+                ProbeCycle::Bore { diameter: 0.75 * IN },
+                ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0 },
+            ),
             guarded(p(2.0, 1.0, 1.0)),
         ],
     );
-    let run = |t: &[Tool], paths: &[Toolpath]| run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let run =
+        |t: &[Tool], paths: &[Toolpath]| run_warned(&vf2(), &setup(54), t, paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     let (text, warnings) = run(&t, &[cut("em"), check.clone(), cut("drill")]);
     assert_eq!(words_of(&text, 'H', "G43"), [5.0, 24.0, 2.0], "{text}");
     assert_eq!(words_of(&text, 'T', "P9814"), [5.0], "{text}");

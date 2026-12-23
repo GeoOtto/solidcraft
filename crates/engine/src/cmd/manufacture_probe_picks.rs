@@ -25,7 +25,7 @@ use solidcraft_kernel::{Body, BoolOp, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture::{from_wcs, stock_as_box};
-use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture};
+use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_where};
 use super::manufacture_fixture_view::wcs_to_design;
 use super::manufacture_toolpath::{Frame, STOPPED, fixture_stock_box, prisms_above, probe_target, same_bore, stopped};
 use crate::Session;
@@ -314,9 +314,51 @@ impl<'a> Standing<'a> {
         }
     }
 
+    /// Only what `picks` are on, for the view, which asks on the window's thread: a model
+    /// unchanged on disk is not read again.
+    fn of_picks(s: &Session, st: &'a ModelState, setup: &'a Setup, picks: &[ZeroPick]) -> Self {
+        let on_stock = picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }));
+        let wanted = |u: &FixtureUse| picks.iter().any(|p| matches!(p, ZeroPick::Fixture { fixture, .. } if fixture == u.use_id()));
+        let fixtures = if setup.workholding.iter().any(wanted) {
+            let folder = s.cam_fixture_folder.as_deref().map(Path::new);
+            solids_where(&setup.workholding, &setup.stock, folder, fixture_stock_box(s, setup), &|| false, true, &wanted)
+        } else {
+            Err("it has no fixture".into())
+        };
+        let stock = if on_stock { stock_solids(st, &setup.stock, &setup.wcs) } else { Ok(Vec::new()) };
+        Standing { st, setup, stock, fixtures, to_design: wcs_to_design(&setup.wcs) }
+    }
+
     fn placed(&self, body: &str, solid: &Body) -> Result<ModelBody, String> {
         let b = solidcraft_kernel::transform_matrix(solid, self.to_design).map_err(|e| format!("fixture body {body:?}: {e}"))?;
         Ok(ModelBody::new(body.to_string(), b, 0))
+    }
+
+    /// Adds the library fixtures in `solids` to `around`. One that can't be read near the probe is
+    /// named as not checked, with why; what could be read of it still counts, and the cycle is made.
+    ///
+    /// # Errors
+    /// [`STOPPED`] only.
+    fn keep_clear_of(
+        &self,
+        solids: &FixtureSolids,
+        around: &mut Around,
+        kind: &dyn Fn(&String) -> ObstacleKind,
+        stop: Stop<'_>,
+    ) -> Result<Vec<FindingKind>, String> {
+        let mut unread: Vec<(&String, String)> = Vec::new();
+        for x in &solids.solids {
+            if stopped(stop) {
+                return Err(STOPPED.into());
+            }
+            let added = self.placed(&x.body, &x.solid).and_then(|b| around.add_exact(&b, kind(&x.fixture)));
+            if let Err(why) = added
+                && !unread.iter().any(|(id, _)| *id == &x.fixture)
+            {
+                unread.push((&x.fixture, why));
+            }
+        }
+        Ok(unread.into_iter().map(|(id, reason)| FindingKind::FixtureUnchecked { fixture: id.clone(), reason }).collect())
     }
 
     /// The face `pick` names, as it stands now.
@@ -387,8 +429,7 @@ pub fn pick_outlines(s: &Session, setup: &Setup, picks: &[ZeroPick]) -> Vec<Resu
         Ok(st) => st,
         Err(e) => return picks.iter().map(|_| Err(e.to_string())).collect(),
     };
-    let folder = s.cam_fixture_folder.as_deref().map(Path::new);
-    let standing = Standing::new(&st, setup, folder, fixture_stock_box(s, setup), &|| false);
+    let standing = Standing::of_picks(s, &st, setup, picks);
     picks
         .iter()
         .map(|pick| {
@@ -438,6 +479,30 @@ impl Around<'_> {
     /// still counts) and where the kernel can't section it. The box holds all of the body, so it
     /// can only leave a cycle out, never let one through.
     fn add(&mut self, b: &ModelBody, kind: ObstacleKind) -> Result<(), String> {
+        self.add_or(b, kind, |s, whole, _| {
+            s.obstacles.push(whole);
+            Ok(())
+        })
+    }
+
+    /// Adds `b` of a library fixture: as [`Self::add`], but never as its box where the probe comes
+    /// near it. The box of a one-piece vise holds the space between its jaws, and would take a
+    /// good cycle away (Verify Vera).
+    ///
+    /// # Errors
+    /// It can't be measured or sectioned, in words: the fixture is then not checked.
+    fn add_exact(&mut self, b: &ModelBody, kind: ObstacleKind) -> Result<(), String> {
+        self.add_or(b, kind, |_, _, why| Err(why))
+    }
+
+    /// Adds `b`; `refused` answers for one the probe comes near and the kernel can't section, from
+    /// its box and why.
+    fn add_or(
+        &mut self,
+        b: &ModelBody,
+        kind: ObstacleKind,
+        refused: impl FnOnce(&mut Self, Obstacle, String) -> Result<(), String>,
+    ) -> Result<(), String> {
         let faces = b.body.face_boxes().ok_or_else(|| format!("body {:?} could not be measured", b.name))?;
         let all = faces.iter().flat_map(|f| corners(p(f.min), p(f.max)));
         let Some(whole) = boxed(self.frame, all, kind, &b.name) else { return Ok(()) };
@@ -449,9 +514,13 @@ impl Around<'_> {
             let xs = || whole.regions.iter().flat_map(|r| r.outer.segs.iter().map(|s| s.start()));
             xs().any(|q| q.x >= low[0]) && xs().any(|q| q.x <= high[0]) && xs().any(|q| q.y >= low[1]) && xs().any(|q| q.y <= high[1])
         });
-        match if near { prisms_above(self.frame, b, kind, self.floor) } else { Err(String::new()) } {
+        if !near {
+            self.obstacles.push(whole);
+            return Ok(());
+        }
+        match prisms_above(self.frame, b, kind, self.floor) {
             Ok(exact) => self.obstacles.extend(exact),
-            Err(_) => self.obstacles.push(whole),
+            Err(why) => refused(self, whole, why)?,
         }
         Ok(())
     }
@@ -462,8 +531,9 @@ impl Around<'_> {
 /// - with a pick on the stock, the stock, which the probe may touch; with picks on fixtures alone,
 ///   the stock too, since it sits in them; with part faces picked beside fixtures, the part;
 /// - the setup's fixtures, from the design and from the library, those with a pick on them as
-///   [`ObstacleKind::Picked`]. Each library fixture read is named in `g.probe_checked`; the others
-///   are named as unchecked by the strategy, as before.
+///   [`ObstacleKind::Picked`]. Each library fixture read is named in `g.probe_checked`, one whose
+///   solid the kernel can't section near the probe also in a finding as not checked, with why. The
+///   others are named as unchecked by the strategy, as before.
 ///
 /// A probing with no such pick only gets the library fixtures. A pick whose face is not there
 /// any more is a red finding.
@@ -522,6 +592,8 @@ pub(super) fn read(
         floor: tip.map_or(f64::NEG_INFINITY, |(low, _)| low[2]),
         obstacles: Vec::new(),
     };
+    let at = tip.map_or([0.0; 3], |(low, _)| low);
+    let mut said = Vec::new();
     if !settings.picks.is_empty() {
         if settings.on_stock() || settings.target.is_empty() {
             match &standing.stock {
@@ -532,11 +604,15 @@ pub(super) fn read(
                     }
                 }
                 // Only its box is known, which holds all of it.
-                Err(why) => {
-                    let Some(Stock::Box { min, max, .. }) = stock_as_box(s, setup).map(|b| b.stock) else { return Err(why.clone()) };
-                    let out = |q: Point| from_wcs(&setup.wcs, q);
-                    around.obstacles.extend(boxed(frame, corners(min, max).map(out), ObstacleKind::Part, "stock"));
-                }
+                Err(why) => match stock_as_box(s, setup).map(|b| b.stock) {
+                    Some(Stock::Box { min, max, .. }) => {
+                        let out = |q: Point| from_wcs(&setup.wcs, q);
+                        around.obstacles.extend(boxed(frame, corners(min, max).map(out), ObstacleKind::Part, "stock"));
+                    }
+                    // Not even that: nothing says the probe is clear of it.
+                    _ if settings.only_workholding() => said.push(FindingKind::ProbeEmptyFixture),
+                    _ => return Err(why.clone()),
+                },
             }
         } else {
             for b in setup.part_bodies.iter().filter_map(|n| st.body(n)) {
@@ -551,12 +627,7 @@ pub(super) fn read(
     }
     if let Ok(solids) = &standing.fixtures {
         let kind = |id: &String| if picked.contains(id) { ObstacleKind::Picked } else { ObstacleKind::Fixture };
-        for x in &solids.solids {
-            if stopped(stop) {
-                return Err(STOPPED.into());
-            }
-            around.add(&standing.placed(&x.body, &x.solid)?, kind(&x.fixture))?;
-        }
+        said.extend(standing.keep_clear_of(solids, &mut around, &kind, stop)?);
         for x in &solids.parallels {
             let out = |q: Point| from_wcs(&setup.wcs, q);
             around.obstacles.extend(boxed(frame, corners(x.min, x.max).map(out), ObstacleKind::Fixture, "parallel"));
@@ -568,8 +639,8 @@ pub(super) fn read(
             .collect();
     }
     g.obstacles.extend(around.obstacles);
-    let at = tip.map_or([0.0; 3], |(low, _)| low);
-    Ok(left.into_iter().map(|why| Finding { at, kind: FindingKind::PickLeftOut { pick: String::new(), why } }).collect())
+    said.extend(left.into_iter().map(|why| FindingKind::PickLeftOut { pick: String::new(), why }));
+    Ok(said.into_iter().map(|kind| Finding { at, kind }).collect())
 }
 
 #[cfg(test)]

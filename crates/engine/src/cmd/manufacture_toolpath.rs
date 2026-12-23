@@ -3348,7 +3348,11 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
         && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
     {
         let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, None, &frame).hash(&mut h);
+        // A jaw a probe touches or passes stands where the stock's box puts it, also for stock from
+        // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
+        let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
+        let stock_box = if probing { fixture_stock_box(s, setup) } else { None };
+        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, stock_box, &frame).hash(&mut h);
     }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.

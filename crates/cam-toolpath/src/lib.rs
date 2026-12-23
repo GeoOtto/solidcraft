@@ -457,7 +457,8 @@ fn made<K: Regions>(
         };
         let highest = targets.iter().map(|t| probe::top_of(&t.feature)).fold(f64::NEG_INFINITY, f64::max);
         // Over the tallest fixture too: a jaw may stand higher than the stock in it.
-        let highest = obstacles.iter().filter(|o| o.kind != probe::ObstacleKind::Part).map(|o| o.top).filter(|t| t.is_finite()).fold(highest, f64::max);
+        let highest =
+            obstacles.iter().filter(|o| o.kind != probe::ObstacleKind::Part).map(|o| o.top).filter(|t| t.is_finite()).fold(highest, f64::max);
         let clearance = face::stock_top(&setup.stock, work_plane.as_ref()).map_or(highest, |t| t.max(highest)) + drill::DEFAULT_CLEARANCE_ABOVE;
         let bands = probe::tool_bands(tool)?;
         let (mut moves, mut findings) = probe::probe(kernel, settings, &targets, &obstacles, &bands, clearance)?;
@@ -469,7 +470,7 @@ fn made<K: Regions>(
             if more.len() > moves.len() {
                 let at = more.iter().find(|m| m.kind != MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
                 (moves, findings) = (more, left);
-                findings.insert(0, solidcraft_cam_model::Finding { at, kind: FindingKind::note(probe::EMPTY_FIXTURE_NOTE, &[]) });
+                findings.insert(0, solidcraft_cam_model::Finding { at, kind: FindingKind::ProbeEmptyFixture });
             }
         }
         // A library fixture that is not among the obstacles is named as unchecked, never passed
