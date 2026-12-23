@@ -1300,8 +1300,12 @@ pub fn divider(ui: &mut Ui, key: &str) {
 /// Give a compound row's subfield its accessible name without allocating layout space.
 /// Name a subfield without allocating another row. Tokens: `none`.
 pub fn named_control<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().id_salt(label).ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add)
-        .inner
+    // As a row's control: a line that comes and goes above it leaves the cursor in it.
+    let known_by = match steady_row_id(ui, label) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(label),
+    };
+    ui.scope_builder(known_by.ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add).inner
 }
 
 /// Publish geometry without replacing native accessibility. Tokens: `none`.
