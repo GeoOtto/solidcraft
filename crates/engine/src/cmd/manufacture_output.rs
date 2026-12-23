@@ -148,14 +148,15 @@ struct PartIssues {
     whole: bool,
 }
 
-/// What is said of a probe operation: nothing checks its moves yet.
-const PROBE_NOT_CHECKED: &str = "the probe's moves are not checked for collisions";
+/// What a probe operation's moves were and were not checked against: Generate looks at the part
+/// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
+const PROBE_CHECKED: &str = "checked against the part and modelled fixtures when generated, not against the stock left or a library fixture";
 
-/// The one line that names a setup's probe operations as not checked for collisions; none when
-/// it has none.
+/// The one line that says what a setup's probe operations were not checked against; none when it
+/// has none.
 fn probe_note(probes: &[&Operation]) -> Option<String> {
     let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
-    (!names.is_empty()).then(|| format!("Probing ({}): {PROBE_NOT_CHECKED} here. Watch them the first time through", names.join(", ")))
+    (!names.is_empty()).then(|| format!("Probing ({}): {PROBE_CHECKED}. Watch them the first time through", names.join(", ")))
 }
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
@@ -165,8 +166,8 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
     let probes: Vec<&Operation> = toolpaths.iter().filter_map(|(op, _)| probing(op)).collect();
     let mut warnings: Vec<String> = probe_note(&probes).into_iter().collect();
-    // Not in red, but no clear mark in the tree either: nothing looked at where a probe goes.
-    let mut operations: Vec<(String, String)> = probes.iter().map(|o| (o.id.clone(), format!("{}: {PROBE_NOT_CHECKED}", o.name))).collect();
+    // Not in red, but no clear mark in the tree either: not all of it was checked.
+    let mut operations: Vec<(String, String)> = probes.iter().map(|o| (o.id.clone(), format!("{}: {PROBE_CHECKED}", o.name))).collect();
     let toolpaths: Vec<(String, Arc<Toolpath>)> = toolpaths.iter().filter(|(op, _)| probing(op).is_none()).cloned().collect();
     let toolpaths = toolpaths.as_slice();
     if toolpaths.is_empty() {
