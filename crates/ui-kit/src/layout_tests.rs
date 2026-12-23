@@ -1015,7 +1015,9 @@ fn a_right_click_on_a_rows_name_or_box_opens_its_menu() {
                 ctx.run_ui(input, |ui| {
                     // Made only when wanted, as the forms do.
                     let items = if crate::row_menu_wanted(ui.ctx()) { vec![crate::Item::action("mine", "Mine", "star")] } else { Vec::new() };
-                    let row = |ui: &mut egui::Ui| crate::with_row_menu(ui, egui::Id::unique("row_under_test"), items, |ui| expr_row(ui, "Stock", &mut text));
+                    let row = |ui: &mut egui::Ui| {
+                        crate::with_row_menu(ui, egui::Id::unique("row_under_test"), items, |ui| expr_row(ui, "Stock", &mut text))
+                    };
                     out = Some(if above { with_labels_above(ui, row) } else { row(ui) });
                 })
                 .textures_delta
@@ -1040,6 +1042,47 @@ fn a_right_click_on_a_rows_name_or_box_opens_its_menu() {
             picked = picked.or(frame(vec![]).2);
             assert_eq!(picked.as_deref(), Some("mine"), "name over the box {above}, on the name {on_name}");
         }
+    }
+}
+
+/// On a touch screen a finger held still on a row's name opens the row's entries, with the finger
+/// down and after it lifts. A tap or a finger that moves away opens nothing.
+#[test]
+fn a_held_touch_on_a_rows_name_opens_its_menu() {
+    use egui::{Event, Modifiers, PointerButton, TouchPhase};
+    // (seconds held, how far the finger moves, whether the menu opens)
+    for (held, dx, opens) in [(1.2, 0.0, true), (1.2, 3.0, true), (0.3, 0.0, false), (1.2, 40.0, false)] {
+        let ctx = egui::Context::default();
+        let mut text = "0.5".to_string();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>| {
+            time += 0.05;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 400.0));
+            let mut row = None;
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
+                let items = if crate::row_menu_wanted(ui.ctx()) { vec![crate::Item::action("mine", "Mine", "star")] } else { Vec::new() };
+                row = Some(crate::with_row_menu(ui, egui::Id::unique("row_under_test"), items, |ui| expr_row(ui, "Stock", &mut text)).rect);
+            })
+            .textures_delta
+            .clear();
+            (row.expect("the row"), crate::Menu::any_open(&ctx))
+        };
+        let (row, _) = frame(vec![]);
+        frame(vec![]);
+        let from = egui::pos2(row.left() + 20.0, row.center().y);
+        let to = from + egui::vec2(dx, 0.0);
+        let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(vec![touch(TouchPhase::Start, from), Event::PointerMoved(from), press(from, true)]);
+        frame(vec![touch(TouchPhase::Move, to), Event::PointerMoved(to)]);
+        let mut open = false;
+        for _ in 0..(held / 0.05) as usize {
+            open = frame(vec![]).1;
+        }
+        assert_eq!(open, opens, "held {held} s, moved {dx}: finger down");
+        frame(vec![touch(TouchPhase::End, to), press(to, false), Event::PointerGone]);
+        frame(vec![]);
+        assert_eq!(frame(vec![]).1, opens, "held {held} s, moved {dx}: finger up");
     }
 }
 

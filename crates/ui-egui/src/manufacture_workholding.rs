@@ -778,7 +778,7 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
     let mut remove = false;
     let row = ui_kit::row_height();
     let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
-    let name = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
+    let mut name = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
     let holds = u.holds().then(|| {
         let words = tr!("ui.cam.fix_holds_stock").to_owned();
         ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success)
@@ -789,8 +789,14 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
         ui.painter().galley(at.center() - words.size() / 2.0, words, t.form_success);
     };
     // In a narrow panel the name keeps the line to itself, never cut short for the badge.
-    let long = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(t.font_label), t.form_ink).size().x;
+    // What it stands on is left off first: its own row below says that too.
+    let width = |words: &str| ui.painter().layout_no_wrap(words.to_owned(), egui::FontId::proportional(t.font_label), t.form_ink).size().x;
     let room = ui.available_width() - row * 3.3 - t.space_16 * 2.0;
+    let mut long = width(&name);
+    if long > room {
+        name.clone_from(&u.def.name);
+        long = width(&name);
+    }
     let beside = holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
     let mut holds = holds;
     ui.horizontal(|ui| {
@@ -973,10 +979,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         // With gripper or dovetail jaws, the first choice picks them by itself for the stock.
         let auto = u.def.jaw_sets.iter().any(|j| !j.grips.is_plain());
         jaw_tiles(ui, u, auto);
-        if u.jaw_set == 0 && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper) {
-            if ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip")) {
-                u.gripper = !u.gripper;
-            }
+        if u.jaw_set == 0
+            && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper)
+            && ui_kit::checkbox_row_with_help(ui, "cam_fix_gripper", tr!("ui.cam.fix_gripper"), u.gripper, tr!("ui.cam.fix_gripper_tip"))
+        {
+            u.gripper = !u.gripper;
         }
     }
     if seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle) {
