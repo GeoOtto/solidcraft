@@ -40,8 +40,8 @@ type Asked = (u64, u64, String, u64);
 struct State {
     /// The run in progress.
     running: Option<Running>,
-    /// The last answer, and what it was for.
-    done: Option<(Key, Result<Arc<ShownStock>, String>)>,
+    /// The last answer.
+    done: Option<Done>,
     /// The pick waiting to settle, and when it was first seen.
     settling: Option<(Key, f64)>,
     /// The toolpaths there are for the stock, asked again only when something changed.
@@ -67,8 +67,16 @@ fn drawn_id() -> egui::Id {
     egui::Id::unique("manufacture_stock_view.drawn")
 }
 
+/// An answer, and what it was made for and from.
+struct Done {
+    key: Key,
+    from: StockToolpaths,
+    answer: Result<Arc<ShownStock>, String>,
+}
+
 struct Running {
     key: Key,
+    from: StockToolpaths,
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: crate::starting::Worker<Result<ShownStock, String>>,
@@ -114,9 +122,11 @@ fn stop(r: &Running) {
 }
 
 /// Keeps the stock in step with the pick and the design: called each frame the Manufacture window
-/// is drawn, after it has set the picked operation. `generating` is whether a Generate is being
-/// made: the stock waits for the toolpaths it is making, and keeps the last one drawn. It never
-/// makes one itself, so an operation whose Generate is stopped stays without (Bill, 2026-12-23).
+/// is drawn, after it has set the picked operation. After an edit the stock drawn is the one up to
+/// the edited toolpath, until the new ones are made (George, 2026-12-23). `generating` is whether a
+/// Generate is being made: a stock that still holds waits for all of its toolpaths, not worked out
+/// again at each one. It never makes one itself, so an operation whose Generate is stopped stays
+/// without (Bill, 2026-12-23).
 pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, generating: bool) {
     ctx.data_mut(|d| d.insert_temp(target_id(), after));
     let shared = state(ctx);
@@ -130,27 +140,31 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     let (uid, revision) = (app.session.uid, app.session.doc_revision());
     let asked = (uid, revision, op.clone(), toolpaths_made());
     let toolpaths = match &st.toolpaths {
-        Some((a, t)) if *a == asked => *t,
+        Some((a, t)) if *a == asked => t.clone(),
         _ => {
             let t = stock_toolpaths(&app.session, &op);
-            st.toolpaths = Some((asked, t));
+            st.toolpaths = Some((asked, t.clone()));
             t
         }
     };
     let key: Key = (uid, revision, op, toolpaths.key);
-    if st.done.as_ref().is_some_and(|(k, _)| *k == key) {
+    if st.done.as_ref().is_some_and(|d| d.key == key) {
         st.settling = None;
         return;
     }
-    if st.running.as_ref().is_some_and(|r| r.key == key) {
+    // While the missing toolpaths are being made, a stock that still holds is enough: the whole
+    // one is asked for when they are there.
+    let waits = generating && toolpaths.missing;
+    let enough = |k: &Key, from: &StockToolpaths| *k == key || (waits && k.2 == key.2 && toolpaths.still_holds(from));
+    if st.running.as_ref().is_some_and(|r| enough(&r.key, &r.from)) {
+        st.settling = None;
         poll(&mut st);
         return;
     }
     if let Some(r) = st.running.take() {
         stop(&r);
     }
-    // The missing toolpaths are being made: asked again when one more is.
-    if generating && toolpaths.missing {
+    if st.done.as_ref().is_some_and(|d| d.answer.is_ok() && enough(&d.key, &d.from)) {
         st.settling = None;
         return;
     }
@@ -171,7 +185,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     let job = match begin_stock_view(&app.session, &key.2) {
         Ok(job) => job,
         Err(e) => {
-            st.done = Some((key, Err(e)));
+            st.done = Some(Done { key, from: toolpaths, answer: Err(e) });
             return;
         }
     };
@@ -180,15 +194,15 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
     {
         let f = flag.clone();
         match crate::starting::Worker::spawn("cam-stock-view", ctx.clone(), move || job.run(&f)) {
-            Ok(worker) => st.running = Some(Running { key, stop: flag, worker }),
-            Err(e) => st.done = Some((key, Err(e.to_string()))),
+            Ok(worker) => st.running = Some(Running { key, from: toolpaths, stop: flag, worker }),
+            Err(e) => st.done = Some(Done { key, from: toolpaths, answer: Err(e.to_string()) }),
         }
     }
     // The browser has no threads: the stock is worked out in place.
     #[cfg(target_arch = "wasm32")]
     {
         let answer = job.run(&flag).map(Arc::new);
-        st.done = Some((key, answer));
+        st.done = Some(Done { key, from: toolpaths, answer });
     }
 }
 
@@ -202,9 +216,9 @@ fn poll(st: &mut State) {
         Poll::Failed => Err(tr!("ui.cam.stock_crashed").to_string()),
     };
     if let Some(r) = st.running.take() {
-        // A stopped run's answer is for a pick that is gone: keep the last stock drawn instead.
+        // A stopped run's answer is for a pick that is gone.
         if !matches!(&answer, Err(e) if e == STOPPED) {
-            st.done = Some((r.key, answer));
+            st.done = Some(Done { key: r.key, from: r.from, answer });
         }
     }
 }
@@ -223,14 +237,24 @@ pub(crate) fn status(ctx: &egui::Context) -> Option<String> {
     if st.running.as_ref().is_some_and(|r| r.key.2 == picked) || st.settling.as_ref().is_some_and(|(k, _)| k.2 == picked) {
         return Some(tr!("ui.cam.stock_working").to_string());
     }
-    match &st.done {
-        Some((k, Ok(s))) if k.2 == picked && !s.notes.is_empty() => Some(s.notes.join("\n")),
-        Some((k, Err(e))) if k.2 == picked => Some(tr!("ui.cam.stock_failed", why = e).to_string()),
-        _ => None,
+    match st.holding(&picked)? {
+        Ok(s) if !s.notes.is_empty() => Some(s.notes.join("\n")),
+        Ok(_) => None,
+        Err(e) => Some(tr!("ui.cam.stock_failed", why = e).to_string()),
     }
 }
 
-/// The stock to draw: the last one worked out for the picked operation.
+impl State {
+    /// The last answer for `operation`, unless the design has changed under it: a stock that
+    /// starts from an edited blank or holds the cut of an edited toolpath is never shown.
+    fn holding(&self, operation: &str) -> Option<&Result<Arc<ShownStock>, String>> {
+        let d = self.done.as_ref().filter(|d| d.key.2 == operation)?;
+        let (_, now) = self.toolpaths.as_ref().filter(|(asked, _)| asked.2 == operation)?;
+        now.still_holds(&d.from).then_some(&d.answer)
+    }
+}
+
+/// The stock to draw: the last one worked out for the picked operation, while it still holds.
 fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     if !shown(ctx) {
         return None;
@@ -238,10 +262,7 @@ fn current(ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     let picked = target(ctx)?;
     let shared = state(ctx);
     let st = shared.lock().ok()?;
-    match &st.done {
-        Some((k, Ok(s))) if k.2 == picked => Some(s.clone()),
-        _ => None,
-    }
+    st.holding(&picked)?.as_ref().ok().cloned()
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -327,11 +348,11 @@ thread_local! {
     static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The still stock to draw now: none with the Manufacture window closed, or while the playback
-/// draws its own stock, as cut so far.
+/// The still stock to draw now: none with the Manufacture window closed, while the playback draws
+/// its own stock, as cut so far, or while an open setup form draws the stock being typed in.
 fn still(app: &SolveApp, ctx: &egui::Context) -> Option<Arc<ShownStock>> {
     app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
-    if crate::manufacture_playback_view::active(ctx) {
+    if crate::manufacture_playback_view::active(ctx) || crate::manufacture_setup::draws_stock(app) {
         return None;
     }
     current(ctx)

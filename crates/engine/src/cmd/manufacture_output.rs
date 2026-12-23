@@ -759,6 +759,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
                 FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
                 FindingKind::EngraveCharsLeftOut { cut, left_out } => format!("{op}: {}", model::engrave_left_out_text(cut, left_out)),
+                FindingKind::ProbeEmptyFixture => {
+                    format!("{op} probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock")
+                }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
@@ -766,6 +769,11 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::HoleNotOpen { stands } => {
                     format!("{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first", length_in(*stands, units))
                 }
+                FindingKind::DeeperThanFlutes { cut, flutes } => format!(
+                    "{op}: each pass is {} deep and the tool has {} of flute: type a smaller stepdown",
+                    length_in(*cut, units),
+                    length_in(*flutes, units)
+                ),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))

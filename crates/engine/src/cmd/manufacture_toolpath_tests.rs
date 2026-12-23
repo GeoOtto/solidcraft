@@ -859,6 +859,12 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     assert!(done.answer.is_ok() && done.stopped.is_empty());
     assert!(out_of_date_operations(&s).is_empty());
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
+    // The depth of the passes follows the flutes (George, 2026-12-23): a tool with shorter ones is
+    // another toolpath.
+    let mut shorter = end_mill("T1");
+    shorter["flute_length"] = json!(shorter["flute_length"].as_f64().unwrap() / 2.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [shorter]}));
+    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
     assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
     let _ = never;
 }
@@ -5397,4 +5403,59 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
     assert!(deepest > -0.01 * IN, "the pass runs up to the boss: {} in at {at:?}", deepest / IN);
     // A touch of .0004 in is let through by design (`PART_TOUCH`).
     assert!(deepest < 0.0006 * IN, "{} in into the fillet at {at:?}", deepest / IN);
+}
+
+/// The view asks for the current and the out-of-date toolpaths on every repaint. A toolpath that is
+/// out of date, or was made for an open form's older values, has its operation's key worked out once
+/// per revision of the design: each key reads the vises' model files (2026-12-23: the window stood
+/// still while a form was open).
+#[test]
+fn toolpaths_out_of_date_have_their_key_worked_out_once_per_revision_not_every_repaint() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    // Two values typed in an open form, each made and kept, and then a saved change.
+    for feed in [1100.0, 1150.0] {
+        let mut draft = saved.clone();
+        draft.cutting_feed = feed;
+        assert!(begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    let worked_out = || KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    let before = worked_out();
+    for _ in 0..20 {
+        assert!(shown_toolpaths(&s).is_empty());
+        assert_eq!(out_of_date_toolpaths(&s).len(), 1);
+    }
+    assert_eq!(worked_out() - before, 1, "one operation, one revision");
+    // A new revision is looked at afresh: back to the first value, its toolpath is current again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": saved.cutting_feed}));
+    assert_eq!(shown_toolpaths(&s).len(), 1);
+    assert!(out_of_date_toolpaths(&s).is_empty());
+    // So is another fixture library folder.
+    let before = worked_out();
+    s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
+    let _ = (shown_toolpaths(&s), shown_toolpaths(&s));
+    assert_eq!(worked_out() - before, 1);
+}
+
+/// A new operation's form cancelled over other operations finds none it was saved as without
+/// working out a single key: each reads the vises' model files, on the window's thread.
+#[test]
+fn a_form_closed_without_saving_works_out_no_key() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let ops: Vec<String> = (0..3).map(|_| add_op(&mut s, &setup, kind.clone())).collect();
+    let saved = s.doc.manufacture.find_operation(&ops[2]).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = Operation { id: NEW_OPERATION.into(), name: String::new(), cutting_feed: saved.cutting_feed + 100.0, ..saved.clone() };
+    let before = KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    assert_eq!(saved_as(&s, &setup, &draft), None);
+    assert_eq!(saved_as(&s, &setup, &Operation { cutting_feed: 1.0, ..saved.clone() }), None, "an edited one, cancelled");
+    assert_eq!(KEYS_WORKED_OUT.with(std::cell::Cell::get), before);
+    // Saved as it stood: the newest that is the same.
+    let same = Operation { cutting_feed: saved.cutting_feed, ..draft };
+    assert_eq!(saved_as(&s, &setup, &same), Some(ops[2].clone()));
 }

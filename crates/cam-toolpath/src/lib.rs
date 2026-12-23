@@ -114,6 +114,9 @@ pub struct Geometry {
     /// The solids round them (the part, as prisms, and the fixtures), which a probe's moves are
     /// checked against.
     pub obstacles: Vec<probe::Obstacle>,
+    /// The library fixtures (by use id) whose bodies are among a probing's `obstacles`: checked,
+    /// so not named as unchecked.
+    pub probe_checked: Vec<String>,
     /// For a 2D chamfer: areas enclosed by picked hole edges, the material OUTSIDE each (a
     /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the
     /// other way round: material inside, chamfered from outside. For a 2D contour with Open chain
@@ -472,7 +475,9 @@ fn made<K: Regions>(
         if tool.kind != solidcraft_cam_model::ToolKind::Probe {
             return Err(ToolpathError::Probe(format!("tool {} ({}) is not a probe", tool.number, tool.id)));
         }
-        let (targets, obstacles) = if settings.from_stock {
+        // Picks on the stock or the workholding come with what stands round them (the engine reads
+        // both from exact faces); only the stock asked for as a whole is worked out here.
+        let (targets, obstacles) = if settings.from_stock && settings.picks.is_empty() {
             if work_plane.is_some() {
                 return Err(ToolpathError::Unsupported("probing from the stock on a tilted work plane"));
             }
@@ -481,22 +486,43 @@ fn made<K: Regions>(
             (geometry.probe_targets.clone(), geometry.obstacles.clone())
         };
         let highest = targets.iter().map(|t| probe::top_of(&t.feature)).fold(f64::NEG_INFINITY, f64::max);
+        // Over the tallest fixture too: a jaw may stand higher than the stock in it.
+        let highest =
+            obstacles.iter().filter(|o| o.kind != probe::ObstacleKind::Part).map(|o| o.top).filter(|t| t.is_finite()).fold(highest, f64::max);
         let clearance = face::stock_top(&setup.stock, work_plane.as_ref()).map_or(highest, |t| t.max(highest)) + drill::DEFAULT_CLEARANCE_ABOVE;
         let bands = probe::tool_bands(tool)?;
-        let (moves, mut findings) = probe::probe(kernel, settings, &targets, &obstacles, &bands, clearance)?;
-        // Library workholding is not among the obstacles yet (its models are read only where a
-        // fixture library folder is given): each fixture is named as unchecked, which holds Post,
-        // never passed over in silence.
+        let (mut moves, mut findings) = probe::probe(kernel, settings, &targets, &obstacles, &bands, clearance)?;
+        // Only the fixture is measured and the stock in it is in the way: made for the empty
+        // fixture, and said.
+        if settings.only_workholding() && findings.iter().any(|f| matches!(f.kind, FindingKind::ProbeCycleLeftOut { .. })) {
+            let empty: Vec<probe::Obstacle> = obstacles.iter().filter(|o| o.kind != probe::ObstacleKind::Part).cloned().collect();
+            let (more, left) = probe::probe(kernel, settings, &targets, &empty, &bands, clearance)?;
+            if more.len() > moves.len() {
+                let at = more.iter().find(|m| m.kind != MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
+                (moves, findings) = (more, left);
+                findings.insert(0, solidcraft_cam_model::Finding { at, kind: FindingKind::ProbeEmptyFixture });
+            }
+        }
+        // A library fixture that is not among the obstacles is named as unchecked, never passed
+        // over in silence.
         if !setup.workholding.is_empty() {
             let at = moves.iter().find(|m| m.kind != solidcraft_cam_model::MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
-            findings.extend(probe::workholding_unchecked(&setup.workholding).into_iter().map(|kind| solidcraft_cam_model::Finding { at, kind }));
+            let checked = |k: &FindingKind| matches!(k, FindingKind::FixtureUnchecked { fixture, .. } if geometry.probe_checked.contains(fixture));
+            findings.extend(
+                probe::workholding_unchecked(&setup.workholding)
+                    .into_iter()
+                    .filter(|k| !checked(k))
+                    .map(|kind| solidcraft_cam_model::Finding { at, kind }),
+            );
         }
-        // The setup's fixtures given for the keep-out are not among a probe's obstacles yet
-        // either: each is named as not checked by this strategy, so Post warns about it.
+        // The setup's fixtures given for the keep-out are not among a probe's obstacles either,
+        // but for those the engine read: each is named as not checked by this strategy, so Post
+        // warns about it.
         if let Some(fx) = fixtures {
             let at = moves.iter().find(|m| m.kind != MoveKind::Rapid).or(moves.first()).map_or([0.0, 0.0, clearance], |m| m.to);
             findings.extend(fixtures::unchecked_findings(fx, at));
-            findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
+            let checked = |k: &FindingKind| matches!(k, FindingKind::FixtureUnchecked { fixture, .. } if geometry.probe_checked.contains(fixture));
+            findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at).into_iter().filter(|f| !checked(&f.kind)));
         }
         return Ok(Toolpath {
             operation: op.id.clone(),
@@ -509,6 +535,20 @@ fn made<K: Regions>(
             control_profile: None,
         });
     }
+    // A contour nobody typed a stepdown for (0) goes down in as few even passes as the flutes
+    // reach (George, 2026-12-23); one pass where they reach the bottom.
+    let mut held = None;
+    if let Strategy::Contour2d { passes, .. } = strategy
+        && passes.stepdown == 0.0
+        && let Some(flutes) = flutes_of(tool)
+    {
+        let mut within = strategy.clone();
+        if let Strategy::Contour2d { passes, .. } = &mut within {
+            passes.stepdown = flutes + FLUTE_SLACK;
+        }
+        held = Some(within);
+    }
+    let strategy = held.as_ref().unwrap_or(strategy);
     let mut feeds = Feeds::of(op, tool)?;
     // The feed height: descents rapid to it, then feed (INTERFACES, `Passes.feed_height`).
     if let Strategy::Face { passes, .. }
@@ -658,6 +698,7 @@ fn made<K: Regions>(
                     *stepovers,
                     *finish_passes,
                     *finish_stepover,
+                    flutes_of(tool),
                     &run,
                     keep.as_ref(),
                     &feeds,
@@ -727,6 +768,7 @@ fn made<K: Regions>(
                     *stepovers,
                     *finish_passes,
                     *finish_stepover,
+                    flutes_of(tool),
                     shared.as_ref().and_then(|s| s.get(k)?.as_ref()),
                     start.filter(|_| start_on == Some(k)),
                     keep.as_ref(),
@@ -813,6 +855,7 @@ fn made<K: Regions>(
                 *stepovers,
                 *finish_passes,
                 *finish_stepover,
+                flutes_of(tool),
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 entry,
                 keep.as_ref(),
@@ -1385,6 +1428,9 @@ fn made<K: Regions>(
         let text = "The stock to leave on the sides was not used: the tool runs on the picked line. To cut one side of an edge, use a 2D Contour with Open chain";
         fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
     }
+    if let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })) {
+        fixture_findings.extend(flute_findings(strategy, tool, m.to)?);
+    }
     if let Some(fx) = fixtures {
         let at =
             moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
@@ -1947,6 +1993,95 @@ pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     }
     let n = n as usize;
     Ok((1..=n).map(|i| if i == n { last } else { passes.top - span * i as f64 / n as f64 }).collect())
+}
+
+/// How far past the flutes (mm) a pass may go and still count as within them: 1.000 of depth on
+/// 1.000 of flute is one pass, whatever the last digits of either say.
+pub const FLUTE_SLACK: f64 = 0.01;
+
+/// The deepest one pass of `tool` goes, mm: its flutes. `None` where the tool has no flute length on record.
+fn flutes_of(tool: &Tool) -> Option<f64> {
+    Some(tool.flute_length).filter(|f| f.is_finite() && *f > 0.0)
+}
+
+/// How many even passes, and how deep each (mm), take `deep` (mm) with none past `flutes` (mm).
+/// `None` where either is not a length above zero.
+pub fn flute_passes(deep: f64, flutes: f64) -> Option<(usize, f64)> {
+    let n = (deep / (flutes + FLUTE_SLACK) - 1e-9).ceil().max(1.0);
+    (deep > 0.0 && flutes > 0.0 && n.is_finite() && n <= MAX_LEVELS as f64).then(|| (n as usize, deep / n))
+}
+
+/// The Z levels of a cut nobody typed a stepdown for: one at full depth where the `flutes` (mm)
+/// reach, else as few even ones as stay within them (George, 2026-12-23).
+pub(crate) fn flute_levels(passes: &Passes, flutes: Option<f64>) -> Result<Vec<f64>, ToolpathError> {
+    depth_levels(&Passes { stepdown: flutes.map_or(0.0, |f| f + FLUTE_SLACK), ..passes.clone() })
+}
+
+/// What the flutes say about the passes of a cut, at `at`: red where a pass is deeper than they are,
+/// and a note where the tool has no flute length to check against. For a contour also how a finish
+/// goes down in several depths, and how much of the wall a shank as wide as the cutter runs beside.
+fn flute_findings(strategy: &Strategy, tool: &Tool, at: [f64; 3]) -> Result<Vec<Finding>, ToolpathError> {
+    let passes = match strategy {
+        Strategy::Face { passes, .. }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. } => passes,
+        _ => return Ok(Vec::new()),
+    };
+    let found = |kind| Finding { at, kind };
+    let Some(flutes) = flutes_of(tool) else {
+        return Ok(vec![found(FindingKind::note("No flute length on this tool, so the depth of the passes is not checked", &[]))]);
+    };
+    let deepest = |levels: &[f64]| {
+        let above = std::iter::once(passes.top).chain(levels.iter().copied());
+        above.zip(levels).map(|(a, z)| a - z).fold(0.0, f64::max)
+    };
+    let cut = deepest(&depth_levels(passes)?);
+    if cut > flutes + FLUTE_SLACK + 1e-6 {
+        return Ok(vec![found(FindingKind::DeeperThanFlutes { cut, flutes })]);
+    }
+    let Strategy::Contour2d { side, finish_passes, .. } = strategy else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    let finish = flute_levels(passes, Some(flutes))?;
+    if *finish_passes > 0 && finish.len() > 1 {
+        let text = format!("The finish goes round in {} depths of {{}}: the tool has {{}} of flute", finish.len());
+        out.push(found(FindingKind::note(&text, &[deepest(&finish), flutes])));
+    }
+    let deep = passes.top - passes.bottom - passes.axial_stock_to_leave;
+    let rubs = rubbing(tool, deep);
+    if *side != Side::On && rubs > FLUTE_SLACK {
+        let text = "The shank is as wide as the cutter or wider, and runs beside {} of the wall above the flutes: it can rub there";
+        out.push(found(FindingKind::note(text, &[rubs])));
+    }
+    Ok(out)
+}
+
+/// How much of a wall `deep` (mm) the tool's body above its flutes runs beside at the full
+/// depth, being as wide as the cutter or wider: 0 where a neck or a thinner shank clears it.
+fn rubbing(tool: &Tool, deep: f64) -> f64 {
+    let wide = |d: f64| d >= tool.diameter - FLUTE_SLACK;
+    let mut from = tool.flute_length;
+    let mut rubs = 0.0;
+    let mut body = |to: f64, d: f64| {
+        let to = to.min(deep);
+        if to > from {
+            if wide(d) {
+                rubs += to - from;
+            }
+            from = to;
+        }
+    };
+    if let Some(neck) = tool.neck_diameter {
+        body(tool.shoulder_length, neck);
+    }
+    let mut z = tool.shoulder_length.max(tool.flute_length);
+    for s in &tool.shaft {
+        z += s.height;
+        body(z, s.lower_diameter.max(s.upper_diameter));
+    }
+    body(deep, tool.shaft_diameter);
+    rubs
 }
 
 /// The shortest arc a toolpath holds (chord and length, mm): a shorter one is written as a line,

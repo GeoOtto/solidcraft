@@ -39,9 +39,7 @@
     "ui.cam.zero_above_part": "Looking down on the part",
     "ui.cam.zero_above_stock": "Looking down on the stock",
     "ui.cam.zero_no_fixture": "Add a fixture that has named places first.",
-    "ui.cam.zero_other": "Other",
-    "ui.cam_op_checks_hide": "Hide",
-    "ui.cam_op_checks_show": "Show"
+    "ui.cam.zero_other": "Other"
   },
   "de": {
     "ui.cam.box_none": "Keine",
@@ -83,9 +81,7 @@
     "ui.cam.zero_above_part": "Blick von oben auf das Teil",
     "ui.cam.zero_above_stock": "Blick von oben auf das Rohteil",
     "ui.cam.zero_no_fixture": "Zuerst eine Vorrichtung mit benannten Stellen hinzufügen.",
-    "ui.cam.zero_other": "Andere",
-    "ui.cam_op_checks_hide": "Ausblenden",
-    "ui.cam_op_checks_show": "Zeigen"
+    "ui.cam.zero_other": "Andere"
   },
   "ja": {
     "ui.cam.box_none": "なし",
@@ -127,9 +123,7 @@
     "ui.cam.zero_above_part": "部品を上から見た図",
     "ui.cam.zero_above_stock": "素材を上から見た図",
     "ui.cam.zero_no_fixture": "先に名前付きの位置を持つ治具を追加してください。",
-    "ui.cam.zero_other": "その他",
-    "ui.cam_op_checks_hide": "隠す",
-    "ui.cam_op_checks_show": "表示"
+    "ui.cam.zero_other": "その他"
   },
   "zh": {
     "ui.cam.box_none": "无",
@@ -171,9 +165,7 @@
     "ui.cam.zero_above_part": "俯视零件",
     "ui.cam.zero_above_stock": "俯视毛坯",
     "ui.cam.zero_no_fixture": "请先添加带有命名位置的夹具。",
-    "ui.cam.zero_other": "其他",
-    "ui.cam_op_checks_hide": "隐藏",
-    "ui.cam_op_checks_show": "显示"
+    "ui.cam.zero_other": "其他"
   },
   "ko": {
     "ui.cam.box_none": "없음",
@@ -215,9 +207,7 @@
     "ui.cam.zero_above_part": "부품을 위에서 본 모습",
     "ui.cam.zero_above_stock": "소재를 위에서 본 모습",
     "ui.cam.zero_no_fixture": "먼저 이름 있는 위치가 있는 고정구를 추가하세요.",
-    "ui.cam.zero_other": "기타",
-    "ui.cam_op_checks_hide": "숨기기",
-    "ui.cam_op_checks_show": "보기"
+    "ui.cam.zero_other": "기타"
   },
   "vi": {
     "ui.cam.box_none": "Không có",
@@ -259,9 +249,7 @@
     "ui.cam.zero_above_part": "Nhìn từ trên xuống chi tiết",
     "ui.cam.zero_above_stock": "Nhìn từ trên xuống phôi",
     "ui.cam.zero_no_fixture": "Trước tiên hãy thêm đồ gá có các vị trí được đặt tên.",
-    "ui.cam.zero_other": "Khác",
-    "ui.cam_op_checks_hide": "Ẩn",
-    "ui.cam_op_checks_show": "Hiện"
+    "ui.cam.zero_other": "Khác"
   },
   "ar": {
     "ui.cam.box_none": "لا شيء",
@@ -303,9 +291,7 @@
     "ui.cam.zero_above_part": "نظرة من أعلى إلى القطعة",
     "ui.cam.zero_above_stock": "نظرة من أعلى إلى الخامة",
     "ui.cam.zero_no_fixture": "أضف أولًا مثبتًا له مواضع مسماة.",
-    "ui.cam.zero_other": "أخرى",
-    "ui.cam_op_checks_hide": "إخفاء",
-    "ui.cam_op_checks_show": "إظهار"
+    "ui.cam.zero_other": "أخرى"
   },
   "he": {
     "ui.cam.box_none": "אין",
@@ -347,8 +333,6 @@
     "ui.cam.zero_above_part": "מבט מלמעלה על החלק",
     "ui.cam.zero_above_stock": "מבט מלמעלה על חומר הגלם",
     "ui.cam.zero_no_fixture": "הוסיפו קודם מתקן עם מקומות בעלי שם.",
-    "ui.cam.zero_other": "אחר",
-    "ui.cam_op_checks_hide": "הסתרה",
-    "ui.cam_op_checks_show": "הצגה"
+    "ui.cam.zero_other": "אחר"
   }
 }

@@ -466,6 +466,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
         live_generating: false,
+        adopt: None,
         folded: Vec::new(),
         queued_generate: None,
     };
@@ -1616,12 +1617,14 @@ fn a_setup_with_nothing_holding_the_stock_says_so_twice() {
         panel.frame(&mut h.app, &mut f, Vec::new());
     }
     assert!(crate::scenario::handle_at("cam:fix-asked").is_some());
-    let checks = setup_checks(&h.app.session.doc, &f);
+    let (checks, lines) = setup_checks(&h.app.session.doc, &f);
     assert_eq!(checks.line, tr!("ui.cam.fix_nothing_holds"));
-    assert!(!checks.items.is_empty() && !checks.bad, "said, never in the way of Save");
+    assert!(checks.tone == ui_kit::StatusTone::Warning && lines.iter().all(|l| !l.red), "said, never in the way of Save");
+    assert_eq!(checks.then == Then::Show, lines.iter().any(|l| l.text != checks.line), "Show only where the list says more");
     assert!(setup_params(&h.app.session.doc, &f).is_ok());
     f.workholding.design.push("Clamp".into());
-    assert_eq!(setup_checks(&h.app.session.doc, &f).line, tr!("ui.cam.setup_ready"));
+    let (checks, lines) = setup_checks(&h.app.session.doc, &f);
+    assert_eq!((checks.line.as_str(), checks.then, lines.len()), (tr!("ui.cam.setup_ready"), Then::Nothing, 0));
 }
 
 /// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on

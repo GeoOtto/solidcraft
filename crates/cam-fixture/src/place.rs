@@ -797,7 +797,7 @@ pub fn joints(workholding: &[FixtureUse], placement: &Placement) -> Vec<Joint> {
 }
 
 /// The least and most of `dir · p` over the box (`dir` a unit vector).
-fn extent(b: &StockBox, dir: Vec3) -> (f64, f64) {
+pub(crate) fn extent(b: &StockBox, dir: Vec3) -> (f64, f64) {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for i in 0..8 {
@@ -1020,6 +1020,6 @@ fn agree(a: &Rigid3, b: &Rigid3) -> bool {
 
 /// A length in a finding's words, in inches (the shop works in inches; the finding carries text,
 /// not numbers, so it is said once in the shop's unit), e.g. `0.0800"`.
-fn inch(mm: f64) -> String {
+pub(crate) fn inch(mm: f64) -> String {
     format!("{:.4}\"", mm / 25.4)
 }

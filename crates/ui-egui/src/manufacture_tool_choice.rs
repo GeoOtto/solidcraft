@@ -34,6 +34,10 @@ pub(crate) struct ToolRow {
     pub(crate) find: String,
     /// Whether the list was open last frame: the find box takes the keyboard as it opens.
     open: bool,
+    /// How many lines the open list had last frame: it is measured again when more come in.
+    lines: usize,
+    /// Whether the find box is to have the keyboard, until it has it in a list on screen.
+    focus: bool,
     /// The shop tools found last, kept until something they depend on changes.
     found: Option<Found>,
 }
@@ -119,6 +123,7 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
     let (tools, reading) = (form.library.tools.clone(), form.library.reading());
     let mut state = std::mem::take(&mut form.tool_row);
     let was_open = std::mem::take(&mut state.open);
+    let lines_before = std::mem::take(&mut state.lines);
     let mut picked = None;
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
         ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
@@ -126,19 +131,28 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                 state.open = true;
                 if !was_open {
                     state.find.clear();
+                    state.focus = true;
                 }
                 let find = ui_kit::search_field(ui, egui::Id::unique("cam_op_tool_find"), &mut state.find, tr!("ui.cam_tools_find_hint"));
-                if !was_open {
-                    find.request_focus();
+                if state.focus {
+                    // Measuring the list takes the keyboard from it.
+                    if find.has_focus() && !ui.is_sizing_pass() {
+                        state.focus = false;
+                    } else {
+                        find.request_focus();
+                        ui.ctx().request_repaint();
+                    }
                 }
                 // Enter in the find box takes the first tool found; the form behind doesn't save.
                 let enter = crate::manufacture_operation_form::enter_pressed(ui) && !state.find.trim().is_empty();
                 let mut first = None;
+                let mut lines = 0;
                 let mut group = |ui: &mut egui::Ui, heading: &str, id: &str, rows: Vec<(&Tool, String, Option<String>, Picked)>| {
                     if rows.is_empty() {
                         return;
                     }
                     ui_kit::text(ui, heading, ui_kit::Text::Note(id));
+                    lines += rows.len();
                     for (tool, label, hover, what) in rows {
                         let response = crate::manufacture_operation_form::tool_choice(ui, tool.id == form.tool, tool, label);
                         let clicked = response.clicked();
@@ -181,7 +195,8 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                 if left > 0 {
                     ui_kit::text(ui, &tr!("ui.cam_op_tools_more", count = &left.to_string()), ui_kit::Text::Note("cam_op_tools_more"));
                 }
-                if first.is_none() {
+                state.lines = lines;
+                if first.is_none() || reading {
                     let words = match (reading, state.find.trim().is_empty()) {
                         (true, _) => tr!("ui.cam_tools_pick_reading"),
                         (false, false) => tr!("ui.cam_op_tools_none_found"),
@@ -197,6 +212,11 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                     ui.close();
                 }
             });
+            // The libraries came in, or less is asked for: a list that was short grows.
+            if was_open && state.open && state.lines > lines_before {
+                ui_kit::measure_dropdown_again(ui, "cam_op_tool");
+                state.focus = true;
+            }
             solidcraft_ui_registry::publish_target("cam:op-tool", combo.rect);
             combo
         })
