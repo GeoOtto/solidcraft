@@ -3125,7 +3125,8 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         (moves_of(s, &op), findings)
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
-    // Both notes, and in red that nothing drills the hole here.
+    // Both notes, that the retract went over the raw stock 1 mm over the hole, and in red that
+    // nothing drills the hole here.
     let said = |f: &&Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("how many teeth it has") || text.contains("cutting edge feeds"));
     let closed = |f: &&Finding| matches!(f.kind, FindingKind::HoleNotOpen { .. });
     // And the retract lifted .2 in over the stock left, whose top is at 21.
