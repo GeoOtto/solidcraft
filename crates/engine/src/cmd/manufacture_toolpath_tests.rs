@@ -3094,6 +3094,7 @@ fn through_step(s: &Session) -> (Session, String) {
 #[test]
 fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
     use crate::cmd::{manufacture_pick as pick, manufacture_true_shape as true_shape, manufacture_zero as zero};
+    use solidcraft_math::prelude::*;
     let i = 25.4;
     let mut s = Session::default();
     let line = |s: &mut Session, a: [f64; 2], b: [f64; 2]| {
@@ -3113,8 +3114,8 @@ fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
     // A slot whose right end is 10 degrees of a 1/4 radius about (2, 1), bowed 4 percent (.00004)
     // more than a true arc.
     let (r, half) = (0.25, 5.0_f64.to_radians());
-    let (at, h) = (|a: f64| [2.0 + r * a.cos(), 1.0 + r * a.sin()], 1.04 * r * 4.0 / 3.0 * (half / 2.0).tan());
-    let along = |a: f64, d: f64| [at(a)[0] - a.sin() * d, at(a)[1] + a.cos() * d];
+    let (at, h) = (|a: f64| [2.0 + r * a.det_cos(), 1.0 + r * a.det_sin()], 1.04 * r * 4.0 / 3.0 * (half / 2.0).det_tan());
+    let along = |a: f64, d: f64| [at(a)[0] - a.det_sin() * d, at(a)[1] + a.det_cos() * d];
     run(&mut s, "sketch.create", json!({"plane": "XY"}));
     spline(&mut s, [at(-half), along(-half, h), along(half, -h), at(half)]);
     let back = [[1.0, at(half)[1]], [1.0, at(-half)[1]]];
@@ -3175,13 +3176,13 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
     assert_eq!(kept, 12);
     // A hole's walls, and its edges at one height, by where their own points lie.
     let (faces, edges, all) = (solidcraft_doc::naming::face_names(&b), solidcraft_doc::naming::edge_names(&b), b.body.edge_faces_and_points());
-    let round = |pts: &[solidcraft_kernel::api::Vec3], x: f64, r: f64| pts.iter().all(|p| ((p.x / i - x).hypot(p.y / i - 1.0) - r).abs() < 0.001);
+    let round = |pts: &[solidcraft_kernel::api::Vec3], x: f64, r: f64| pts.iter().all(|p| ((p.x / i - x).det_hypot(p.y / i - 1.0) - r).abs() < 0.001);
     let rim = |x: f64, r: f64, z: f64| -> Vec<usize> {
         (0..all.len()).filter(|e| round(&all[*e].1, x, r) && all[*e].1.iter().all(|p| (p.z / i - z).abs() < 1e-6)).collect()
     };
     let walls = |x: f64, r: f64, top: f64, bottom: f64| -> Vec<String> {
         let faces_on =
-            |z: f64| -> std::collections::BTreeSet<u32> { rim(x, r, z).into_iter().flat_map(|e| all[e].0.iter().map(|f| *f as u32)).collect() };
+            |z: f64| -> std::collections::BTreeSet<u32> { rim(x, r, z).into_iter().flat_map(|e| all[e].0.iter().copied()).collect() };
         faces_on(top).intersection(&faces_on(bottom)).map(|f| format_geometry_ref("Part", &faces[*f as usize])).collect()
     };
     let named = |es: Vec<usize>| -> Vec<String> { es.into_iter().map(|e| format_geometry_ref("Part", &edges[e])).collect() };
@@ -3241,7 +3242,7 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
     let found = findings_of(&mut s, &op);
     assert!(!found.iter().any(|(kind, _)| kind == "not_made"), "{found:?}");
     let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| m.to[2] < -1e-6 && !matches!(m.kind, MoveKind::Section { .. })).collect();
-    let out = cuts.iter().map(|m| (m.to[0] - i).hypot(m.to[1] - i)).fold(0.0, f64::max);
+    let out = cuts.iter().map(|m| (m.to[0] - i).det_hypot(m.to[1] - i)).fold(0.0, f64::max);
     assert!((out - (7.9375 - 5.0)).abs() <= 2.0 * 0.00254, "{out}");
     // Past .0001 in it is not round, to a drill, a bore or a trace.
     let loose = walls(3.0, 0.375, 0.0, -1.0);

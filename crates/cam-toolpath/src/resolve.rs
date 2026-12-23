@@ -382,8 +382,8 @@ mod lines_and_arcs_tests {
     /// of round by up to 2.73e-4 of `r`.
     fn cubic_quarter(c: Vec2, r: f64, from: f64) -> Seg2 {
         let h = r * 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
-        let at = |a: f64| v(c.x + r * a.cos(), c.y + r * a.sin());
-        let along = |a: f64| v(-a.sin() * h, a.cos() * h);
+        let at = |a: f64| v(c.x + r * a.det_cos(), c.y + r * a.det_sin());
+        let along = |a: f64| v(-a.det_sin() * h, a.det_cos() * h);
         let to = from + FRAC_PI_2;
         Seg2::Cubic { p0: at(from), p1: at(from) + along(from), p2: at(to) - along(to), p3: at(to) }
     }
