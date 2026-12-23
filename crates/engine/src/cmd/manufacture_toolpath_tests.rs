@@ -883,7 +883,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
 }
 
 #[test]
-fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow() {
+fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow() {
     let (mut s, setup) = plate();
     run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
     let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
@@ -906,7 +906,8 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     assert_eq!(moves[0].kind, MoveKind::Rapid);
     let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).expect("a cycle");
     assert!((cycle.to[0] - 68.08).abs() < 1e-9 && (cycle.to[1] - 20.0).abs() < 1e-9 && (cycle.to[2] - 13.0).abs() < 1e-9, "{cycle:?}");
-    // The 20 mm pocket in X is under 6 + 2 x 10.16 = 26.32: left out, named on the toolpath.
+    // The 20 mm pocket in X has room for the 6 mm ball, but its walls stand only 4 (Z16 to Z20)
+    // and the tip goes 3 + 1 + 3 = 7 under their top: left out, named on the toolpath.
     let walls = vec![
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
@@ -917,7 +918,7 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]
+            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
         ),
         "{findings:?}"
     );
@@ -1091,10 +1092,11 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
     mill["shaft_diameter"] = json!(4.0);
     mill["thread_pitch"] = json!(1.0);
     mill["profile_angle"] = json!(std::f64::consts::PI / 3.0);
+    mill["thread_teeth"] = json!(1);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    // With the major given: no note. Without it, the major is the hole plus twice the 60° depth,
-    // and the hole says so (Verify Vera on #437: a hole modelled at the thread size would be cut
-    // oversize).
+    // With the major given: only the note naming the feed at the tool's center, 300 x (7 - 4) / 7.
+    // Without it, the major is the hole plus twice the 60° depth, and the hole says so (Verify
+    // Vera on #437: a hole modelled at the thread size would be cut oversize).
     let threaded = |s: &mut Session, major: Option<f64>| {
         let mut kind = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [wall], "internal": true, "pitch": 1.0});
         if let Some(m) = major {
@@ -1113,7 +1115,11 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         (moves_of(s, &op), findings)
     };
     let (moves, findings) = threaded(&mut s, Some(7.0));
-    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        matches!(&findings[..], [Finding { kind: FindingKind::Note { text, lengths }, .. }]
+            if text.contains("center feeds at") && (lengths[0] - 900.0 / 7.0).abs() < 1e-9 && (lengths[1] - 300.0).abs() < 1e-9),
+        "{findings:?}"
+    );
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).det_hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings
