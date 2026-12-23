@@ -5809,6 +5809,49 @@ mod open_chains {
         }
     }
 
+    /// A whole outline picked beside a run, with tabs on (Verify Vera on #695): the outline keeps
+    /// its tabs, and the run, which can't carry any, is named in red. A picked spot belongs to the
+    /// nearer of the two, and so does a picked start.
+    #[test]
+    fn tabs_stay_on_an_outline_beside_an_open_chain_and_the_run_says_it_has_none() {
+        let made = |placement: TabPlacement, entry: Option<[f64; 3]>| {
+            let s = Strategy::Contour2d {
+                edges: vec![],
+                passes: passes(0.0, -10.0, 10.0, 1.0),
+                side: Side::Outside,
+                stepovers: 1,
+                finish_passes: 0,
+                finish_stepover: 0.0,
+                tabs: Some(Tabs { placement, width: 6.0, height: 1.0, ramp: false }),
+                entry,
+                open_chain: true,
+            };
+            // The outline stands well behind the run along Y 0.
+            let regions = vec![region(rect(20.0, 100.0, 80.0, 140.0), vec![])];
+            let geo = Geometry { open_chains: vec![front(true, false)], regions, ..Default::default() };
+            generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+        };
+        // Raised runs at the tabs' top, on the outline or on the run: one straight each (an even tab
+        // also takes in a corner's arc).
+        let over = |tp: &Toolpath, outline: bool| cuts(&tp.moves, -9.0).iter().filter(|c| !c.2 && (c.1[1] > 50.0) == outline).count();
+        let red = |tp: &Toolpath| -> Vec<[f64; 3]> {
+            tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } if why.contains("tabs"))).map(|f| f.at).collect()
+        };
+        let even = made(TabPlacement::Even { count: 4 }, None);
+        assert_eq!((over(&even, true), over(&even, false)), (4, 0), "{:?}", cuts(&even.moves, -9.0));
+        assert_eq!(red(&even).len(), 1, "{:?}", even.findings);
+        assert!(red(&even)[0][1].abs() < 1e-9, "at the run");
+
+        let on_outline = made(TabPlacement::At { points: vec![[50.0, 140.0, 0.0]] }, Some([20.0, 120.0, 0.0]));
+        assert_eq!((over(&on_outline, true), red(&on_outline).len()), (1, 0), "{:?}", on_outline.findings);
+        assert!(!note_texts(&on_outline.findings).iter().any(|t| t.contains("start")), "{:?}", on_outline.findings);
+
+        let on_run = made(TabPlacement::At { points: vec![[50.0, 0.0, 0.0]] }, Some([50.0, 0.0, 0.0]));
+        assert_eq!((over(&on_run, true), over(&on_run, false)), (0, 0));
+        assert!((red(&on_run)[0][0] - 50.0).abs() < 1e-9, "at the picked spot: {:?}", on_run.findings);
+        assert!(note_texts(&on_run.findings).iter().any(|t| t.contains("picked start is not used")), "{:?}", on_run.findings);
+    }
+
     /// Two whole bosses .3 in apart picked with a run, with a .394 in tool: they are cut round as one
     /// outline, so the pass round one never goes between them into the other (Verify Vera,
     /// 2026-12-23).

@@ -66,7 +66,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement,
+    Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -565,7 +566,7 @@ fn made<K: Regions>(
         // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
         // whole loop come as `regions`, and those with their air inside as `openings` (a hole):
         // each is cut round as a closed contour on its own air side (Verify Vera on #577).
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, open_chain: true, .. }
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, .. }
             if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) =>
         {
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
@@ -615,7 +616,35 @@ fn made<K: Regions>(
             // big for is said, and the rest is still cut.
             let outlines = std::iter::once((geometry.regions.as_slice(), *side)).filter(|(r, _)| !r.is_empty());
             let holes = geometry.openings.iter().map(|r| (std::slice::from_ref(r), Side::Inside));
-            for (region, side) in outlines.chain(holes) {
+            let closed: Vec<(&[Region2], Side)> = outlines.chain(holes).collect();
+            // The tabs and the picked start go to the loop each belongs to. An open run carries
+            // neither, and says so (Verify Vera on #695).
+            let runs = geometry.open_chains.iter().map(|c| vec![c.chain.as_slice()]);
+            let groups: Vec<Vec<&[cad_values::Seg2]>> =
+                closed.iter().map(|(r, _)| r.iter().flat_map(Region2::loops).map(|l| l.segs.as_slice()).collect()).chain(runs).collect();
+            let shared = tabs.as_ref().map(|t| tabs::share(&tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref()), &groups));
+            let start = entry.map(|p| {
+                let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
+                Vec2::new(q[0], q[1])
+            });
+            let start_on = start.and_then(|q| tabs::nearest_group(&groups, q));
+            for (k, c) in geometry.open_chains.iter().enumerate() {
+                let k = closed.len() + k;
+                let at = c.chain.first().map(solidcraft_math::Seg2Geom::start).unwrap_or_default();
+                if let Some(t) = shared.as_ref().and_then(|s| s.get(k)?.as_ref()) {
+                    let at = match &t.placement {
+                        TabPlacement::At { points } => points.first().map_or(at, |p| Vec2::new(p[0], p[1])),
+                        TabPlacement::Even { .. } => at,
+                    };
+                    let why = "the tabs on the open part of this contour; hold the part another way".to_string();
+                    findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+                }
+                if start_on == Some(k) {
+                    let text = "The picked start is not used on an open contour: the tool comes in at its end";
+                    findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::note(text, &[]) });
+                }
+            }
+            for (k, (region, side)) in closed.into_iter().enumerate() {
                 let around = contour::contour_passes_around(
                     kernel,
                     region,
@@ -625,8 +654,8 @@ fn made<K: Regions>(
                     *stepovers,
                     *finish_passes,
                     *finish_stepover,
-                    None,
-                    None,
+                    shared.as_ref().and_then(|s| s.get(k)?.as_ref()),
+                    start.filter(|_| start_on == Some(k)),
                     keep.as_ref(),
                     &feeds,
                     stop,
