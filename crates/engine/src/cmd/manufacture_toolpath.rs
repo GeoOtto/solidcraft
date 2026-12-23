@@ -1720,20 +1720,20 @@ fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::
             }
         }
     }
-    // Said with the height and the frame, so a refusal on a part that can't leave the shop can
-    // be found from the message alone (the MD995101S plate, 2026-12-22).
-    let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
-    Err(match first {
-        Some((z, e)) => format!(
+    // The height and the frame go to the log, so a refusal on a part that can't leave the shop can
+    // be found from it (the MD995101S plate, 2026-12-22); the panel says it in shop words.
+    if let Some((z, e)) = first {
+        let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
+        log::warn!(
             "body {:?}: {e} (section {z:.9} mm up the work frame, origin {:?}, X {:?}, Z {:?}; tried {})",
             b.name,
             frame.origin,
             frame.x,
             frame.z,
             tried.join(", ")
-        ),
-        None => format!("body {:?}: no height to read", b.name),
-    })
+        );
+    }
+    Err(format!("the shape of {} could not be read at one height", b.name))
 }
 
 /// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
@@ -1749,6 +1749,12 @@ const THIN_SLAB: f64 = 1e-4;
 /// tool axis, whose trace lies on the end sections' edges) or a sloped face (inside its box).
 /// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
 /// is taken at its box, larger than it is, never smaller.
+///
+/// A slab the kernel can't section at any height (an edge a hair off level runs through it, where
+/// a fillet dies out in a wall: George's bar, 2026-12-23) is taken as all that stands over it: the
+/// slab above it, the flat faces between the two and the sloped faces' boxes. The same line,
+/// followed up, leaves the body through one of those. A tool coming down into the slab has to
+/// pass what stands over it anyway, so this keeps it out of nothing it could have cut.
 fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
     prisms_above(frame, b, kind, f64::NEG_INFINITY)
 }
@@ -1765,10 +1771,14 @@ fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) ->
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
     // each one's box in the frame, as a rectangle over its heights.
     let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
+    let mut flat: Vec<(f64, usize)> = Vec::new();
     for face in 0..b.body.face_count() {
         match solidcraft_kernel::face_surface(&b.body, face) {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
+                if dot(arr(normal.vec()), frame.z) > 0.0 {
+                    flat.push((frame.height(point), face));
+                }
                 continue;
             }
             Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() < 1e-9 => continue,
@@ -1776,23 +1786,10 @@ fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) ->
             _ => {}
         }
         let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
-        let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for c in 0..8 {
-            let corner = [
-                if c & 1 == 0 { bx.min.x } else { bx.max.x },
-                if c & 2 == 0 { bx.min.y } else { bx.max.y },
-                if c & 4 == 0 { bx.min.z } else { bx.max.z },
-            ];
-            let p = frame.point_in(corner);
-            for k in 0..3 {
-                min[k] = min[k].min(p[k]);
-                max[k] = max[k].max(p[k]);
-            }
-        }
+        let (min, max) = box_in(frame, bx);
         let (z0, z1) = (min[2].max(lo), max[2].min(hi));
         levels.extend([z0, z1]);
-        let rect = Loop2::polygon(&[Vec2::new(min[0], min[1]), Vec2::new(max[0], min[1]), Vec2::new(max[0], max[1]), Vec2::new(min[0], max[1])]);
-        sloped.push((z0, z1, Region2 { outer: rect, holes: Vec::new() }));
+        sloped.push((z0, z1, rectangle(min, max)));
     }
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
@@ -1829,22 +1826,78 @@ fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) ->
         // the slab holds all of it but the sloped faces (in their boxes, added below), since a
         // vertical line between two heights inside a slab leaves the body only through a sloped
         // face (no flat face lies inside a slab, and an upright face runs along the line).
-        let mut refused = None;
+        let mut refused = false;
         for z in [bottom + inset, top - inset] {
             match section_clear(frame, b, &[z]) {
                 Ok(r) => regions.extend(r),
-                Err(e) => refused = Some(e),
+                Err(_) => refused = true,
             }
         }
-        if let Some(e) = refused {
+        if refused {
             let span = top - bottom;
             let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
-            regions.extend(section_clear(frame, b, &inside).map_err(|_| e)?);
+            match section_clear(frame, b, &inside) {
+                Ok(r) => regions.extend(r),
+                Err(_) => return Ok(Some((bottom, top, None))),
+            }
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
-        Ok((!regions.is_empty()).then(|| Obstacle { kind, name: b.name.clone(), regions, bottom, top }))
+        Ok(Some((bottom, top, Some(regions))))
     })?;
-    Ok(read.into_iter().flatten().collect())
+    // From the top down, so the slab over an unread one is known; nothing stands over the top one.
+    let mut out: Vec<Obstacle> = Vec::new();
+    let mut over: Vec<Region2> = Vec::new();
+    for (bottom, top, regions) in read.into_iter().flatten().rev() {
+        let regions = match regions {
+            Some(regions) => regions,
+            None => {
+                let mut all = std::mem::take(&mut over);
+                for (z, face) in flat.iter().filter(|(z, _)| (z - top).abs() <= THIN_SLAB) {
+                    let read = resolve::floor_regions(&Solidcore, &b.body, &frame.plane_at(*z)?, Some(&[*face])).unwrap_or_default();
+                    match boxes.get(*face) {
+                        _ if !read.is_empty() => all.extend(read),
+                        Some(bx) => {
+                            let (min, max) = box_in(frame, bx);
+                            all.push(rectangle(min, max));
+                        }
+                        None => return Err(format!("body {:?}: face {face} has no box", b.name)),
+                    }
+                }
+                all.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top + THIN_SLAB && *z1 > bottom - THIN_SLAB).map(|(_, _, r)| r.clone()));
+                all
+            }
+        };
+        over.clone_from(&regions);
+        if !regions.is_empty() {
+            out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// The lowest and highest corner in `frame` of a box in the world.
+fn box_in(frame: &Frame, bx: &cad_geom::Aabb3) -> ([f64; 3], [f64; 3]) {
+    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for c in 0..8 {
+        let corner = [
+            if c & 1 == 0 { bx.min.x } else { bx.max.x },
+            if c & 2 == 0 { bx.min.y } else { bx.max.y },
+            if c & 4 == 0 { bx.min.z } else { bx.max.z },
+        ];
+        let p = frame.point_in(corner);
+        for k in 0..3 {
+            min[k] = min[k].min(p[k]);
+            max[k] = max[k].max(p[k]);
+        }
+    }
+    (min, max)
+}
+
+/// The rectangle over the X and Y of two corners.
+fn rectangle(min: [f64; 3], max: [f64; 3]) -> Region2 {
+    let outer = Loop2::polygon(&[Vec2::new(min[0], min[1]), Vec2::new(max[0], min[1]), Vec2::new(max[0], max[1]), Vec2::new(min[0], max[1])]);
+    Region2 { outer, holes: Vec::new() }
 }
 
 /// The setup's part bodies that `picked` (the bodies an operation's picks are on) leaves out, as

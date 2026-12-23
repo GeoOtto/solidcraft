@@ -395,7 +395,7 @@ fn tidy_loop(lp: &Loop2, tiny: f64) -> Option<(Loop2, f64)> {
 
 /// Where the whole lines or circles `a` and `b` lie on meet (none for parallel lines, circles
 /// apart, or a kind that is neither).
-fn curves_meet(a: &Seg2, b: &Seg2) -> Vec<Vec2> {
+pub(crate) fn curves_meet(a: &Seg2, b: &Seg2) -> Vec<Vec2> {
     // A line as a point and a unit direction; a circle as its centre and radius.
     let line = |s: &Seg2| match *s {
         Seg2::Line { a, b } => (b - a).normalized().map(|d| (a, d)),
@@ -448,7 +448,7 @@ fn wrapped(a: f64) -> f64 {
 }
 
 /// `s` ending at `x` (a point of its line or circle near its end) instead of where it ends.
-fn ending_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
+pub(crate) fn ending_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, .. } => (x.dist(a) > JOINT).then_some(Seg2::Line { a, b: x }),
         Seg2::Arc { center, radius, start, sweep } => {
@@ -465,7 +465,7 @@ fn ending_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
 }
 
 /// `s` starting at `x` (a point of its line or circle near its start) instead of where it starts.
-fn starting_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
+pub(crate) fn starting_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
     match *s {
         Seg2::Line { b, .. } => (x.dist(b) > JOINT).then_some(Seg2::Line { a: x, b }),
         Seg2::Arc { center, radius, start, sweep } => {

@@ -39,12 +39,33 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
     if distance.abs() <= TOL || regions.is_empty() {
         return Ok(regions.to_vec());
     }
-    let quick = if distance > 0.0 { grown_quickly(regions, distance, stop) } else { shrunk_quickly(regions, -distance, stop) };
+    let quick = |regions: &[Region2]| {
+        if distance > 0.0 { grown_quickly(regions, distance, stop) } else { shrunk_quickly(regions, -distance, grown_quickly, stop) }
+    };
+    let first = quick(regions);
     stop.check()?;
-    if let Some(q) = quick {
+    if let Some(q) = first {
         return Ok(q);
     }
-    offset_by_booleans(kernel, regions, distance, stop)
+    // Corners that miss each other by a hair stop the quick way and the booleans alike.
+    let closed = crate::weld::welded(regions);
+    if let Some(closed) = &closed
+        && let Some(q) = quick(closed)
+    {
+        return Ok(q);
+    }
+    let loosely = |regions: &[Region2]| {
+        if distance > 0.0 { grown_loosely(regions, distance, stop) } else { shrunk_quickly(regions, -distance, grown_loosely, stop) }
+    };
+    if let Some(q) = loosely(closed.as_deref().unwrap_or(regions)) {
+        return Ok(q);
+    }
+    // A side no longer than a loose corner is wide may be that corner's noise too: without them.
+    if let Some(q) = crate::weld::without(regions, 0.9 * crate::weld::WIDEST_GAP).and_then(|r| quick(&r).or_else(|| loosely(&r))) {
+        return Ok(q);
+    }
+    stop.check()?;
+    offset_by_booleans(kernel, closed.as_deref().unwrap_or(regions), distance, stop)
 }
 
 /// [`offset_regions_until`] by the bands and the kernel's booleans alone: the reference the
@@ -66,6 +87,11 @@ pub(crate) fn offset_by_booleans<K: Regions>(kernel: &K, regions: &[Region2], di
 /// part outline of a few dozen sides take about a second; this takes milliseconds.
 fn grown_quickly(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
     crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d, stop)).filter(|g| clear_of_itself(g))
+}
+
+/// [`grown_quickly`] where a noisy corner stopped it ([`crate::dilate::grow_loosely`]).
+fn grown_loosely(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
+    crate::dilate::grow_loosely(regions, d, stop).filter(|g| clear_of_itself(g))
 }
 
 /// Two sides nearer than this (mm), and not neighbours, make a pinch the quick offsets leave to
@@ -109,7 +135,7 @@ fn clear_of_itself(regions: &[Region2]) -> bool {
 /// the holes of the grown box are the shrunk regions, and a grown island lying in one is a hole
 /// of it. A region inside another's hole is left to the booleans, as is anything the pieces
 /// don't say plainly (an island in no piece or in two, a grown island with a hole).
-fn shrunk_quickly(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
+fn shrunk_quickly(regions: &[Region2], d: f64, grown: fn(&[Region2], f64, Stop) -> Option<Vec<Region2>>, stop: Stop) -> Option<Vec<Region2>> {
     use crate::grow::winding;
     let first = |l: &Loop2| l.segs.first().map(|s| s.start());
     for (i, a) in regions.iter().enumerate() {
@@ -133,7 +159,7 @@ fn shrunk_quickly(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2
     let frame = Loop2::polygon(&[lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]);
     let mut outside = vec![Region2 { outer: frame, holes: regions.iter().map(|r| r.outer.reversed()).collect() }];
     outside.extend(regions.iter().flat_map(|r| r.holes.iter()).map(|h| Region2 { outer: h.reversed(), holes: Vec::new() }));
-    let grown = grown_quickly(&outside, d, stop)?;
+    let grown = grown(&outside, d, stop)?;
     // The grown box is the one region reaching past the box's own corner.
     let mut boxes = grown.iter().enumerate().filter(|(_, r)| winding(&r.outer, lo) != 0);
     let (at, frame) = boxes.next()?;
@@ -299,14 +325,14 @@ mod tests {
         let b = [bar()];
         for d in [0.5, 1.5875, 3.175, 6.35] {
             for dist in [d, -d] {
-                let quick = if dist > 0.0 { grown_quickly(&b, d, Stop::NEVER) } else { shrunk_quickly(&b, d, Stop::NEVER) };
+                let quick = if dist > 0.0 { grown_quickly(&b, d, Stop::NEVER) } else { shrunk_quickly(&b, d, grown_quickly, Stop::NEVER) };
                 let quick = quick.unwrap_or_else(|| panic!("offset {dist} not made quickly"));
                 let slow = offset_by_booleans(&k, &b, dist, Stop::NEVER).expect("booleans");
                 same_region(&k, &quick, &slow, &format!("offset {dist}"));
             }
         }
         // Shrunk till the holes meet the walls, then gone.
-        let deep = shrunk_quickly(&b, 5.0, Stop::NEVER).expect("shrunk quickly");
+        let deep = shrunk_quickly(&b, 5.0, grown_quickly, Stop::NEVER).expect("shrunk quickly");
         same_region(&k, &deep, &offset_by_booleans(&k, &b, -5.0, Stop::NEVER).expect("booleans"), "deep");
         let gone = offset_regions(&k, &b, -20.0).expect("gone");
         assert!(area(&gone).abs() < 1e-9, "{}", area(&gone));
@@ -339,13 +365,13 @@ mod tests {
             ],
         };
         let plate = [Region2 { outer, holes: Vec::new() }];
-        assert!(shrunk_quickly(&plate, 3.175, Stop::NEVER).is_none());
+        assert!(shrunk_quickly(&plate, 3.175, grown_quickly, Stop::NEVER).is_none());
         let shrunk = offset_regions(&k, &plate, -3.175).expect("shrunk");
         let slow = offset_by_booleans(&k, &plate, -3.175, Stop::NEVER).expect("booleans");
         assert_eq!(shrunk.len(), slow.len());
         same_region(&k, &shrunk, &slow, "pinched");
         // A hair less and the neck is real: still the booleans' one region, made quickly.
-        let quick = shrunk_quickly(&plate, 3.1, Stop::NEVER).expect("a neck shrinks quickly");
+        let quick = shrunk_quickly(&plate, 3.1, grown_quickly, Stop::NEVER).expect("a neck shrinks quickly");
         same_region(&k, &quick, &offset_by_booleans(&k, &plate, -3.1, Stop::NEVER).expect("booleans"), "neck");
     }
 
@@ -397,7 +423,7 @@ mod tests {
                 let b = offset_by_booleans(&k, &shape, d, Stop::NEVER).expect("booleans");
                 same_region(&k, &g, &b, &format!("shape {tried} grown {d}"));
             }
-            if let Some(s) = shrunk_quickly(&shape, d, Stop::NEVER) {
+            if let Some(s) = shrunk_quickly(&shape, d, grown_quickly, Stop::NEVER) {
                 quick_shrink += 1;
                 let b = offset_by_booleans(&k, &shape, -d, Stop::NEVER).expect("booleans");
                 same_region(&k, &s, &b, &format!("shape {tried} shrunk {d}"));
@@ -405,5 +431,78 @@ mod tests {
         }
         println!("60 shapes: {quick_grow} grown and {quick_shrink} shrunk quickly");
         assert!(quick_grow >= 45 && quick_shrink >= 45, "{quick_grow} grown, {quick_shrink} shrunk quickly");
+    }
+
+    /// A long bar with slight tapers, steps and rounds, each corner's two sides missing each other
+    /// by up to about `noise`: what a STEP file from another CAD gives.
+    fn loose_bar(seed: u64, noise: f64) -> Region2 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut rnd = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut corners = Vec::new();
+        for x in [0.0, 90.0, 200.0, 330.0, 455.0, 660.0] {
+            corners.push(Vec2::new(x + 40.0 * rnd() * f64::from(u8::from(x > 0.0 && x < 600.0)), 20.0 * rnd()));
+        }
+        for x in [660.0, 480.0, 300.0, 120.0, 0.0] {
+            corners.push(Vec2::new(x, 120.0 - 20.0 * rnd()));
+        }
+        let turned = Vec2::from_angle(6.0 * rnd());
+        let corners: Vec<Vec2> = corners.iter().map(|p| turned * p.x + turned.perp() * p.y).collect();
+        let n = corners.len();
+        let mut off = move |p: Vec2| Vec2::new(p.x + noise * (rnd() - 0.5), p.y + noise * (rnd() - 0.5));
+        // Each corner as where its first side ends, its round if it has one, and where the next side starts.
+        let joints: Vec<(Vec2, Option<Seg2>, Vec2)> = (0..n)
+            .map(|i| {
+                let (before, at, after) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
+                let (d0, d1) = ((at - before).normalized().expect("a side"), (after - at).normalized().expect("a side"));
+                let turn = d0.cross(d1).atan2(d0.dot(d1));
+                if i % 2 == 0 {
+                    return (off(at), None, off(at));
+                }
+                let radius = 12.0;
+                let from = at - d0 * (radius * (turn.abs() / 2.0).tan());
+                let center = off(from + d0.perp() * (radius * turn.signum()));
+                let arc = Seg2::Arc { center, radius, start: (from - center).angle(), sweep: turn };
+                (off(arc.start()), Some(arc), off(arc.end()))
+            })
+            .collect();
+        let segs = (0..n)
+            .flat_map(|i| {
+                let line = Seg2::Line { a: joints[(i + n - 1) % n].2, b: joints[i].0 };
+                std::iter::once(line).chain(joints[i].1)
+            })
+            .collect();
+        Region2 { outer: Loop2 { segs }, holes: Vec::new() }
+    }
+
+    /// George's bar, 2026-12-23: a 2 in tool round flat, straight sides whose corners don't quite
+    /// meet was "an edge not read exactly in the plane" and no toolpath. The offset is made, stands
+    /// the distance off all along, and closes.
+    #[test]
+    fn an_outline_whose_corners_miss_by_a_hair_is_offset_all_the_same() {
+        let d = 25.4;
+        for noise in [0.0, 1e-7, 1e-6, 5e-6, 2e-5, 1e-4, 1e-3, 6e-3] {
+            for seed in 1..=12 {
+                let bar = [loose_bar(seed, noise)];
+                for dist in [d, -d] {
+                    let got = offset_regions(&Solidcore, &bar, dist).unwrap_or_else(|e| panic!("bar {seed}, corners {noise} loose, {dist}: {e}"));
+                    assert_eq!((got.len(), got[0].holes.len()), (1, 0), "bar {seed}, corners {noise} loose, {dist}");
+                    let segs = &got[0].outer.segs;
+                    for (i, s) in segs.iter().enumerate() {
+                        let gap = s.end().dist(segs[(i + 1) % segs.len()].start());
+                        assert!(gap <= 1e-6, "bar {seed}, corners {noise} loose, {dist}: open by {gap}");
+                        for k in 0..=8 {
+                            let p = s.point_at(f64::from(k) / 8.0);
+                            let off = bar[0].outer.segs.iter().map(|b| b.distance_to(p)).fold(f64::INFINITY, f64::min);
+                            assert!((off - d).abs() <= 2e-3 + 2.0 * noise, "bar {seed}, corners {noise} loose, {dist}: {off} off at {p:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }
