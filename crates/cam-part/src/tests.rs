@@ -1856,14 +1856,15 @@ fn with_record(body: &solidcraft_kernel::Body, loosen: impl FnOnce(&mut solidcra
 /// Holds both readings of `body`'s facets (a stock's and a part check's) against the true signed
 /// distance `truth`, on a grid `step` apart round each of `about`: never above it, but where a
 /// gouge is sure. The check asks the exact part near the gate, which counts a point within a
-/// corner's own tolerance of it as on the part, so the check is held to that. Gives how far above it a slack that knew only the body's
-/// own tolerance would have come.
-fn never_above(body: &solidcraft_kernel::Body, truth: impl Fn(Vec3) -> f64, about: &[Vec3], step: f64) -> f64 {
+/// corner's own tolerance of it as on the part, so the check is held to that. The faces `bare` get
+/// no facets (the check alone then: a stock is never read beside one). Gives how far above it a
+/// slack that knew only the body's own tolerance would have come.
+fn never_above(body: &solidcraft_kernel::Body, bare: &[usize], truth: impl Fn(Vec3) -> f64, about: &[Vec3], step: f64) -> f64 {
     let (chord, gate) = (0.00125, 0.01);
     let part = || PartSolid::new(vec![body.clone()]).unwrap();
-    let stock = crate::FacetSolid::for_stock(part(), chord).unwrap();
-    let check = crate::FacetSolid::from_part(part(), chord, gate).unwrap();
-    assert!(check.loose_facets() > 0);
+    let stock = bare.is_empty().then(|| crate::FacetSolid::for_stock(part(), chord).unwrap());
+    let check = crate::FacetSolid::with_bare_faces(part(), chord, gate, bare).unwrap();
+    assert!(check.loose_facets() > 0 && check.bare_faces() == bare.len());
     let exact = part();
     let tight = 2.0 * (chord + body.tolerance());
     let mut over = f64::NEG_INFINITY;
@@ -1872,9 +1873,12 @@ fn never_above(body: &solidcraft_kernel::Body, truth: impl Fn(Vec3) -> f64, abou
             let at = |n: i32| f64::from(i / n % 11 - 5) * step;
             let p = c + Vec3::new(at(1), at(11), at(121));
             let want = truth(p);
-            let (got, checked) = (stock.signed_distance(p).unwrap(), check.signed_distance(p).unwrap());
-            assert!(got <= want + 1e-9, "stock at {p:?}: {got} above the true {want}");
-            assert!(got >= want - stock.proud() - 1e-9, "stock at {p:?}: {got} further below {want} than it says");
+            if let Some(stock) = &stock {
+                let got = stock.signed_distance(p).unwrap();
+                assert!(got <= want + 1e-9, "stock at {p:?}: {got} above the true {want}");
+                assert!(got >= want - stock.proud() - 1e-9, "stock at {p:?}: {got} further below {want} than it says");
+            }
+            let checked = check.signed_distance(p).unwrap();
             let want_exact = exact.signed_distance(p).unwrap();
             assert!(checked <= want_exact.max(want) + 1e-9 || checked < -gate, "check at {p:?}: {checked} above the exact {want_exact}");
             assert!(want_exact >= -gate || checked < -gate + 1e-9, "check at {p:?}: the gouge {want_exact} reads {checked}");
@@ -1908,8 +1912,12 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     };
     // By the corner, and half way along an edge and a face that run to it.
     let about = [hi, Vec3::new(20.0, 30.0, 20.0), Vec3::new(20.0, 15.0, 20.0)];
-    let over = never_above(&block, to_box, &about, 0.02);
+    let over = never_above(&block, &[], to_box, &about, 0.02);
     assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+    // Nor beside a face with no facets, at the corner or away from it, whichever face it is.
+    for bare in 0..6 {
+        never_above(&block, &[bare], to_box, &[hi], 0.04);
+    }
     // The faces that do not run to it are measured as closely as ever.
     let part = crate::FacetSolid::from_part(PartSolid::new(vec![block.clone()]).unwrap(), 0.00125, 0.01).unwrap();
     let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
@@ -1944,6 +1952,9 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
         let (across, up) = (Vec3::new(p.x, p.y, 0.0).len() - 10.0, (p.z - 20.0).max(-p.z));
         if across > 0.0 && up > 0.0 { Vec3::new(across, up, 0.0).len() } else { across.max(up) }
     };
-    let over = never_above(&round, to_round, &[Vec3::new(10.0, 0.0, 20.0), Vec3::new(-6.0, 8.0, 20.0)], 0.02);
+    let over = never_above(&round, &[], to_round, &[Vec3::new(10.0, 0.0, 20.0), Vec3::new(-6.0, 8.0, 20.0)], 0.02);
     assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+    for bare in 0..3 {
+        never_above(&round, &[bare], to_round, &[Vec3::new(-6.0, 8.0, 20.0)], 0.04);
+    }
 }
