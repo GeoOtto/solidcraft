@@ -632,7 +632,7 @@ fn pass_round<K: Regions>(
             && only.is_some()
             && let Some((mark, dir)) = ended
             && let Some((over, segs)) =
-                step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, STEP_IN_MOST * passes.stepover, fence.unwrap_or(&[]))?
+                step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, STEP_IN_MOST * passes.stepover, fence.unwrap_or(&[]), stop)?
         {
             path.back_to(mark);
             path.segs_at(&over, z);
@@ -641,7 +641,7 @@ fn pass_round<K: Regions>(
             if let Some((keep, place)) = &paths.keep
                 && lead_radius > MIN_LEAD
                 && let Some((_, out)) = lead_at(kernel, &segs, keep, *place, lead_radius)?
-                && clip::clear_of(kernel, &[out], fence.unwrap_or(&[]))?
+                && clip::clear_of(kernel, &[out], fence.unwrap_or(&[]), stop)?
             {
                 path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out], z));
             }
@@ -688,7 +688,7 @@ fn pass_round<K: Regions>(
             (None, Some((lead_in, lead_out))) => {
                 // Among fixtures the way round is kept out of them as the leads are.
                 let clear = match fence.filter(|f| !f.is_empty()) {
-                    Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f)?,
+                    Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f, stop)?,
                     None => true,
                 };
                 if !(ROUND_AND_DOWN && clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
@@ -736,6 +736,7 @@ fn step_in<K: Regions>(
     tool_radius: f64,
     most: f64,
     fence: &Fence,
+    stop: Stop,
 ) -> Result<Option<(Vec<Seg2>, Vec<Seg2>)>, ToolpathError> {
     let (Some((keep, place)), Some(at)) = (&paths.keep, mark.checked_sub(1).and_then(|i| path.moves.get(i)).map(|m| m.to)) else {
         return Ok(None);
@@ -778,7 +779,7 @@ fn step_in<K: Regions>(
         for region in keep {
             inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
         }
-        if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence)? {
+        if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence, stop)? {
             return Ok(Some((over, segs)));
         }
     }
@@ -1210,7 +1211,7 @@ mod tests {
         path.segs_at(&out, -3.0);
         let (mark, dir) = (path.moves.len(), out.last().unwrap().end_tangent().normalized().unwrap());
         let into = |paths: &CentreLoops| {
-            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[]).unwrap().is_some()
+            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[], Stop::NEVER).unwrap().is_some()
         };
         assert!(into(&ring(0.0, 4.0)), "the pass beside it");
         assert!(!into(&ring(0.0, 0.0)), "over a pass left out");
