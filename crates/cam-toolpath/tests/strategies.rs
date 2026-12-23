@@ -6056,7 +6056,9 @@ fn an_open_floor_runs_out_only_beside_the_pick_and_as_far_as_each_side_needs() {
             }
         }
     }
+}
 
+#[test]
 fn a_contour_helix_that_goes_all_the_way_round_cuts_at_the_cutting_feed() {
     // SurfCAM row 39 (2026-12-23): an outside helix ran its whole 3,861 in at the plunge feed, 128
     // min in place of 43. With no preset the ramp feed is the plunge feed.
