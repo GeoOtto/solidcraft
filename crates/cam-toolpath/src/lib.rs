@@ -72,8 +72,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy,
-    TabPlacement, Tool, Toolpath,
+    Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Side, Stock,
+    Strategy, TabPlacement, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -1300,7 +1300,7 @@ fn made<K: Regions>(
     // Descents feed only the last bit over floor this operation has cut (SurfCAM row 18).
     let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok();
     let moves = match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
