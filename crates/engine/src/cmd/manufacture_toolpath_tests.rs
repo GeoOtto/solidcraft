@@ -725,14 +725,33 @@ fn cut_inside(s: &mut Session, setup: &str, strategy: (&str, bool), picks: &[&st
     if found.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
         return (found, None);
     }
-    let reach = moves_of(s, &op).iter().filter(|m| m.to[2] < heights.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. })).fold(
-        None,
-        |r: Option<[f64; 4]>, m| {
-            let [x, y] = [m.to[0], m.to[1]];
-            Some(r.map_or([x, x, y, y], |r| [r[0].min(x), r[1].max(x), r[2].min(y), r[3].max(y)]))
-        },
-    );
+    let mut reach: Option<[f64; 4]> = None;
+    let mut last = [0.0; 3];
+    for m in moves_of(s, &op).iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        if m.to[2] < heights.0 - 1e-6 {
+            for [x, y] in along(last, m) {
+                reach = Some(reach.map_or([x, x, y, y], |r| [r[0].min(x), r[1].max(x), r[2].min(y), r[3].max(y)]));
+            }
+        }
+        last = m.to;
+    }
     (found, reach)
+}
+
+/// Points of the move `m` from `last`: where it ends, and along the way of an arc.
+fn along(last: [f64; 3], m: &solidcraft_doc::manufacture::model::Move) -> Vec<[f64; 2]> {
+    let mut out = vec![[m.to[0], m.to[1]]];
+    if let MoveKind::Arc { center, normal, ccw } = &m.kind {
+        let angle = |p: [f64; 3]| (p[1] - center[1]).atan2(p[0] - center[0]);
+        let turn = if *ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
+        let sweep = (turn * (angle(m.to) - angle(last))).rem_euclid(std::f64::consts::TAU);
+        let radius = (last[0] - center[0]).hypot(last[1] - center[1]);
+        out.extend((1..90).map(|i| {
+            let a = angle(last) + turn * sweep * f64::from(i) / 90.0;
+            [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+        }));
+    }
+    out
 }
 
 const EDGE_STRATEGIES: [(&str, bool); 3] = [("pocket2d", false), ("adaptive2d", false), ("adaptive2d", true)];
@@ -3361,12 +3380,12 @@ fn step_stating(b: &Body, uncertainty: f64) -> String {
 
 /// A contour whose open sides can't be read is still made, and says so (Fusion comparison parts 7
 /// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10, with ledges round it
-/// .005 above each of the three heights the read is tried at, in a part whose STEP states .01.
+/// .002 above each of the three heights the read is tried at, in a part whose STEP states .01.
 #[test]
 fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
     use solidcraft_kernel_api::{BoolOp, Vec3};
     let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
-    for (out, from) in [(0.0, 10.0), (1.0, 10.025), (2.0, 10.065), (3.0, 10.205)] {
+    for (out, from) in [(0.0, 10.0), (1.0, 10.022), (2.0, 10.062), (3.0, 10.202)] {
         let hole = solidcraft_kernel::box_solid(Vec3::new(10.0 - out, 10.0 - out, from), Vec3::new(30.0 + out, 30.0 + out, 25.0)).unwrap();
         b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
     }
