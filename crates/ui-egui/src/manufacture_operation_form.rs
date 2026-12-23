@@ -469,6 +469,16 @@ pub struct OperationForm {
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
     pub axial_offset: String,
     pub trace_chamfer: bool,
+    /// Contour: cut only the picked edges as open chains (Theo's `open_chain`, Verify Vera's
+    /// ruling 2026-12-20): ticked by itself while the picks don't close into loops, until it is
+    /// ticked or unticked by hand or read from a saved operation ([`OperationForm::open_chain_set`]).
+    pub contour_open_chain: bool,
+    /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
+    /// longer tick it.
+    pub open_chain_set: bool,
+    /// The closed-chain side (outside, inside, on) the person had before the box was ticked, put
+    /// back when it is unticked (Verify Vera on #586).
+    pub closed_side: Option<usize>,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
@@ -790,6 +800,9 @@ impl OperationForm {
             hole_chamfer_size: len(0.5),
             contour_tabs: None,
             contour_entry: None,
+            contour_open_chain: false,
+            open_chain_set: false,
+            closed_side: None,
             chamfer_width: len(0.5),
             chamfer_width_saved_old: None,
             tip_offset: len(0.5),
@@ -990,8 +1003,10 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
+                self.contour_open_chain = *open_chain;
+                self.open_chain_set = true;
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
@@ -1494,6 +1509,7 @@ impl OperationForm {
                     finish_stepover,
                     tabs: self.contour_tabs.clone(),
                     entry: self.contour_entry,
+                    open_chain: self.contour_open_chain,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
@@ -3091,7 +3107,35 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     if !fresh {
         form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
         form.hover_row = None;
+        if form.strategy == StrategyChoice::Contour && edges && !form.open_chain_set {
+            let open = open_picks(&form.shown.rows);
+            set_open_chain(form, open);
+        }
     }
+}
+
+/// Whether a contour's picks leave open ends: a chain of edges that doesn't close, or an edge
+/// picked alone. One click takes a whole loop or chain, so a lone edge was picked as one on
+/// purpose and only it is cut (Fusion comparison part 7, 2026-12-22: one edge at each end of a
+/// block; it used to mean its whole loop).
+pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
+    rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))
+}
+
+/// Ticks or unticks Open chain, keeping the closed-chain side the person had and putting it back
+/// when the box is unticked.
+pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
+    if open == form.contour_open_chain {
+        return;
+    }
+    if open {
+        form.closed_side = Some(form.side);
+        // An open chain is cut on its air side or on the edge, never the metal side.
+        form.side = if form.side == 2 { 2 } else { 0 };
+    } else if let Some(side) = form.closed_side.take() {
+        form.side = side;
+    }
+    form.contour_open_chain = open;
 }
 
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
@@ -3853,8 +3897,23 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     match form.strategy {
         StrategyChoice::Contour => {
-            let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
-            tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            let mut open = form.contour_open_chain;
+            tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
+            if open != form.contour_open_chain {
+                set_open_chain(form, open);
+                form.open_chain_set = true;
+            }
+            if form.contour_open_chain {
+                // An open chain is cut on its air side or on the edge; the metal side would put the
+                // tool in the part (Verify Vera on #577), so it isn't offered.
+                let sides = [tr!("ui.cam_op_side_air"), tr!("ui.cam_op_side_on_edge")];
+                let mut at = usize::from(form.side == 2);
+                tip(ui, tr!("ui.cam_op_tip_side_open"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side_open", &mut at, &sides));
+                form.side = if at == 1 { 2 } else { 0 };
+            } else {
+                let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
+                tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            }
             // Roughing and finishing passes (the shop's own habits survey, MD995101S match).
             tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
             tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
