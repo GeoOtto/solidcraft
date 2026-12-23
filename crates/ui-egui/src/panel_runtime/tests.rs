@@ -751,10 +751,19 @@ fn a_layout_saved_before_the_wide_panels_still_opens_them() {
     for section in &old.sections {
         assert_eq!(now.sections.iter().find(|kept| kept.id == section.id), Some(section), "and so do their panels");
     }
-    // Reset Layout has both closed; a panel in use comes back with it.
+    // A laptop's window: narrower, never dropped.
+    h.call("ui.resize", serde_json::json!({"width": 1280, "height": 720}));
+    h.frames(30);
+    assert!(NEW.iter().all(|id| width(&h, id).is_some_and(|width| width >= 320.0)), "both still show at 1280 by 720");
+    // Reset Layout has them closed; a panel in use comes back with it.
+    crate::manufacture_window::open(&mut h.app);
+    h.frames(30);
     h.app.run_panel_command("layout.reset", &serde_json::json!({})).unwrap();
     h.frames(30);
     assert!(NEW.iter().all(|id| width(&h, id).is_some()), "still there after Reset Layout");
+    let frame = h.app.universal_panel_frame().unwrap();
+    let setups = frame.layout.sections.iter().find(|section| section.instance.0 == "manufacture");
+    assert_eq!(setups.map(|section| section.zone), Some(Zone::Left), "and the setups' own panel, on the left");
 }
 
 /// Saved production preferences holding the user layout "Mine" and a 320-point browser column:

@@ -43,7 +43,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
 pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
-    let (list, sizes) = feature_list(s, p, CMD)?;
+    let (list, sizes, units_from) = feature_list(s, p, CMD)?;
     let key = PrintKey::of(&list);
 
     // The print's record: the same part, revision and file contents as one put on before. The
@@ -264,6 +264,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push(PrintRow { number, note: Some(id), size, text: printed, why: Some(why), pointed, ..PrintRow::default() });
         }
     }
+    // A row kept from a reading in the other unit says so: its numbers stay in that unit.
+    let before = found.map_or(list.units, |i| s.doc.manufacture.prints[i].units.unwrap_or(PrintUnits::Inches));
+    for row in rows.iter_mut().filter(|r| r.accepted || r.left_off) {
+        let own = row.listed_units.unwrap_or(before);
+        row.listed_units = (own != list.units).then_some(own);
+    }
     // Where each new row sits on the print, and whether it was read off a scan.
     for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
         if let Some(f) = list.features.iter().find(|f| f.number == row.number) {
@@ -275,7 +281,10 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
-    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units) };
+    // The same print's views laid over the part stay where they are.
+    let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
+    let units = Some(list.units);
+    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units, laid, units_from };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
         Some(i) => prints[i] = record,

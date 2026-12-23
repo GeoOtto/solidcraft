@@ -222,16 +222,22 @@ pub mod manufacture_feeds;
 mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
+mod manufacture_fixture_number;
 mod manufacture_fixture_view;
 mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
+mod manufacture_joint_make;
 mod manufacture_label_icons;
 mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
+mod manufacture_on_machine;
 pub mod manufacture_operation_form;
 mod manufacture_playback_view;
+mod manufacture_post_as;
+#[cfg(not(target_arch = "wasm32"))]
+mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
@@ -6713,6 +6719,8 @@ impl SolveApp {
         manufacture_warnings::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        manufacture_print_on_part::show(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());

@@ -214,6 +214,8 @@ fn placed_canvases(app: &SolveApp) -> Vec<(&Canvas, solidcraft_engine::doc::canv
         }
         // An anchored canvas follows its sketch's points in the sketch's component frame.
         let Ok((owner, local)) = doc.canvas_local_corners(&vals, c, &state) else { continue };
+        #[cfg(not(target_arch = "wasm32"))]
+        let local = crate::manufacture_print_on_part::slid(app, c, local);
         let edited = app.tree.canvas_panel.as_ref().is_some_and(|p| p.canvas == c.id);
         let face_own = face_body(app, c);
         // On the face itself, not on a plane offset from it, the picture is part of the body's look.

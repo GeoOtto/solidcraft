@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_cover_undrilled": "Pass over holes not drilled yet",
+    "ui.cam_op_tip_cover_undrilled": "Finishing passes go straight over a round hole (up to 1 in) that the stock still fills. Once an earlier toolpath drills it, they follow the part there again."
+  },
+  "ar": {
+    "ui.cam_op_cover_undrilled": "المرور فوق الثقوب غير المثقوبة بعد",
+    "ui.cam_op_tip_cover_undrilled": "تمر مسارات التشطيب مباشرة فوق الثقب الدائري (حتى 1 بوصة) الذي لا يزال الخام يملؤه. وبعد أن يثقبه مسار سابق، تتبع القطعة هناك من جديد."
+  },
+  "de": {
+    "ui.cam_op_cover_undrilled": "Über noch nicht gebohrte Löcher fahren",
+    "ui.cam_op_tip_cover_undrilled": "Schlichtbahnen fahren gerade über ein rundes Loch (bis 1 Zoll), das das Rohteil noch füllt. Sobald eine frühere Werkzeugbahn es bohrt, folgen sie dort wieder dem Bauteil."
+  },
+  "he": {
+    "ui.cam_op_cover_undrilled": "מעבר מעל חורים שטרם נקדחו",
+    "ui.cam_op_tip_cover_undrilled": "מעברי הגימור עוברים ישר מעל חור עגול (עד 1 אינץ') שחומר הגלם עדיין ממלא. לאחר שמסלול קודם קודח אותו, הם עוקבים שם שוב אחר החלק."
+  },
+  "ja": {
+    "ui.cam_op_cover_undrilled": "まだ穴あけしていない穴の上を通過",
+    "ui.cam_op_tip_cover_undrilled": "仕上げパスは、素材がまだ埋めている丸穴（1インチまで）の上をまっすぐ通ります。前のツールパスで穴があけられると、再び部品の形状に沿います。"
+  },
+  "ko": {
+    "ui.cam_op_cover_undrilled": "아직 드릴 가공하지 않은 구멍 위로 지나가기",
+    "ui.cam_op_tip_cover_undrilled": "정삭 패스가 소재로 아직 채워진 둥근 구멍(최대 1인치) 위를 곧장 지나갑니다. 앞선 툴패스가 구멍을 뚫으면 그곳에서 다시 부품을 따라갑니다."
+  },
+  "vi": {
+    "ui.cam_op_cover_undrilled": "Đi qua trên lỗ chưa khoan",
+    "ui.cam_op_tip_cover_undrilled": "Các đường gia công tinh đi thẳng qua lỗ tròn (đến 1 inch) mà phôi vẫn còn lấp đầy. Khi một đường chạy dao trước đó đã khoan lỗ, chúng lại bám theo chi tiết tại đó."
+  },
+  "zh": {
+    "ui.cam_op_cover_undrilled": "越过尚未钻的孔",
+    "ui.cam_op_tip_cover_undrilled": "精加工刀路直接越过毛坯仍填满的圆孔（最大 1 英寸）。之前的刀路钻孔后，刀路在该处重新沿零件走。"
+  }
+}

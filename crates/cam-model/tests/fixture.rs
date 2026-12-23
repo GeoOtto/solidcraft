@@ -59,6 +59,7 @@ fn vise() -> FixtureDef {
             turn: QuarterTurn::R90,
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
+            cut: None,
         }],
         datums: vec![],
     }
@@ -114,6 +115,7 @@ fn workholding_and_a_tenon_round_trip() {
                     turn: QuarterTurn::R0,
                     on: None,
                     parallels: None,
+                    cut: None,
                 },
                 at: Some(Frame::IDENTITY),
                 offset: None,
@@ -143,7 +145,8 @@ fn a_config_with_only_a_name_takes_the_defaults() {
             grip: None,
             turn: QuarterTurn::R0,
             on: None,
-            parallels: None
+            parallels: None,
+            cut: None,
         }
     );
 }
@@ -402,7 +405,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
             "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 1.0}}
     }))
     .unwrap();
-    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &mut op.kind else { panic!() };
+    let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut op.kind else { panic!() };
     passes.height_refs = Some(Box::new(HeightRefs {
         top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
         bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0 },
@@ -412,7 +415,7 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
     let from = Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
     let to = Wcs { origin: [0.0, 0.0, 5.0], ..from.clone() };
     solidcraft_cam_model::setup::carry_operation(&mut op, &from, &to).unwrap();
-    let OperationKind::ThreeAxis(Strategy::Face { passes }) = &op.kind else { panic!() };
+    let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &op.kind else { panic!() };
     let refs = passes.height_refs.as_ref().unwrap();
     assert!((refs.top.offset + 5.0).abs() < 1e-9, "{refs:?}");
     assert!((refs.bottom.offset + 1.0).abs() < 1e-9 && refs.bottom.from == HeightFrom::ModelTop, "{refs:?}");

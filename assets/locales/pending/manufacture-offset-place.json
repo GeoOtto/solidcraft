@@ -2,12 +2,12 @@
   "en": {
     "ui.cam.offset_place": "Offset on the machine",
     "ui.cam.offset_place_bad": "Offset on the machine takes three lengths, X, Y and Z, separated by commas, or stays blank",
-    "ui.cam.offset_place_hint": "X, Y, Z in {unit} (blank: not known)"
+    "ui.cam.offset_place_hint": "X, Y, Z ({unit}), blank: not known"
   },
   "de": {
     "ui.cam.offset_place": "Nullpunkt an der Maschine",
     "ui.cam.offset_place_bad": "Nullpunkt an der Maschine braucht drei Längen, X, Y und Z, durch Kommas getrennt, oder bleibt leer",
-    "ui.cam.offset_place_hint": "X, Y, Z in {unit} (leer: unbekannt)"
+    "ui.cam.offset_place_hint": "X, Y, Z ({unit}), leer: unbekannt"
   },
   "ja": {
     "ui.cam.offset_place": "機械上のワーク座標",

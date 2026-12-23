@@ -965,23 +965,145 @@ fn an_accept_that_fails_late_leaves_no_dimension_behind() {
 
 /// A one-sheet 17 x 11 print with a text layer: each `(x pt, y pt, text)` in 10 pt Helvetica.
 fn synthetic_print(lines: &[(f32, f32, &str)]) -> Vec<u8> {
+    drawn_print(lines, "")
+}
+
+/// The same sheet with line work, in the page's own drawing operators.
+fn drawn_print(lines: &[(f32, f32, &str)], drawn: &str) -> Vec<u8> {
+    drawn_pages(lines, drawn, 1)
+}
+
+/// The same sheet `count` times over.
+fn drawn_pages(lines: &[(f32, f32, &str)], drawn: &str, count: i32) -> Vec<u8> {
     use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
-    let (catalog, tree, page, font, content) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4), Ref::new(5));
+    let (catalog, tree, font, content) = (Ref::new(1), Ref::new(2), Ref::new(4), Ref::new(5));
+    let pages: Vec<Ref> = (0..count).map(|k| Ref::new(6 + k)).collect();
     let mut doc = Pdf::new();
     doc.catalog(catalog).pages(tree);
-    doc.pages(tree).kids([page]).count(1);
-    let mut p = doc.page(page);
-    p.media_box(Rect::new(0.0, 0.0, 1224.0, 792.0)).parent(tree).contents(content);
-    p.resources().fonts().pair(Name(b"F1"), font);
-    p.finish();
+    doc.pages(tree).kids(pages.iter().copied()).count(count);
+    for page in pages {
+        let mut p = doc.page(page);
+        p.media_box(Rect::new(0.0, 0.0, 1224.0, 792.0)).parent(tree).contents(content);
+        p.resources().fonts().pair(Name(b"F1"), font);
+        p.finish();
+    }
     let mut f = doc.type1_font(font);
     f.base_font(Name(b"Helvetica")).encoding_predefined(Name(b"WinAnsiEncoding"));
     f.first_char(32);
     f.widths(vec![500.0; 224]);
     f.finish();
     let text: String = lines.iter().map(|(x, y, t)| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ")).collect();
-    doc.stream(content, text.as_bytes());
+    doc.stream(content, format!("{drawn}{text}").as_bytes());
     doc.finish()
+}
+
+/// Points a millimetre on a sheet at 1:1.
+const PT: f64 = 72.0 / 25.4;
+
+/// A circle as four curves, the way a CAD program writes one.
+fn circle([x, y]: [f64; 2], r: f64) -> String {
+    let k = 0.5523 * r;
+    let (l, r2, b, t) = (x - r, x + r, y - r, y + r);
+    format!(
+        "{r2} {y} m {r2} {} {} {t} {x} {t} c {} {t} {l} {} {l} {y} c {l} {} {} {b} {x} {b} c {} {b} {r2} {} {r2} {y} c S ",
+        y + k,
+        x + k,
+        x - k,
+        y + k,
+        y - k,
+        x - k,
+        x + k,
+        y - k
+    )
+}
+
+/// A 17 x 11 print of [`drilled_block`] at 1:1: its top view with the bottom left corner at
+/// (300, 450) pt and its front view at (300, 250) pt, each with a size beside it.
+fn block_print() -> Vec<u8> {
+    block_pages(1, "")
+}
+
+/// [`block_print`] `count` pages long, with `more` drawn on each.
+fn block_pages(count: i32, more: &str) -> Vec<u8> {
+    let (w, d, h) = (60.0 * PT, 40.0 * PT, 20.0 * PT);
+    let mut drawn = format!("1 w 300 450 {w} {d} re S 300 250 {w} {h} re S ");
+    for x in [15.0, 45.0] {
+        drawn += &circle([300.0 + x * PT, 450.0 + 20.0 * PT], 5.0 * PT);
+    }
+    drawn += &circle([300.0 + 30.0 * PT, 250.0 + 10.0 * PT], 3.0 * PT);
+    // The overall length's extension and dimension lines under the top view.
+    drawn += &format!("0.5 w 300 445 m 300 410 l S {0} 445 m {0} 410 l S 300 418 m {0} 418 l S ", 300.0 + w);
+    // And the height's, right of the front view.
+    let (right, top) = (300.0 + w, 250.0 + h);
+    drawn += &format!("{0} 250 m {1} 250 l S {0} {top} m {1} {top} l S {2} 250 m {2} {top} l S ", right + 5.0, right + 24.0, right + 18.0);
+    drawn_pages(&[(370.0, 405.0, "2.362"), (490.0, 272.0, ".787")], &format!("{drawn}{more}"), count)
+}
+
+/// The print's outside views are laid over the part (George, 2026-12-22) on the sides they show,
+/// at true size; they slide off and back, hide, move with the part and come off again, and the
+/// list's callouts are found on them.
+#[test]
+fn a_prints_views_are_laid_on_the_sides_of_the_part_they_show() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    std::fs::write(&print, block_print()).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    let canvases = s.doc.canvases.len();
+    let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let sides: Vec<&str> = laid["views"].as_array().unwrap().iter().map(|v| v["side"].as_str().unwrap()).collect();
+    assert!(sides.len() == 2 && sides.contains(&"top") && sides.contains(&"front"), "{laid}");
+    for v in laid["views"].as_array().unwrap() {
+        assert!((v["scale"].as_f64().unwrap() - 1.0).abs() < 2e-3, "{laid}");
+        assert_eq!(v["shown"], true, "{laid}");
+    }
+
+    // Each callout lies on its view's side, where the sheet has it beside the part.
+    let place = |s: &mut Session, text: &str| {
+        let number = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(text)).unwrap().number;
+        let rows = run(s, "print.laid_rows", json!({"plane": plane}));
+        let row = rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == number).cloned();
+        let row = row.unwrap_or_else(|| panic!("{text} is on no view: {rows}"));
+        let c: [[f64; 3]; 4] = serde_json::from_value(row["corners"].clone()).unwrap();
+        [0, 1, 2].map(|k| c.iter().map(|p| p[k]).sum::<f64>() / 4.0)
+    };
+    let length = place(&mut s, "2.362");
+    assert!((15.0..45.0).contains(&length[0]) && (-18.0..-10.0).contains(&length[1]), "{length:?}");
+    assert!((20.0..20.1).contains(&length[2]), "on the top face: {length:?}");
+    let height = place(&mut s, ".787");
+    assert!(height[0] > 62.0 && (5.0..15.0).contains(&height[2]), "{height:?}");
+    assert!((-0.1..0.0).contains(&height[1]), "on the front face: {height:?}");
+
+    // Slid out along each view's own side, and one hidden.
+    run(&mut s, "print.edit_views", json!({"plane": plane, "stand_off_mm": 25.0}));
+    assert!((place(&mut s, "2.362")[2] - length[2] - 25.0).abs() < 1e-6);
+    assert!((place(&mut s, ".787")[1] - height[1] + 25.0).abs() < 1e-6);
+    let top = laid["views"].as_array().unwrap().iter().find(|v| v["side"] == "top").unwrap()["canvas"].as_u64().unwrap();
+    run(&mut s, "print.edit_views", json!({"plane": plane, "canvases": [top], "visible": false}));
+    assert_eq!(s.doc.canvases.iter().filter(|c| c.visible).count(), canvases + 1);
+    for bad in [json!({"plane": plane, "canvases": [999_999]}), json!({"plane": plane, "stand_off_mm": -1.0}), json!({"plane": 77})] {
+        assert!(s.execute("print.edit_views", &bad).is_err(), "{bad}");
+    }
+
+    // Laid again: the old pictures go, and the views stand where they stood. One undo step.
+    let again = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    assert_eq!(again["replaced"], 2, "{again}");
+    assert!((place(&mut s, "2.362")[2] - length[2] - 25.0).abs() < 1e-6);
+    assert_eq!(s.doc.canvases.len(), canvases + 2);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.canvases.iter().any(|c| c.id.number() == Some(top)), "undone in one step");
+
+    // Another print is refused, by what to do about it.
+    let other = folder.path().join("other.pdf");
+    std::fs::write(&other, synthetic_print(&[(600.0, 300.0, "2.362")])).unwrap();
+    let e = s.execute("print.lay_views", &json!({"plane": plane, "pdf": other.to_string_lossy()})).unwrap_err().to_string();
+    assert!(e.contains("not the print the list was read from"), "{e}");
+
+    let off = run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
+    assert_eq!(off["removed"], 2, "{off}");
+    assert_eq!(s.doc.canvases.len(), canvases);
+    assert!(s.doc.manufacture.prints[0].laid.is_empty());
 }
 
 #[test]
@@ -1658,6 +1780,57 @@ fn a_tagged_copy_of_the_print_has_each_rows_number_beside_its_callout() {
     assert!(!folder.path().join("y.pdf").exists());
 }
 
+/// Only the newest revision's sizes lie on the part: laying another print of the part hides the
+/// first one's views on the same sides, and says so.
+#[test]
+fn a_new_revisions_views_hide_the_old_ones() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    // Two files that differ, as a revision's would: a short line far from the views.
+    let mut prints = Vec::new();
+    for (rev, more) in [("C", ""), ("D", "1100 700 m 1130 700 l S ")] {
+        let path = folder.path().join(format!("2-99997_Rev_{rev}.pdf"));
+        std::fs::write(&path, block_pages(1, more)).unwrap();
+        let pdf = path.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        prints.push((plane, laid));
+    }
+    assert_ne!(prints[0].0, prints[1].0);
+    assert_eq!(prints[0].1["switched_off"], json!([]));
+    let off = &prints[1].1["switched_off"];
+    assert!(off.as_array().unwrap().len() == 2 && off.to_string().contains("top of 2-99997 Rev C"), "{off}");
+    let shown = |s: &Session, laid: &Value| -> Vec<bool> {
+        let ids = laid["views"].as_array().unwrap().iter().map(|v| v["canvas"].as_u64());
+        ids.map(|id| s.doc.canvases.iter().find(|c| c.id.number() == id).unwrap().visible).collect()
+    };
+    assert_eq!((shown(&s, &prints[0].1), shown(&s, &prints[1].1)), (vec![false; 2], vec![true; 2]));
+    // Undone with the views it came with.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(shown(&s, &prints[0].1), [true; 2]);
+}
+
+/// A long print lays no more views than the design keeps, so every one can be taken off again.
+#[test]
+fn a_long_print_lays_no_more_views_than_are_kept() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99997_Rev_E.pdf");
+    // The right side beside the front, in line with it: three views a page.
+    let (x, d, h) = (300.0 + 100.0 * PT, 40.0 * PT, 20.0 * PT);
+    std::fs::write(&print, block_pages(9, &format!("1 w {x} 250 {d} {h} re S "))).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    let canvases = s.doc.canvases.len();
+    let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let most = solidcraft_engine::doc::manufacture_print::MAX_LAID;
+    assert_eq!(laid["views"].as_array().unwrap().len(), most, "{laid}");
+    assert!(laid["left"].to_string().contains("page 9: "), "{laid}");
+    assert_eq!(s.doc.canvases.len(), canvases + most);
+    let off = run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
+    assert_eq!((off["removed"].as_u64(), s.doc.canvases.len()), (Some(most as u64), canvases));
+}
+
 /// A print that never says its unit is read in the one the model's sizes fit (George's metric
 /// finger, 2026-12-23: read in inches, every callout was "not found on the model").
 #[test]
@@ -1687,4 +1860,47 @@ fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
     let few = json!([{"number": 1, "kind": "dimension", "value": 60.0, "places": 1}, {"number": 2, "kind": "dimension", "value": 40.0, "places": 1}]);
     let reply = run(&mut s, "print.match", json!({"callouts": few}));
     assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("default")), "{reply}");
+}
+
+#[test]
+fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99994_Rev_A.pdf");
+    // The deviations stacked beside the size, as a CAD print writes them.
+    let sizes = [(300.0, 500.0, "1.575"), (327.0, 505.0, "+.005"), (327.0, 495.0, "-.002"), (600.0, 300.0, "2.362")];
+    std::fs::write(&print, synthetic_print(&sizes)).unwrap();
+    let path = print.to_string_lossy().into_owned();
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    let plane = run(&mut s, "print.read", json!({"path": path, "units": "in"}))["plane"].clone();
+    let find = |s: &mut Session, text: &str| {
+        let rows = run(s, "print.rows", json!({}))["prints"][0]["rows"].clone();
+        rows.as_array().unwrap().iter().find(|r| r["text"].as_str().unwrap().contains(text)).unwrap().clone()
+    };
+    let number = find(&mut s, "1.575")["number"].as_u64().unwrap();
+    let taken = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+    assert_eq!(find(&mut s, "1.575")["state"], "accepted", "{taken}");
+    let list = |s: &mut Session| {
+        let saved = run(s, "print.features.save", json!({"plane": plane, "folder": folder.path().to_string_lossy(), "overwrite": true}));
+        solidcraft_cam_sheet::features::from_json(&std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let near = |a: Option<f64>, b: f64| (a.unwrap() - b).abs() < 1e-6;
+
+    let again = run(&mut s, "print.read", json!({"path": path, "units": "mm"}));
+    assert_eq!(again["plane"], plane, "the same print");
+    let kept = find(&mut s, "1.575");
+    assert_eq!((&kept["state"], &kept["read_in"]), (&json!("accepted"), &json!("in")));
+    let metric = list(&mut s);
+    assert_eq!(metric.units, solidcraft_cam_sheet::features::PrintUnits::Millimetres);
+    let f = metric.features.iter().find(|f| u64::from(f.number) == number).unwrap();
+    // 1.575 in is 40.005 mm, +.005 is 0.127 mm and -.002 is -0.0508 mm, on the block's 40 mm.
+    assert!(near(f.nominal, 40.005) && near(f.upper, 0.127) && near(f.lower, -0.0508) && near(f.model_value, 40.0) && f.places == Some(3), "{f:?}");
+    assert!(metric.warnings.iter().any(|w| w.starts_with(&format!("F{number}: read in inches"))), "{:?}", metric.warnings);
+
+    // Back in inches it is the print's own again.
+    run(&mut s, "print.read", json!({"path": path, "units": "in"}));
+    assert!(find(&mut s, "1.575")["read_in"].is_null());
+    let inch = list(&mut s);
+    let f = inch.features.iter().find(|f| u64::from(f.number) == number).unwrap();
+    assert!(near(f.nominal, 1.575) && near(f.model_value, 40.0 / 25.4), "{f:?}");
 }

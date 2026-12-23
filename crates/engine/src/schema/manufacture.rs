@@ -218,12 +218,20 @@ pub struct FixtureAvoidDistances {
     pub axial: f64,
 }
 
-/// A setup's work offset place on the machine, typed.
+/// A setup's work offset place on the machine: typed (`at`), or worked out from where one of its
+/// fixtures stands on the machine's table (`fixture` and `mount`).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct OffsetPlaceParams {
     /// The register's machine X, Y and Z of the work zero, mm; `null` clears the place.
+    #[serde(default)]
     pub at: Option<[f64; 3]>,
+    /// The fixture that stands on the table, by its id in the setup. With `mount`, instead of `at`.
+    #[serde(default)]
+    pub fixture: Option<String>,
+    /// The machine X, Y and Z of that fixture's mount, mm, with every rotary at zero.
+    #[serde(default)]
+    pub mount: Option<[f64; 3]>,
 }
 
 /// Change a setup. Only the fields given change.
@@ -334,6 +342,10 @@ pub struct OperationCreateParams {
     /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
     #[serde(default)]
     pub fixtures_ignored: Vec<String>,
+    /// 2D and 3D Adaptive: cuts lighter than the side load asked run up to 1.5 times the cutting
+    /// feed. Left out: on. `false`: nothing cuts faster than the cutting feed.
+    #[serde(default)]
+    pub speed_up_light_cuts: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
@@ -397,6 +409,10 @@ pub struct OperationUpdateParams {
     /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
     #[serde(default)]
     pub fixtures_ignored: Option<Vec<String>>,
+    /// 2D and 3D Adaptive: whether cuts lighter than the side load asked run up to 1.5 times the
+    /// cutting feed. Left out: kept.
+    #[serde(default)]
+    pub speed_up_light_cuts: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]

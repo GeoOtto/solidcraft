@@ -1796,7 +1796,7 @@ fn a_body_with_a_bare_face_is_never_read_as_stock_off_its_facets() {
         assert!(crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[]).is_ok(), "{name}");
         for face in 0..body.face_count() {
             let part = crate::FacetSolid::with_bare_faces(solid(), 0.01, 0.01, &[face]).unwrap();
-            assert_eq!(part.bare_faces(), 1);
+            assert_eq!((part.bare_faces(), part.under()), (1, None));
             let why = crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[face]).map(|s| s.bare_faces());
             assert!(why.as_ref().is_err_and(|w| w.starts_with("1 face(s)")), "{name} face {face}: {why:?}");
         }
@@ -1841,7 +1841,78 @@ fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_
     let off = r * std::f64::consts::FRAC_1_SQRT_2;
     let middle = Vec3::new(20.0 + 6.35 + 0.79375 - off, 20.0, 17.4625 + 0.79375 + off);
     let d = facets.signed_distance(middle).unwrap();
-    assert!(d <= r + 1e-9 && d >= r - facets.under(), "{d}");
+    assert!(d <= r + 1e-9 && d >= r - facets.under().unwrap(), "{d}");
     // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
     assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
+}
+
+#[test]
+fn beside_one_plain_face_the_distance_is_the_kernels_own_to_a_hair() {
+    use solidcraft_kernel::BoolOp::Cut;
+    let block = box_solid(Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0)).unwrap();
+    let cut = |b: &solidcraft_kernel::Body, c: &solidcraft_kernel::Body| solidcraft_kernel::boolean(b, c, Cut).unwrap().unwrap();
+    let holed = cut(&block, &cylinder(Vec3::new(15.0, 15.0, -5.0), Vec3::Z, 4.0, 40.0).unwrap());
+    let mut parts = parts_of_every_face();
+    // A hole with a chamfered mouth (a cone), and floors a hair apart: a step only 0.03 high.
+    parts.push(("chamfered hole", solidcraft_kernel::chamfer(&holed, &[Vec3::new(19.0, 15.0, 20.0)], 0.75).unwrap()));
+    parts.push(("low step", cut(&block, &box_solid(Vec3::new(20.0, -5.0, 19.97), Vec3::new(50.0, 40.0, 30.0)).unwrap())));
+    let mut dice = Dice(11);
+    for (name, body) in parts {
+        let loose = through_step(&body, "0.01");
+        let facets = crate::FacetSolid::from_part(PartSolid::new(vec![loose]).unwrap(), 0.00125, 0.01).unwrap();
+        // Points a little off facets of the body all round, either side, within and past the
+        // band the facets leave open; some on the facets' corners, so near edges too.
+        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(0.02)).unwrap();
+        let (mut said, mut inside, n) = (0, 0, 160);
+        for _ in 0..n {
+            let t = mesh.triangles[(dice.next() * mesh.triangles.len() as f64) as usize];
+            let c = t.map(|i| mesh.positions[i as usize]);
+            let (mut a, mut b) = (dice.next(), dice.next());
+            if a + b > 1.0 {
+                (a, b) = (1.0 - a, 1.0 - b);
+            }
+            if dice.next() < 0.2 {
+                b *= 1e-3;
+            }
+            let at = c[0] + (c[1] - c[0]) * a + (c[2] - c[0]) * b;
+            let p = Vec3::new(at.x, at.y, at.z) + dice.unit() * dice.between(0.0, 0.05);
+            let Some(d) = facets.by_one_face(p) else { continue };
+            let want = exact_signed(&body, p);
+            assert!((d - want).abs() < 2e-5, "{name} {p:?}: {d}, the kernel says {want}");
+            said += 1;
+            inside += usize::from(d < 0.0);
+        }
+        eprintln!("{name}: {said} of {n} said, {inside} of them inside");
+        if name != "loft" {
+            assert!(said > n / 4 && inside > said / 5, "{name}: {said} said, {inside} inside");
+        }
+    }
+}
+
+#[test]
+fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
+    // Comparison part 10's bores: a bottom typed 0.0109 mm past the floor, 237 s of a Post.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let (top, floor) = (19.05, 9.05);
+    let plate = box_solid(Vec3::ZERO, Vec3::new(76.2, 50.8, top)).unwrap();
+    let pocket = cylinder(Vec3::new(38.1, 25.4, floor), Vec3::Z, 15.0, 40.0).unwrap();
+    let body = solidcraft_kernel::boolean(&plate, &pocket, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let run = |down: f64| {
+        let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let z = floor - down;
+        let moves = vec![m(MoveKind::Rapid, [33.1, 25.4, top + 5.0]), m(MoveKind::Linear, [33.1, 25.4, z]), m(MoveKind::Linear, [43.1, 25.4, z])];
+        let began = std::time::Instant::now();
+        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(&facets), None, &opts).unwrap();
+        eprintln!("{down}: {} cells, {} events, {:.2} s", r.cells_searched, r.events.len(), began.elapsed().as_secs_f64());
+        r
+    };
+    // Asked of the kernel, the first took 2.76 M cells and 90 s, the second 10.8 s (1.5 s each now).
+    let r = run(0.009);
+    assert!(r.events.is_empty() && r.cells_searched < 200_000, "{} cells, {:?}", r.cells_searched, r.events);
+    let r = run(0.0109);
+    let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
+    assert!((depth - 0.0109).abs() < 1e-4, "{depth}: {:?}", r.events);
 }

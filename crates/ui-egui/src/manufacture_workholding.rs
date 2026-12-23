@@ -15,7 +15,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
+use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat, WorkOffset};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -41,6 +41,10 @@ pub struct UseFields {
     pub jaw_set: usize,
     /// Square stock held in the gripper jaws.
     pub gripper: bool,
+    /// The jaws cut to the part (soft jaws): how far it goes into each and the room round it.
+    pub cut: bool,
+    pub cut_into: String,
+    pub cut_clearance: String,
     /// An index into [`TURNS`].
     pub turn: usize,
     /// 0: closed on the stock; 1: the typed opening.
@@ -135,9 +139,12 @@ pub struct WorkholdingFields {
     pub stock_height: Option<f64>,
 }
 
+/// How far the part goes into each soft jaw until another depth is typed, mm (1/8 in).
+const CUT_INTO: f64 = 3.175;
+
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 pub(crate) fn plain_config() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
+    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, cut: None }
 }
 
 fn turn_index(t: QuarterTurn) -> usize {
@@ -156,6 +163,9 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         config: saved,
         jaw_set,
         gripper: config.gripper,
+        cut: config.cut.is_some(),
+        cut_into: config.cut.map(|c| len(c.into)).unwrap_or_default(),
+        cut_clearance: config.cut.map(|c| len(c.clearance)).unwrap_or_default(),
         turn: turn_index(config.turn),
         opening: usize::from(matches!(config.opening, Opening::Value { .. })),
         opening_value: match config.opening {
@@ -288,12 +298,12 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     } else {
         None
     };
-    let on = match &u.on {
-        Some(fixture) => {
-            Some(Mount { fixture: fixture.clone(), station: u.station.max(1), turn: TURNS.get(u.on_turn).copied().unwrap_or_default(), at: u.on_at })
-        }
-        None => None,
-    };
+    let on = u.on.as_ref().map(|fixture| Mount {
+        fixture: fixture.clone(),
+        station: u.station.max(1),
+        turn: TURNS.get(u.on_turn).copied().unwrap_or_default(),
+        at: u.on_at,
+    });
     let mut config = FixtureConfig {
         name: String::new(),
         jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()), plain_jaws: false,
@@ -303,6 +313,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
         turn: TURNS.get(u.turn).copied().unwrap_or_default(),
         on,
         parallels,
+        cut: if seat && u.cut { Some(JawCut { into: mm(&u.cut_into)?, clearance: opt(&u.cut_clearance)?.unwrap_or(0.0), to: None }) } else { None },
     };
     // A saved setup left as it was keeps its name.
     if let Some(saved) = u.config.checked_sub(1).and_then(|i| u.def.configs.get(i)) {
@@ -315,7 +326,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
 }
 
 /// Read the library in `folder`; an empty folder reads nothing.
-fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
+pub(crate) fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder: &str) {
     f.folder = folder.to_string();
     f.library.clear();
     f.default_fixture = None;
@@ -355,6 +366,7 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     f.loaded = Some(list_param(doc, &f).unwrap_or(Value::Null));
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
     f.design_was = Some(f.design.clone());
+    f.build.on_machine = crate::manufacture_on_machine::OnMachine::opened(&s["offset_place"]);
     f
 }
 
@@ -432,6 +444,11 @@ pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
 }
 
 pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
+    serde_json::to_value(uses_of(doc, f)?).map_err(|e| e.to_string())
+}
+
+/// The fixtures the fields make, those still being placed left out.
+pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<FixtureUse>, String> {
     let mut out = Vec::with_capacity(f.uses.len());
     let waiting = build::waiting(f);
     for u in &f.uses {
@@ -442,10 +459,9 @@ pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value,
         let config = config_of(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?;
         let at = if u.table { Some(table_at(doc, u).map_err(|e| format!("{}: {e}", u.def.name))?) } else { None };
         let offset = typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))?;
-        let fixture = FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone() };
-        out.push(serde_json::to_value(fixture).map_err(|e| e.to_string())?);
+        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone() });
     }
-    Ok(Value::Array(out))
+    Ok(out)
 }
 
 /// The `workholding` parameter the fields make. `None` when an edit leaves the fixtures as they
@@ -579,6 +595,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut takes_stock = false;
     let hold_note = f.hold_note.clone();
     let mut hold = None;
+    let mut joints_were = None;
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u);
     ui_kit::text(ui, &u.def.name, ui_kit::Text::Heading("cam_fix_name"));
@@ -591,6 +608,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
         if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
             let configs = std::mem::take(&mut u.def.configs);
+            joints_were = Some(std::mem::take(&mut u.def.stations));
             u.def = FixtureDef { configs, ..lib.clone() };
         }
     }
@@ -637,6 +655,22 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 u.gripper = !u.gripper;
             }
             ui_kit::text(ui, tr!("ui.cam.fix_gripper_tip"), ui_kit::Text::Note("cam_fix_gripper_tip"));
+        }
+    }
+    if seated(&u.def) && u.def.slide.is_some() && !(u.table || u.idle) {
+        if ui_kit::checkbox_row(ui, "cam_fix_cut", tr!("ui.cam.fix_cut"), u.cut) {
+            u.cut = !u.cut;
+            if u.cut && u.cut_into.trim().is_empty() {
+                (u.cut_into, u.cut_clearance) = (length_input::shown(doc, CUT_INTO), length_input::shown(doc, 0.0));
+                // Jaws cut to the part carry it on their own floor.
+                u.parallels = false;
+            }
+        }
+        if u.cut {
+            ui_kit::text(ui, tr!("ui.cam.fix_cut_tip"), ui_kit::Text::Note("cam_fix_cut_tip"));
+            ui_kit::hint_row(ui, tr!("ui.cam.fix_cut_depth"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_into"), &mut u.cut_into);
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_cut_clearance"), &mut u.cut_clearance);
         }
     }
     if seated(&u.def) {
@@ -719,7 +753,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
                 ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
                 ui_kit::hint_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"));
-            } else {
+            } else if !u.cut {
                 ui_kit::hint_row(ui, tr!("ui.cam.fix_grip"), &mut u.grip, tr!("ui.cam.fix_grip_hint"));
             }
         }
@@ -737,6 +771,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         u.config = 0;
     }
     let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
+    if let Some(were) = joints_were {
+        build::keep_on(f, &id, &were);
+    }
     if moving {
         f.build.moving = Some(id.clone());
     } else if f.build.moving.as_ref() == Some(&id) {
@@ -815,7 +852,17 @@ pub fn settle_places(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
     let folder = (!f.folder.is_empty()).then(|| std::path::PathBuf::from(&f.folder));
     for u in f.uses.iter_mut() {
         let Some(beside) = u.place_beside.take() else { continue };
-        let found = solidcraft_engine::cmd::manufacture_fixture_solids::table_place(&app.session, params, &beside, folder.as_deref());
+        // Itself as it will stand, so its own width is what keeps it clear of the other.
+        let new = config_of(&app.session.doc, u).ok().map(|config| FixtureUse {
+            id: u.use_id().to_string(),
+            def: u.def.clone(),
+            config,
+            at: None,
+            offset: None,
+            idle: u.idle,
+            group: None,
+        });
+        let found = solidcraft_engine::cmd::manufacture_fixture_solids::table_place(&app.session, params, &beside, new.as_ref(), folder.as_deref());
         let len = |mm: f64| length_input::shown(&app.session.doc, mm);
         let at = found.unwrap_or(Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
         (u.table_x, u.table_y, u.table_z) = (len(at.origin[0]), len(at.origin[1]), len(at.origin[2]));

@@ -14,12 +14,76 @@ use solidcraft_cam_model::Stock;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::SimError;
-use crate::cutter::{Cutter, ToolPart};
+use crate::cutter::{Cutter, Sweep, ToolPart};
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
 
 /// The most columns a stock may have (a 2000 × 2000 grid).
 pub const MAX_COLUMNS: usize = 4_000_000;
+
+/// One column's material: its intervals, low to high. Most columns hold one, kept in place: a
+/// stock is copied before and after every operation, and a list of its own for each of hundreds
+/// of thousands of columns was most of what a small operation cost.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "Vec<(f64, f64)>", into = "Vec<(f64, f64)>")]
+enum Column {
+    One([(f64, f64); 1]),
+    /// None (nothing allocated) or several.
+    Many(Vec<(f64, f64)>),
+}
+
+impl Column {
+    /// The memory it holds besides its own size (its list with the allocator's share).
+    fn held(&self) -> usize {
+        match self {
+            Column::Many(c) if c.capacity() > 0 => c.capacity() * size_of::<(f64, f64)>() + 16,
+            _ => 0,
+        }
+    }
+}
+
+impl Default for Column {
+    fn default() -> Self {
+        Column::Many(Vec::new())
+    }
+}
+
+impl From<Vec<(f64, f64)>> for Column {
+    fn from(c: Vec<(f64, f64)>) -> Self {
+        if let [one] = c[..] { Column::One([one]) } else { Column::Many(c) }
+    }
+}
+
+impl From<Column> for Vec<(f64, f64)> {
+    fn from(c: Column) -> Self {
+        match c {
+            Column::One(one) => one.to_vec(),
+            Column::Many(c) => c,
+        }
+    }
+}
+
+impl std::ops::Deref for Column {
+    type Target = [(f64, f64)];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Column::One(one) => one,
+            Column::Many(c) => c,
+        }
+    }
+}
+
+impl PartialEq for Column {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for Column {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
 
 /// Material intervals per column of a square grid.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,12 +94,29 @@ pub struct DexelStock {
     cell: f64,
     nx: usize,
     ny: usize,
-    columns: Vec<Vec<(f64, f64)>>,
+    columns: Vec<Column>,
     /// No material is above this height (an upper bound kept as cuts go on).
     top: f64,
 }
 
 impl DexelStock {
+    /// The grid and every column's material, bit for bit, as one number.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        for v in [self.x0, self.y0, self.cell, self.top] {
+            v.to_bits().hash(&mut h);
+        }
+        (self.nx, self.ny).hash(&mut h);
+        for column in &self.columns {
+            column.len().hash(&mut h);
+            for (lo, hi) in column.iter() {
+                (lo.to_bits(), hi.to_bits()).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     /// The stock of a setup at a grid of `cell` mm.
     ///
     /// # Errors
@@ -76,7 +157,7 @@ impl DexelStock {
         // exactly.
         let x0 = min[0] + (w - (nx as f64 - 1.0) * cell) / 2.0;
         let y0 = min[1] + (h - (ny as f64 - 1.0) * cell) / 2.0;
-        Ok(DexelStock { x0, y0, cell, nx, ny, columns: vec![Vec::new(); nx * ny], top: z_top })
+        Ok(DexelStock { x0, y0, cell, nx, ny, columns: vec![Column::default(); nx * ny], top: z_top })
     }
 
     /// A box of material.
@@ -89,7 +170,7 @@ impl DexelStock {
         }
         let mut s = DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?;
         for c in &mut s.columns {
-            c.push((min[2], max[2]));
+            *c = Column::One([(min[2], max[2])]);
         }
         Ok(s)
     }
@@ -132,7 +213,7 @@ impl DexelStock {
                     && (inner <= 0.0 || r > inner - pad)
                     && let Some(c) = s.columns.get_mut(j * s.nx + i)
                 {
-                    c.push((z_min, z_max));
+                    *c = Column::One([(z_min, z_max)]);
                 }
             }
         }
@@ -143,6 +224,12 @@ impl DexelStock {
     #[must_use]
     pub fn cell(&self) -> f64 {
         self.cell
+    }
+
+    /// The memory it holds, in bytes (each column's list with the allocator's own share).
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.columns.capacity() * size_of::<Column>() + self.columns.iter().map(Column::held).sum::<usize>()
     }
 
     /// Columns along X and Y.
@@ -183,13 +270,13 @@ impl DexelStock {
         if i >= self.nx {
             return &[];
         }
-        self.columns.get(j * self.nx + i).map_or(&[], |c| c.as_slice())
+        self.columns.get(j * self.nx + i).map_or(&[], |c| &**c)
     }
 
     /// The material's volume, mm³ (each column standing for its cell).
     #[must_use]
     pub fn volume(&self) -> f64 {
-        self.columns.iter().flatten().map(|(a, b)| b - a).sum::<f64>() * self.cell * self.cell
+        self.columns.iter().flat_map(|c| c.iter()).map(|(a, b)| b - a).sum::<f64>() * self.cell * self.cell
     }
 
     /// The top of the material in each column (`None` where there is none), row by row along X:
@@ -436,7 +523,7 @@ impl Band {
 }
 
 /// Takes `cut` (any intervals, possibly overlapping) out of a column; returns the length removed.
-fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
+fn subtract(col: &mut Column, cut: &mut [(f64, f64)]) -> f64 {
     if col.is_empty() || cut.is_empty() {
         return 0.0;
     }
@@ -444,6 +531,14 @@ fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     // pass took lower): the column stays as it is, with nothing made or dropped.
     if !col.iter().any(|&(a, b)| cut.iter().any(|&(c0, c1)| c1 > a && c0 < b)) {
         return 0.0;
+    }
+    // One piece shortened by one cut, by far the most common: nothing is made to hold it.
+    if let (Column::One([(a, b)]), [(c0, c1)]) = (&mut *col, &*cut)
+        && (*c0 <= *a) != (*c1 >= *b)
+    {
+        let before = *b - *a;
+        if *c0 <= *a { *a = *c1 } else { *b = *c0 }
+        return (before - (*b - *a)).max(0.0);
     }
     cut.sort_by(|a, b| a.0.total_cmp(&b.0));
     let before: f64 = col.iter().map(|(a, b)| b - a).sum();
@@ -467,7 +562,7 @@ fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
         }
     }
     let after: f64 = out.iter().map(|(a, b)| b - a).sum();
-    *col = out;
+    *col = out.into();
     (before - after).max(0.0)
 }
 
@@ -524,7 +619,7 @@ fn met(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<(f64, f64)> {
 fn overlap_in(
     g: &Layout,
     j0: usize,
-    columns: &[Vec<(f64, f64)>],
+    columns: &[Column],
     cutter: &Cutter,
     tip: Vec3,
     axis: Vec3,
@@ -573,14 +668,14 @@ pub(crate) struct Strip<'a> {
     g: Layout,
     /// The strip's first row.
     j0: usize,
-    columns: &'a mut [Vec<(f64, f64)>],
+    columns: &'a mut [Column],
 }
 
 /// A strip's material as it stood at one moment (see [`Strip::copy`]).
 pub(crate) struct StripCopy {
     g: Layout,
     j0: usize,
-    columns: Vec<Vec<(f64, f64)>>,
+    columns: Vec<Column>,
 }
 
 impl StripCopy {
@@ -613,7 +708,7 @@ impl Strip<'_> {
         (self.g.y0 + a as f64 * self.g.cell - half, self.g.y0 + (b as f64 - 1.0) * self.g.cell + half)
     }
 
-    fn column(&self, i: usize, j: usize) -> Option<&Vec<(f64, f64)>> {
+    fn column(&self, i: usize, j: usize) -> Option<&Column> {
         self.columns.get((j.checked_sub(self.j0)?) * self.g.nx + i)
     }
 
@@ -664,12 +759,44 @@ impl Strip<'_> {
                 return self.cut_vertical(cutter, span, true);
             }
         }
+        if span.fixed_axis() {
+            return self.cut_straight(cutter, span);
+        }
         let reach = cutter.flute_length();
         let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
         let mut removed = 0.0;
         for i in 0..=n {
             let p = span.at(i as f64 / n as f64);
             removed += self.cut_pose(cutter, p.tip, p.axis);
+        }
+        removed
+    }
+
+    /// The exact sweep along a straight span of a tool that does not turn, at any tilt and of
+    /// any shape ([`Sweep`]).
+    fn cut_straight(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+        let flutes = |k: ToolPart| k == ToolPart::Flutes;
+        let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) =
+            (cutter.bounds(span.from, span.axis_from, flutes), cutter.bounds(span.to, span.axis_from, flutes))
+        else {
+            return 0.0;
+        };
+        let (lo, hi) = (lo_a.min(lo_b), hi_a.max(hi_b));
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
+        let sweep = Sweep::new(cutter, span.from, span.to, span.axis_from, flutes);
+        let mut cut = Vec::new();
+        let mut removed = 0.0;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                // Nothing to take from a column wholly above or below the whole move.
+                match self.column(i, j).and_then(|c| Some((c.first()?.0, c.last()?.1))) {
+                    Some((bottom, top)) if top > lo.z && bottom < hi.z => {}
+                    _ => continue,
+                }
+                let (x, y) = self.g.center(i, j);
+                sweep.column(x, y, &mut cut);
+                removed += self.subtract(i, j, &mut cut);
+            }
         }
         removed
     }
@@ -989,7 +1116,7 @@ impl DexelStock {
             },
         )?;
         let Some(rows) = rows.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
-        s.columns = rows.into_iter().flatten().collect();
+        s.columns = rows.into_iter().flatten().map(Column::from).collect();
         let top = s.columns.iter().filter_map(|c| c.last()).fold(f64::NEG_INFINITY, |t, &(_, b)| t.max(b));
         if !top.is_finite() {
             return Err(SimError::Stock("the solid has no material inside the stock's box".into()));
@@ -1187,41 +1314,44 @@ impl DexelStock {
     }
 }
 
+/// [`subtract`] with no way round making a new list.
+#[cfg(test)]
+fn subtract_plain(col: &mut Column, cut: &mut [(f64, f64)]) -> f64 {
+    if col.is_empty() || cut.is_empty() {
+        return 0.0;
+    }
+    cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let before: f64 = col.iter().map(|(a, b)| b - a).sum();
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(col.len() + 1);
+    for &(a, b) in col.iter() {
+        let mut lo = a;
+        for &(c0, c1) in cut.iter() {
+            if c1 <= lo || c0 >= b {
+                continue;
+            }
+            if c0 > lo {
+                out.push((lo, c0));
+            }
+            lo = lo.max(c1);
+            if lo >= b {
+                break;
+            }
+        }
+        if lo < b {
+            out.push((lo, b));
+        }
+    }
+    let after: f64 = out.iter().map(|(a, b)| b - a).sum();
+    *col = out.into();
+    (before - after).max(0.0)
+}
+
 /// [`DexelStock::cut_span`] as it was before columns out of the flutes' reach were passed over
 /// and cuts missing a column left it untouched: every column of the span's box cut in full. The
 /// tests hold the two to the same stock, column for column.
 #[cfg(test)]
 impl DexelStock {
     pub(crate) fn cut_span_plain(&mut self, cutter: &Cutter, span: &Span) -> f64 {
-        fn plain(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
-            if col.is_empty() || cut.is_empty() {
-                return 0.0;
-            }
-            cut.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let before: f64 = col.iter().map(|(a, b)| b - a).sum();
-            let mut out: Vec<(f64, f64)> = Vec::with_capacity(col.len() + 1);
-            for &(a, b) in col.iter() {
-                let mut lo = a;
-                for &(c0, c1) in cut.iter() {
-                    if c1 <= lo || c0 >= b {
-                        continue;
-                    }
-                    if c0 > lo {
-                        out.push((lo, c0));
-                    }
-                    lo = lo.max(c1);
-                    if lo >= b {
-                        break;
-                    }
-                }
-                if lo < b {
-                    out.push((lo, b));
-                }
-            }
-            let after: f64 = out.iter().map(|(a, b)| b - a).sum();
-            *col = out;
-            (before - after).max(0.0)
-        }
         let vertical = span.fixed_axis() && (span.axis_from - Vec3::Z).len2() < 1e-18 && cutter.flutes_widen();
         if !vertical {
             return self.cut_span(cutter, span);
@@ -1278,10 +1408,55 @@ impl DexelStock {
                 }
                 let z_high = a.z.max(b.z) + flute;
                 if let Some(col) = self.columns.get_mut(j * self.nx + i) {
-                    removed += plain(col, &mut [(z_low, z_high)]);
+                    removed += subtract_plain(col, &mut [(z_low, z_high)]);
                 }
             }
         }
         removed * self.cell * self.cell
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn a_column_cut_in_place_is_the_column_made_again_bit_for_bit() {
+        // A repeatable run of numbers on a coarse grid, so ends often meet.
+        let mut seed = 20_261_223_u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let mut seen = [0; 3];
+        for _ in 0..20_000 {
+            let mut col: Column = match next(4) {
+                0 => vec![(0.1, 0.7), (0.9, 2.3)],
+                1 => Vec::new(),
+                _ => vec![(0.1 * next(5) as f64, 1.3 + 0.1 * next(9) as f64)],
+            }
+            .into();
+            let mut plain = col.clone();
+            for _ in 0..4 {
+                let mut cut: Vec<(f64, f64)> = (0..next(3) + 1).map(|_| (0.1 * next(24) as f64, 0.1 * next(24) as f64)).filter(|(a, b)| a <= b).collect();
+                let (a, b) = (subtract(&mut col, &mut cut.clone()), subtract_plain(&mut plain, &mut cut));
+                assert_eq!(a.to_bits(), b.to_bits(), "{col:?} {plain:?}");
+                let bits = |c: &Column| c.iter().map(|(a, b)| (a.to_bits(), b.to_bits())).collect::<Vec<_>>();
+                assert_eq!(bits(&col), bits(&plain));
+                seen[col.len().min(2)] += 1;
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 1000), "{seen:?}");
+    }
+
+    #[test]
+    fn a_column_is_written_and_read_as_its_list() {
+        for list in [vec![], vec![(1.0, 2.0)], vec![(1.0, 2.0), (3.0, 4.0)]] {
+            let column = Column::from(list.clone());
+            let text = serde_json::to_string(&column).unwrap();
+            assert_eq!(text, serde_json::to_string(&list).unwrap());
+            assert!(serde_json::from_str::<Column>(&text).unwrap() == column);
+            assert_eq!(column.held() > 0, list.len() > 1, "one interval needs nothing more");
+        }
     }
 }

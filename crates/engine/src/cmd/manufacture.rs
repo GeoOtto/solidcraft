@@ -732,6 +732,7 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "too many setups"));
     }
     let (mut setup, was) = made_setup(CMD, s, r)?;
+    super::manufacture_soft_jaws::remember(&mut setup, s);
     if let Some(m) = setup.machine.clone() {
         super::manufacture_machines::ensure(CMD, s, &m)?;
     }
@@ -826,6 +827,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     // A new setup runs in the work offset of the vise holding its stock, when it has one.
     let was = setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
+    super::manufacture_on_machine::settle(s, &mut setup, None);
     Ok((setup, was))
 }
 
@@ -849,8 +851,12 @@ fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
 fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
+    let holds = r.workholding.is_some();
     let feeds_folder = r.feeds_folder.clone();
     let (i, mut setup, was) = updated_setup(CMD, s, r)?;
+    if holds {
+        super::manufacture_soft_jaws::remember(&mut setup, s);
+    }
     let said = offset_changed(&setup, was);
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
@@ -975,6 +981,8 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     match r.workholding {
         Some(v) => {
             setup.workholding = read_workholding(cmd, v, &setup.stock)?;
+            // What its soft jaws were set to stays until the setup is saved.
+            super::manufacture_soft_jaws::keep_set_to(&mut setup.workholding, &before.workholding);
             // Another vise holding the stock, or the holding vise given another offset: the
             // setup runs in that offset. Left alone otherwise, so a typed offset stays (and is
             // said, not red, when it differs).
@@ -988,8 +996,12 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     }
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
     // A typed place is for the zero this call leaves, so it goes in after any zero move.
-    if let Some(place) = offset_place(cmd, r.offset_place.as_ref())? {
-        setup.offset_place = place;
+    match offset_place(cmd, r.offset_place.as_ref())? {
+        Some(place) => {
+            setup.offset_place = place;
+            super::manufacture_on_machine::settle(s, &mut setup, None);
+        }
+        None => super::manufacture_on_machine::settle(s, &mut setup, Some(&before)),
     }
     if let Some(avoid) = fixture_avoid(cmd, r.fixture_avoid.as_ref())? {
         setup.fixture_avoid = avoid;
@@ -1010,8 +1022,13 @@ fn fixture_avoid(cmd: &str, p: Option<&FixtureAvoidParams>) -> Result<Option<Opt
 
 fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
     let Some(p) = p else { return Ok(None) };
-    let Some(at) = p.at else { return Ok(Some(None)) };
-    let place = model::OffsetPlace { at, from: model::OffsetFrom::Typed };
+    let place = match (p.at, &p.fixture, p.mount) {
+        // `at` is worked out by `settle`, once the setup stands as this call leaves it.
+        (None, Some(use_id), Some(mount)) => model::OffsetPlace { at: mount, from: model::OffsetFrom::Fixture { use_id: use_id.clone(), mount } },
+        (Some(at), None, None) => model::OffsetPlace { at, from: model::OffsetFrom::Typed },
+        (None, None, None) => return Ok(Some(None)),
+        _ => return Err(bad(cmd, "`offset_place` takes either `at`, or `fixture` and `mount`")),
+    };
     mfg::check_offset_place(Some(&place)).map_err(|e| bad(cmd, format!("`offset_place.at`: {e}")))?;
     Ok(Some(Some(place)))
 }
@@ -1037,8 +1054,11 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The setup's fixtures must still hold the new stock.
     mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
-    let id = setup.id.clone();
-    manufacture(s).setups[i].stock = stock;
+    // The fixtures hold the new stock elsewhere, so zero is elsewhere on the machine.
+    let mut fitted = Setup { stock, ..setup.clone() };
+    super::manufacture_on_machine::settle(s, &mut fitted, None);
+    let id = fitted.id.clone();
+    manufacture(s).setups[i] = fitted;
     Ok(json!({ "setup": id }))
 }
 
@@ -1076,6 +1096,28 @@ fn command_kind(v: &Value) -> Value {
         && o.get("strategy").and_then(Value::as_str) == Some("chamfer2d")
     {
         o.entry("past_model").or_insert(Value::Bool(true));
+    }
+    v
+}
+
+/// The kind a new operation is given in a command, with what the form starts a new one with where
+/// the command leaves it out: a 3D Adaptive cuts only the stock left (`rest`: George's rule of
+/// 2026-12-06, for 3D only; a scripted one roughed stock that was already gone, 2026-12-23), and a
+/// Parallel or Steep and Shallow passes over holes not drilled yet. A saved file, and a command
+/// that changes an operation, read them off (Verify Vera, 2026-12-23).
+fn new_kind(v: &Value) -> Value {
+    let mut v = v.clone();
+    let strategy = match v.get("strategy") {
+        Some(Value::Object(_)) => v.get_mut("strategy"),
+        _ => Some(&mut v),
+    };
+    if let Some(Value::Object(o)) = strategy {
+        let on = match o.get("strategy").and_then(Value::as_str) {
+            Some("adaptive3d") => "rest",
+            Some("parallel3d" | "steep_shallow3d") => "cover_undrilled",
+            _ => return v,
+        };
+        o.entry(on).or_insert(Value::Bool(true));
     }
     v
 }
@@ -1232,7 +1274,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if s.doc.manufacture.setups[si].operations.len() >= mfg::MAX_OPERATIONS {
         return Err(bad(cmd, "too many operations in this setup"));
     }
-    let kind = read_kind(cmd, &r.kind)?;
+    let kind = read_kind(cmd, &new_kind(&r.kind))?;
     // A Manual NC entry has no tool, speeds, feeds or coolant (plan "Manual NC"); `check_operation`
     // refuses any given to it by name.
     let manual = matches!(
@@ -1285,6 +1327,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         imported: None,
         fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
         fixtures_ignored: r.fixtures_ignored,
+        speed_up_light_cuts: r.speed_up_light_cuts.unwrap_or(true),
     };
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
@@ -1319,7 +1362,10 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         op.name = check_name(CMD, name)?;
     }
     if let Some(t) = &r.tool {
-        s.doc.manufacture.tool(t).ok_or_else(|| bad(CMD, format!("no tool {t:?} in the program")))?;
+        let new = s.doc.manufacture.tool(t).ok_or_else(|| bad(CMD, format!("no tool {t:?} in the program")))?;
+        if let Some(old) = s.doc.manufacture.tool(&op.tool) {
+            op.kind.tool_diameter_changed(old.diameter, new.diameter);
+        }
         op.tool = t.clone();
     }
     if let Some(v) = &r.kind {
@@ -1363,6 +1409,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = r.fixtures_ignored {
         op.fixtures_ignored = v;
+    }
+    if let Some(v) = r.speed_up_light_cuts {
+        op.speed_up_light_cuts = v;
     }
     if !r.clear_import_gaps.is_empty() {
         let imported =
@@ -1557,12 +1606,23 @@ fn add_tools(cmd: &str, s: &mut Session, values: Vec<Value>) -> Result<Value> {
     let added = tools.len() - replaced;
     let m = manufacture(s);
     for t in tools {
-        match m.tools.iter_mut().find(|x| x.id == t.id) {
-            Some(slot) => *slot = t,
-            None => m.tools.push(t),
+        if let Some(t) = replace_tool(m, t) {
+            m.tools.push(t);
         }
     }
     Ok(json!({ "added": added, "replaced": replaced }))
+}
+
+/// Puts `t` in place of the job's tool with its id, and what its operations hold as lengths
+/// worked out from the tool's diameter follows it. Handed back when the job has no such tool.
+pub(super) fn replace_tool(m: &mut Manufacture, t: Tool) -> Option<Tool> {
+    let Some(slot) = m.tools.iter_mut().find(|x| x.id == t.id) else { return Some(t) };
+    let (id, new) = (t.id.clone(), t.diameter);
+    let old = std::mem::replace(slot, t).diameter;
+    for op in m.setups.iter_mut().flat_map(|su| &mut su.operations).filter(|o| o.tool == id) {
+        op.kind.tool_diameter_changed(old, new);
+    }
+    None
 }
 
 fn tool_remove(s: &mut Session, p: &Value) -> Result<Value> {

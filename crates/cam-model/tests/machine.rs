@@ -1,6 +1,8 @@
 //! Machine bodies: old files still read, and `check_bodies` refuses what a simulation can't use.
 
-use solidcraft_cam_model::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, check_bodies};
+use solidcraft_cam_model::{
+    Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop, check_bodies,
+};
 
 fn axis(address: char, model: Option<&str>) -> Axis {
     Axis {
@@ -48,6 +50,8 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         proshop_resources: vec![],
         tool_library: None,
         tool_setter: None,
+        timing: Default::default(),
+        table: None,
         post_defaults: Default::default(),
         home_centre: None,
     }
@@ -117,6 +121,18 @@ fn a_tool_setter_is_saved_only_when_known() {
 }
 
 #[test]
+fn a_machines_times_are_saved_only_when_known() {
+    let mut m = machine(vec![platter()]);
+    let v = serde_json::to_value(&m).unwrap();
+    assert!(v.get("timing").is_none());
+    assert!(serde_json::from_value::<Machine>(v).unwrap().timing.is_empty());
+    m.timing.tool_change_s = Some(1.6);
+    let v = serde_json::to_value(&m).unwrap();
+    assert_eq!(v["timing"], serde_json::json!({"tool_change_s": 1.6}));
+    assert_eq!(serde_json::from_value::<Machine>(v).unwrap(), m);
+}
+
+#[test]
 fn bodies_round_trip() {
     let m = machine(vec![platter()]);
     let back: Machine = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
@@ -148,4 +164,30 @@ fn check_bodies_refuses_what_a_simulation_cannot_use() {
     let mut ok = machine(vec![platter()]);
     ok.models[0].shape = BodyShape::File { path: "machines/umc.step".into(), sha256: Some("ab".repeat(32)), component: Some("Platter".into()) };
     assert!(check_bodies(&ok).is_ok());
+}
+
+#[test]
+fn a_table_round_trips_an_old_file_has_none_and_a_bad_one_is_refused() {
+    let mut m = machine(vec![platter()]);
+    let old = serde_json::to_value(&m).unwrap();
+    assert!(old.get("table").is_none(), "left out of the file while it is not known");
+    assert_eq!(serde_json::from_value::<Machine>(old).unwrap().table, None);
+    let good = TableTop { middle: [-381.0, -203.2, -609.6], size: [914.4, 355.6], round: false, measured: true, source: "Haas".into() };
+    m.table = Some(good.clone());
+    let back: Machine = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert_eq!(back.table, m.table);
+    assert!(check_bodies(&m).is_ok());
+    // A table with only its place and size is not measured.
+    let bare: TableTop = serde_json::from_value(serde_json::json!({"middle": [0.0, 0.0, 0.0], "size": [1.0, 1.0]})).unwrap();
+    assert!(!bare.measured && !bare.round);
+    for (middle, size) in [
+        ([f64::NAN, 0.0, 0.0], [900.0, 350.0]),
+        ([0.0, 0.0, -TABLE_TOP_MAX * 2.0], [900.0, 350.0]),
+        ([0.0; 3], [0.0, 350.0]),
+        ([0.0; 3], [900.0, -1.0]),
+        ([0.0; 3], [f64::INFINITY, 350.0]),
+    ] {
+        m.table = Some(TableTop { middle, size, ..good.clone() });
+        assert!(check_bodies(&m).is_err(), "{middle:?} {size:?}");
+    }
 }

@@ -5,6 +5,7 @@
 //! `cam.fixtures.station_from_holes`).
 
 use solidcraft_cam_model::{Frame, Seat};
+use solidcraft_math::prelude::*;
 use solidcraft_math::{Vec3, Vec3Geom};
 
 /// How far from square two faces, or a hole's axis and its top face, may be: 0.5°.
@@ -87,7 +88,7 @@ fn corners(f: &FlatFace, what: &str) -> Result<Vec<Vec3>, String> {
 
 /// The sine of [`SQUARE_TOL_DEG`].
 fn square_tol() -> f64 {
-    SQUARE_TOL_DEG.to_radians().sin()
+    SQUARE_TOL_DEG.to_radians().det_sin()
 }
 
 /// The seat from the fixed jaw's clamping face and the jaw floor (or the parallel rest), both flat.
@@ -182,7 +183,7 @@ pub fn model_opening(jaw: &FlatFace, moving: &FlatFace) -> Result<f64, String> {
     let nm = unit(moving.normal, "the moving jaw face's normal")?;
     let pj = point(jaw.point, "the jaw face")?;
     let pm = point(moving.point, "the moving jaw's face")?;
-    if nj.dot(nm) > -SQUARE_TOL_DEG.to_radians().cos() {
+    if nj.dot(nm) > -SQUARE_TOL_DEG.to_radians().det_cos() {
         return Err(format!("the moving jaw's face must face the fixed jaw's face (within {SQUARE_TOL_DEG}°)"));
     }
     let gap = (pm - pj).dot(nj);
@@ -238,6 +239,87 @@ pub fn station_from_holes(top: &FlatFace, holes: &[HoleAxis]) -> Result<StationF
         }
     }
     Ok(StationFound { frame: Frame { origin: arr(mid), x_axis: arr(x), z_axis: arr(z) }, centres: centres.into_iter().map(arr).collect(), warnings })
+}
+
+/// Where a joint point goes on a face: a frame on the face (its Z the face's `normal`, its X
+/// `toward` laid on the face, or the next axis round where that stands square to it) at `middle`
+/// brought onto the face through `on`, and how far `on` is from there along its X and Y.
+///
+/// # Errors
+/// A point, normal or direction that is not finite, or no direction to lay X along.
+pub fn joint_on_face(on: [f64; 3], normal: [f64; 3], middle: [f64; 3], toward: &Frame) -> Result<(Frame, [f64; 2]), String> {
+    let z = unit(normal, "the face's normal")?;
+    let on = point(on, "the point")?;
+    let middle = point(middle, "the face's middle")?;
+    let (ex, ez) = (unit(toward.x_axis, "X")?, unit(toward.z_axis, "Z")?);
+    let lay = |d: Vec3| (d - z * d.dot(z)).normalized().filter(|x| x.dot(d) > 0.5);
+    let x = lay(ex).or_else(|| lay(ez.cross(ex))).ok_or_else(|| "the face has no direction to lay X along".to_string())?;
+    let origin = middle + z * (on - middle).dot(z);
+    let off = on - origin;
+    Ok((Frame { origin: arr(origin), x_axis: arr(x), z_axis: arr(z) }, [off.dot(x), off.dot(z.cross(x))]))
+}
+
+/// Where a joint point goes at a hole (or stud): the middle of the end of its round face that
+/// looks back along `seen` (the way the person looked), Z out of it, X `toward`'s as in
+/// [`joint_on_face`]. `ends` are the face's corners; with none, `on` stands in for its end.
+///
+/// # Errors
+/// As [`joint_on_face`].
+pub fn joint_at_hole(hole: &HoleAxis, ends: &[[f64; 3]], on: [f64; 3], seen: [f64; 3], toward: &Frame) -> Result<Frame, String> {
+    let a = unit(hole.axis, "the hole's axis")?;
+    let z = if a.dot(unit(seen, "the view")?) > 0.0 { -a } else { a };
+    let o = point(hole.origin, "the hole")?;
+    let up = |p: &[f64; 3]| (v(*p) - o).dot(z);
+    let end = arr(o + z * ends.iter().map(up).max_by(f64::total_cmp).unwrap_or_else(|| up(&on)));
+    joint_on_face(end, arr(z), end, toward).map(|(frame, _)| frame)
+}
+
+/// Whether a click at `on`, looking along `seen`, went down the hole about `hole` to what is at the
+/// bottom of its round face (a counterbore's floor, a drill point): inside its radius, with the
+/// round face (`ends` are its corners) between there and the person. A click on top of a round
+/// boss, or beside a stud, is neither.
+#[must_use]
+pub fn went_down_hole(hole: &HoleAxis, radius: f64, ends: &[[f64; 3]], on: [f64; 3], seen: [f64; 3]) -> bool {
+    let (Ok(a), Ok(seen), Ok(o), Ok(on)) = (unit(hole.axis, "axis"), unit(seen, "view"), point(hole.origin, "hole"), point(on, "click")) else {
+        return false;
+    };
+    let z = if a.dot(seen) > 0.0 { -a } else { a };
+    let from = on - o;
+    let up = from.dot(z);
+    let mid = |p: &[f64; 3]| (v(*p) - o).dot(z);
+    let (low, high) = ends.iter().map(mid).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), u| (l.min(u), h.max(u)));
+    from.dist(z * up) < radius && low < high && up < (low + high) / 2.0
+}
+
+/// Whether two round faces are of one round: the same axis and radius.
+#[must_use]
+pub fn same_round(a: (&HoleAxis, f64), b: (&HoleAxis, f64)) -> bool {
+    let (Ok(z), Ok(z2)) = (unit(a.0.axis, "axis"), unit(b.0.axis, "axis")) else { return false };
+    let by = v(b.0.origin) - v(a.0.origin);
+    z.cross(z2).len() < 1e-9 && (a.1 - b.1).abs() < 1e-6 && (by - z * by.dot(z)).len() < 1e-6
+}
+
+/// Whether round faces about one axis go all the way round it, as a hole or stud does and a
+/// rounded corner or a slot's end does not. `edges` are the two ends of each edge they share with
+/// other faces: one running along the axis is where the round stops.
+#[must_use]
+pub fn goes_round(hole: &HoleAxis, edges: &[[[f64; 3]; 2]]) -> bool {
+    let Ok(z) = unit(hole.axis, "axis") else { return false };
+    edges.iter().all(|[a, b]| {
+        let by = v(*b) - v(*a);
+        let along = by.dot(z);
+        !(along.abs() > ALONG_TOL && (by - z * along).len() < ALONG_TOL)
+    })
+}
+
+/// How near an edge's ends must be to one line along the axis to run along it, mm.
+const ALONG_TOL: f64 = 1e-4;
+
+/// `frame` moved `by` along its own X and Y.
+#[must_use]
+pub fn moved_on_face(frame: &Frame, by: [f64; 2]) -> Frame {
+    let (x, z) = (v(frame.x_axis), v(frame.z_axis));
+    Frame { origin: arr(v(frame.origin) + x * by[0] + z.cross(x) * by[1]), ..*frame }
 }
 
 /// Four points are a rectangle's corners in some order: for one pairing into diagonals, the

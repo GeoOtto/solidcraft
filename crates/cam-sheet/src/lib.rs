@@ -20,13 +20,14 @@ pub mod job;
 pub mod motion;
 pub mod naming;
 pub mod pictures;
+pub mod tries;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath,
-    Vec3, WorkOffset,
+    Compensation, Coolant, Finding, FindingKind, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
+    Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
 pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
@@ -127,6 +128,9 @@ pub struct Program {
     /// The program's comment (the text the post puts after the O number).
     #[serde(default)]
     pub comment: Option<String>,
+    /// The try's mark (`R2`) while the program is being proven; left out on every other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_mark: Option<String>,
 }
 
 /// An axis-aligned box in a setup's WCS, mm.
@@ -191,6 +195,16 @@ pub struct SheetFixture {
     pub offset: Option<String>,
 }
 
+/// What the time worked out from the toolpaths alone does not count (before a program is posted).
+const TOOLPATH_TIME_LEAVES_OUT: [&str; 6] = [
+    "speeding up and slowing down",
+    "tool changes and spindle starts",
+    "moves between home and the part",
+    "table turns",
+    "probing cycles and engraved text",
+    "program stops",
+];
+
 /// What a caller adds to a setup that only the model or the screen knows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetupExtras {
@@ -205,6 +219,8 @@ pub struct SetupExtras {
     /// What placing the workholding found that the machinist must know before loading (jaws
     /// picked for the stock, jaws wanted but missing); shown with the setup's own findings.
     pub placement_findings: Vec<SetupFinding>,
+    /// The posted program's time on the machine, when one was posted and could be read back.
+    pub program_time: Option<NcTime>,
 }
 
 /// One setup (one clamping of the part).
@@ -252,8 +268,17 @@ pub struct SheetSetup {
     pub feed_time: f64,
     /// Time at rapid, s, from the machine's rapid rate; `None` when no machine is known.
     pub rapid_time: Option<f64>,
-    /// `feed_time + rapid_time`; tool changes are not counted. `None` without a rapid time.
+    /// The posted program's time on the machine (`program_time`) when there is one, else
+    /// `feed_time + rapid_time`, `None` without a rapid time. Never the whole time: what it does
+    /// not count is in `cycle_time_leaves_out`, to be shown with it.
     pub cycle_time: Option<f64>,
+    /// What `cycle_time` does not count, in plain words. Never empty.
+    #[serde(default)]
+    pub cycle_time_leaves_out: Vec<String>,
+    /// The posted program's time by operation and by what the machine is doing. Left out before
+    /// a program is posted, or for a control whose programs are not read back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_time: Option<NcTime>,
     pub tool_changes: u32,
     /// A picture of the setup written beside this file (a file name, no folder), when there is one.
     pub picture: Option<String>,
@@ -520,7 +545,15 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         rapid_distance: total.rapid_distance,
         feed_time: total.feed_time,
         rapid_time,
-        cycle_time: rapid_time.map(|r| r + total.feed_time),
+        cycle_time: match &extras.program_time {
+            Some(t) => Some(t.total.total_s()),
+            None => rapid_time.map(|r| r + total.feed_time),
+        },
+        cycle_time_leaves_out: match &extras.program_time {
+            Some(t) => t.not_timed.iter().map(NotTimed::words).collect(),
+            None => TOOLPATH_TIME_LEAVES_OUT.iter().map(|w| (*w).to_string()).collect(),
+        },
+        program_time: extras.program_time,
         tool_changes,
         picture: extras.picture,
         plan_picture: extras.plan_picture,
@@ -592,6 +625,25 @@ fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: SheetUnits) -> 
     out
 }
 
+/// What is said about soft jaws cut to the part, in shop words.
+fn soft_jaws(what: &SoftJawNote, units: SheetUnits) -> String {
+    let len = |mm: f64| length(mm, units, true);
+    match what {
+        SoftJawNote::FinishedPart => "cut to the finished part; leave room for any material still on it in this setup".into(),
+        SoftJawNote::NotStraightDown { why } => {
+            format!("the pocket follows the part's own shape and may be undercut; it could not be carried straight up ({why})")
+        }
+        SoftJawNote::PartChanged => "the part changed since these jaws were set; check the real jaws".into(),
+        SoftJawNote::HoldsNothing => "not cut here: this fixture holds no stock in this setup".into(),
+        SoftJawNote::ThinBehind { jaw, left } if *left <= 0.0 => format!("the pocket goes right through {jaw}: use a thicker blank"),
+        SoftJawNote::ThinBehind { jaw, left } => format!("only {} of {jaw} is left behind the pocket", len(*left)),
+        SoftJawNote::TooFarIn { into, width } => {
+            format!("the part goes {} into each jaw, but it is only {} wide: the jaws meet", len(*into), len(*width))
+        }
+        SoftJawNote::NotReached { jaw } => format!("the part does not reach {jaw}, so nothing is cut out of it"),
+    }
+}
+
 /// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
 /// an unknown one as a plain warning.
 pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFinding {
@@ -624,12 +676,20 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::StockHeldTwice { fixture, first } => {
             ("stock_held_twice", format!("Fixture {fixture} holds the same stock as {first}: give it a place on the table, or take it out"))
         }
+        SetupFinding::PlaceGuessed { fixture } => (
+            "place_guessed",
+            format!("Nothing on {fixture} holds the stock yet: its place is a guess until a vise is on it or its place is typed"),
+        ),
         SetupFinding::FixtureTwiceInTemplate { fixture } => {
             ("fixture_twice_in_template", format!("The setup's template named fixture {fixture} twice: the setup was made with the first only"))
         }
         SetupFinding::ZeroNotFromTemplate { why } => {
             ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
         }
+        SetupFinding::OffsetPlaceDropped { why } => (
+            "offset_place_dropped",
+            format!("Where the work offset sits on the machine was cleared ({why}): set it again if you want it checked there"),
+        ),
         SetupFinding::PreOpMissing { pre_op } => {
             ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
         }
@@ -652,6 +712,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
                 length(*stock, units, true)
             ),
         ),
+        SetupFinding::SoftJaws { fixture, what } => ("soft_jaws", format!("{fixture}, soft jaws: {}", soft_jaws(what, units))),
         SetupFinding::OffsetDiffersFromFixture { fixture, fixture_offset, setup_offset } => (
             "offset_differs_from_fixture",
             format!(
@@ -834,6 +895,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
                 length(*width, units, true),
                 length(*modelled, units, true)
             ),
+        ),
+        FindingKind::HoleNotOpen { stands } => (
+            "hole_not_open",
+            format!("Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first", length(*stands, units, true)),
         ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::FixtureBlocked { fixture, length: run } => {
