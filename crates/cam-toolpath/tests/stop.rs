@@ -242,7 +242,7 @@ fn of_regions() -> Geometry {
 #[test]
 fn face_hears_stop() {
     let small = Passes { stepover: 0.01 * IN, stepdown: 0.01 * IN, ..passes() };
-    both("face", Strategy::Face { passes: small }, &mill(), &Geometry::default());
+    both("face", Strategy::Face { passes: small, ends: None }, &mill(), &Geometry::default());
 }
 
 #[test]

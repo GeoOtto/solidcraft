@@ -26,7 +26,7 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
-    EdgeProfile, Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate,
+    EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate,
     Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -523,6 +523,10 @@ pub struct OperationForm {
     /// form shows them (Fern).
     pub chamfer_profile: EdgeProfile,
     pub chamfer_cusp: f64,
+    /// Face: the passes' run past the stock and the arcs at their ends, as the operation holds
+    /// them (`None`: worked out from the tool), and the diameter of the tool they were for.
+    pub face_ends: Option<FaceEnds>,
+    face_ends_tool: f64,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -918,6 +922,8 @@ impl OperationForm {
             tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
+            face_ends: None,
+            face_ends_tool: 0.0,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -1066,6 +1072,22 @@ impl OperationForm {
         self
     }
 
+    /// The ends a new facing operation is saved with: the shop's run-out and arc for its tool,
+    /// worked out when it is saved so they follow a change of tool. `None` for a saved operation
+    /// (it keeps what it has) and with no shop file (the strategy's own numbers, the same ones).
+    fn new_face_ends(&self, doc: &Document) -> Option<FaceEnds> {
+        let shop = self.shop.as_ref().filter(|_| self.editing.is_none())?;
+        let tool = doc.manufacture.tool(&self.tool)?;
+        Some(FaceEnds::of(tool.diameter, shop.face_run_out, shop.face_arc_of_diameter))
+    }
+
+    /// The ends a facing operation is saved with: what it holds, keeping its run past the stock
+    /// and its share of an arc when the form's tool is another size, else [`Self::new_face_ends`].
+    fn saved_face_ends(&self, doc: &Document) -> Option<FaceEnds> {
+        let Some(ends) = self.face_ends else { return self.new_face_ends(doc) };
+        Some(doc.manufacture.tool(&self.tool).map_or(ends, |t| ends.for_another_tool(self.face_ends_tool, t.diameter)))
+    }
+
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
     fn lead_share(&self) -> f64 {
         self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
@@ -1106,6 +1128,7 @@ impl OperationForm {
             Some((choice, s)) => {
                 form.strategy = choice;
                 form.read_strategy(doc, s);
+                form.face_ends_tool = p.tool(&o.tool).map_or(0.0, |t| t.diameter);
             }
             None => {
                 form.kept_kind = Some(o.kind.clone());
@@ -1135,7 +1158,10 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes } => self.read_passes(doc, passes),
+            Strategy::Face { passes, ends } => {
+                self.face_ends = *ends;
+                self.read_passes(doc, passes);
+            }
             Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
@@ -1830,7 +1856,7 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()? },
+            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.saved_face_ends(doc) },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))

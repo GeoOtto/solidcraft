@@ -476,7 +476,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         leads: Some(Leads::for_tool(d)),
     };
     let strategy = match r.kind {
-        RebuildKind::Face => Strategy::Face { passes },
+        RebuildKind::Face => Strategy::Face { passes, ends: None },
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
