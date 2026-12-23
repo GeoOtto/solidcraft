@@ -1136,9 +1136,11 @@ fn time_lines(app: &SolveApp, ui: &mut egui::Ui, setup: &str, time: &PostedTime)
     let found = app.session.doc.manufacture.setup(setup);
     ui_kit::section(ui, "cam_output_times", tr!("manufacture.output.time_by_operation"), false, |ui| {
         for (id, parts) in &time.operations {
-            // An operation renamed or deleted since the post keeps its line.
-            let name = found.and_then(|s| s.operations.iter().find(|o| o.id == *id)).map_or(id.as_str(), |o| o.name.as_str());
-            ui_kit::status_line(ui, &operation_time_line(name, parts), ui_kit::StatusTone::Dim);
+            // An operation deleted since the post keeps its line.
+            let name = found
+                .and_then(|s| s.operations.iter().find(|o| o.id == *id))
+                .map_or_else(|| tr!("manufacture.output.deleted_operation").to_string(), |o| o.name.clone());
+            ui_kit::status_line(ui, &operation_time_line(&name, parts), ui_kit::StatusTone::Dim);
         }
     });
 }
