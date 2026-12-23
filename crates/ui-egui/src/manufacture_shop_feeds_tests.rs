@@ -58,9 +58,8 @@ fn app_with(tool: Value) -> (SolveApp, String, Tool) {
 }
 
 fn mill() -> Value {
-    json!({"id": "half", "number": 1, "length_offset": 1, "diameter_offset": 1, "description": "", "kind": "flat_end_mill",
-        "diameter": 12.7, "corner_radius": 0.0,
-        "flute_length": 25.4, "body_length": 50.8, "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "material": "carbide", "coolant": "flood"})
+    json!({"id": "half", "number": 1, "length_offset": 1, "diameter_offset": 1, "description": "", "kind": "flat_end_mill", "diameter": 12.7, "corner_radius": 0.0,
+        "flute_length": 25.4, "shoulder_length": 25.4, "body_length": 50.8, "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "material": "carbide", "coolant": "flood"})
 }
 
 fn table() -> Value {

@@ -252,13 +252,11 @@ pub(crate) fn rows(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm)
     } else {
         tr!("ui.cam_op_faces_picked", count = &o.picks.len().to_string()).to_string()
     };
-    ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what);
+    let how = if o.on == STOCK { tr!("ui.cam_op_probe_stock_how") } else { tr!("ui.cam_op_probe_fixture_how") };
+    tip(ui, how, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
     let none = o.on == FIXTURE && setup.is_some_and(|s| s.workholding.is_empty() && s.fixture_bodies.is_empty());
     if none {
         ui_kit::status_line(ui, tr!("ui.cam_op_probe_no_fixture"), ui_kit::StatusTone::Warning);
-    } else {
-        let how = if o.on == STOCK { tr!("ui.cam_op_probe_stock_how") } else { tr!("ui.cam_op_probe_fixture_how") };
-        ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
     }
     let (mut hover, mut out) = (None, None);
     for (i, pick) in o.picks.iter().enumerate() {
