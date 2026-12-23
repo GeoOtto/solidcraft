@@ -807,7 +807,8 @@ fn two_arcs(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Option<Vec<Seg2>> {
     let v = b - a;
     let both = da + db;
     let apart = 2.0 * (1.0 - da.dot(db));
-    let d = if apart.abs() < 1e-9 { v.dot(v) / (4.0 * v.dot(db)) } else { ((v.dot(both).powi(2) + apart * v.dot(v)).sqrt() - v.dot(both)) / apart };
+    let d =
+        if apart.abs() < 1e-9 { v.dot(v) / (4.0 * v.dot(db)) } else { ((v.dot(both).det_powi(2) + apart * v.dot(v)).sqrt() - v.dot(both)) / apart };
     if !(d.is_finite() && d > TOL) {
         return None;
     }
@@ -821,7 +822,7 @@ fn two_arcs(a: Vec2, da: Vec2, b: Vec2, db: Vec2) -> Option<Vec<Seg2>> {
         }
         let signed = c.dot(c) / (2.0 * off);
         let center = p + n * signed;
-        Seg2::Arc { center, radius: signed.abs(), start: (p - center).angle(), sweep: 2.0 * dir.cross(c).atan2(dir.dot(c)) }
+        Seg2::Arc { center, radius: signed.abs(), start: (p - center).angle(), sweep: 2.0 * dir.cross(c).det_atan2(dir.dot(c)) }
     };
     let one = arc(a, da, m);
     let two = arc(m, one.end_tangent().normalized()?, b);
