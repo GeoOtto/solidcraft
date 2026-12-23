@@ -62,8 +62,8 @@ pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
     let Some((first, _)) = over.first() else { return Vec::new() };
     let most = over.iter().map(|(_, d)| *d).fold(0.0, f64::max);
     let text = match over.len() {
-        1 => "Starts {} above the hole's top: that much material still stands over it (a counterbore or face not cut yet)".to_string(),
-        n => format!("{n} holes start up to {{}} above their tops: that much material still stands over them (a counterbore or face not cut yet)"),
+        1 => "Starts {} above the hole's top: that much material may still stand over it (a counterbore or face not cut yet)".to_string(),
+        n => format!("{n} holes start up to {{}} above their tops: that much material may still stand over them (a counterbore or face not cut yet)"),
     };
     vec![Finding { at: [first.at.x, first.at.y, first.top], kind: FindingKind::note(&text, &[most]) }]
 }

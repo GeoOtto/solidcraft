@@ -36,6 +36,23 @@ pub struct DexelStock {
 }
 
 impl DexelStock {
+    /// The grid and every column's material, bit for bit, as one number.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        for v in [self.x0, self.y0, self.cell, self.top] {
+            v.to_bits().hash(&mut h);
+        }
+        (self.nx, self.ny).hash(&mut h);
+        for column in &self.columns {
+            column.len().hash(&mut h);
+            for (lo, hi) in column {
+                (lo.to_bits(), hi.to_bits()).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     /// The stock of a setup at a grid of `cell` mm.
     ///
     /// # Errors

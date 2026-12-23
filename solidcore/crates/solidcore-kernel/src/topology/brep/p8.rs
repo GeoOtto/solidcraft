@@ -801,6 +801,7 @@ pub fn create_faces_with_curves(
             let mut f: Option<FaceId> = None;
 
             for jj in 0..n_edges {
+                k.check_real_cancelled(OP)?;
                 let slot = curve_total + jj;
                 let curve = curves_3d
                     .get_mut(slot)
@@ -836,6 +837,7 @@ pub fn create_faces_with_curves(
                         } else {
                             let mut found = None;
                             for &f1 in faces.iter().flatten() {
+                                k.check_real_cancelled(OP)?;
                                 let mut pc = PointClassification::<EntityRef>::new(tol);
                                 qf1::point_3d_classify(
                                     k,
@@ -936,6 +938,7 @@ pub fn create_faces_with_curves(
         p1::mark_loops_to_delete(b, &mut loops_to_delete, big_loop, 0)?;
 
         for &l in &loops_to_delete {
+            k.check_real_cancelled(OP)?;
             let face = loopuse::loop_face(b, l)?.ok_or_else(|| {
                 defect(
                     "a loop to delete has no face, though the marking walks loops through \
