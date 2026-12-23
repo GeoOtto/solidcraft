@@ -605,6 +605,15 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     let (after, beside) = as_made_and_shifted(&mut s, &setup, &drilled, [0.5, 0.0, 0.0]);
     assert!(after.hits.is_empty() && after.partly.is_empty(), "{after:?}");
     assert!(gouges(&beside) > 0, "half a millimetre off the hole: {beside:?}");
+    // With the tap switched off nothing threads the hole: red again, and not the kept answer.
+    let suppress = |s: &mut crate::Session, off: bool| {
+        let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+        m.setups.iter_mut().flat_map(|x| &mut x.operations).filter(|o| o.id == tapped).for_each(|o| o.suppressed = off);
+    };
+    suppress(&mut s, true);
+    let (off, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
+    assert!(gouges(&off) > 0, "the tap is suppressed: {off:?}");
+    suppress(&mut s, false);
     let (made, deeper) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -1.0]);
     assert!(made.hits.is_empty() && made.partly.is_empty() && made.unchecked.is_empty(), "{made:?}");
     assert!(gouges(&deeper) > 0, "a millimetre past the floor: {deeper:?}");
