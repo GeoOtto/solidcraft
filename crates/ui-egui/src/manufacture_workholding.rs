@@ -1079,10 +1079,10 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             }
         }
         if u.def.seat.is_some() {
-            let was = f.build.joining.is_some();
+            let was = f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
             back = joint::show_rows(ui, u, &mut f.build.joining);
             // The points to click are on its jaws: it has to be seen.
-            hidden &= was || f.build.joining.is_none();
+            hidden &= was || !f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
         }
         if let Some((_, why)) = hold_note.as_ref().filter(|(id, _)| id == u.use_id()) {
             ui_kit::text(ui, &tr!("ui.cam.fix_hold_failed", why = why), ui_kit::Text::Error("cam_fix_hold_failed"));
@@ -1187,6 +1187,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     if takes_stock {
         build::take_stock(f, &id);
     }
+    // (The stock moved into another vise, `hold`, really moves: the setup then takes that one's
+    // offset, as between vises placed by themselves.)
     if role && (was_joined || joint::holds(f)) {
         joint::keep_offset(f, main);
     }

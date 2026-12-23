@@ -534,13 +534,21 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
 
 /// Fills afresh every value the table filled in the operations of a setup whose material or
 /// machine changed; answers the operations that changed, and those that kept what they had because
-/// their checks refused the new values.
-pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -> (Vec<String>, Vec<String>) {
+/// their checks refused the new values. While the shop's folder can't be reached (`away`: the caller
+/// found it so, and it isn't looked at), only a `new_material` changes anything: for another machine
+/// alone nothing better is known than the shop's numbers (Verify Vera, 2026-12-23).
+pub(super) fn after_material(setup: &mut Setup, folder: &str, away: bool, new_material: bool, m: &Manufacture) -> (Vec<String>, Vec<String>) {
     let (mut changed, mut kept) = (Vec::new(), Vec::new());
     if setup.operations.iter().all(|o| o.feeds_filled.is_empty()) {
         return (changed, kept);
     }
-    let shop = Shop::kept(folder, true);
+    if away && !new_material {
+        return (changed, kept);
+    }
+    let shop = if away { Arc::new(Shop::read(folder, FolderIs::Unreachable)) } else { Shop::kept(folder, true) };
+    if shop.folder == FolderIs::Unreachable && !new_material {
+        return (changed, kept);
+    }
     for i in 0..setup.operations.len() {
         let Some(before) = setup.operations.get(i) else { break };
         let fields: Vec<FeedField> = before.feeds_filled.iter().map(|x| x.field).collect();

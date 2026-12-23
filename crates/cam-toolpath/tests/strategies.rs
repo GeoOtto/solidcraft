@@ -618,6 +618,62 @@ fn comp_at_the_control_on_a_strategy_without_leads_is_cut_as_computer_and_named(
     assert!(tp.control_profile.is_none());
 }
 
+/// The heights the tool rises to between one compensated span and the next (mm).
+fn lifts_between_spans(moves: &[Move]) -> Vec<f64> {
+    let spans = solidcraft_cam_model::compensation_spans(moves).unwrap();
+    spans.windows(2).map(|w| moves[w[0].lead_out..w[1].lead_in].iter().map(|m| m.to[2]).fold(f64::NEG_INFINITY, f64::max)).collect()
+}
+
+#[test]
+fn a_chamfer_with_comp_at_two_heights_or_on_a_modelled_chamfer_leads_each_loop() {
+    // Verify Vera (2026-12-23), in inches: a 2 x 2 plate at Z 0 with a boss 1 in across standing
+    // .400 over it, and a 2 x 2 plate whose edge has a .020 chamfer in the model. A .250 90
+    // degree chamfer mill, .010 wide, .040 tip offset, Wear.
+    const INCH: f64 = 25.4;
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 0.25 * INCH;
+    let chamfer = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 0.01 * INCH,
+        tip_offset: 0.04 * INCH,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        open_chain: false,
+    };
+    let plate = region(rect(-INCH, -INCH, INCH, INCH), vec![]);
+    let boss = region(circle(v(0.0, 0.0), 0.5 * INCH), vec![]);
+    let two = Geometry { regions: vec![plate.clone(), boss], region_tops: vec![0.0, 0.4 * INCH], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate], region_chamfers: vec![0.02 * INCH], top: Some(0.0), ..Default::default() };
+    // Each loop's depth: its own top, less the whole width and the tip offset.
+    for (what, geo, depths) in [("two heights", two, vec![0.35, -0.05]), ("modelled chamfer", modelled, vec![-0.07])] {
+        let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Wear), &t, &geo).unwrap();
+        assert!(!solidcraft_cam_model::comp_left_off(&tp.findings), "{what}: {:?}", tp.findings);
+        let spans = solidcraft_cam_model::compensation_spans(&tp.moves).unwrap();
+        let at: Vec<f64> = spans.iter().map(|s| tp.moves[s.lead_in].to[2] / INCH).collect();
+        assert!(at.len() == depths.len() && at.iter().zip(&depths).all(|(a, d)| (a - d).abs() < 1e-9), "{what}: {at:?}");
+        for ((a, b), (c, d), _, _) in span_leads(&tp.moves) {
+            assert!((a.dist(b) - 0.1 * INCH).abs() < 1e-9 && (c.dist(d) - 0.1 * INCH).abs() < 1e-9, "{what}: {a:?} {b:?} {c:?} {d:?}");
+        }
+        for s in &spans {
+            let z = tp.moves[s.lead_in].to[2];
+            assert!(tp.moves[s.lead_in..=s.lead_out].iter().all(|m| m.kind.is_marker() || (m.to[2] - z).abs() < 1e-12), "{what}");
+        }
+        // Every cut is compensated: feeds outside the spans only go straight down.
+        for (i, m) in tp.moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })) {
+            let from = tp.moves[..i].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
+            let down = (m.to[0] - from[0]).abs() < 1e-9 && (m.to[1] - from[1]).abs() < 1e-9;
+            assert!(down || spans.iter().any(|s| (s.lead_in..=s.lead_out).contains(&i)), "{what}: move {i} {m:?}");
+        }
+        // Between loops the tool is up at the retract height over the higher loop, the boss's top.
+        let lifts = lifts_between_spans(&tp.moves);
+        assert!(lifts.len() + 1 == spans.len() && lifts.iter().all(|z| (z - (0.4 * INCH + 15.0)).abs() < 1e-9), "{what}: {lifts:?}");
+    }
+}
+
 #[test]
 fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     // The plate outside and a 19 mm hole picked as an opening, with a .25 90° chamfer mill (d =

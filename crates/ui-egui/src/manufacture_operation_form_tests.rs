@@ -3907,7 +3907,7 @@ fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
         ctx.enable_accesskit();
         ctx
     };
-    for command in ["cam.operation.manual_nc", "cam.setup.create", "cam.operation.probe"] {
+    for command in ["cam.operation.manual_nc", "cam.setup.create", "cam.operation.probe", "cam.operation.drill", "cam.operation.contour"] {
         app.manufacture.as_mut().unwrap().form = None;
         app.start(command);
         let alone = first(&mut app, &new(), vec![]);
@@ -3922,6 +3922,23 @@ fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
         app.start(command);
         let after = first(&mut app, &ctx, vec![]);
         assert!((after - alone).abs() < 0.5, "{command} opened at {after}, not {alone}");
+    }
+    // The same kind twice, the first one closed with the panel's X or replaced while open: the
+    // form is not drawn in between.
+    for command in ["cam.setup.create", "cam.operation.adaptive3d", "cam.operation.contour"] {
+        for close in [true, false] {
+            let ctx = new();
+            app.start(command);
+            let top = first(&mut app, &ctx, vec![]);
+            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+            assert!(end < top, "{command} scrolled: {top} to {end}");
+            if close {
+                crate::manufacture_window::close_form(&mut app);
+            }
+            app.start(command);
+            let again = first(&mut app, &ctx, vec![]);
+            assert!((again - top).abs() < 0.5, "{command} opened again at {again}, not {top} (closed: {close})");
+        }
     }
 }
 
@@ -4101,4 +4118,111 @@ fn enter_in_a_box_saves_what_follows_it() {
     // Its stepdown box follows to the full depth, saved as 0: one pass, or as few as the flutes reach.
     assert_eq!(form.stepdown, "19 mm");
     assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(0.0)), "{params}");
+}
+
+/// George, 2026-12-23: heights are set by the stock and the fixture, not only the part. A height
+/// nobody typed goes over what stands highest; a typed one stays, and says when it is below it.
+#[test]
+fn clearance_and_retract_go_over_the_stock_and_the_fixture() {
+    use crate::manufacture_clear_heights::{below, hover};
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Half an inch of stock over the part.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 12.7, "bottom": 0.0}}));
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+    let part = 20.0 / 25.4;
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 2e-4, "{a} is not {b}");
+    near(inch(&app, &form.top), part);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+    near(inch(&app, &form.clearance), part + 0.5 + 0.4);
+    // Another pick measures again, and the heights stay over the stock.
+    measure(&mut app, &mut form);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+
+    // A 3 in clamp beside it (the box in the design's inches): over that, and the hover names it.
+    run(&mut app, "solid.box", json!({"length": 0.4, "width": 1.2, "height": 3.0, "corner": [2.4, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    read_clear(&app, None, &mut form);
+    near(inch(&app, &form.retract), 3.2);
+    near(inch(&app, &form.clearance), 3.4);
+    let clear = form.clear.answer().cloned().unwrap();
+    let over = clear.retract.clone().unwrap();
+    assert!(hover("Tip.", Some(&over), Some(&clear)).contains("Clamp"));
+    assert_eq!(below(&app.session.doc, 25.4 * 3.2, &over), None);
+
+    // Typed under the clamp: it stays, and says by how much it is under.
+    form.retract = "2.9".into();
+    form.clear = Default::default();
+    read_clear(&app, None, &mut form);
+    assert_eq!(form.retract, "2.9");
+    near(inch(&app, &form.clearance), 3.4);
+    let line = below(&app.session.doc, 25.4 * 2.9, &over).unwrap();
+    assert!(line.contains("Clamp") && line.contains("0.1"), "{line}");
+}
+
+/// Asked beside the window, once: the box is filled when the answer comes, and nothing is asked
+/// again until what it depends on changes.
+#[test]
+fn what_stands_highest_is_worked_out_beside_the_window() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let ctx = egui::Context::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while form.clear.answer().is_none() {
+        assert!(std::time::Instant::now() < end, "no answer");
+        read_clear(&app, Some(&ctx), &mut form);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(form.retract, "26 mm", "1 mm of stock over the 20 mm part, and 5 over that");
+    // Set by hand to see whether it is asked again: it isn't.
+    let shown = form.clear.answer().cloned().unwrap();
+    form.clear.set_answer(solidcraft_engine::schema::manufacture_toolpath::ClearHeights { retract: None, ..shown });
+    read_clear(&app, Some(&ctx), &mut form);
+    assert!(form.clear.answer().unwrap().retract.is_none());
+}
+
+/// Saved and opened again: a height nobody typed is filled in from what stands there now, and a
+/// typed one is as it was typed.
+#[test]
+fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("31 mm", "26 mm"));
+    form.clearance = "40 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], refs["retract"]["offset"].as_f64()), (&json!(true), Some(26.0)), "{refs}");
+    assert_eq!((&refs["clearance"]["follows"], refs["clearance"]["offset"].as_f64()), (&Value::Null, Some(40.0)), "{refs}");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    // 5 mm of stock over the part instead of 1.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 5.0, "bottom": 0.0}}));
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "26 mm"), "as saved");
+    // Saved before the engine has said what stands highest, it goes on following.
+    assert!(edit.clear.answer().is_none());
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], &refs["clearance"]["follows"]), (&json!(true), &Value::Null), "{refs}");
+    read_clear(&app, None, &mut edit);
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "30 mm"));
+
+    // All typed: plain heights again, as an older build saves them.
+    edit.retract = "35 mm".into();
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["passes"].get("height_refs").is_none_or(Value::is_null), "{params}");
+
+    // A box cleared and left goes back to following.
+    edit.retract.clear();
+    edit.drive_defaults(&app.session.doc);
+    assert_eq!(edit.retract, "30 mm");
 }

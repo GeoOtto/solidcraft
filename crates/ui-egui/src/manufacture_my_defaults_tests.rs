@@ -359,6 +359,32 @@ fn the_heights_are_kept_over_the_top() {
     let doc = &app.session.doc;
     follow(doc, &mut form, &low);
     assert!(mm(doc, &form.clearance) >= mm(doc, &form.retract) - 1e-9);
+
+    // Over a fixture that stands higher than the top, they are heights over the fixture: the
+    // boxes, the menu's value and the shop's all count from there.
+    let over = |top: f64| {
+        use solidcraft_engine::schema::manufacture_toolpath::{Highest, StandsHighest};
+        Some(Highest { top, by: StandsHighest::Fixture, fixture: None, fixture_name: None, at_least: None })
+    };
+    let mut form = new_form(&mut app, &setup, S::Pocket, "half");
+    let doc = &app.session.doc;
+    form.clear.set_answer(solidcraft_engine::schema::manufacture_toolpath::ClearHeights {
+        clearance: over(127.0),
+        retract: over(76.2),
+        stock: solidcraft_engine::schema::manufacture_toolpath::StockRead::RawForNow,
+        ignored: None,
+        unread: vec![],
+    });
+    follow(doc, &mut form, &mine);
+    assert!(form.take_clear(doc, false));
+    near(mm(doc, &form.clearance), 127.0 + 50.8);
+    near(mm(doc, &form.retract), 76.2 + 25.4);
+    let Some(Amount::Mm(kept)) = as_it_stands(doc, &mut form, F::Clearance) else { panic!("a length") };
+    near(kept, 50.8);
+    let shops = new_form(&mut app, &setup, S::Pocket, "half");
+    let doc = &app.session.doc;
+    let Held::Text(shop) = shop_held(doc, &form, F::Retract) else { panic!("a text box") };
+    near(mm(doc, &shop) - 76.2, mm(doc, &shops.retract) - mm(doc, &shops.top));
 }
 
 /// Make keeps the value and marks the box; Back drops it and puts the shop's in the box.
@@ -436,7 +462,7 @@ fn the_shops_value_is_said_as_the_shop_has_it() {
             assert!(!said.contains("NaN"), "{s:?} {field:?}: {said}");
         }
     }
-    assert!(shop_words(doc, Group::Every, F::Clearance, None).ends_with("over the top"));
+    assert!(shop_words(doc, Group::Every, F::Clearance, None).ends_with("above the highest point"));
 }
 
 /// The person's setup values go over the shop's; the rest of the shop's stay.

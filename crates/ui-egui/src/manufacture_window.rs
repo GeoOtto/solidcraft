@@ -28,6 +28,8 @@ pub enum Pick {
 pub struct SetupForm {
     /// The setup being edited; a new one when `None`.
     pub editing: Option<String>,
+    /// Whether the shop's speeds and feeds can be read on Save.
+    pub(crate) shop_reach: crate::manufacture_shop_feeds::Reach,
     pub name: String,
     pub op_number: String,
     pub offset: String,
@@ -78,18 +80,6 @@ pub enum Form {
     Manual(Box<crate::manufacture_manual_form::ManualForm>),
 }
 
-impl Form {
-    /// What the form changes, by id; `None` for a new one.
-    fn editing(&self) -> Option<&str> {
-        match self {
-            Form::Setup(f) => f.editing.as_deref(),
-            Form::Operation(f) => f.editing.as_deref(),
-            Form::Manual(f) => f.editing.as_deref(),
-            Form::SaveTemplate(_) | Form::Fixtures(_) => None,
-        }
-    }
-}
-
 /// The open window.
 pub struct ManufactureWindow {
     document: String,
@@ -102,6 +92,8 @@ pub struct ManufactureWindow {
     pub feed_colours: bool,
     /// A Generate being made off the window's thread, with its progress and Stop.
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
+    /// Whether `form` was opened since it was last drawn: it then starts at its top.
+    opened: bool,
     /// How many operations the last Generate's Stop left unmade.
     stopped: usize,
     /// A Generate asked from a menu, started on the worker once none is being made.
@@ -153,6 +145,7 @@ impl ManufactureWindow {
     fn open_form(&mut self, form: Form) {
         self.error = None;
         self.form = Some(form);
+        self.opened = true;
     }
 }
 
@@ -198,6 +191,7 @@ pub fn open(app: &mut SolveApp) {
         drag: None,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
@@ -678,6 +672,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> Setup
     place.earlier = earlier_setups(program, None);
     SetupForm {
         editing: None,
+        shop_reach: Default::default(),
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
@@ -743,6 +738,7 @@ pub(crate) fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> Set
     let (bodies, setups) = stock_choices(app, program, Some(text(&s["id"])));
     SetupForm {
         editing: Some(text(&s["id"]).to_string()),
+        shop_reach: Default::default(),
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
         offset: offset_text(&s["wcs"]["offset"]),
@@ -1075,6 +1071,7 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
+    crate::manufacture_stock_joint::escape(app, ui.ctx());
     crate::frame_watch::step(app, "window up to the Manufacture form");
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
     crate::frame_watch::step(app, "Manufacture form");
@@ -1140,9 +1137,8 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     }
     // Every form scrolls in the same place: another one opens at its top, not where the last was left.
-    let now = w.form.as_ref().map(|f| (std::mem::discriminant(f), f.editing().map(str::to_owned)));
-    let was = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(egui::Id::unique("cam_form_shown")), now.clone()));
-    let pressed = with_pinned_checks(ui, "cam_form", was != now, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
+    let top = std::mem::take(&mut w.opened);
+    let pressed = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // Every form's headings and field labels carry their picture (George, 2026-12-17).
         let icons = crate::manufacture_label_icons::for_label;
         // A box keeps the cursor and what is typed in it until the person leaves it, whatever
@@ -1195,6 +1191,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_warnings::escape(ui.ctx());
+    crate::manufacture_stock_joint::escape(app, ui.ctx());
     in_shop_unit(app, |app| panel_content_in_unit(app, ui));
 }
 
@@ -1638,17 +1635,24 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             let shop = shop_defaults(app);
             w.error = None;
             // A Manual NC entry has its own short form.
-            w.form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
+            let form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
                 Some(f) => Some(Form::Manual(Box::new(f))),
                 None => crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id)
                     .map(|f| Form::Operation(Box::new(f.with_shop(shop)))),
             };
+            match form {
+                Some(form) => w.open_form(form),
+                None => w.form = None,
+            }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
         RowAction::Simulate { .. } => {}
     }
 }
+
+/// How strongly a line is drawn that tells of the check before the last change.
+const FADED: f32 = 0.45;
 
 fn program_view(
     app: &mut SolveApp,
@@ -1830,13 +1834,23 @@ fn program_view(
                 asked = Some(a);
             }
             // What the background check found in it, counted under the operation.
-            let problems = crate::manufacture_actions::operation_problems(app, &oid);
+            let now = crate::manufacture_actions::operation_problems(app, &oid);
+            // While it is checked again the last count keeps the line's place, faded.
+            let before = if now > 0 || suppressed { 0 } else { crate::manufacture_actions::problems_before(app, &oid) };
+            let problems = now.max(before);
             if problems > 0 {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 2.0);
+                    if before > 0 {
+                        ui.multiply_opacity(FADED);
+                    }
                     let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
                     let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
-                    if r.interact(egui::Sense::click()).clicked() {
+                    crate::scenario::publish_target(&format!("cam:problems:{oid}"), r.rect);
+                    if before > 0 {
+                        // The list holds only what is found now, so there is nothing to open yet.
+                        r.on_hover_text(tr!("ui.cam.check_not_yet"));
+                    } else if r.interact(egui::Sense::click()).clicked() {
                         w.pick = Some(Pick::Operation(oid.clone()));
                         crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
                     }
@@ -2701,6 +2715,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         // Sizes the stock again around the part as it is now.
         *run = Some(("cam.setup.refit_stock", json!({ "setup": id })));
     }
+    let folder = app.preferences.cam_tool_library.trim();
+    let uses_folder = f.editing.is_some() && !folder.is_empty();
+    let away = uses_folder && f.shop_reach.away(Some(ui.ctx()), folder);
     form_buttons(
         ui,
         || {
@@ -2708,9 +2725,12 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
             setup_params(&app.session.doc, f).map(|mut p| {
                 // A changed material fills the shop's speeds and feeds afresh in the operations
                 // that took them.
-                let folder = app.preferences.cam_tool_library.trim();
-                if let (true, false, Some(p)) = (f.editing.is_some(), folder.is_empty(), p.as_object_mut()) {
+                if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
                     p.insert("feeds_folder".into(), json!(folder));
+                    // Save never waits on a shared drive that hangs.
+                    if away {
+                        p.insert("feeds_folder_away".into(), json!(true));
+                    }
                 }
                 (id, p)
             })

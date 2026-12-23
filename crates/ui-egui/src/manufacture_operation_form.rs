@@ -29,9 +29,9 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
-    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe,
-    ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
-    TraceChamfer, WorkOffset, rough_leaves,
+    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation,
+    OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed,
+    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -810,6 +810,8 @@ pub struct OperationForm {
     pub filled: Filled,
     /// What the shop's speeds and feeds table gives for this tool, material and type.
     pub(crate) shop_feeds: crate::manufacture_shop_feeds::Held,
+    /// What stands highest over the operation: its clearance and retract go over it.
+    pub(crate) clear: crate::manufacture_clear_heights::Held,
     /// The speeds, feeds and cuts as the form last filled them itself, in [`ShopField::ALL`]'s
     /// order; `None` for a box it never filled. One still holding that text follows the table.
     pub(crate) shop_filled: [Option<String>; 5],
@@ -1197,6 +1199,7 @@ impl OperationForm {
             named_for: None,
             filled: Filled::default(),
             shop_feeds: Default::default(),
+            clear: Default::default(),
             shop_filled: Default::default(),
             cutting_feed_unseen: false,
             shop_as_saved: false,
@@ -1283,6 +1286,13 @@ impl OperationForm {
     /// shop's, else the built-in heights.
     pub(crate) fn above(&self, doc: &Document) -> (f64, f64) {
         self.mine.above(above_for(doc, self.shop.as_ref()))
+    }
+
+    /// What the clearance (else the retract) is measured up from: what stands highest there once
+    /// the engine said, `None` until then (the toolpath's top).
+    pub(crate) fn stands_highest(&self, clearance: bool) -> Option<&solidcraft_engine::schema::manufacture_toolpath::Highest> {
+        let c = self.clear.answer().filter(|_| self.strategy.has_passes())?;
+        if clearance { c.clearance.as_ref() } else { c.retract.as_ref() }
     }
 
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
@@ -1676,6 +1686,10 @@ impl OperationForm {
         self.axial_stock = len(p.axial_stock_to_leave);
         self.clearance = len(p.clearance_height);
         self.retract = len(p.retract_height);
+        // Heights nobody typed go on following what stands highest.
+        let follows = |of: fn(&HeightRefs) -> &HeightRef| p.height_refs.as_deref().is_some_and(|r| of(r).follows);
+        self.filled.clearance = follows(|r| &r.clearance).then(|| self.clearance.clone());
+        self.filled.retract = follows(|r| &r.retract).then(|| self.retract.clone());
         self.ramp = p.ramp_angle.is_some();
         if let Some(a) = p.ramp_angle {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
@@ -1934,6 +1948,7 @@ impl OperationForm {
             drive(&mut self.radial_stock, &mut self.filled.radial_stock, shown(leaves), typing);
             drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
         }
+        self.take_clear(doc, typing);
         if self.strategy == StrategyChoice::Contour {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
@@ -2129,13 +2144,31 @@ impl OperationForm {
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
-            let (clearance, retract) = self.above(doc);
-            refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
-            refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
+            if !self.take_clear(doc, true) && self.editing.is_none() {
+                let (clearance, retract) = self.above(doc);
+                refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
+                refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
+            }
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
         }
+    }
+
+    /// The clearance and retract over what the engine says stands highest, where nobody typed one
+    /// (a box left blank counts, once nobody is `typing`). Returns whether it said.
+    pub(crate) fn take_clear(&mut self, doc: &Document, typing: bool) -> bool {
+        use crate::manufacture_clear_heights::height;
+        if !self.strategy.has_passes() {
+            return false;
+        }
+        let Some(over) = self.clear.answer().and_then(|c| Some((c.clearance.as_ref()?, c.retract.as_ref()?))) else { return false };
+        let (clearance, retract) = self.above(doc);
+        let retract = height(over.1, retract);
+        let clearance = height(over.0, clearance).max(retract);
+        drive(&mut self.clearance, &mut self.filled.clearance, length_input::shown(doc, clearance), typing);
+        drive(&mut self.retract, &mut self.filled.retract, length_input::shown(doc, retract), typing);
+        true
     }
 
     /// The operation's kind as the program takes it, or why it cannot be made.
@@ -2206,15 +2239,21 @@ impl OperationForm {
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
             };
+            let clearance_height = len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?;
+            let retract_height = len(&self.retract, tr!("ui.cam_op_retract").to_string())?;
+            // Saved before the engine said what stands highest too: the next form opened fills it in.
+            let ours = |text: &String, filled: &Option<String>| filled.as_ref() == Some(text);
+            let follows = [ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
             Ok(Passes {
+                height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], follows),
                 top,
                 bottom,
                 stepdown,
                 stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
                 radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
                 axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
-                clearance_height: len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?,
-                retract_height: len(&self.retract, tr!("ui.cam_op_retract").to_string())?,
+                clearance_height,
+                retract_height,
                 ramp_angle,
                 lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
                 ..base
@@ -2784,6 +2823,9 @@ impl OperationForm {
             let (clearance, retract) = self.above(doc);
             self.clearance = len(clearance);
             self.retract = len(retract);
+            // They follow what stands highest along the new plane.
+            self.filled.clearance = Some(self.clearance.clone());
+            self.filled.retract = Some(self.retract.clone());
         }
     }
 
@@ -2998,6 +3040,23 @@ impl OperationForm {
             }
         }
     }
+}
+
+/// The height references saved with `[top, bottom, clearance, retract]`: which of the last two
+/// `follows` what stands highest, and the levels `base` was saved with where its number wasn't
+/// changed on the form. `None` when there is neither: plain heights.
+fn height_refs(base: &Passes, now: [f64; 4], follows: [bool; 2]) -> Option<Box<HeightRefs>> {
+    let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
+    let refs = base.height_refs.as_deref();
+    let saved = refs.map_or([None; 4], |r| [Some(&r.top), Some(&r.bottom), Some(&r.clearance), Some(&r.retract)]);
+    let follows = [false, false, follows[0], follows[1]];
+    let one = |i: usize| match saved[i] {
+        Some(r) if r.from != HeightFrom::Absolute && !follows[i] && (now[i] - was[i]).abs() < 1e-3 => HeightRef { follows: false, ..r.clone() },
+        _ => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: follows[i] },
+    };
+    let made = HeightRefs { top: one(0), bottom: one(1), clearance: one(2), retract: one(3) };
+    let plain = [&made.top, &made.bottom, &made.clearance, &made.retract].iter().all(|r| r.from == HeightFrom::Absolute && !r.follows);
+    (!plain).then(|| Box::new(made))
 }
 
 /// Passes with nothing set, under the form's values for a new operation. Every field is named, so
@@ -3483,6 +3542,63 @@ pub(crate) fn read_shop_feeds(app: &SolveApp, ctx: Option<&egui::Context>, form:
     }
 }
 
+/// Ask what stands highest over the form's operation, and put its heights over it.
+pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    if !form.strategy.has_passes() || form.kept_kind.is_some() {
+        return;
+    }
+    let saved = form.editing.as_ref().and_then(|id| {
+        let m = &app.session.doc.manufacture;
+        let (si, oi) = m.find_operation(id)?;
+        m.setups.get(si)?.operations.get(oi)
+    });
+    let ask = solidcraft_engine::cmd::manufacture_clear_top::ClearAsk {
+        setup: form.setup.clone(),
+        before: form.editing.clone(),
+        work_plane: form.plane().copied(),
+        fixtures_ignored: saved.map(|o| o.fixtures_ignored.clone()).unwrap_or_default(),
+    };
+    if form.clear.read_once(app, ctx, ask) {
+        form.take_clear(&app.session.doc, true);
+    }
+}
+
+/// The clearance and retract boxes: the hover says what each stands over, and a height below it
+/// says so under the box.
+fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    use crate::manufacture_clear_heights::{below, hover, unread};
+    use solidcraft_engine::schema::manufacture_toolpath::{StandsHighest, StockRead};
+    let clear = form.clear.answer().cloned();
+    let over = |retract: bool| clear.as_ref().and_then(|c| if retract { c.retract.as_ref() } else { c.clearance.as_ref() });
+    let warn = |ui: &mut egui::Ui, form: &OperationForm, text: &str, retract: bool| {
+        // Raw stock the toolpaths before it may cut is no reason to warn yet.
+        let raw_for_now = |c: &solidcraft_engine::schema::manufacture_toolpath::ClearHeights| {
+            retract && c.stock == StockRead::RawForNow && c.retract.as_ref().is_some_and(|h| h.by == StandsHighest::Stock)
+        };
+        if clear.as_ref().is_some_and(raw_for_now) {
+            return;
+        }
+        if let (Ok(at), Some(over)) = (form.eval(doc, text, ValueKind::Length), over(retract))
+            && let Some(line) = below(doc, at, over)
+        {
+            ui_kit::status_line(ui, &line, ui_kit::StatusTone::Error);
+        }
+    };
+    my_defaults::row(doc, ui, form, Own::Clearance, |ui, form| {
+        tip(ui, &hover(tr!("ui.cam_op_tip_clearance"), over(false), None), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance))
+    });
+    warn(ui, form, &form.clearance, false);
+    my_defaults::row(doc, ui, form, Own::Retract, |ui, form| {
+        tip(ui, &hover(tr!("ui.cam_op_tip_retract"), over(true), clear.as_ref()), |ui| {
+            ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract)
+        })
+    });
+    warn(ui, form, &form.retract, true);
+    if let Some((line, why)) = clear.as_ref().and_then(unread) {
+        ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning).on_hover_text(why);
+    }
+}
+
 /// A library tool into the job at its library number, or the next free one, and into the form.
 /// Its id stays the library's, so adding it from the library again refreshes the same tool.
 pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
@@ -3608,6 +3724,7 @@ pub(crate) fn show(
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
     form.follow_values(&app.session.doc, typing);
     read_shop_feeds(app, Some(ui.ctx()), form);
+    read_clear(app, Some(ui.ctx()), form);
     form.library.refresh(app, ui.ctx());
     holes_for_tool(app, form);
     refresh_shown(app, form);
@@ -5432,12 +5549,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             draw_probe_more(doc, ui, form);
         }
         if form.strategy.has_passes() {
-            my_defaults::row(doc, ui, form, Own::Clearance, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_clearance"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance))
-            });
-            my_defaults::row(doc, ui, form, Own::Retract, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_retract"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract))
-            });
+            clear_rows(doc, ui, form);
             my_defaults::row(doc, ui, form, Own::Ramp, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp))
             });
