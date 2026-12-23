@@ -13,6 +13,7 @@ use solidcraft_cam_surface::trim::TrimPiece;
 use solidcraft_cam_surface::{Box3, Frame, Part, Part3d, Stack, Stop, SurfaceError, path, waterline};
 use solidcraft_kernel::BoolOp;
 use solidcraft_kernel_api::record::Vec3;
+use solidcraft_math::prelude::*;
 
 const TOL: f64 = 0.01;
 
@@ -720,7 +721,7 @@ fn the_steepest_place_of_faces_is_their_angle_from_level() {
     };
     // The block's top and bottom and the hole's floor lie flat; four sides and the bore stand up.
     assert_eq!(steepest(&Frame::IDENTITY), [0.0, 0.0, 0.0, 90.0, 90.0, 90.0, 90.0, 90.0]);
-    let (s, c) = 10f64.to_radians().sin_cos();
+    let (s, c) = 10f64.to_radians().det_sin_cos();
     let tipped = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c]).unwrap();
     let tipped = steepest(&tipped);
     assert_eq!(tipped[..5], [10.0, 10.0, 10.0, 80.0, 80.0], "{tipped:?}");
@@ -1348,7 +1349,7 @@ fn area_and_length(loops: &[Vec<[f64; 2]>]) -> (f64, f64) {
     let area = loops.iter().map(|lp| signed_area2(lp)).sum::<f64>() / 2.0;
     let length = loops
         .iter()
-        .map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>())
+        .map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).det_hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>())
         .sum();
     (area, length)
 }

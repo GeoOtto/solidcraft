@@ -10,6 +10,7 @@ use solidcraft_cam_surface::steep::{SteepShallow, contours, steep_shallow};
 use solidcraft_cam_surface::verify::verify;
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, SurfaceError};
 use solidcraft_kernel_api::record::Vec3;
+use solidcraft_math::prelude::*;
 
 const TOL: f64 = 0.01;
 /// The finest resolution steep passes are proved at (the tool widened by half the tolerance,
@@ -1061,7 +1062,7 @@ fn contours_down_several_holes_finish_one_before_the_next() {
     // The hole each cutting move well down is in, each run of one hole once.
     let mut order: Vec<usize> = Vec::new();
     for m in plan.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -2.0) {
-        let k = holes.iter().position(|x| (m.to[0] - x).hypot(m.to[1]) < 6.0).expect("in a hole");
+        let k = holes.iter().position(|x| (m.to[0] - x).det_hypot(m.to[1]) < 6.0).expect("in a hole");
         if order.last() != Some(&k) {
             order.push(k);
         }
