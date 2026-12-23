@@ -1490,7 +1490,12 @@ fn registry() -> PanelResult<PanelRegistry> {
                 _ => Zone::Left,
             },
             min_size: Size {
-                width: if history { crate::ui_kit::history_width(false) } else { 240.0 },
+                width: match product {
+                    _ if history => crate::ui_kit::history_width(false),
+                    // Narrower than this cuts off its buttons and the tools' diameters.
+                    Product::ManufactureTools => 320.0,
+                    _ => 240.0,
+                },
                 height: match product {
                     Product::RenderLibrary => 180.0,
                     Product::Bom => 200.0,
