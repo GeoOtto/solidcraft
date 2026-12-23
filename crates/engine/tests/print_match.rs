@@ -1695,7 +1695,7 @@ fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
     let print = folder.path().join("2-99994_Rev_A.pdf");
     std::fs::write(&print, synthetic_print(&[(300.0, 500.0, "1.575 +.005 -.002"), (600.0, 300.0, "2.362")])).unwrap();
     let path = print.to_string_lossy().into_owned();
-    let mut s = Session::new();
+    let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
     let plane = run(&mut s, "print.read", json!({"path": path, "units": "in"}))["plane"].clone();
     let find = |s: &mut Session, text: &str| {
