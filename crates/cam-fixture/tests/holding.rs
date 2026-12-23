@@ -142,6 +142,7 @@ fn one_part_in_two_vises_is_held_by_both() {
     // Placed by the same stock, it isn't really there.
     let h = holding(&[first, used("vise-2", vise(), config(10.0), None)], &stock);
     assert_eq!(h.cautions, [HoldNote::SamePlace { fixture: "vise-2".into(), first: "vise".into() }]);
+    assert_eq!(h.cautions[0].to_string(), "vise-2 and vise claim this stock at the same spot: give vise-2 its own place");
     assert!(h.jaw_top_z().is_some());
 }
 

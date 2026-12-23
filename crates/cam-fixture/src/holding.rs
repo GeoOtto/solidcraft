@@ -47,7 +47,8 @@ pub struct JawHold {
     pub to_bed: f64,
 }
 
-/// Something to say about the answer, or why there is none.
+/// Something to say about the answer, or why there is none. Its text is short enough to stand
+/// under a box as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HoldNote {
     /// The setup has no fixture.
@@ -79,22 +80,18 @@ pub enum HoldNote {
 impl std::fmt::Display for HoldNote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NothingModelled => f.write_str("the setup has no fixture"),
-            Self::NoJaws => f.write_str("no jaws hold the stock"),
-            Self::NotPlaced(why) => write!(f, "the fixtures could not be placed: {why}"),
-            Self::NotTouching { fixture } => write!(f, "the jaws of {fixture} are not closed on the stock"),
-            Self::NoBite { fixture } => write!(f, "the stock is not down between the jaws of {fixture}"),
-            Self::SamePlace { fixture, first } => write!(f, "{fixture} is placed on the same stock as {first}: give it its place on the table"),
-            Self::SidesDiffer => f.write_str("the vises don't hold the same two sides"),
-            Self::TopsDiffer => f.write_str("the vises' jaw tops are at different heights: the highest is used"),
-            Self::ModelHigher { fixture, by } => {
-                write!(f, "the jaws of {fixture} are {} higher in the model than its jaw height in the library: the model is used", inch(*by))
-            }
-            Self::TypedHigher { fixture, by } => {
-                write!(f, "the jaw height of {fixture} in the library is {} higher than the jaws in the model: the library is used", inch(*by))
-            }
-            Self::TypedOnly { fixture, why } => write!(f, "the jaw height of {fixture} is the library's alone: {why}"),
-            Self::Flipped { fixture } => write!(f, "the jaws of {fixture} are flipped past closed"),
+            Self::NothingModelled => f.write_str("No fixture in this setup"),
+            Self::NoJaws => f.write_str("No jaws hold the stock"),
+            Self::NotPlaced(why) => write!(f, "The fixtures could not be placed: {why}"),
+            Self::NotTouching { fixture } => write!(f, "{fixture} is not closed on the stock"),
+            Self::NoBite { fixture } => write!(f, "The stock sits above the jaws of {fixture}"),
+            Self::SamePlace { fixture, first } => write!(f, "{fixture} and {first} claim this stock at the same spot: give {fixture} its own place"),
+            Self::SidesDiffer => f.write_str("The vises hold different sides"),
+            Self::TopsDiffer => f.write_str("Jaw tops at different heights: the highest is used"),
+            Self::ModelHigher { fixture, by } => write!(f, "{fixture}: jaws {} taller in the model than in the library, model used", inch(*by)),
+            Self::TypedHigher { fixture, by } => write!(f, "{fixture}: jaws {} taller in the library than in the model, library used", inch(*by)),
+            Self::TypedOnly { fixture, why } => write!(f, "{fixture}: jaw height from the library only, {why}"),
+            Self::Flipped { fixture } => write!(f, "{fixture}: jaws flipped past closed"),
         }
     }
 }
