@@ -1,34 +1,66 @@
 {
   "en": {
     "ui.cam.finding.core_left": "A core {diameter} across is left standing in the middle of this bore.",
-    "ui.cam.finding.core_loose": "A core {diameter} across is left standing in the middle of this bore: it can come loose."
+    "ui.cam.finding.core_loose": "A core {diameter} across is left standing in the middle of this bore: it can come loose.",
+    "ui.cam_op_bore_passes": "Passes",
+    "ui.cam_op_bore_passes_all": "All",
+    "ui.cam_op_bore_passes_count": "Passes All takes: {count}",
+    "ui.cam_op_tip_bore_passes": "How many passes to take, counted in from the wall, a stepover apart. All clears the whole hole. Fewer can leave a core standing in the middle, and a red warning says so."
   },
   "ar": {
     "ui.cam.finding.core_left": "تبقى نواة بقطر {diameter} قائمة في وسط هذا التجويف.",
-    "ui.cam.finding.core_loose": "تبقى نواة بقطر {diameter} قائمة في وسط هذا التجويف: قد تنفصل."
+    "ui.cam.finding.core_loose": "تبقى نواة بقطر {diameter} قائمة في وسط هذا التجويف: قد تنفصل.",
+    "ui.cam_op_bore_passes": "التمريرات",
+    "ui.cam_op_bore_passes_all": "الكل",
+    "ui.cam_op_bore_passes_count": "عدد التمريرات عند اختيار الكل: {count}",
+    "ui.cam_op_tip_bore_passes": "عدد التمريرات، محسوبة من الجدار إلى الداخل، بين كل منها خطوة جانبية. الكل يفرغ الثقب كله. العدد الأقل قد يترك نواة قائمة في الوسط، ويظهر تحذير أحمر بذلك."
   },
   "de": {
     "ui.cam.finding.core_left": "In der Mitte dieser Bohrung bleibt ein Kern mit Ø {diameter} stehen.",
-    "ui.cam.finding.core_loose": "In der Mitte dieser Bohrung bleibt ein Kern mit Ø {diameter} stehen: Er kann sich lösen."
+    "ui.cam.finding.core_loose": "In der Mitte dieser Bohrung bleibt ein Kern mit Ø {diameter} stehen: Er kann sich lösen.",
+    "ui.cam_op_bore_passes": "Durchgänge",
+    "ui.cam_op_bore_passes_all": "Alle",
+    "ui.cam_op_bore_passes_count": "Durchgänge bei Alle: {count}",
+    "ui.cam_op_tip_bore_passes": "Wie viele Durchgänge gefräst werden, von der Wand nach innen gezählt, je eine Zustellung auseinander. Alle räumt die ganze Bohrung aus. Weniger kann in der Mitte einen Kern stehen lassen; eine rote Warnung sagt das."
   },
   "he": {
     "ui.cam.finding.core_left": "ליבה בקוטר {diameter} נשארת עומדת במרכז הקידוח הזה.",
-    "ui.cam.finding.core_loose": "ליבה בקוטר {diameter} נשארת עומדת במרכז הקידוח הזה: היא עלולה להשתחרר."
+    "ui.cam.finding.core_loose": "ליבה בקוטר {diameter} נשארת עומדת במרכז הקידוח הזה: היא עלולה להשתחרר.",
+    "ui.cam_op_bore_passes": "מעברים",
+    "ui.cam_op_bore_passes_all": "הכול",
+    "ui.cam_op_bore_passes_count": "מעברים בבחירת הכול: {count}",
+    "ui.cam_op_tip_bore_passes": "כמה מעברים לבצע, נספרים מהדופן פנימה, במרחק צעד צד זה מזה. הכול מנקה את כל החור. פחות מזה עלול להשאיר ליבה עומדת באמצע, ואזהרה אדומה תאמר זאת."
   },
   "ja": {
     "ui.cam.finding.core_left": "この穴の中央に直径 {diameter} の芯が残ります。",
-    "ui.cam.finding.core_loose": "この穴の中央に直径 {diameter} の芯が残ります: 外れるおそれがあります。"
+    "ui.cam.finding.core_loose": "この穴の中央に直径 {diameter} の芯が残ります: 外れるおそれがあります。",
+    "ui.cam_op_bore_passes": "パス数",
+    "ui.cam_op_bore_passes_all": "すべて",
+    "ui.cam_op_bore_passes_count": "「すべて」のパス数: {count}",
+    "ui.cam_op_tip_bore_passes": "壁から内側へ数えたパス数。間隔はステップオーバーです。「すべて」は穴全体を削ります。少なくすると中央に芯が残ることがあり、赤い警告で知らせます。"
   },
   "ko": {
     "ui.cam.finding.core_left": "이 구멍 가운데에 지름 {diameter}의 심이 남습니다.",
-    "ui.cam.finding.core_loose": "이 구멍 가운데에 지름 {diameter}의 심이 남습니다: 떨어져 나올 수 있습니다."
+    "ui.cam.finding.core_loose": "이 구멍 가운데에 지름 {diameter}의 심이 남습니다: 떨어져 나올 수 있습니다.",
+    "ui.cam_op_bore_passes": "패스 수",
+    "ui.cam_op_bore_passes_all": "모두",
+    "ui.cam_op_bore_passes_count": "모두일 때 패스 수: {count}",
+    "ui.cam_op_tip_bore_passes": "벽에서 안쪽으로 세는 패스 수. 간격은 스텝오버입니다. 모두는 구멍 전체를 깎습니다. 적으면 가운데에 심이 남을 수 있고, 빨간 경고로 알려 줍니다."
   },
   "vi": {
     "ui.cam.finding.core_left": "Một lõi đường kính {diameter} còn lại ở giữa lỗ này.",
-    "ui.cam.finding.core_loose": "Một lõi đường kính {diameter} còn lại ở giữa lỗ này: nó có thể rời ra."
+    "ui.cam.finding.core_loose": "Một lõi đường kính {diameter} còn lại ở giữa lỗ này: nó có thể rời ra.",
+    "ui.cam_op_bore_passes": "Số lượt",
+    "ui.cam_op_bore_passes_all": "Tất cả",
+    "ui.cam_op_bore_passes_count": "Số lượt khi chọn Tất cả: {count}",
+    "ui.cam_op_tip_bore_passes": "Số lượt cắt, đếm từ thành vào trong, cách nhau một bước ngang. Tất cả sẽ làm sạch toàn bộ lỗ. Ít hơn có thể để lại một lõi ở giữa, và có cảnh báo đỏ báo điều đó."
   },
   "zh": {
     "ui.cam.finding.core_left": "此孔中间留下直径 {diameter} 的芯。",
-    "ui.cam.finding.core_loose": "此孔中间留下直径 {diameter} 的芯：它可能松脱。"
+    "ui.cam.finding.core_loose": "此孔中间留下直径 {diameter} 的芯：它可能松脱。",
+    "ui.cam_op_bore_passes": "走刀次数",
+    "ui.cam_op_bore_passes_all": "全部",
+    "ui.cam_op_bore_passes_count": "“全部”的走刀次数：{count}",
+    "ui.cam_op_tip_bore_passes": "从孔壁向内数的走刀次数，每次相隔一个步距。“全部”会清空整个孔。次数较少时中间可能留下芯料，并有红色警告提示。"
   }
 }
