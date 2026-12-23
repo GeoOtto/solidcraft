@@ -31,8 +31,12 @@ fn only_what_is_measured_is_saved_and_the_rest_comes_back() {
     assert_eq!(p.saved(vec![]).1, vec![stock("-y")]);
     p.choose(PART);
     assert_eq!(p.saved(walls()), (walls(), vec![]));
+    // A stock side is not measured with the fixture, and is there again on the stock.
     p.choose(FIXTURE);
-    p.picks.clear();
+    assert_eq!(p.saved(walls()), (vec![], vec![]));
+    p.choose(STOCK);
+    assert_eq!(p.saved(walls()), (vec![], vec![stock("-y")]));
+    p.choose(FIXTURE);
     assert!(!p.whole_stock() && p.needs(false).is_some(), "a fixture has nothing to measure unpicked");
 }
 

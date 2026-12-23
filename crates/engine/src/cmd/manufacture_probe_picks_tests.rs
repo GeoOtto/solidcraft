@@ -237,7 +237,7 @@ fn a_fixture_the_kernel_cannot_section_is_named_and_takes_no_cycle_away() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let mut around = Around { frame: &frame, reach: None, floor: -40.0, obstacles: Vec::new() };
     let standing = Standing::new(&st, su, Some(dir.path()), None, &|| false);
-    let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, None).unwrap();
+    let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, Stop::NEVER).unwrap();
     assert!(matches!(&said[..], [FindingKind::FixtureUnchecked { fixture, .. }] if fixture == "vise"), "{said:?}");
     // The box round it all would stand over the blank; the two bodies that read are still there.
     assert!(around.obstacles.len() == 2 && around.obstacles.iter().all(|o| o.top < 0.0), "{:?}", around.obstacles);

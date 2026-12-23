@@ -30,6 +30,9 @@ type Line = Vec<[f64; 3]>;
 pub struct ProbePicks {
     on: usize,
     picks: Vec<ZeroPick>,
+    /// Picks on the stock while the fixtures are measured, and the other way round: kept, so going
+    /// back finds them, but not measured.
+    aside: Vec<ZeroPick>,
     /// The operation came with the stock ticked and part walls picked to say which of its sides:
     /// kept so until a side of the stock itself is picked.
     by_walls: bool,
@@ -68,6 +71,11 @@ impl ProbePicks {
     pub(crate) fn choose(&mut self, on: usize) {
         self.on = on.min(FIXTURE);
         self.note = None;
+        if self.on != PART {
+            let mut all = std::mem::take(&mut self.picks);
+            all.append(&mut self.aside);
+            (self.picks, self.aside) = all.into_iter().partition(|p| matches!(p, ZeroPick::Stock { .. }) == (self.on == STOCK));
+        }
     }
 
     /// The stock with no side of it picked: all of it, for a type that needs none.
@@ -140,16 +148,13 @@ fn refresh(app: &mut SolveApp) {
 }
 
 /// While a probing measures the stock or the fixtures: draws the stock's edges and the picked
-/// faces, and takes a click in the view as a pick on them.
-pub(crate) fn view(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+/// faces, and takes `clicked`, a click that reached the view itself, as a pick on them.
+pub(crate) fn view(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj, clicked: Option<egui::Pos2>) {
     if open(app).is_none() {
         return;
     }
     refresh(app);
-    let area = painter.clip_rect();
-    let clicked = ui.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten());
-    let clicked = clicked.filter(|p| area.contains(*p) && !crate::shell::covered(app, *p));
-    if let Some(p) = clicked {
+    if let Some(p) = clicked.filter(|p| !crate::shell::covered(app, *p)) {
         click(app, proj, p);
         refresh(app);
         ui.ctx().request_repaint();
