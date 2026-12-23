@@ -2016,11 +2016,15 @@ fn cutter_comp_waits_in_the_more_fold() {
     let put = |h: &mut crate::scenario::Harness, strategy: StrategyChoice, compensation: usize| {
         let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
         form.compensation = compensation;
-        let said = crate::manufacture_operation_layout::more_line(&form);
-        assert_eq!(said.contains(tr!("ui.cam_op_compensation_wear")), compensation == 1, "{strategy:?}: {said}");
-        assert_eq!(said.contains(row), compensation == 1, "{strategy:?}: Computer says nothing");
         h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
         h.settle();
+        // Read once it is drawn: the open form fills its heights and leads first.
+        let Some(crate::manufacture_window::Form::Operation(form)) = &h.app.manufacture.as_ref().expect("window open").form else {
+            panic!("{strategy:?}: the form is open");
+        };
+        let said = crate::manufacture_operation_layout::more_line(form);
+        assert_eq!(said.contains(tr!("ui.cam_op_compensation_wear")), compensation == 1, "{strategy:?}: {said}");
+        assert_eq!(said.contains(row), compensation == 1, "{strategy:?}: Computer says nothing");
         said
     };
     let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
