@@ -775,7 +775,9 @@ impl Strip<'_> {
         let reach = band + cell;
         let r = (reach / cell).ceil().min(64.0) as usize;
         // Lowered, and clear of material over the heights `z0..z1` but for the skin on a floor:
-        // `band` is the skin and a cell, of which half a cell is slack.
+        // `band` is the skin and a cell, of which half a cell is slack. A dip straight down into
+        // a floor by less than that still reads as its skin: accepted only because
+        // [`crate::sure_hits`] catches it (Verify Vera, 2026-12-23).
         let floor = band - cell / 2.0;
         let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
             let Some(first) = origin.columns.get(j * nx + i) else { return false };

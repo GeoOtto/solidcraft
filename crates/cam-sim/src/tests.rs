@@ -4455,3 +4455,16 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
         assert_eq!(run(cores), one, "{cores} cores");
     }
 }
+
+#[test]
+fn the_deepest_gouge_is_listed_however_many_came_before_it() {
+    // Twenty cuts 0.5 into the part's top, then one 6 deep, with room for five.
+    let mut moves = vec![rapid([5.0, 15.0, 30.0]), line([5.0, 15.0, 19.5])];
+    moves.extend((1..=20).map(|k| line([5.0 + f64::from(k), 15.0, 19.5])));
+    let last = moves.len();
+    moves.push(line([26.0, 15.0, 14.0]));
+    let opts = PartCheckOptions { max_events: 5, ..PartCheckOptions::default() };
+    let r = check_part(&path(moves), &flat(10.0), Some(&part_block()), None, &opts).unwrap();
+    assert!(r.truncated && r.events.len() == 5, "{:?}", r.events);
+    assert!(r.events.iter().any(|e| e.move_index == last && near(e.depth, 6.0, 0.3)), "{:?}", r.events);
+}
