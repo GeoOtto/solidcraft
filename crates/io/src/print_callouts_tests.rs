@@ -4,7 +4,7 @@ use crate::print_read::TextSpan;
 /// A span at `x, y` millimetres reading along `angle`, `size` mm, half an em a character.
 fn span(text: &str, x: f64, y: f64, size: f64, angle: f64) -> TextSpan {
     let length = 0.5 * size * text.chars().count() as f64;
-    let (c, s) = (angle.to_radians().cos(), angle.to_radians().sin());
+    let (s, c) = cad_geom::det::sin_cos(angle.to_radians());
     let end = [x + length * c, y + length * s];
     let (nx, ny) = (-s, c);
     TextSpan {
@@ -446,7 +446,19 @@ fn a_right_aligned_hole_count_under_its_note_joins_it() {
     assert_eq!(c.len(), 1, "{c:#?}");
     assert_eq!(c[0].count, Some(3));
     assert_eq!(c[0].value, Some(10.0));
-    // Right-aligned values one over the other stay two callouts.
-    let c = read(vec![span("12.0 [.47] START", 50.0, 100.0, 3.0, 0.0), span("12.0 [.47] REF", 53.0, 95.0, 3.0, 0.0)]);
+    // A right-aligned line with a value of its own stays its own callout.
+    let mut long = span("12.0 [.47] START HERE", 50.0, 100.0, 3.0, 0.0);
+    long.length = 40.0;
+    let mut short = span("8.0 REF", 75.0, 95.0, 3.0, 0.0);
+    short.length = 15.0;
+    let c = read(vec![long, short]);
     assert_eq!(c.len(), 2, "{c:#?}");
+    // A free note set right-aligned under a dimension is no count of it: it stays apart (Vera).
+    let mut size = span("2.362", 80.0, 100.0, 3.0, 0.0);
+    size.length = 10.0;
+    let mut note = span("BREAK ALL EDGES", 62.0, 95.0, 3.0, 0.0);
+    note.length = 28.0;
+    let c = read(vec![size, note]);
+    assert_eq!(c.len(), 2, "{c:#?}");
+    assert!(c.iter().any(|k| k.value == Some(2.362)), "{c:#?}");
 }
