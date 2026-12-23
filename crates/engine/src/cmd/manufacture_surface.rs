@@ -28,8 +28,8 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Stock, Tool,
-    Toolpath,
+    Boundary3d, Finding, FindingKind, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup, SurfaceRole,
+    Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
@@ -245,10 +245,15 @@ fn make_3d(
             // more than a tool width under their lowest point (a round or pointed end touches
             // above its tip).
             let reach = tool.diameter + passes.axial_stock_to_leave.max(0.0) + tolerance;
-            narrowed = Passes {
-                top: passes.top.min(b.max[2] + passes.axial_stock_to_leave.max(0.0) + tolerance),
-                bottom: passes.bottom.max(b.min[2] - reach),
-                ..passes.clone()
+            let left = passes.axial_stock_to_leave.max(0.0);
+            narrowed = if matches!(strategy, Strategy::Adaptive3d { .. }) {
+                // Roughing cuts all the stock standing over the faces, from the top down, and
+                // stops at their lowest point (Finn, 2026-12-22: a pocket's floor picked cut
+                // nothing, the levels starting at the floor itself).
+                let lowest = Some(b.min[2] + left).filter(|z| *z < passes.top - tolerance);
+                Passes { bottom: passes.bottom.max(lowest.unwrap_or(passes.bottom)), ..passes.clone() }
+            } else {
+                Passes { top: passes.top.min(b.max[2] + left + tolerance), bottom: passes.bottom.max(b.min[2] - reach), ..passes.clone() }
             };
             &narrowed
         }
@@ -370,7 +375,8 @@ fn make_3d(
         Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
-            let flats = if *flats { exact.flat_heights().into_iter().map(|h| h + passes.axial_stock_to_leave).collect() } else { Vec::new() };
+            let floors: Vec<[f64; 2]> = exact.flat_heights().into_iter().map(|h| [h, h + passes.axial_stock_to_leave.max(0.0)]).collect();
+            let flats = if *flats { floors.iter().map(|f| f[1]).collect() } else { Vec::new() };
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
             // Within the stock, the tool's edge reaches the stock's edge from outside: its
@@ -381,13 +387,15 @@ fn make_3d(
                 (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
                 _ => None,
             };
-            let regions: Vec<Region2> =
-                past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
+            let regions: Vec<Region2> = past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
             // The Adaptive passes reach at most the tool's radius sideways: a larger optimal load
             // (Fusion's 0.6 in on a 3/4 bull) is cut at the radius and said, never refused
             // (George, 2026-12-08: Generate never refuses).
             let load_note = (optimal_load.is_finite() && *optimal_load > cutter.radius && cutter.radius > 0.0).then(|| {
-                FindingKind::note("Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes", &[*optimal_load, cutter.radius])
+                FindingKind::note(
+                    "Optimal load {} is more than the tool's radius: cut at {}, the most this strategy takes",
+                    &[*optimal_load, cutter.radius],
+                )
             });
             let ae = if load_note.is_some() { cutter.radius } else { *optimal_load };
             // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
@@ -410,6 +418,7 @@ fn make_3d(
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
                 fine_stepdown: *fine_stepdown,
                 flats,
+                floors,
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -761,6 +770,11 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
 struct StockPrism {
     regions: Vec<Region2>,
     top: f64,
+    /// On a tilted plane, the stock's own edges in the toolpath's frame (empty when not tilted, or
+    /// for a stock with no simple shape): what stands in a band of heights is read from them. The
+    /// box round a tilted stock is mostly air, and roughing cut all of it (Finn's block,
+    /// 2026-12-22).
+    tilted: Vec<[[f64; 3]; 2]>,
 }
 
 impl StockPrism {
@@ -780,7 +794,11 @@ impl StockPrism {
             }
             _ => lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]),
         };
-        Some(StockPrism { regions: vec![Region2 { outer, holes: Vec::new() }], top: hi[2] })
+        Some(StockPrism {
+            regions: vec![Region2 { outer, holes: Vec::new() }],
+            top: hi[2],
+            tilted: work_plane.and_then(|w| stock_edges(stock, w)).unwrap_or_default(),
+        })
     }
 
     /// Its outline grown by `by`: a bar's circle, or a box with its corners kept square.
@@ -801,9 +819,88 @@ impl StockPrism {
     }
 }
 
+/// Sides of the prism that stands in for a round bar on a tilted plane, each touching it from
+/// outside.
+const BAR_SIDES: usize = 32;
+
+/// The edges of a box, or of a prism round a bar, in the frame of the tilted `plane`.
+fn stock_edges(stock: &Stock, plane: &([f64; 3], [f64; 3], [f64; 3])) -> Option<Vec<[[f64; 3]; 2]>> {
+    let (ring, low, high): (Vec<[f64; 2]>, f64, f64) = match stock {
+        Stock::Box { min, max, .. } => (vec![[min[0], min[1]], [max[0], min[1]], [max[0], max[1]], [min[0], max[1]]], min[2], max[2]),
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
+            let half = std::f64::consts::PI / BAR_SIDES as f64;
+            let r = radius / half.cos();
+            let at = |k: usize| {
+                let (s, c) = (2.0 * half * k as f64).sin_cos();
+                [center[0] + r * c, center[1] + r * s]
+            };
+            ((0..BAR_SIDES).map(at).collect(), *z_min, *z_max)
+        }
+        _ => return None,
+    };
+    let axes = face::plane_axes(plane.1, plane.2).ok()?;
+    let seen = |p: [f64; 2], z: f64| {
+        let d = [p[0] - plane.0[0], p[1] - plane.0[1], z - plane.0[2]];
+        axes.map(|u| d[0] * u[0] + d[1] * u[1] + d[2] * u[2])
+    };
+    let mut out = Vec::with_capacity(3 * ring.len());
+    for (p, q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        out.push([seen(*p, low), seen(*q, low)]);
+        out.push([seen(*p, high), seen(*q, high)]);
+        out.push([seen(*p, low), seen(*p, high)]);
+    }
+    out.iter().flatten().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// The outline, counter-clockwise, of what stands between the heights `low` and `high` of the
+/// convex body with these `edges`, seen along Z: round its corners in the band and the points
+/// where its edges cross the band's two ends.
+fn band_hull(edges: &[[[f64; 3]; 2]], low: f64, high: f64) -> Vec<[f64; 2]> {
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    for [a, b] in edges {
+        for p in [a, b] {
+            if p[2] >= low && p[2] <= high {
+                pts.push([p[0], p[1]]);
+            }
+        }
+        for z in [low, high] {
+            if (a[2] - z) * (b[2] - z) < 0.0 {
+                let t = (z - a[2]) / (b[2] - a[2]);
+                pts.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+        }
+    }
+    pts.sort_by(|p, q| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1])));
+    pts.dedup_by(|p, q| (p[0] - q[0]).hypot(p[1] - q[1]) <= 1e-6);
+    // The lower chain, then the upper one back (Andrew's monotone chain).
+    let chain = |it: &mut dyn Iterator<Item = &[f64; 2]>| {
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for &p in it {
+            while let [.., a, b] = out.as_slice()
+                && (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) <= 1e-9
+            {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+        out
+    };
+    let mut hull = chain(&mut pts.iter());
+    hull.extend(chain(&mut pts.iter().rev()));
+    hull
+}
+
 impl Remaining for StockPrism {
-    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
-        Ok(if low > self.top { Vec::new() } else { self.regions.clone() })
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > self.top {
+            return Ok(Vec::new());
+        }
+        if self.tilted.is_empty() {
+            return Ok(self.regions.clone());
+        }
+        let hull = band_hull(&self.tilted, low, high.max(low));
+        Ok(if hull.len() < 3 { Vec::new() } else { vec![Region2 { outer: lines(&hull), holes: Vec::new() }] })
     }
     fn top(&self) -> Option<f64> {
         Some(self.top)
@@ -1008,6 +1105,7 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 && to[2] < whole
                 && from.is_some()
                 && let Some((q, back)) = clear_column(tops, p, to, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
+                    .or_else(|| column_beside(tops, p, to, radius, clearance))
             {
                 fed.changed += 1;
                 out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
@@ -1015,6 +1113,10 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed: plunge_feed, role: MoveRole::LeadIn, ..m.clone() }));
                 continue;
             }
+            // No such column: what stands within the disc may be a wall's leftover or stock no
+            // operation has taken (SurfCAM rows 188, 236 and 260, 2026-12-23: a lead-in beside a
+            // plate's corner rapided .395 in down along it), so the feed starts over it.
+            let floor = floor.max(whole);
             if to[2] >= floor {
                 out.push(m);
                 continue;
@@ -1053,6 +1155,36 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     }
     *moves = out;
     fed
+}
+
+/// How far to the side (mm) [`column_beside`] looks, nearest first: past a wall's leftover (its
+/// skin and [`WALL_LEFT`]), and little enough that the tool, feeding back, covers next to no floor
+/// that neither of its two places does.
+const BESIDE: [f64; 5] = [0.25, 0.5, 0.75, 1.0, 1.5];
+
+/// How many ways round the start [`column_beside`] looks.
+const BESIDE_WAYS: usize = 16;
+
+/// The nearest place just beside `to` where the tool, coming from `p`, is clear of the stock over
+/// its whole disc down to `clearance` under `to`, and the straight feed back to `to`: where
+/// [`clear_column`] finds none on the pass itself (it runs along the wall, or along the uncut
+/// stock's edge, all the way).
+fn column_beside(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64, clearance: f64) -> Option<([f64; 2], Vec<(MoveKind, [f64; 3])>)> {
+    let below = |x: f64, y: f64, r: f64, z: f64| match tops.near_whole(x, y, r) {
+        Some(None) => true,
+        Some(Some(top)) => top < z,
+        None => false,
+    };
+    for d in BESIDE.into_iter().filter(|d| *d <= 0.5 * radius) {
+        for k in 0..BESIDE_WAYS {
+            let (s, c) = (std::f64::consts::TAU * k as f64 / BESIDE_WAYS as f64).sin_cos();
+            let q = [to[0] + d * c, to[1] + d * s];
+            if below(q[0], q[1], radius, to[2] - clearance) && below(q[0], q[1], radius + d, p[2] - SIDEWAYS_CLEAR) {
+                return Some((q, vec![(MoveKind::Linear, to)]));
+            }
+        }
+    }
+    None
 }
 
 /// A point on the pass after `to` (`ahead`: the moves after the rapid down to it), between
