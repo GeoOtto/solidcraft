@@ -1005,10 +1005,11 @@ fn adaptive_findings_name_the_square_corners_and_agree_with_a_dense_measure() {
     let plan = adaptive::plan(&K, &floor, Cutter { radius: r, centre_cutting: None }, 0.0, ae, None, Stop::NEVER).unwrap();
     let piece = &plan.pieces[0];
     assert!(piece.unreached.is_none() && plan.no_entry.is_empty());
-    // The finish ring is the tool-centre square's boundary once round.
-    assert!((piece.ring.iter().flat_map(|c| &c.segs).map(|s| s.length()).sum::<f64>() - 120.0).abs() < 1e-9);
     let corners = adaptive::corners(&piece.region);
     assert_eq!(corners.len(), 4);
+    // The finish ring is the tool-centre square's boundary once round: in a pocket this small,
+    // going into the four corners alone would save no time.
+    assert!((piece.ring.iter().flat_map(|c| &c.segs).map(|s| s.length()).sum::<f64>() - 120.0).abs() < 1e-9);
     for (c, turn) in &corners {
         assert!((turn - PI / 2.0).abs() < 1e-9 && [c.x, c.y].iter().all(|u| (u - 5.0).abs() < 1e-9 || (u - 35.0).abs() < 1e-9), "{c:?}");
     }
@@ -6858,11 +6859,13 @@ fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
                 assert!(near >= r - 0.02, "{name}: {near} from {w:?}");
             }
             let mut at = [0.0, 0.0, 50.0];
-            for m in &tp.moves {
+            for (i, m) in tp.moves.iter().enumerate() {
                 let down = at[2] > m.to[2] + 1e-6 && m.to[2] < -0.01;
                 if is_adaptive && down {
                     let beside = m.to[0] < -3.0 - r || m.to[0] > 103.0 + r || m.to[1] < -3.0 - r || m.to[1] > 53.0 + r;
-                    assert!(beside, "{name}: comes down in the stock, {m:?}");
+                    // Or where a pass ran, to finish a stretch of wall no pass did.
+                    let ran = || level_cuts(&tp.moves[..i], -5.0).iter().any(|s| s.distance_to(v(m.to[0], m.to[1])) < 0.05);
+                    assert!(beside || ran(), "{name}: comes down in the stock, {m:?}");
                 }
                 at = m.to;
             }
@@ -8084,6 +8087,90 @@ fn a_contour_lifts_over_a_pass_that_was_left_out() {
 fn poly(p: &[(f64, f64)]) -> Loop2 {
     let q: Vec<Vec2> = p.iter().map(|&(x, y)| v(x, y)).collect();
     Loop2 { segs: (0..q.len()).map(|i| Seg2::Line { a: q[i], b: q[(i + 1) % q.len()] }).collect() }
+}
+
+#[test]
+fn an_adaptive_goes_round_a_wall_its_passes_ran_along_no_second_time() {
+    // The Fusion comparison of 2026-12-23: with one or two passes of stock round the part, the
+    // finish ring nearly doubled the length cut. Now a block takes as many laps as its stock is
+    // passes thick, and the corners, which stand out farther than the sides: a square corner past
+    // the round the tool's middle turns on is (sqrt(2) - 1) of what is behind it, r + the stock,
+    // and is cut in passes across it. Under .6 of a lap for all of it (a lap more before). Every
+    // bit of the wall is still cut.
+    let r = tool().diameter / 2.0;
+    let half_turns = |w: f64, h: f64| 2.0 * (w + h) + TAU * r;
+    let block = |m: f64| region(rect(m, m, 100.0 - m, 50.0 - m), vec![]);
+    for (margin, passes_taken) in [(2.0, 1.0), (4.0, 2.0), (3.5, 2.0), (8.0, 4.0)] {
+        let picked = block(margin);
+        let wall = half_turns(100.0 - 2.0 * margin, 50.0 - 2.0 * margin);
+        let o = outside_op(passes(0.0, -3.0, 3.0, 0.0));
+        let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
+        let cuts = level_cuts(&tp.moves, -3.0);
+        let cut: f64 = tp
+            .moves
+            .windows(2)
+            .filter(|w| w[1].role == solidcraft_cam_model::MoveRole::Cut && w.iter().all(|m| (m.to[2] + 3.0).abs() < 1e-9))
+            .map(|w| level_cuts(w, -3.0).iter().map(|s| s.length()).sum::<f64>())
+            .sum();
+        let most = passes_taken * half_turns(100.0, 50.0) + 0.6 * wall;
+        assert!(cut <= most, "margin {margin}: {cut} over {most}");
+        assert_eq!(wall_missed(&cuts, &picked, true, r), None, "margin {margin}");
+    }
+}
+
+/// A point of the way round `picked`'s walls, for the middle of a tool of radius `r`, that no cut
+/// runs along, looked for every .5 mm: on the picked side of the walls, or outside when `outside`.
+fn wall_missed(cuts: &[Seg2], picked: &Region2, outside: bool, r: f64) -> Option<Vec2> {
+    let edge: Vec<Seg2> = picked.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let mut looked = 0;
+    for s in &edge {
+        let n = (s.length() / 0.5).ceil() as usize;
+        for i in 0..=n {
+            let t = i as f64 / n as f64;
+            let (p, along) = match *s {
+                Seg2::Line { a, b } => (a + (b - a) * t, b - a),
+                Seg2::Arc { center, radius, start, sweep } => {
+                    let a = start + sweep * t;
+                    (center + v(a.cos(), a.sin()) * radius, v(-a.sin(), a.cos()))
+                }
+                _ => panic!("a wall of lines and arcs"),
+            };
+            let off = v(-along.y, along.x) * (1.0 / along.dist(v(0.0, 0.0)));
+            // The tool's side of the wall, where another wall leaves it room.
+            for c in [p + off * r, p - off * r] {
+                if picked.contains(c) == outside || edge.iter().any(|e| e.distance_to(c) < r - 1e-9) {
+                    continue;
+                }
+                looked += 1;
+                if cuts.iter().all(|q| q.distance_to(c) >= 1e-6) {
+                    return Some(c);
+                }
+            }
+        }
+    }
+    assert!(looked > 100, "only {looked} points of the wall looked at");
+    None
+}
+
+#[test]
+fn an_adaptive_finishes_the_whole_wall_of_a_round_boss_and_of_a_pocket_with_an_island() {
+    // The finish lap leaves out only wall a pass ran along: what is left of it and the passes
+    // together still go all the way round, whatever the stock.
+    let r = tool().diameter / 2.0;
+    for radius in [23.0, 21.0, 19.5, 16.0] {
+        let picked = region(circle(v(50.0, 25.0), radius), vec![]);
+        let o = outside_op(passes(0.0, -3.0, 3.0, 0.0));
+        let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
+        assert_eq!(wall_missed(&level_cuts(&tp.moves, -3.0), &picked, true, r), None, "a boss of radius {radius}");
+    }
+    for island in [circle(v(50.0, 25.0), 6.0), rect(44.0, 21.0, 56.0, 29.0), circle(v(38.0, 25.0), 5.0)] {
+        let picked = region(rect(15.0, 5.0, 85.0, 45.0), vec![island]);
+        let passes = passes(0.0, -3.0, 3.0, 0.0);
+        let o =
+            op(Strategy::Adaptive2d { faces: vec![], passes, optimal_load: 2.0, from_outside: false, heavy_bite: Default::default(), rest: false });
+        let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
+        assert_eq!(wall_missed(&level_cuts(&tp.moves, -3.0), &picked, false, r), None, "{:?}", picked.holes);
+    }
 }
 
 /// A point of stock 3 deep a tool of radius `r` could reach and `tp` leaves, looked for every
