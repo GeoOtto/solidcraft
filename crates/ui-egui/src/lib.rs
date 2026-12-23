@@ -226,6 +226,9 @@ pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_playback_view;
 mod manufacture_post_as;
+pub mod manufacture_print_rows;
+#[cfg(not(target_arch = "wasm32"))]
+mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
@@ -4122,6 +4125,10 @@ impl SolveApp {
             manufacture_inspect::start(self, id);
             return;
         }
+        if manufacture_print_rows::handles(id) {
+            manufacture_print_rows::start(self, id);
+            return;
+        }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import")
             || manufacture_window::operation_type(id).is_some()
         {
@@ -5033,6 +5040,7 @@ impl SolveApp {
             v.extend(d.highlighted(&self.session));
         }
         v.extend(manufacture_inspect::highlighted(self));
+        v.extend(manufacture_print_rows::highlighted(self));
         v.extend(agent_chat::hovered_chip(self).iter().cloned());
         v.extend(agent_chat::model_changes_targets(self));
         v.extend(sketch_text::highlighted(self));
@@ -6684,6 +6692,7 @@ impl SolveApp {
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
+        manufacture_print_rows::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());

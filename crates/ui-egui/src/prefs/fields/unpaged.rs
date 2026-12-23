@@ -42,6 +42,10 @@ macro_rules! unpaged_preferences {
             /// those whose 3D strategy made the toolpath against the part itself (they cannot cut
             /// into it, so they are left out by default: George, 2026-12-10). Slow on a big 3D finish.
             cam_check_every_operation: bool = false, PAGE_MANUFACTURE => check_id_help("prefs.manufacture.check_every_operation", "prefs.manufacture.check_every_operation_help");
+            /// The folder that holds one folder per customer, each with its parts' folders (the shop's
+            /// projects share); empty: none chosen, and Read print looks only beside the job's
+            /// programs and the design. Read print looks there for the part's approved print.
+            cam_customers_folder: String = String::new();
             /// The CAM fixture library folder (`library.json` and the fixtures' model files; a local
             /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
             /// reads it, and its Choose button sets it.
