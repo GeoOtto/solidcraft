@@ -1485,6 +1485,24 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
     assert!(stock.view(&tilted).top_at(0.0, 0.0).is_err());
 }
 
+/// Over a tool's disc, not its bounding square (Verify Vera, 2026-12-10): beside the block's
+/// corner, on its diagonal, the material 5 away is read by a disc of 5 / 0.99 and not by one of
+/// 5 / 1.2 (whose square would reach it, 1.41 × its radius away).
+#[test]
+fn the_height_near_a_point_reads_the_tools_disc_not_its_square() {
+    let stock = InProcessStock { dexels: block(), frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    // The corner column's grown square reaches the block's corner (0, 0) exactly.
+    let s = 5.0 / std::f64::consts::SQRT_2;
+    assert_eq!(v.top_near(-s, -s, 5.0 / 1.2).unwrap(), None, "a column at 1.2 r on the diagonal is read");
+    let t = v.top_near(-s, -s, 5.0 / 0.99).unwrap().unwrap();
+    assert!((20.0..=20.0 + 1e-9).contains(&t), "{t}");
+    // Along an edge the disc and the square agree: 5 straight out is read by 5, not by 4.9.
+    assert!(v.top_near(50.0, -5.0, 5.0).unwrap().is_some());
+    assert_eq!(v.top_near(50.0, -5.0, 4.9).unwrap(), None);
+    assert!(v.top_near(0.0, 0.0, -1.0).is_err() && v.top_near(0.0, 0.0, f64::NAN).is_err());
+}
+
 #[test]
 fn eroded_flutes_are_the_tools_exact_inward_offset() {
     let d = 1.0;
