@@ -1321,7 +1321,7 @@ fn adaptive_fronts_reach_the_wall_of_an_l_at_a_tenth_of_a_millimetre() {
 fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
     let floor = [region(rect(0.0, 0.0, 40.0, 40.0), vec![])];
     let p = passes(0.0, -3.0, 3.0, 4.0);
-    for ae in [0.0, -1.0, 5.000001, f64::NAN, f64::INFINITY] {
+    for ae in [0.0, -1.0, 8.000001, f64::NAN, f64::INFINITY] {
         let e = adaptive::adaptive(&K, &floor, Cutter { radius: 5.0, centre_cutting: None }, &p, ae, &feeds(), Stop::NEVER).unwrap_err();
         assert!(matches!(e, ToolpathError::Parameter { name: "radial width of cut", .. }), "{ae}: {e:?}");
     }
@@ -5788,10 +5788,10 @@ fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
 }
 
 #[test]
-fn an_adaptive_load_past_the_tools_radius_is_cut_at_the_radius_and_said() {
+fn an_adaptive_load_past_the_most_is_cut_at_the_most_and_said() {
     // P-4142's benchmark (2026-12-22): a 2D adaptive whose optimal load is more than its tool's
-    // radius refused "the radial width of cut is not usable"; now it is cut at the radius and
-    // said, as 3D adaptive does (George's go-through rule).
+    // radius refused "the radial width of cut is not usable". Now one up to 1.6 of the radius is cut
+    // as typed, and one past that is cut at that and said (George's go-through rule).
     let t = tool();
     let r = t.diameter / 2.0;
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
@@ -5804,21 +5804,28 @@ fn an_adaptive_load_past_the_tools_radius_is_cut_at_the_radius_and_said() {
         rest: false,
     };
     let over = generate(&K, &setup(), &op(adaptive(3.0 * r)), &t, &geo).unwrap();
-    let at = generate(&K, &setup(), &op(adaptive(r)), &t, &geo).unwrap();
+    let at = generate(&K, &setup(), &op(adaptive(1.6 * r)), &t, &geo).unwrap();
     assert_eq!(over.moves, at.moves);
     let said: Vec<&Vec<f64>> = over
         .findings
         .iter()
         .filter_map(|f| {
             if let FindingKind::Note { text, lengths } = &f.kind {
-                (text == solidcraft_cam_toolpath::LOAD_OVER_RADIUS_NOTE).then_some(lengths)
+                (text == solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE).then_some(lengths)
             } else {
                 None
             }
         })
         .collect();
-    assert_eq!(said, vec![&vec![3.0 * r, r]]);
-    assert!(at.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_toolpath::LOAD_OVER_RADIUS_NOTE)));
+    assert_eq!(said, vec![&vec![3.0 * r, 1.6 * r]]);
+    // The most typed a rounding over is the most: not refused, and nothing said.
+    let just = generate(&K, &setup(), &op(adaptive((1.6 * r).next_up())), &t, &geo).unwrap();
+    assert_eq!(just.moves, at.moves);
+    for tp in [&at, &just] {
+        assert!(
+            tp.findings.iter().all(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE))
+        );
+    }
 }
 
 /// Another part body of the setup as one box prism, `a..b`.
@@ -6715,5 +6722,67 @@ mod open_chains {
         assert!(c.iter().all(|s| s.0[1].abs() < 1e-6 && s.1[1].abs() < 1e-6), "{c:?}");
         assert_eq!(c.len(), 3, "one pass: run-in, edge, run-out {c:?}");
         assert!(note_texts(&findings).iter().any(|t| t.contains("One pass on the edge")), "{findings:?}");
+    }
+}
+
+/// The outline through `p`, straight from each to the next.
+fn poly(p: &[(f64, f64)]) -> Loop2 {
+    let q: Vec<Vec2> = p.iter().map(|&(x, y)| v(x, y)).collect();
+    Loop2 { segs: (0..q.len()).map(|i| Seg2::Line { a: q[i], b: q[(i + 1) % q.len()] }).collect() }
+}
+
+#[test]
+fn a_heavy_adaptive_load_leaves_no_stock_standing() {
+    // George's side load of .600 in on a .75 in tool is 1.6 of the tool's radius. Past the radius,
+    // passes meeting at a corner of the stock can leave a post between them: before the fronts were
+    // made narrower there, the step below left 19 mm2 at 1.5 and the L a post at (19.1, 79.9). At
+    // 1.0 the two passes meeting along the middle of the stock beside the round part left 43 mm2:
+    // the thin strip they took with them made them reach farther than the tool.
+    let r = tool().diameter / 2.0;
+    let ell = poly(&[(0.0, 0.0), (100.0, 0.0), (100.0, 40.0), (40.0, 40.0), (40.0, 90.0), (0.0, 90.0)]);
+    let step = poly(&[(25.0, 5.0), (75.0, 5.0), (75.0, 20.0), (50.0, 20.0), (50.0, 45.0), (25.0, 45.0)]);
+    let cases = [
+        ("L", ell, false, 1.5),
+        ("square", rect(0.0, 0.0, 80.0, 60.0), false, 1.6),
+        ("outside a step", step.clone(), true, 1.5),
+        ("outside a step", step, true, 1.6),
+        ("outside a round", circle(v(50.0, 25.0), 16.0), true, 1.0),
+    ];
+    let jobs: Vec<_> = cases
+        .into_iter()
+        .map(|(name, outline, outside, load)| {
+            std::thread::spawn(move || {
+                let mut o = outside_op(passes(0.0, -3.0, 3.0, 4.0));
+                if let solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Adaptive2d { optimal_load, from_outside, .. }) = &mut o.kind {
+                    *optimal_load = load * r;
+                    *from_outside = outside;
+                }
+                let picked = region(outline, vec![]);
+                let tp = generate(&K, &setup(), &o, &tool(), &Geometry { regions: vec![picked.clone()], ..Default::default() }).unwrap();
+                let cuts = level_cuts(&tp.moves, -3.0);
+                let edge: Vec<Seg2> = picked.loops().flat_map(|l| l.segs.iter().copied()).collect();
+                // Where the tool's centre may go: on the floor and its radius off every wall.
+                let free = |c: Vec2| picked.contains(c) != outside && edge.iter().all(|s| s.distance_to(c) >= r - 1e-6);
+                let (w, h) = if outside { (100.0, 50.0) } else { (100.0, 90.0) };
+                let step = 0.4;
+                for i in 0..(w / step) as usize {
+                    for j in 0..(h / step) as usize {
+                        let p = v((i as f64 + 0.5) * step, (j as f64 + 0.5) * step);
+                        if picked.contains(p) == outside || cuts.iter().any(|s| s.distance_to(p) <= r + 1e-6) {
+                            continue;
+                        }
+                        // Stock no centre reaches (an inside corner) stays.
+                        let reached = (0..72).any(|a| {
+                            let a = f64::from(a) * 5f64.to_radians();
+                            (0..=5).any(|d| free(p + v(a.cos(), a.sin()) * (r * f64::from(d) / 5.0)))
+                        });
+                        assert!(!reached, "{name} at {load} of the radius: stock left standing at {p:?}");
+                    }
+                }
+            })
+        })
+        .collect();
+    for job in jobs {
+        job.join().unwrap();
     }
 }
