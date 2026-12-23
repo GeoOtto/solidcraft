@@ -49,6 +49,7 @@ use solidcraft_kernel_api::Vec3;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 
 use super::CommandSpec;
+use super::manufacture_fixture_files::{Stamps, stamps_now};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -3559,8 +3560,9 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// The design revision, and the fixture library folder, it was last found current at.
-    checked: Option<(u64, Option<String>)>,
+    /// The design revision, the fixture library folder and its files as read, it was last found
+    /// current at.
+    checked: Option<(u64, Option<String>, Option<Arc<Stamps>>)>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
@@ -3596,22 +3598,29 @@ thread_local! {
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
 pub(crate) fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
-    key_in(s, &s.doc.manufacture, op_id)
+    key_in(s, &s.doc.manufacture, op_id, stamps_now(s).as_deref())
 }
 
 /// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
-fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
-    key_with(s, mfg, op_id, true)
+fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str, files: Option<&Stamps>) -> Option<(u64, String)> {
+    key_with(s, mfg, op_id, true, files)
 }
 
 /// [`key_of`] with the operations before it that only make the stock it starts from left out:
 /// with that stock itself ([`stock_read`]) it names everything the toolpath is made from.
 fn own_key(s: &Session, op_id: &str) -> Option<u64> {
-    key_with(s, &s.doc.manufacture, op_id, false).map(|(k, _)| k)
+    key_with(s, &s.doc.manufacture, op_id, false, stamps_now(s).as_deref()).map(|(k, _)| k)
 }
 
-/// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock.
-fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str, stock_ops: bool) -> Option<(u64, String)> {
+/// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock;
+/// `files`: the fixture library's files as read.
+fn key_with(
+    s: &Session,
+    mfg: &solidcraft_doc::manufacture::Manufacture,
+    op_id: &str,
+    stock_ops: bool,
+    files: Option<&Stamps>,
+) -> Option<(u64, String)> {
     #[cfg(test)]
     KEYS_WORKED_OUT.with(|n| n.set(n.get() + 1));
     let (si, oi) = mfg.find_operation(op_id)?;
@@ -3676,13 +3685,14 @@ fn key_with(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: 
         serde_json::to_string(&before.and_then(|t| mfg.tool(t))).ok()?.hash(&mut h);
     }
     // The library fixtures it keeps out of: the folder, the library file and the model files as
-    // they are now (the setup and the operation's frame are hashed above; the design's fixture
+    // they were read (the setup and the operation's frame are hashed above; the design's fixture
     // bodies are among the bodies read).
     if !setup.workholding.is_empty()
         && let Some(frame) = super::manufacture_fixture_keepout::wcs_to_operation(&op)
     {
         let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-        super::manufacture_fixture_keepout::fixture_keepout_key(setup, folder, None, &frame).hash(&mut h);
+        // Both or neither: there are files whenever a folder is set and a setup holds a fixture.
+        super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), None, &frame).hash(&mut h);
     }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
     // findings change with them.
@@ -4096,17 +4106,52 @@ fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
     bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| b.body.same_shape(shape)))
 }
 
-/// Whether `e` still matches the design as it is now (and remembers the answer for this revision
-/// and fixture library folder).
-fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
-    if e.checked.as_ref().is_some_and(|(revision, folder)| *revision == s.doc_revision() && *folder == s.cam_fixture_folder) {
+/// The fixture library's files as an answer about toolpaths takes them. Got before the store is
+/// held: reading them is slow, and the window waits for the store on every repaint.
+struct Files {
+    stamps: Option<Arc<Stamps>>,
+    /// They were read for the design as it is now.
+    read: bool,
+}
+
+impl Files {
+    /// For making, posting or handing out a toolpath: read for the design as it is now.
+    fn now(s: &Session) -> Files {
+        Files { stamps: stamps_now(s), read: true }
+    }
+
+    /// For drawing only: those held, never waiting for the disk while a window reads them beside.
+    fn held(s: &Session) -> Files {
+        let (stamps, read) = super::manufacture_fixture_files::stamps_held(s);
+        Files { stamps, read }
+    }
+}
+
+/// Whether two answers were worked out from the same reading of the files: files found to hold what
+/// they did keep their stamps (`manufacture_fixture_files`).
+fn same_files(a: &Option<Arc<Stamps>>, b: &Option<Arc<Stamps>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether `e` still matches the design as it is now. Remembered on it for this revision and
+/// fixture library folder once `files` were read for them: an answer from the files held before is
+/// for drawing, and Post never takes it.
+fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry, files: &Files) -> bool {
+    let at = |(revision, folder, stamps): &(u64, Option<String>, Option<Arc<Stamps>>)| {
+        *revision == s.doc_revision() && *folder == s.cam_fixture_folder && same_files(stamps, &files.stamps)
+    };
+    if e.checked.as_ref().is_some_and(at) {
         return true;
     }
-    let ok = matches_key(&key_kept(s, &e.operation), e)
+    let ok = matches_key(&key_kept(s, &e.operation, files), e)
         && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
         && edits_of(s, &e.operation) == Some(e.edits);
-    if ok {
-        e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone()));
+    if ok && files.read {
+        e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone(), files.stamps.clone()));
         // Current for the design's own operation (OK saved the draft's values): it is that
         // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
         if !is_draft(s) {
@@ -4116,13 +4161,14 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     ok
 }
 
-/// An operation's key as last worked out for the design at a revision and a fixture library
-/// folder ([`key_kept`]).
+/// An operation's key as last worked out for the design at a revision, a fixture library folder
+/// and its files as read ([`key_kept`]).
 struct KeyKept {
     session: u64,
     operation: String,
     revision: u64,
     folder: Option<String>,
+    stamps: Option<Arc<Stamps>>,
     key: Option<(u64, String)>,
 }
 
@@ -4131,27 +4177,36 @@ static KEYS: Mutex<Vec<KeyKept>> = Mutex::new(Vec::new());
 /// How many operations' keys are kept; the oldest go first.
 const MAX_KEYS: usize = 1024;
 
-/// [`key_of`], worked out once per design revision and fixture library folder. A key reads the
-/// fixture library and every vise's model file whole, and the view asks for the current toolpaths
-/// on every repaint: each one kept that is out of date, an open form's older values among them,
-/// would read those files again each time (George's window stood still while a form was open,
-/// 2026-12-23). A draft's session is asked afresh: its revision is its own.
-fn key_kept(s: &Session, op_id: &str) -> Option<(u64, String)> {
+/// [`key_of`], worked out once per design revision, fixture library folder and `files`: the view
+/// asks for the current toolpaths on every repaint, and each one kept that is out of date, an open
+/// form's older values among them, would have it worked out again each time (George's window stood
+/// still while a form was open, 2026-12-23). A draft's session is asked afresh: its revision is its
+/// own.
+fn key_kept(s: &Session, op_id: &str, files: &Files) -> Option<(u64, String)> {
+    let work_out = || key_in(s, &s.doc.manufacture, op_id, files.stamps.as_deref());
     if is_draft(s) {
-        return key_of(s, op_id);
+        return work_out();
     }
     let (revision, folder) = (s.doc_revision(), &s.cam_fixture_folder);
     let keys = || KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(k) = keys().iter().find(|k| k.session == s.uid && k.operation == op_id && k.revision == revision && k.folder == *folder) {
+    let same = |k: &&KeyKept| k.revision == revision && k.folder == *folder && same_files(&k.stamps, &files.stamps);
+    if let Some(k) = keys().iter().filter(|k| k.session == s.uid && k.operation == op_id).find(same) {
         return k.key.clone();
     }
-    let key = key_of(s, op_id);
+    let key = work_out();
     let mut keys = keys();
     keys.retain(|k| !(k.session == s.uid && k.operation == op_id));
     if keys.len() >= MAX_KEYS {
         keys.remove(0);
     }
-    keys.push(KeyKept { session: s.uid, operation: op_id.to_string(), revision, folder: folder.clone(), key: key.clone() });
+    keys.push(KeyKept {
+        session: s.uid,
+        operation: op_id.to_string(),
+        revision,
+        folder: folder.clone(),
+        stamps: files.stamps.clone(),
+        key: key.clone(),
+    });
     key
 }
 
@@ -4161,8 +4216,9 @@ fn matches_key(key: &Option<(u64, String)>, e: &Entry) -> bool {
 }
 
 /// Whether the strategy's toolpath in `e` still matches the design (its hand edits aside).
-fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
-    matches_key(&key_of(s, &e.operation), e) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+/// `key`: its operation's, as it is now.
+fn strategy_current(st: Option<&ModelState>, e: &Entry, key: &Option<(u64, String)>) -> bool {
+    matches_key(key, e) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
 }
 
 /// The current toolpath of `op_id` (hand edits run), when there is one.
@@ -4189,12 +4245,13 @@ pub(crate) fn current_toolpath_in(s: &Session, st: &ModelState, op_id: &str) -> 
 pub fn setup_toolpaths_key(s: &Session, setup: &str) -> Option<u64> {
     let su = s.doc.manufacture.setup(setup)?;
     let st = s.world_state().ok();
+    let files = Files::now(s);
     let mut kept = store();
     let mut h = DefaultHasher::new();
     setup.hash(&mut h);
     for op in su.operations.iter().filter(|o| !o.suppressed) {
         let made =
-            kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).find_map(|e| current(s, st.as_deref(), e).then_some(e.made))?;
+            kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).find_map(|e| current(s, st.as_deref(), e, &files).then_some(e.made))?;
         op.id.hash(&mut h);
         made.hash(&mut h);
     }
@@ -4210,22 +4267,25 @@ pub fn toolpaths_made() -> u64 {
     MADE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The number of `op_id`'s current toolpath ([`Entry::made`]), when it has one.
+/// The number of `op_id`'s current toolpath ([`Entry::made`]), when it has one, for what follows
+/// the toolpaths drawn.
 pub(crate) fn current_made(s: &Session, st: Option<&ModelState>, op_id: &str) -> Option<u64> {
+    let files = Files::held(s);
     let mut kept = store();
-    kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).find_map(|e| current(s, st, e).then_some(e.made))
+    kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).find_map(|e| current(s, st, e, &files).then_some(e.made))
 }
 
 /// Every generated toolpath of this session's design that is still current, in program order.
 pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
     let st = s.world_state().ok();
+    let files = Files::held(s);
     let mut kept = store();
     let mut out: Vec<(usize, ShownToolpath)> = Vec::new();
     let order: Vec<String> =
         s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone())).collect();
     for e in kept.iter_mut().filter(|e| e.session == s.uid) {
         let Some(at) = order.iter().position(|id| *id == e.operation) else { continue };
-        if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e) {
+        if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e, &files) {
             continue;
         }
         out.push((
@@ -4271,10 +4331,11 @@ fn not_compared(findings: &[ShownFinding], gone: &[Finding]) -> Vec<ShownFinding
 }
 
 fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, ToolpathStats)> {
+    let files = Files::now(s);
     let mut kept = store();
     kept.iter_mut()
         .filter(|e| e.session == s.uid && e.operation == op_id)
-        .find_map(|e| current(s, Some(st), e).then(|| (e.toolpath.clone(), e.stats.clone())))
+        .find_map(|e| current(s, Some(st), e, &files).then(|| (e.toolpath.clone(), e.stats.clone())))
 }
 
 /// What a stopped generate answers (never kept: a failure is never cached).
@@ -4596,6 +4657,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         return Err(STOPPED.into());
     }
     if let (Some((key, setup_id)), Some(edits)) = (key_of(s, op_id), edits_of(s, op_id)) {
+        let (own, files) = (own_key(s, op_id), stamps_now(s));
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
@@ -4617,12 +4679,12 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             operation: op_id.to_string(),
             setup: setup_id,
             key,
-            own: own_key(s, op_id),
+            own,
             stock,
             edits,
             raw,
             bodies,
-            checked: Some((s.doc_revision(), s.cam_fixture_folder.clone())),
+            checked: Some((s.doc_revision(), s.cam_fixture_folder.clone(), files)),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
@@ -4669,10 +4731,11 @@ fn strategy_toolpath(
     };
     // The strategy's toolpath: kept when only the hand edits changed, else made again.
     let kept_raw = {
+        let key = key_of(s, op_id);
         let kept = store();
         kept.iter()
             .filter(|e| e.session == s.uid && e.operation == op_id)
-            .find(|e| strategy_current(s, Some(st), e))
+            .find(|e| strategy_current(Some(st), e, &key))
             .map(|e| (e.raw.clone(), e.bodies.clone(), e.stock))
     };
     if let Some((raw, bodies, stock)) = kept_raw {
@@ -5834,6 +5897,7 @@ impl<'a> Flags<'a> {
 }
 
 fn make_all(s: &Session, st: &ModelState, ops: &[String], first: Option<&str>, flags: Flags<'_>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
+    super::manufacture_fixture_files::read_again(s);
     let one = |i: usize| -> Outcome {
         let Some(op) = ops.get(i) else { return Outcome::Stopped };
         let report = |f: f64| progress(i, f);
@@ -6051,6 +6115,7 @@ impl GenerateJob {
 /// again after an edit. An operation never generated is left for Generate.
 pub fn out_of_date_operations(s: &Session) -> Vec<String> {
     let st = s.world_state().ok();
+    let files = Files::held(s);
     let mut kept = store();
     let mut out = Vec::new();
     for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
@@ -6058,7 +6123,7 @@ pub fn out_of_date_operations(s: &Session) -> Vec<String> {
         let mut now = false;
         for e in kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id) {
             made_once = true;
-            if current(s, st.as_deref(), e) {
+            if current(s, st.as_deref(), e, &files) {
                 now = true;
                 break;
             }
@@ -6076,6 +6141,7 @@ pub fn out_of_date_operations(s: &Session) -> Vec<String> {
 /// open form's unsaved values is never one: it was not the saved operation's.
 pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
     let st = s.world_state().ok();
+    let files = Files::held(s);
     let mut kept = store();
     let mut out = Vec::new();
     for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
@@ -6086,7 +6152,7 @@ pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
             if e.session != s.uid || e.operation != op.id {
                 continue;
             }
-            if current(s, st.as_deref(), e) {
+            if current(s, st.as_deref(), e, &files) {
                 now = true;
                 break;
             }
@@ -6118,10 +6184,11 @@ pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
 /// on making them).
 pub fn operations_without_toolpath(s: &Session) -> Vec<String> {
     let st = s.world_state().ok();
+    let files = Files::held(s);
     let mut kept = store();
     let mut out = Vec::new();
     for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
-        let now = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).any(|e| current(s, st.as_deref(), e));
+        let now = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).any(|e| current(s, st.as_deref(), e, &files));
         if !now {
             out.push(op.id.clone());
         }
@@ -6178,12 +6245,12 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
-/// the design: what the view draws for that operation while its form is open. Each call reads the
-/// fixture library and the vises' model files (the key), so ask it when the form, the design or
-/// [`toolpaths_made`] changes, not every frame.
+/// the design: what the view draws for that operation while its form is open. Each call works a
+/// key out, so ask it when the form, the design, [`toolpaths_made`] or
+/// [`super::manufacture_fixture_files::fixture_files_changed`] changes, not every frame.
 pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownToolpath> {
     let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
-    let (key, setup_id) = key_in(s, &mfg, &draft.id)?;
+    let (key, setup_id) = key_in(s, &mfg, &draft.id, Files::held(s).stamps.as_deref())?;
     let st = s.world_state().ok()?;
     let kept = store();
     let e = kept

@@ -101,6 +101,8 @@ pub struct ManufactureWindow {
     pub live_on: bool,
     /// When the saved operations were last made again live.
     pub(crate) live_saved: crate::manufacture_live::Saved,
+    /// The fixture library's files, read beside the window.
+    pub(crate) fixture_files: crate::manufacture_fixture_read::FixtureFiles,
     /// Whether the Generate in hand was started by a live update (stopped by the next edit, and
     /// its Stop not counted as the machinist's).
     pub(crate) live_generating: bool,
@@ -185,6 +187,7 @@ pub fn open(app: &mut SolveApp) {
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         folded: Vec::new(),
         queued_generate: None,
@@ -853,7 +856,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // The workers below copy the session as it is now, so it has the fixture folder first; another
     // folder makes the toolpaths out of date without an edit, so live updates look again.
-    if crate::manufacture_workholding::sync_fixture_folder(&mut app.session, &app.preferences) {
+    let folder_changed = crate::manufacture_workholding::sync_fixture_folder(&mut app.session, &app.preferences);
+    // So does a vise's model file found changed.
+    if w.fixture_files.tick(app, ctx) || folder_changed {
         w.live_saved = crate::manufacture_live::Saved::default();
     }
     // An operation deleted or changed while it is being made stops at once.

@@ -223,6 +223,7 @@ mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
 mod manufacture_fixture_number;
+mod manufacture_fixture_read;
 mod manufacture_fixture_view;
 mod manufacture_generate;
 mod manufacture_height_view;

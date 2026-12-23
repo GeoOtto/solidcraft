@@ -465,6 +465,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         folded: Vec::new(),
         queued_generate: None,
