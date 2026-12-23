@@ -1251,6 +1251,33 @@ fn a_stop_part_way_through_an_operation_keeps_nothing_of_it() {
     assert_eq!(made["generated"][0]["reused"], false);
 }
 
+/// The 2.5D strategies hear Stop themselves, with a fixture to keep clear of and without: asked
+/// with Stop already pressed they plan nothing. (On the Preview they were given a stop that never
+/// comes, so a long 2D adaptive ran to its end after Stop, 2026-12-22.)
+#[test]
+fn a_2d_strategy_hears_stop_with_a_fixture_and_without() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 10, "corner": [-10, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    for fixtures in [json!([]), json!(["Clamp"])] {
+        if fixtures != json!([]) {
+            run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": fixtures}));
+        }
+        let st = s.world_state().unwrap();
+        let mfg = &s.doc.manufacture;
+        let (si, oi) = mfg.find_operation(&op).unwrap();
+        let o = &mfg.setups[si].operations[oi];
+        let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
+        let moves = |pressed: bool| {
+            let flag = AtomicBool::new(pressed);
+            strategy_toolpath(&s, &st, (si, oi), o, mfg.tool(&o.tool), &frame, Stop::on(&flag)).map_or(0, |(t, _, _)| t.moves.len())
+        };
+        assert!(moves(false) > 0, "{fixtures}");
+        assert_eq!(moves(true), 0, "{fixtures}");
+    }
+}
+
 #[test]
 fn a_change_made_while_a_generate_runs_is_never_shown_the_old_toolpath() {
     let (mut s, setup) = boss();
