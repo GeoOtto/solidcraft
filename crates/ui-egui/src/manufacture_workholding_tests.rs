@@ -368,7 +368,7 @@ fn the_grip_follows_the_stock_height_until_typed_over() {
         seat.jaw_height = 1.735 * 25.4;
     }
     let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
-    let mut at = |u: &mut UseFields, h: Option<f64>| {
+    let at = |u: &mut UseFields, h: Option<f64>| {
         follow_jaws(&doc, u, h.map(|h| h * 25.4));
         (u.grip.clone(), config_of(&doc, u).unwrap().grip.map(|g| (g / 25.4 * 1e4).round() / 1e4))
     };

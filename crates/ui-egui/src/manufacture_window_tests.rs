@@ -1653,12 +1653,12 @@ fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
     f.workholding.uses[0].grip = "40 mm".into();
     let (height, _, (checks, lines)) = draw(&mut h, &mut f);
     assert!(height < 39.0, "{height}");
-    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_stock", name = "VISE", by = tenths(&h.app.session.doc, 40.0 - height)));
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_stock", name = "VISE", by = &tenths(&h.app.session.doc, 40.0 - height)));
     assert!(checks.tone == ui_kit::StatusTone::Warning && lines.iter().all(|l| !l.red), "said, never in the way of Save");
     // Between the part's top and the stock's.
     f.workholding.uses[0].grip = format!("{} mm", height - 5.0);
     let (_, _, (checks, _)) = draw(&mut h, &mut f);
-    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = tenths(&h.app.session.doc, 5.0)));
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = &tenths(&h.app.session.doc, 5.0)));
 }
 
 /// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on
