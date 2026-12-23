@@ -2650,7 +2650,13 @@ fn measure_rows(
         ],
     );
     let Some(r) = r else {
-        let hint = if *spacing { tr!("measure.spacing_hint") } else { tr("pick one or two vertices, edges or faces") };
+        let hint = if *spacing {
+            tr!("measure.spacing_hint")
+        } else if crate::manufacture_toolpath_pick::any_made(app) {
+            tr!("ui.cam.pick.measure_hint")
+        } else {
+            tr("pick one or two vertices, edges or faces")
+        };
         render(host, [crate::tool_form::Field::hint("measure", hint)]);
         return;
     };

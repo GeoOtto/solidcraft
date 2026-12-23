@@ -1955,6 +1955,14 @@ pub fn wcs_to_design(s: &Session, setup: &str, p: [f64; 3]) -> Option<Vec3> {
     Some(Vec3::new(d[0], d[1], d[2]))
 }
 
+/// A design point from the zero of the setup `operation` is in (its WCS), as X, Y and Z. `None`
+/// for an unknown operation or a WCS that is not a frame.
+pub fn design_to_operation_setup(s: &Session, operation: &str, p: Vec3) -> Option<[f64; 3]> {
+    let (setup, _) = s.doc.manufacture.find_operation(operation)?;
+    let su = s.doc.manufacture.setups.get(setup)?;
+    Some(Frame::of_wcs(&su.wcs).ok()?.point_in([p.x, p.y, p.z]))
+}
+
 /// Where a design ray (`origin`, `direction`, as the viewport's pick ray gives it) meets the plane
 /// `Z = z` of `setup`'s WCS, as WCS X and Y (for dragging a CAM mark). `None` for an unknown
 /// setup, a ray along the plane or one that meets it behind its origin.

@@ -514,14 +514,14 @@ fn describe_as(s: &Session, st: &solidcraft_doc::ModelState, sel: &Sel, measure:
         // lie on it), its closest distance marked approximate where no exact solve takes it.
         // Hostile input: too many points, or points that are not finite, measure nothing.
         Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } if !toolpath_sel_ok(sel) => None,
-        Sel::ToolpathPoint { operation, index, point } => Some(Item {
-            geo: Geo::Points(vec![*point]),
-            dir: None,
-            json: json!({"type": "toolpath_point", "operation": operation, "move": index, "position": point}),
-            shape: Shape::Point(*point),
-            slot: None,
-            exact: Some(Exact::Point(*point)),
-        }),
+        Sel::ToolpathPoint { operation, index, point } => {
+            let mut json = json!({"type": "toolpath_point", "operation": operation, "move": index, "position": point});
+            // Where the program puts it: from the zero of the operation's setup.
+            if let Some(from_zero) = super::manufacture_toolpath::design_to_operation_setup(s, operation, *point) {
+                json["setup_position"] = json!(from_zero);
+            }
+            Some(Item { geo: Geo::Points(vec![*point]), dir: None, json, shape: Shape::Point(*point), slot: None, exact: Some(Exact::Point(*point)) })
+        }
         Sel::ToolpathMove { operation, index, points } => {
             let json = json!({"type": "toolpath_move", "operation": operation, "move": index, "length_mm": polyline_len(points)});
             match points.as_slice() {

@@ -274,6 +274,11 @@ pub(crate) fn item_lines_with_units(app: &SolveApp, it: &Value, dual: bool) -> V
                 }
             }
         }
+        // A toolpath's point reads as the program has it: from its setup's zero.
+        Some("toolpath_point") if it["setup_position"].is_array() => {
+            let p = &it["setup_position"];
+            lines.push(format!("{}  X {}, Y {}, Z {}", tr!("ui.cam.pick.from_setup_zero"), mm(&p[0]), mm(&p[1]), mm(&p[2])));
+        }
         Some("vertex" | "sketch_point" | "point" | "toolpath_point") => {
             let p = &it["position"];
             lines.push(format!("{}  {}, {}, {}", tr!("measure.at"), mm(&p[0]), mm(&p[1]), mm(&p[2])));

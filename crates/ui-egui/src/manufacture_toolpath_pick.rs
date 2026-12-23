@@ -24,7 +24,8 @@ use serde_json::{Value, json};
 
 use crate::SolveApp;
 use crate::viewport::Proj;
-use solidcraft_engine::cmd::manufacture_toolpath::{ShownToolpath, shown_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownToolpath, shown_toolpaths};
+use solidcraft_engine::geom::Vec3Geom as _;
 use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
 
@@ -91,13 +92,87 @@ fn stop(ctx: &egui::Context) {
     }
 }
 
+/// Points in one stretch of a drawn path that is passed over or searched whole.
+const STRETCH: usize = 128;
+
+/// A stretch of one drawn path, and the box its points are in.
+struct Stretch {
+    path: usize,
+    points: Range<usize>,
+    low: Vec3,
+    high: Vec3,
+}
+
+impl Stretch {
+    /// Whether anything drawn of it can be within `radius` of `p` on screen: what a box holds is
+    /// drawn within its corners. A box reaching behind the eye may be anywhere.
+    fn may_be_near(&self, proj: &Proj, p: Pos2, radius: f32) -> bool {
+        let mut on_screen = egui::Rect::NOTHING;
+        for x in [self.low.x, self.high.x] {
+            for y in [self.low.y, self.high.y] {
+                for z in [self.low.z, self.high.z] {
+                    match proj.to_screen(Vec3::new(x, y, z)) {
+                        Some(at) => on_screen.extend_with(at),
+                        None => return true,
+                    }
+                }
+            }
+        }
+        on_screen.expand(radius).contains(p)
+    }
+}
+
+/// The stretches of `paths`, each starting on the point the one before it ends on, so every
+/// drawn piece is in one.
+fn stretches_of(paths: &[DisplayPath]) -> Vec<Stretch> {
+    let mut out = Vec::new();
+    for (k, path) in paths.iter().enumerate() {
+        let n = path.points.len().min(path.moves.len());
+        let mut from = 0;
+        while from + 1 < n {
+            let to = (from + STRETCH).min(n - 1);
+            let (mut low, mut high) = (path.points[from], path.points[from]);
+            for q in &path.points[from..=to] {
+                low = Vec3::new(low.x.min(q.x), low.y.min(q.y), low.z.min(q.z));
+                high = Vec3::new(high.x.max(q.x), high.y.max(q.y), high.z.max(q.z));
+            }
+            out.push(Stretch { path: k, points: from..to + 1, low, high });
+            from = to;
+        }
+    }
+    out
+}
+
+/// One drawn toolpath's paths and their stretches, while the toolpath is kept.
+type KeptStretches = (std::sync::Weak<Vec<DisplayPath>>, std::rc::Rc<Vec<Stretch>>);
+
+thread_local! {
+    /// The window thread's stretches, so a pointer moving over a 3D toolpath of a million points
+    /// searches only the few near it on each frame.
+    static STRETCHES: std::cell::RefCell<Vec<KeptStretches>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The stretches of `paths`, worked out once for as long as the toolpath is kept.
+fn stretches(paths: &Arc<Vec<DisplayPath>>) -> std::rc::Rc<Vec<Stretch>> {
+    STRETCHES.with_borrow_mut(|kept| {
+        kept.retain(|(of, _)| of.strong_count() > 0);
+        if let Some((_, s)) = kept.iter().find(|(of, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(paths))) {
+            return s.clone();
+        }
+        let made = std::rc::Rc::new(stretches_of(paths));
+        kept.push((Arc::downgrade(paths), made.clone()));
+        made
+    })
+}
+
 /// The drawn move nearest `p` on screen within [`PICK_RADIUS`]: its operation, its move index and
 /// the design point under the pointer.
 pub(crate) fn hit(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<(String, usize, Vec3)> {
     let mut best: Option<(f32, String, usize, Vec3)> = None;
     for tp in toolpaths {
-        for path in tp.paths.iter() {
-            for j in 1..path.points.len().min(path.moves.len()) {
+        for stretch in stretches(&tp.paths).iter().filter(|s| s.may_be_near(proj, p, PICK_RADIUS)) {
+            let path = &tp.paths[stretch.path];
+            for j in stretch.points.clone().skip(1) {
                 let (a3, b3) = (path.points[j - 1], path.points[j]);
                 let (Some(a), Some(b)) = (proj.to_screen(a3), proj.to_screen(b3)) else { continue };
                 let (d, t) = segment_distance(p, a, b);
@@ -111,37 +186,132 @@ pub(crate) fn hit(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<(
     best.map(|(_, op, m, at)| (op, m, at))
 }
 
+/// How near the pointer a move's end must be to be picked for measuring, points: more than a
+/// line's [`PICK_RADIUS`], since a point is the smaller target and the usual pick.
+const POINT_RADIUS: f32 = 9.0;
+
+/// Two points this near each other on screen are one over the other: the one nearer the eye wins
+/// (looking straight down, each level of a contour lies over the one below).
+const SAME_SPOT: f32 = 0.5;
+
+/// The move that ends at point `i` of a drawn path, if one does: where the path starts, the move
+/// before it; after that, the last point of each move.
+fn move_ending_at(path: &DisplayPath, i: usize) -> Option<usize> {
+    let n = path.points.len().min(path.moves.len());
+    match i {
+        0 => (n > 1).then(|| path.moves[0].saturating_sub(1)),
+        _ if i >= n => None,
+        _ => (i + 1 == n || path.moves[i + 1] != path.moves[i]).then(|| path.moves[i]),
+    }
+}
+
 /// What a click at `p` picks for measuring (the Measure tool open): the end of a drawn move
-/// within [`PICK_RADIUS`] of it, else the drawn move under the pointer, as a selection the
+/// within [`POINT_RADIUS`] of it, else the drawn move under the pointer, as a selection the
 /// Measure tool takes. The geometry is the drawn toolpath's, in design coordinates.
 pub(crate) fn measure_pick(toolpaths: &[ShownToolpath], proj: &Proj, p: Pos2) -> Option<solidcraft_engine::Sel> {
     use solidcraft_engine::Sel;
     // A move's end near the pointer wins over the line through it: the nearest one.
-    let mut end: Option<(f32, Sel)> = None;
+    let (eye, into) = proj.ray(p);
+    let depth = |at: Vec3| (at - eye).dot(into);
+    let mut end: Option<(f32, f64, &ShownToolpath, usize, Vec3)> = None;
     for tp in toolpaths {
-        for path in tp.paths.iter() {
-            let n = path.points.len().min(path.moves.len());
-            for i in 1..n {
-                let last_of_move = i + 1 == n || path.moves[i + 1] != path.moves[i];
-                let Some(at) = proj.to_screen(path.points[i]).filter(|_| last_of_move) else { continue };
+        for stretch in stretches(&tp.paths).iter().filter(|s| s.may_be_near(proj, p, POINT_RADIUS)) {
+            let path = &tp.paths[stretch.path];
+            for i in stretch.points.clone() {
+                let Some(index) = move_ending_at(path, i) else { continue };
+                let point = path.points[i];
+                let Some(at) = proj.to_screen(point) else { continue };
                 let d = (at - p).length();
-                if d <= PICK_RADIUS && end.as_ref().is_none_or(|x| d < x.0) {
-                    end = Some((d, Sel::ToolpathPoint { operation: tp.operation.clone(), index: path.moves[i], point: path.points[i] }));
+                let better = end.as_ref().is_none_or(|x| d < x.0 - SAME_SPOT || (d <= x.0 + SAME_SPOT && depth(point) < x.1));
+                if d <= POINT_RADIUS && better {
+                    end = Some((d, depth(point), tp, index, point));
                 }
             }
         }
     }
-    if let Some((_, sel)) = end {
-        return Some(sel);
+    if let Some((_, _, tp, index, point)) = end {
+        return Some(Sel::ToolpathPoint { operation: tp.operation.clone(), index, point });
     }
     let (operation, index, _) = hit(toolpaths, proj, p)?;
     let points = toolpaths.iter().filter(|t| t.operation == operation).flat_map(|t| t.paths.iter()).find_map(|path| move_points(path, index))?;
     Some(Sel::ToolpathMove { operation, index, points })
 }
 
+/// Whether the Measure tool is open, with no sketch tool taking the clicks.
+fn measuring(app: &SolveApp) -> bool {
+    app.tool.is_none() && app.dialog.as_ref().is_some_and(|d| matches!(d.kind, crate::dialogs::Kind::Measure { .. }))
+}
+
+/// Whether the design has a toolpath made, so Measure says that it takes them.
+pub(crate) fn any_made(app: &SolveApp) -> bool {
+    !shown_toolpaths(&app.session).is_empty()
+}
+
+fn measure_hover_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_pick.measure_hover")
+}
+
+/// With the Measure tool open, what a click at `p` (`None`: the pointer is elsewhere) would pick
+/// on the drawn toolpaths, kept for [`paint_measure`] to show. True when it would pick something,
+/// so nothing under the toolpath lights up as if it were the pick.
+pub(crate) fn measure_hover(app: &SolveApp, ctx: &egui::Context, proj: &Proj, p: Option<Pos2>) -> bool {
+    let over = p.filter(|_| measuring(app)).and_then(|p| measure_pick(&pickable(app, ctx), proj, p));
+    let any = over.is_some();
+    ctx.data_mut(|d| match over {
+        Some(sel) => {
+            d.insert_temp(measure_hover_id(), sel);
+        }
+        None => d.remove::<solidcraft_engine::Sel>(measure_hover_id()),
+    });
+    any
+}
+
+/// Marks on the view, with the Measure tool open: the toolpath points and moves picked, and the
+/// one under the pointer with where it is from its setup's zero.
+pub(crate) fn paint_measure(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
+    use solidcraft_engine::Sel;
+    if !measuring(app) {
+        return;
+    }
+    let t = Tokens::get();
+    let mark = |sel: &Sel, colour: Color32| match sel {
+        Sel::ToolpathPoint { point, .. } => {
+            if let Some(at) = proj.to_screen(*point) {
+                // On the panel colour, so the mark reads on a line of any colour.
+                painter.circle(at, 5.5, t.panel, Stroke::new(2.5, colour));
+                painter.circle_filled(at, 2.0, colour);
+            }
+        }
+        Sel::ToolpathMove { points, .. } => {
+            let mut run: Vec<Pos2> = Vec::with_capacity(points.len());
+            for p in points {
+                match proj.to_screen(*p) {
+                    Some(at) => run.push(at),
+                    None => flush(painter, &mut run, Stroke::new(3.5, colour)),
+                }
+            }
+            flush(painter, &mut run, Stroke::new(3.5, colour));
+        }
+        _ => {}
+    };
+    for sel in app.dialog.iter().flat_map(|d| &d.inputs).flat_map(|i| &i.items) {
+        mark(sel, t.sel_edge);
+    }
+    let Some(over) = painter.ctx().data(|d| d.get_temp::<Sel>(measure_hover_id())) else { return };
+    // The text colour stands out from every toolpath colour, in the dark and light themes.
+    mark(&over, t.text);
+    if let Sel::ToolpathPoint { operation, point, .. } = &over
+        && let Some(at) = proj.to_screen(*point)
+        && let Some(zero) = solidcraft_engine::cmd::manufacture_toolpath::design_to_operation_setup(&app.session, operation, *point)
+    {
+        let [x, y, z] = zero.map(|v| crate::prefs::show_mm(app, v, 1));
+        note(painter, at, &[item_label(&app.session, &over), format!("X {x}   Y {y}   Z {z}")], &t);
+    }
+}
+
 /// The drawn points of move `index` in `path`, from where it starts: none when the path doesn't
 /// draw it.
-fn move_points(path: &solidcraft_engine::cmd::manufacture_toolpath::DisplayPath, index: usize) -> Option<Vec<Vec3>> {
+fn move_points(path: &DisplayPath, index: usize) -> Option<Vec<Vec3>> {
     let n = path.points.len().min(path.moves.len());
     let first = (0..n).find(|&i| path.moves[i] == index)?;
     let last = (first..n).take_while(|&i| path.moves[i] == index).last()?;
@@ -167,17 +337,15 @@ pub(crate) fn drop_remade_picks(s: &solidcraft_engine::Session, d: &mut crate::d
 /// Whether a toolpath pick is still drawn as it was picked.
 fn still_drawn(toolpaths: &[ShownToolpath], sel: &solidcraft_engine::Sel) -> bool {
     use solidcraft_engine::Sel;
-    let (operation, index) = match sel {
-        Sel::ToolpathPoint { operation, index, .. } | Sel::ToolpathMove { operation, index, .. } => (operation, *index),
-        _ => return true,
-    };
-    toolpaths.iter().filter(|t| &t.operation == operation).flat_map(|t| t.paths.iter()).filter_map(|path| move_points(path, index)).any(|drawn| {
-        match sel {
-            Sel::ToolpathPoint { point, .. } => drawn.last() == Some(point),
-            Sel::ToolpathMove { points, .. } => drawn == *points,
-            _ => true,
+    let mut paths = toolpaths.iter().flat_map(|t| t.paths.iter().map(move |path| (&t.operation, path)));
+    match sel {
+        Sel::ToolpathPoint { operation, index, point } => paths
+            .any(|(op, path)| op == operation && (0..path.points.len()).any(|i| path.points[i] == *point && move_ending_at(path, i) == Some(*index))),
+        Sel::ToolpathMove { operation, index, points } => {
+            paths.any(|(op, path)| op == operation && move_points(path, *index).is_some_and(|drawn| drawn == *points))
         }
-    })
+        _ => true,
+    }
 }
 
 /// How a toolpath point or move reads in the Measure tool's list: the operation's name and the
@@ -230,10 +398,8 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
     let secondary = resp.clicked_by(egui::PointerButton::Secondary);
     // With the Measure tool open, a click on a toolpath picks its point or move to measure.
     if primary
-        && app.tool.is_none()
-        && app.dialog.as_ref().is_some_and(|d| matches!(d.kind, crate::dialogs::Kind::Measure { .. }))
-        && crate::manufacture_toolpath_view::drawn(&resp.ctx)
-        && let Some(sel) = measure_pick(&shown_toolpaths(&app.session), proj, p)
+        && measuring(app)
+        && let Some(sel) = measure_pick(&pickable(app, &resp.ctx), proj, p)
     {
         if let Some(d) = app.dialog.as_mut() {
             d.pick(&app.session, sel);
@@ -255,6 +421,15 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
         resp.flags.remove(egui::response::Flags::CLICKED);
     }
     resp
+}
+
+/// The drawn toolpaths a click can pick to measure, as they are drawn: none while they are hidden.
+fn pickable(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
+    if !crate::manufacture_toolpath_view::drawn(ctx) {
+        return Vec::new();
+    }
+    let m = &app.session.doc.manufacture;
+    crate::manufacture_toolpath_view::drawn_toolpaths(app).into_iter().filter(|t| m.find_operation(&t.operation).is_some()).collect()
 }
 
 /// Picks the drawn toolpath at `p`, its pass or (`double`) all of it: false when no toolpath is
