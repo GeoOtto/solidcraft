@@ -992,6 +992,15 @@ impl<'a> Haas<'a> {
         self.plane_code = "G17";
     }
 
+    /// Back to `G17` when an upright arc left `G18` or `G19` on. Every operation starts in it, and
+    /// canned cycles, engraved text, `G68`, macros and typed lines are never run in another plane.
+    fn flat_plane(&mut self) {
+        if self.plane_code != "G17" {
+            self.w.block(&["G17"]);
+            self.plane_code = "G17";
+        }
+    }
+
     fn end(&mut self) {
         self.cancel_cycle();
         self.coolant_off();
@@ -1030,6 +1039,7 @@ impl<'a> Haas<'a> {
                 self.w.comment(&format!("PUT T{n} BACK BEFORE THE NEXT PROGRAM"));
             }
         }
+        self.flat_plane();
         self.w.block(&["M30"]);
         self.w.raw("%");
     }
@@ -1088,6 +1098,7 @@ impl<'a> Haas<'a> {
             _ => None,
         });
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.flat_plane();
         self.rotation_on(offset);
         self.approach(tp, tool, &frame, first_move, offset, !changed_tool, lead_finishing.unwrap_or(false))?;
 
@@ -1278,6 +1289,9 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        if matches!(action, ManualAction::PassThrough { .. }) {
+            self.flat_plane();
+        }
         match action {
             ManualAction::Comment { .. } => {}
             ManualAction::Stop { text } => {
@@ -1616,6 +1630,7 @@ impl<'a> Haas<'a> {
             self.retract_z();
             self.w.comment(self.name(tp));
         }
+        self.flat_plane();
         self.rpm = 0.0;
         self.clamp_noted = false;
 
@@ -1878,6 +1893,7 @@ impl<'a> Haas<'a> {
             MoveKind::Manual { .. } => return Err(err("a Manual NC entry inside a toolpath that cuts".into())),
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
+                self.flat_plane();
                 let e = Engraving {
                     content,
                     height: *height,
@@ -1907,7 +1923,9 @@ impl<'a> Haas<'a> {
                 let start = self.pos.ok_or_else(|| err("an arc follows a drilling cycle or nothing; its start is unknown".into()))?;
                 let arc = Arc::new(start, to, Vec3::from(*center), Vec3::from(*normal), *ccw).map_err(err)?;
                 let n_out = self.map(frame, arc.normal, false);
-                match principal_plane(n_out) {
+                // Haas G68 page: the plane must not change while a rotation is in force, so an
+                // upright arc is cut as short lines then.
+                match principal_plane(n_out).filter(|(code, _)| *code == "G17" || !self.g68) {
                     Some((code, sign)) => {
                         let pieces = match self.job.options.max_arc_sweep {
                             Some(max) if max.is_finite() && max > 1.0e-3 => {
@@ -1974,6 +1992,7 @@ impl<'a> Haas<'a> {
                         ),
                     );
                 }
+                self.flat_plane();
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
                 let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));

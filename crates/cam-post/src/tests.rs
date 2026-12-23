@@ -391,6 +391,123 @@ fn arcs_pick_their_plane_and_direction_from_the_normal() {
     assert_block(&text, &["G00 X1. Y0.", "G17 G02 Z-0.1 I-1. J0."]);
 }
 
+/// An operation that ends on an arc about Y, so with G18 in force.
+fn upright(op: &str) -> Toolpath {
+    path(op, "em", 5000.0, vec![rapid(p(0.0, 0.0, 0.0)), arc(p(2.0, 0.0, 0.0), p(1.0, 0.0, 0.0), [0.0, 1.0, 0.0], true, 10.0)])
+}
+
+/// Where the lines starting with each of `starts` are, one after the other.
+#[track_caller]
+fn assert_order(text: &str, starts: &[&str]) {
+    let mut lines = text.lines();
+    for s in starts {
+        assert!(lines.any(|l| l.starts_with(s)), "no `{s}` where it should be in {starts:?}:\n{text}");
+    }
+}
+
+fn g17s(text: &str) -> usize {
+    text.lines().filter(|l| *l == "G17").count()
+}
+
+#[test]
+fn g17_is_back_before_anything_that_follows_an_upright_arc() {
+    use solidcraft_cam_model::{AngleUse, ManualAction};
+    let hole = |c| cycle(p(1.0, 1.0, 0.0), c, 0.5, 0.1, 10.0);
+    let paths = [
+        upright("Round A"),
+        angle_probe("Probe angle", 2.0, AngleUse::CheckOnly),
+        upright("Round B"),
+        path("Tap", "tap", 500.0, vec![hole(DrillCycle::Tap { rigid: true })]),
+        upright("Round C"),
+        face("Same tool"),
+    ];
+    let (text, warnings) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
+    // After the tool change, so a restart at the tool runs it too.
+    assert_order(&text, &["(ROUND A)", "G18 G03", "T24 M06", "G17", "G43", "G65 P9832", "G65 P9843"]);
+    assert_order(&text, &["(ROUND B)", "G18 G03", "(TAP)", "T3 M06", "G17", "G43", "G98 G84"]);
+    assert_order(&text, &["(ROUND C)", "G18 G03", "(SAME TOOL)", "G17", "G43", "G01"]);
+    assert_eq!(g17s(&text), 3, "{text}");
+    let names: Vec<&str> = paths.iter().map(|t| t.operation.as_str()).collect();
+    let read = crate::haas::read_back(&text, &vf2(), &names);
+    assert!(!format!("{:?}", read.findings).contains("G17"), "{:?}", read.findings);
+    // With G17 taken out, the reader says so of the probe's macros, the tap and no other line.
+    let read = crate::haas::read_back(&text.replace("G17\n", "\n"), &vf2(), &names);
+    let said = format!("{:?}", read.findings);
+    assert!(said.contains("a macro call with G18") && said.contains("a canned cycle with G18"), "{said}");
+
+    // G68 goes on in G17, and the plane may not change while it is on (Haas G68 page): the
+    // upright arc after it is cut as short lines.
+    let drill = path("Drill", "drill", 3000.0, vec![hole(DrillCycle::Drill { dwell_s: 0.0 })]);
+    let paths = [upright("Round A"), angle_probe("Probe angle", 2.0, AngleUse::Rotate), drill, upright("Round B")];
+    let (text, _) = run_warned(&vf2(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    assert_order(&text, &["(ROUND A)", "G18 G03", "G17", "G65 P9843", "(DRILL)", "G68", "G98 G81", "(ROUND B)", "G01 X", "G69"]);
+    assert_eq!((g17s(&text), text.matches("G18").count()), (1, 1), "{text}");
+    let after = text.split("(ROUND B)").nth(1).unwrap_or_default();
+    // Every line's end is on the arc: 1.000 radius about X1. Z0.
+    let word = |l: &str, a: char| l.split(' ').find_map(|w| w.strip_prefix(a)).and_then(|w| w.parse::<f64>().ok());
+    let ends: Vec<(f64, f64)> = after.lines().filter_map(|l| Some((word(l, 'X')?, word(l, 'Z')?))).collect();
+    assert!(ends.len() > 20, "{after}");
+    assert!(ends.iter().all(|(x, z)| (((x - 1.0) * (x - 1.0) + z * z).sqrt() - 1.0).abs() < 0.0002), "{after}");
+
+    // Inside one operation: before a cycle, and before engraved text.
+    let mut moves = upright("x").moves;
+    moves.push(hole(DrillCycle::Drill { dwell_s: 0.0 }));
+    let text = run(&vf2(), &[path("Mixed", "em", 5000.0, moves)]);
+    assert_order(&text, &["G18 G03", "G17", "G98 G81"]);
+    assert_eq!(g17s(&text), 1, "{text}");
+    let mut moves = upright("x").moves;
+    moves.push(engrave(self::text("A"), p(0.0, 0.0, 0.0), 0.125, 0.0, 0.004, 0.1, false));
+    let text = run(&vf2(), &[path("Mixed", "em", 5000.0, moves)]);
+    assert_order(&text, &["G18 G03", "G17", "G47"]);
+
+    // Before typed lines; the arc after them writes its own plane again.
+    let typed = manual_nc("Typed", ManualAction::PassThrough { lines: vec!["G04 P1.".into()] });
+    let text = run(&vf2(), &[upright("Round A"), typed, upright("Round B")]);
+    assert_order(&text, &["G18 G03", "G17", "(MANUAL NC", "G04 P1.", "G00 G17 G40", "G18 G03"]);
+}
+
+#[test]
+fn a_program_that_ends_on_an_upright_arc_is_left_in_g17() {
+    for post in ["haas-ngc", "mazak-smooth"] {
+        let mut m = vf2();
+        m.post = post.into();
+        let text = run(&m, &[upright("Round A")]);
+        assert_order(&text, &["G18 G03", "G17", "M30"]);
+        assert!(text.contains("\nG17\nM30\n"), "{post}:\n{text}");
+    }
+}
+
+#[test]
+fn a_hand_loaded_tools_program_after_an_upright_arc_starts_in_g17() {
+    let mut t = tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let paths =
+        [upright("Round A"), path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]), upright("Round B")];
+    for post in ["haas-ngc", "mazak-smooth"] {
+        let (mut m, s) = (vf2(), setup(54));
+        m.post = post.into();
+        let job = PostJob {
+            program_number: 1,
+            comment: "SPLIT".into(),
+            machine: &m,
+            tools: &t,
+            setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+            kinematics: None,
+            options: PostOptions::default(),
+            program_names: Vec::new(),
+        };
+        let programs = post_programs(&job).unwrap_or_default();
+        assert_eq!(programs.len(), 3, "{post}");
+        for q in &programs {
+            assert_order(&q.text, &["G00 G17 G40"]);
+        }
+        assert_order(&programs[2].text, &["G00 G17 G40", "G18 G03"]);
+    }
+}
+
 #[test]
 fn an_arc_split_by_sweep_posts_one_block_per_quarter() {
     let moves = vec![rapid(p(1.0, 0.0, 0.0)), arc(p(1.0, 0.0, 0.0), p(0.0, 0.0, 0.0), UP, true, 10.0)];
