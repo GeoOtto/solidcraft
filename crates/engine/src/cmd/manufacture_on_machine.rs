@@ -38,10 +38,17 @@ pub(crate) fn as_it_stands(s: &Session, setup: &model::Setup) -> (model::Setup, 
 }
 
 /// Works the place out from the fixture's own, which was given on machine `was`. Gives why it was
-/// dropped when it can't be; a fixture that is gone takes it without a word.
+/// dropped when it can't be; a fixture that is gone takes it without a word. A typed place was
+/// read on `was`, and says nothing of another machine (Verify Vera).
 fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<String> {
-    let Some(model::OffsetPlace { from: model::OffsetFrom::Fixture { use_id, mount }, .. }) = setup.offset_place.clone() else { return None };
-    setup.offset_place = None;
+    let place = setup.offset_place.take()?;
+    let model::OffsetFrom::Fixture { use_id, mount } = place.from.clone() else {
+        if was.is_some() && was != setup.machine.as_deref() {
+            return Some("it was typed for another machine".into());
+        }
+        setup.offset_place = Some(place);
+        return None;
+    };
     if !setup.workholding.iter().any(|u| u.use_id() == use_id) {
         return None;
     }
