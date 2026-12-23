@@ -3138,6 +3138,9 @@ impl SolveApp {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
                 }
+                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                    fork_options::opened(&mut self.session);
+                }
                 if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching
                     // tabs. Its feature ids must not inherit views from the old design.
@@ -7455,6 +7458,9 @@ const STARTED_WITH_VALUES: &[&str] = &[
     "browser.opacity",
     "browser.show_hidden_at",
     "browser.visibility",
+    "cam.operation.create",
+    "cam.setup.from_template",
+    "cam.tools.import",
     "component.move_features",
     "component.relink",
     "drawing.sketch.create",

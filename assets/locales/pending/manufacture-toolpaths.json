@@ -4,7 +4,7 @@
     "cmd.cam.operation.generate": "Generate Toolpath",
     "cmd.cam.toolpath": "Toolpath",
     "help.cam.operation.generate": "Makes the toolpaths of an operation, or of every operation in a setup, from the faces, edges and holes it names. Toolpaths show in the view: rapids dashed, cutting moves solid.",
-    "ui.cam.colour_by_feed": "Colour by feed",
+    "ui.cam.colour_by_feed": "Color by feed",
     "ui.cam.feed_legend": "Feedrate",
     "ui.cam.feed_per_minute": "{feed}/min",
     "ui.cam.finding.corner_engagement": "Sharp inside corner: the cutter engages {angle}° here, over the limit, and cuts it anyway.",

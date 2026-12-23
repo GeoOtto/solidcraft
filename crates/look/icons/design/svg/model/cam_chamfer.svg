@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>2D chamfer</title>
+  <path d="M5 34.23L32 49.82L32 54.27L5 38.68Z" fill="#b8c3cf"/>
+  <path d="M59 34.23L32 49.82L32 54.27L59 38.68Z" fill="#8e9faf"/>
+  <path d="M12.71 20.87L32 32L32 49.82L5 34.23Z" fill="#b9ddf8"/>
+  <path d="M51.29 20.87L32 32L32 49.82L59 34.23Z" fill="#328bd3"/>
+  <path d="M32 9.73L51.29 20.87L32 32L12.71 20.87Z" fill="#e2e8ef"/>
+  <path d="M32 9.73L51.29 20.87L59 34.23L59 38.68L32 54.27L5 38.68L5 34.23L12.71 20.87Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12.71 20.87L32 32L51.29 20.87" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 34.23L32 49.82L59 34.23" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 32L32 49.82L32 54.27" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M53.21 28.66L32 40.91L10.79 28.66" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
