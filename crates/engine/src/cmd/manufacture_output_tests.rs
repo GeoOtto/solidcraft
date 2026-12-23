@@ -835,7 +835,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
         plain_jaws: false,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
-    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None });
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None });
     // Placed on the table (it has no seat): what stops the check is the missing library folder.
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();

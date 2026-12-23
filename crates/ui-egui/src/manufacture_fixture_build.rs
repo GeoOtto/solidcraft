@@ -1,0 +1,569 @@
+//! Building a fixture during the setup out of the library's pieces (George, 2026-12-22): Add a
+//! piece at the top of the Fixture section, on the joint point clicked in the view or the next
+//! free one; pieces moved from joint point to joint point; and the whole stack saved as one
+//! fixture that is picked like any other.
+//!
+//! Every fixture has joint points, the places something stands on it. They are drawn while the
+//! setup form is open and never numbered on screen. The engine places the pieces and says where
+//! the joint points are; nothing here measures the model.
+
+use egui::{Pos2, Stroke};
+use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_pick::ShownJoint;
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::manufacture::model::{FixtureDef, FixtureKind, FixtureUse};
+use solidcraft_theme::Tokens;
+
+use crate::SolveApp;
+use crate::manufacture_window::Form;
+use crate::manufacture_workholding::{UseFields, WorkholdingFields, fields_of, fresh_use, seated, taken_ids};
+use crate::ui_kit;
+use crate::viewport::Proj;
+
+/// How near a joint point (screen points) a press is on it.
+const GRAB_RADIUS: f32 = 11.0;
+
+/// A joint point: the use it is on, and its place in that fixture's list (from 1; never shown).
+pub(crate) type At = (String, u32);
+
+/// A fixture built from others, as the library lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub id: String,
+    pub name: String,
+    /// Its file's hash, for saving over it.
+    pub hash: String,
+}
+
+/// The Fixture section's building part.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Build {
+    /// The kind of piece whose list is open: an index into [`KINDS`] and 1 more; 0 for none.
+    pub kind: usize,
+    /// The joint point clicked in the view, where the next piece goes.
+    pub target: Option<At>,
+    /// The piece the next joint point clicked is for (a use id).
+    pub moving: Option<String>,
+    /// The library's saved fixtures.
+    pub saved: Vec<Saved>,
+    /// What a saved fixture came in with that differs from how it was saved, or why it did not.
+    pub notes: Vec<String>,
+    /// The name to save the pieces as one fixture under.
+    pub name: String,
+    /// Save was pressed: done once the setup the form makes is worked out.
+    pub save: bool,
+    pub said: Option<Result<String, String>>,
+}
+
+/// What saved fixtures are known by in a setup (`fx`, `fx-2`): short, so their pieces' names fit.
+const GROUP: &str = "fx";
+
+/// What Add a piece offers, by its label.
+const KINDS: [&str; 4] = ["ui.cam.fix_kind_vise", "ui.cam.fix_kind_riser", "ui.cam.fix_kind_other", "ui.cam.fix_kind_saved"];
+
+/// Whether `def` is listed under kind `k` of [`KINDS`].
+pub(crate) fn listed(def: &FixtureDef, k: usize) -> bool {
+    match def.kind {
+        FixtureKind::Vise | FixtureKind::Dovetail => k == 0,
+        FixtureKind::Plate => k == 1,
+        FixtureKind::Custom => k == 2,
+    }
+}
+
+impl Build {
+    /// Lists the library's saved fixtures.
+    pub(crate) fn read(&mut self, app: &mut SolveApp, folder: &str) {
+        self.saved.clear();
+        if folder.trim().is_empty() {
+            return;
+        }
+        let Ok(answer) = app.session.execute("cam.fixtures.built", &json!({ "folder": folder })) else { return };
+        let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let hashes = answer["hashes"].as_array().into_iter().flatten().map(|h| h.as_str().unwrap_or_default().to_string());
+        self.saved = answer["fixtures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .zip(hashes)
+            .map(|(b, hash)| Saved { id: text(b, "id"), name: text(b, "name"), hash })
+            .collect();
+    }
+}
+
+fn find<'a>(f: &'a WorkholdingFields, id: &str) -> Option<&'a UseFields> {
+    f.uses.iter().find(|u| u.use_id() == id)
+}
+
+fn find_mut<'a>(f: &'a mut WorkholdingFields, id: &str) -> Option<&'a mut UseFields> {
+    f.uses.iter_mut().find(|u| u.use_id() == id)
+}
+
+/// `id`, what it stands on, what that stands on, down to the piece on the table.
+fn under(f: &WorkholdingFields, id: &str) -> Vec<String> {
+    let mut out = vec![id.to_string()];
+    while let Some(on) = out.last().and_then(|at| find(f, at)).and_then(|u| u.on.clone()) {
+        if out.contains(&on) {
+            break;
+        }
+        out.push(on);
+    }
+    out
+}
+
+/// The bottom piece `id` stands on, or itself.
+fn bottom(f: &WorkholdingFields, id: &str) -> String {
+    under(f, id).pop().unwrap_or_else(|| id.to_string())
+}
+
+/// What a piece put on the table with no joint point starts beside: the bottom piece under the
+/// stock's vise, else the last bottom piece. `None` when it would be the first: a fixture with a
+/// seat (`seated`) then holds the stock, and one without goes under it.
+pub(crate) fn beside(f: &WorkholdingFields, seated: bool) -> Option<String> {
+    let holder = f.uses.iter().find(|u| u.holds()).map(|u| bottom(f, u.use_id()));
+    if seated || holder.is_some() {
+        return holder;
+    }
+    f.uses.iter().rev().find(|u| u.on.is_none()).map(|u| u.use_id().to_string())
+}
+
+/// The uses whose place, or that of what they stand on, is still being worked out.
+pub(crate) fn waiting(f: &WorkholdingFields) -> Vec<&str> {
+    if f.uses.iter().all(|u| u.place_beside.is_none()) {
+        return Vec::new();
+    }
+    let waits = |id: &String| find(f, id).is_some_and(|u| u.place_beside.is_some());
+    f.uses.iter().map(UseFields::use_id).filter(|id| under(f, id).iter().any(waits)).collect()
+}
+
+/// What use `id` can stand on, id and name: any other with joint points that does not stand on it.
+pub(crate) fn parents(f: &WorkholdingFields, id: &str) -> Vec<(String, String)> {
+    let me = id.to_string();
+    let others = f.uses.iter().filter(|o| !o.def.stations.is_empty() && !under(f, o.use_id()).contains(&me));
+    others.map(|o| (o.use_id().to_string(), o.def.name.clone())).collect()
+}
+
+/// The first joint point of `parent` nothing but `id` stands on.
+pub(crate) fn free_joint_on(f: &WorkholdingFields, parent: &str, id: &str) -> Option<u32> {
+    let joints = u32::try_from(find(f, parent)?.def.stations.len()).ok()?;
+    let taken = |n: &u32| f.uses.iter().any(|u| u.use_id() != id && u.on_at.is_none() && u.on.as_deref() == Some(parent) && u.station == *n);
+    (1..=joints).find(|n| !taken(n))
+}
+
+/// Where a vise or clamp added with no joint point clicked goes: the first free one of a plate or
+/// riser.
+fn next_joint(f: &WorkholdingFields) -> Option<At> {
+    let plates = f.uses.iter().filter(|u| !seated(&u.def));
+    plates.map(|u| u.use_id().to_string()).find_map(|id| free_joint_on(f, &id, "").map(|n| (id, n)))
+}
+
+/// Stands use `id` on joint point `joint` of `parent`. The one holding the stock goes on holding
+/// it, and what it now stands on follows it; any other holds nothing there.
+pub(crate) fn stand_on(f: &mut WorkholdingFields, id: &str, parent: &str, joint: u32) {
+    if under(f, parent).iter().any(|u| u == id) {
+        return;
+    }
+    let holds = find(f, id).is_some_and(UseFields::holds);
+    if let Some(u) = find_mut(f, id) {
+        (u.on, u.station, u.on_at) = (Some(parent.to_string()), joint, None);
+        (u.table, u.place_beside, u.at) = (false, None, None);
+        u.idle = seated(&u.def) && !holds;
+    }
+    settle_bottoms(f);
+}
+
+/// Takes use `id` off what it stands on, onto the table beside the rest.
+pub(crate) fn stand_on_table(f: &mut WorkholdingFields, id: &str) {
+    let holds = find(f, id).is_some_and(UseFields::holds);
+    if let Some(u) = find_mut(f, id) {
+        (u.on, u.on_at, u.idle) = (None, None, false);
+    }
+    if !holds {
+        let next_to = beside(f, true).filter(|b| b != id);
+        if let Some(u) = find_mut(f, id) {
+            u.table = true;
+            u.place_beside = next_to;
+        }
+    }
+    settle_bottoms(f);
+}
+
+/// Puts the stock in use `id`, when no other fixture holds it.
+pub(crate) fn take_stock(f: &mut WorkholdingFields, id: &str) {
+    if let Some(u) = find_mut(f, id) {
+        (u.idle, u.table, u.place_beside) = (false, false, None);
+    }
+    settle_bottoms(f);
+}
+
+/// The bottom piece under the stock's vise goes where the stock is, so it has no place of its own
+/// on the table; every other bottom piece has one.
+fn settle_bottoms(f: &mut WorkholdingFields) {
+    let Some(holder) = f.uses.iter().find(|u| u.holds()).map(|u| u.use_id().to_string()) else { return };
+    let under_stock = bottom(f, &holder);
+    for u in &mut f.uses {
+        if u.on.is_some() {
+            continue;
+        }
+        if u.use_id() == under_stock {
+            (u.table, u.place_beside, u.at) = (false, None, None);
+        } else if !u.table {
+            u.table = true;
+            u.place_beside = u.table_x.trim().is_empty().then(|| under_stock.clone());
+        }
+    }
+}
+
+/// With nothing holding the stock, what holds nothing still needs a place to stand: zero, till
+/// typed or dragged. So does any piece on the table whose place never got worked out.
+pub(crate) fn give_places(f: &mut WorkholdingFields) {
+    if !f.uses.iter().any(UseFields::holds) {
+        let idle: Vec<String> = f.uses.iter().filter(|u| u.idle).map(|u| bottom(f, u.use_id())).collect();
+        for u in f.uses.iter_mut().filter(|u| idle.iter().any(|i| i == u.use_id())) {
+            u.table = true;
+        }
+    }
+    for u in f.uses.iter_mut().filter(|u| u.table && u.place_beside.is_none()) {
+        for v in [&mut u.table_x, &mut u.table_y, &mut u.table_z] {
+            if v.is_empty() {
+                *v = "0".into();
+            }
+        }
+    }
+}
+
+/// Takes piece `i` out. What stood on it stands on the table; when it held the stock, the next
+/// one with a seat does.
+pub(crate) fn remove(f: &mut WorkholdingFields, i: usize) {
+    if i >= f.uses.len() {
+        return;
+    }
+    let gone = f.uses.remove(i);
+    let id = gone.use_id().to_string();
+    f.retired.push(id.clone());
+    if gone.holds()
+        && let Some(next) = f.uses.iter().find(|u| seated(&u.def)).map(|u| u.use_id().to_string())
+    {
+        take_stock(f, &next);
+    }
+    let orphans: Vec<String> = f.uses.iter().filter(|u| u.on.as_deref() == Some(id.as_str())).map(|u| u.use_id().to_string()).collect();
+    for o in orphans {
+        stand_on_table(f, &o);
+    }
+    let next_to = beside(f, false);
+    for u in &mut f.uses {
+        if u.place_beside.as_deref() == Some(id.as_str()) {
+            u.place_beside = next_to.clone().filter(|b| b != u.use_id());
+        }
+    }
+    settle_bottoms(f);
+    f.build.target.take_if(|(on, _)| *on == id);
+    f.build.moving.take_if(|m| *m == id);
+    f.saved = None;
+}
+
+/// Adds library fixture `def`: on the joint point clicked, else a vise or clamp on the next free
+/// one, else on the table.
+pub(crate) fn add(doc: &Document, f: &mut WorkholdingFields, def: &FixtureDef) {
+    let onto =
+        f.build.target.take().filter(|(on, _)| find(f, on).is_some()).or_else(|| if def.kind == FixtureKind::Plate { None } else { next_joint(f) });
+    let first = !f.uses.iter().any(UseFields::holds);
+    let mut new = fresh_use(doc, def, f);
+    // A saved setup's own place names a fixture of another setup.
+    (new.on, new.on_at) = (None, None);
+    let id = new.use_id().to_string();
+    if first && seated(def) {
+        (new.table, new.place_beside) = (false, None);
+    }
+    f.uses.push(new);
+    match onto {
+        Some((parent, joint)) => stand_on(f, &id, &parent, joint),
+        None => settle_bottoms(f),
+    }
+}
+
+/// Adds the pieces of a saved fixture. With no stock held yet, its first vise holds it; else it
+/// stands on the joint point clicked, or on the table beside the rest.
+pub(crate) fn add_pieces(doc: &Document, f: &mut WorkholdingFields, uses: Vec<FixtureUse>) {
+    let onto = f.build.target.take().filter(|(on, _)| find(f, on).is_some());
+    let next_to = beside(f, false);
+    let first = !f.uses.iter().any(UseFields::holds);
+    let pieces: Vec<UseFields> = uses.into_iter().map(|u| fields_of(doc, u)).collect();
+    let Some(root) = pieces.first().map(|u| u.use_id().to_string()) else { return };
+    let holds = pieces.iter().find(|u| first && seated(&u.def)).map(|u| u.use_id().to_string());
+    f.uses.extend(pieces);
+    if let Some(u) = find_mut(f, &root)
+        && onto.is_none()
+    {
+        // The bottom one with a seat of its own holds nothing until it is told to.
+        u.idle = false;
+        u.table = next_to.is_some() || !first;
+        u.place_beside = next_to;
+    }
+    if let Some((parent, joint)) = onto {
+        stand_on(f, &root, &parent, joint);
+    }
+    match holds {
+        Some(id) => take_stock(f, &id),
+        None => settle_bottoms(f),
+    }
+}
+
+/// Brings saved fixture `k` of the list into the setup.
+fn pick_saved(app: &mut SolveApp, f: &mut WorkholdingFields, k: usize) {
+    let Some(saved) = f.build.saved.get(k) else { return };
+    let group = FixtureUse::next_id(GROUP, &groups(f).iter().map(String::as_str).collect::<Vec<_>>());
+    let p = json!({ "folder": f.folder, "id": saved.id, "group": group });
+    f.build.notes.clear();
+    match app.session.execute("cam.fixtures.built.expand", &p) {
+        Ok(answer) => {
+            f.build.notes = answer["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
+            let uses = serde_json::from_value(answer["uses"].clone()).unwrap_or_default();
+            add_pieces(&app.session.doc, f, uses);
+        }
+        Err(e) => f.build.notes.push(e.to_string()),
+    }
+}
+
+/// The names saved fixtures in this form are or were known by.
+fn groups(f: &WorkholdingFields) -> Vec<String> {
+    let here = f.uses.iter().filter_map(|u| u.group.as_ref().map(|g| g.id.clone()));
+    let gone = taken_ids(f).into_iter().filter_map(|id| id.split_once('/').map(|(g, _)| g.to_string()));
+    here.chain(gone).collect()
+}
+
+/// Add a piece: a kind, then the piece from the shop's list.
+pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
+    if f.folder.is_empty() {
+        return;
+    }
+    ui_kit::text(ui, tr!("ui.cam.fix_piece_add"), ui_kit::Text::Heading("cam_fix_piece_add"));
+    let labels: Vec<String> = KINDS.iter().map(|k| solidcraft_ui_text::tr_by_id(k).to_string()).collect();
+    // As many to a line as the panel holds: the buttons don't wrap by themselves.
+    let room = ui.available_width();
+    let mut lines: Vec<Vec<(usize, &str)>> = Vec::new();
+    let mut used = room;
+    for (k, label) in labels.iter().enumerate() {
+        let wide = ui_kit::icon_label_width(ui, label, Some("plus"), false) + ui.spacing().item_spacing.x;
+        if used + wide > room {
+            lines.push(Vec::new());
+            used = 0.0;
+        }
+        used += wide;
+        if let Some(line) = lines.last_mut() {
+            line.push((k, label));
+        }
+    }
+    for line in lines {
+        ui.horizontal(|ui| {
+            for (k, label) in line {
+                let open = f.build.kind == k + 1;
+                if ui_kit::icon_label_button(ui, label, if open { "chevron" } else { "plus" }, true, false).clicked() {
+                    f.build.kind = if open { 0 } else { k + 1 };
+                }
+            }
+        });
+    }
+    let onto = f.build.target.as_ref().and_then(|(on, _)| find(f, on)).map(|u| u.def.name.clone());
+    match onto {
+        Some(name) => {
+            ui_kit::text(ui, &tr!("ui.cam.fix_goes_on", name = name.as_str()), ui_kit::Text::Note("cam_fix_goes_on"));
+        }
+        None if f.uses.iter().any(|u| !u.def.stations.is_empty()) => {
+            ui_kit::text(ui, tr!("ui.cam.fix_joint_tip"), ui_kit::Text::Note("cam_fix_joint_tip"));
+        }
+        None => {}
+    }
+    let Some(kind) = f.build.kind.checked_sub(1) else {
+        show_notes(ui, f);
+        return;
+    };
+    let mut picked = None;
+    if kind + 1 == KINDS.len() {
+        for (k, s) in f.build.saved.iter().enumerate() {
+            if ui_kit::list_picker(ui, &format!("cam_fix_saved_{}", s.id), &s.name, false).clicked() {
+                picked = Some(k);
+            }
+        }
+        if f.build.saved.is_empty() {
+            ui_kit::text(ui, tr!("ui.cam.fix_saved_none"), ui_kit::Text::Note("cam_fix_saved_none"));
+        }
+    } else {
+        let mut any = false;
+        for (k, d) in f.library.iter().enumerate().filter(|(_, d)| listed(d, kind)) {
+            any = true;
+            if ui_kit::list_picker(ui, &format!("cam_fix_piece_{}", d.id), &d.name, false).clicked() {
+                picked = Some(k);
+            }
+        }
+        if !any {
+            ui_kit::text(ui, tr!("ui.cam.fix_kind_none"), ui_kit::Text::Note("cam_fix_kind_none"));
+        }
+    }
+    if let Some(k) = picked {
+        // The list folds once a piece is in: what was built shows, and the next one is a press away.
+        f.build.kind = 0;
+        f.build.notes.clear();
+        if kind + 1 == KINDS.len() {
+            pick_saved(app, f, k);
+        } else if let Some(def) = f.library.get(k).cloned() {
+            add(&app.session.doc, f, &def);
+        }
+    }
+    show_notes(ui, f);
+}
+
+fn show_notes(ui: &mut egui::Ui, f: &WorkholdingFields) {
+    for note in &f.build.notes {
+        ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_build_note"));
+    }
+}
+
+/// The saved fixture the typed name is, when there is one: saving then replaces it.
+fn named(b: &Build) -> Option<&Saved> {
+    let name = b.name.trim().to_lowercase();
+    b.saved.iter().find(|s| !name.is_empty() && s.name.trim().to_lowercase() == name)
+}
+
+/// Save these pieces as one fixture.
+pub(crate) fn show_save(ui: &mut egui::Ui, f: &mut WorkholdingFields) {
+    if f.folder.is_empty() || f.uses.len() < 2 {
+        return;
+    }
+    ui_kit::text(ui, tr!("ui.cam.fix_save_all"), ui_kit::Text::Heading("cam_fix_save_all"));
+    // A saved fixture changed here is saved again under its own name unless another is typed.
+    if f.build.name.is_empty()
+        && let Some(g) = f.uses.first().and_then(|u| u.group.as_ref())
+        && f.uses.iter().all(|u| u.group.as_ref().is_some_and(|o| o.id == g.id))
+    {
+        f.build.name.clone_from(&g.name);
+    }
+    ui_kit::text_row(ui, tr!("ui.cam.fix_save_all_name"), &mut f.build.name, tr!("ui.cam.fix_save_all_hint"));
+    let over = named(&f.build).is_some();
+    let label = if over { tr!("ui.cam.fix_save_all_over") } else { tr!("ui.cam.fix_save_all_new") };
+    if ui_kit::icon_label_button(ui, label, "save", !f.build.name.trim().is_empty(), false).clicked() {
+        f.build.save = true;
+        f.build.said = None;
+    }
+    match &f.build.said {
+        Some(Ok(name)) => {
+            ui_kit::text(ui, &tr!("ui.cam.fix_save_all_done", name = name.as_str()), ui_kit::Text::Note("cam_fix_save_all_done"));
+        }
+        Some(Err(why)) => {
+            ui_kit::text(ui, why, ui_kit::Text::Error("cam_fix_save_all_failed"));
+        }
+        None => {}
+    }
+}
+
+/// Saves the pieces once Save was pressed, from the setup the form's rows make (`params`).
+pub(crate) fn settle_save(app: &mut SolveApp, f: &mut WorkholdingFields, params: Option<&Value>) {
+    if !std::mem::take(&mut f.build.save) {
+        return;
+    }
+    let Some(params) = params else {
+        f.build.said = Some(Err(tr!("ui.cam.fix_save_all_wait").to_string()));
+        return;
+    };
+    let name = f.build.name.trim().to_string();
+    let uses: Vec<&str> = f.uses.iter().map(UseFields::use_id).collect();
+    let mut p = json!({ "folder": f.folder, "setup": params, "uses": uses, "name": name });
+    if let Some(old) = named(&f.build) {
+        p["id"] = json!(old.id);
+        p["was"] = json!(old.hash);
+    }
+    match app.session.execute("cam.fixtures.built.save", &p) {
+        Ok(_) => {
+            let folder = f.folder.clone();
+            f.build.read(app, &folder);
+            f.build.said = Some(Ok(name));
+        }
+        Err(e) => f.build.said = Some(Err(e.to_string())),
+    }
+}
+
+/// The open setup form's fixtures and joint points.
+fn form(app: &SolveApp) -> Option<(&WorkholdingFields, &[ShownJoint])> {
+    match app.manufacture.as_ref()?.form.as_ref()? {
+        Form::Setup(f) => Some((&f.workholding, &f.preview.as_ref()?.1.as_ref()?.joints)),
+        _ => None,
+    }
+}
+
+/// The joint point under `p`, nearest first.
+fn over(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<At> {
+    let (_, joints) = form(app)?;
+    joints
+        .iter()
+        .filter_map(|j| proj.to_screen(j.at.into()).map(|s| (j, s.distance_sq(p))))
+        .filter(|(_, d)| *d <= GRAB_RADIUS * GRAB_RADIUS)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(j, _)| (j.on.clone(), j.station))
+}
+
+/// Whether a press at `p` is on a joint point: the view then neither orbits nor selects.
+pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
+    over(app, proj, p).is_some()
+}
+
+/// A joint point clicked: the piece being moved goes there; else the next piece added will. A
+/// second click on it takes that back.
+pub(crate) fn clicked(f: &mut WorkholdingFields, at: At) {
+    if let Some(id) = f.build.moving.take() {
+        stand_on(f, &id, &at.0, at.1);
+        return;
+    }
+    f.build.target = if f.build.target.as_ref() == Some(&at) { None } else { Some(at) };
+}
+
+/// Draws the joint points while the setup form is open, and takes clicks on them: a ring where
+/// something can stand, filled when it is where the next piece goes, small and dim when taken.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    let Some((f, joints)) = form(app) else { return };
+    if joints.is_empty() {
+        return;
+    }
+    let tk = Tokens::get();
+    let hot = ui.input(|i| i.pointer.hover_pos()).and_then(|p| over(app, proj, p));
+    let moving = f.build.moving.is_some();
+    let mut spots = Vec::with_capacity(joints.len());
+    for (k, j) in joints.iter().enumerate() {
+        let Some(at) = proj.to_screen(j.at.into()) else { continue };
+        let me = (j.on.clone(), j.station);
+        let lit = hot.as_ref() == Some(&me);
+        let picked = f.build.target.as_ref() == Some(&me);
+        let free = j.holds.is_none();
+        let r = if free || picked || lit { 6.5 } else { 4.0 };
+        let ink = if free || picked || lit { tk.accent } else { tk.text_dim };
+        painter.circle_filled(at, r, if picked || lit { ink } else { tk.dialog_body });
+        painter.circle_stroke(at, r, Stroke::new(if lit { 2.5 } else { 1.8 }, ink));
+        if free && !picked && !lit {
+            for d in [egui::vec2(3.0, 0.0), egui::vec2(0.0, 3.0)] {
+                painter.line_segment([at - d, at + d], Stroke::new(1.5, ink));
+            }
+        }
+        crate::scenario::publish_handle(&format!("cam-joint-{}-{}", j.on, j.station), at);
+        let name = find(f, &j.on).map(|u| u.def.name.clone()).unwrap_or_default();
+        spots.push((k, at, me, name));
+    }
+    let mut pressed = None;
+    // Only the one under the pointer is a widget, so the rest of the view keeps its clicks.
+    if let Some((k, at, me, name)) = spots.into_iter().find(|(_, _, me, _)| hot.as_ref() == Some(me)) {
+        let rect = egui::Rect::from_center_size(at, egui::vec2(2.0 * GRAB_RADIUS, 2.0 * GRAB_RADIUS));
+        let tip = if moving { tr!("ui.cam.fix_joint_move_here", name = name.as_str()) } else { tr!("ui.cam.fix_joint_here", name = name.as_str()) };
+        let spot = ui.interact(rect, ui.scope_id().with(("cam_joint", k)), egui::Sense::click()).on_hover_text(tip);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if spot.clicked() {
+            pressed = Some(me);
+        }
+    }
+    if let Some(at) = pressed
+        && let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut())
+    {
+        clicked(&mut f.workholding, at);
+        ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_fixture_build_tests.rs"]
+mod tests;

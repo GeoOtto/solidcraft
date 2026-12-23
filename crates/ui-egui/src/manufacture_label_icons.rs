@@ -38,7 +38,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.material_text", "text"),
     ("ui.cam.fix_heading", "cam_fixture"),
     ("ui.cam.fix_library", "library"),
-    ("ui.cam.fix_add_pick", "cam_fixture"),
+    ("ui.cam.fix_piece_add", "cam_fixture"),
     ("ui.cam.fix_design", "select_bodies"),
     ("ui.cam.section_orientation", "axis"),
     ("ui.cam.tool_axis", "axis_normal_to_face"),

@@ -246,7 +246,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         parallels: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None });
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None });
     // Placed on the table (it has no seat), so what stops the check is the missing folder.
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
     // No library folder: the vise can't be read, which is said (never taken as clear).
@@ -409,7 +409,7 @@ fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
     );
     assert!(super::workholding_notes(&su).is_empty());
     // Two Kurt vises, neither with a place on the table: the second is named.
-    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None });
+    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None, idle: false, group: None });
     let notes = super::workholding_notes(&su);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
