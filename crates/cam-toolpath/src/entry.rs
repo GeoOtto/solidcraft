@@ -6,7 +6,7 @@
 //! - the tool itself has ended a feed move at this very point: whatever it holds (flutes, shank,
 //!   holder) was there, so straight above it is open. Never down a finished wall: there it counts
 //!   only for the start of a lead, where stock is left on, or where the operation cuts more off
-//!   all round (Verify Vera, 2026-12-23);
+//!   all round, or it is past the stock's edge (Verify Vera, 2026-12-23);
 //! - every point under the tool, and [`ENTRY_ROOM`] round it, was passed over by earlier cuts, and
 //!   nothing wider than the flutes comes down below the stock's top.
 //!
@@ -19,6 +19,7 @@ use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Move, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_math::prelude::*;
 
+use crate::face::Rect;
 use crate::fixtures::Column;
 use crate::geom2::TOL;
 
@@ -47,14 +48,16 @@ pub struct ClearEntry {
     flutes: f64,
     /// Whether the operation leaves stock on its walls, so no start touches a finished one.
     stock_left: bool,
+    /// The stock's outline, where it is known: past it there is no wall to touch.
+    stock: Option<Rect>,
 }
 
 impl ClearEntry {
     /// For `tool` in stock whose top is at `stock_top` (`None` = not known) cutting from `top`,
-    /// `leave` left on its walls. `None` for a cutter
+    /// `leave` left on its walls; `stock` is its outline, where known. `None` for a cutter
     /// wider than what is above it (a slot, dovetail, lollipop or thread mill): where it cut, the
     /// way straight up need not be open.
-    pub fn of(tool: &Tool, stock_top: Option<f64>, top: f64, leave: f64) -> Option<ClearEntry> {
+    pub fn of(tool: &Tool, stock_top: Option<f64>, top: f64, leave: f64, stock: Option<Rect>) -> Option<ClearEntry> {
         let radius = tool.diameter / 2.0;
         let full_at = match tool.kind {
             ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::FaceMill => Some(tool.corner_radius.max(0.0)),
@@ -66,7 +69,7 @@ impl ClearEntry {
         let wider = Column::of(tool).bands.iter().filter(|b| b.radius > radius + TOL).map(|b| b.low).fold(f64::INFINITY, f64::min);
         let lowest = if wider.is_infinite() { f64::NEG_INFINITY } else { stock_top.map_or(f64::INFINITY, |top| top - wider) };
         let top = stock_top.map_or(top, |t| t.max(top));
-        let clear = ClearEntry { radius, full_at, lowest, top, flutes: tool.flute_length, stock_left: leave >= ENTRY_ROOM };
+        let clear = ClearEntry { radius, full_at, lowest, top, flutes: tool.flute_length, stock_left: leave >= ENTRY_ROOM, stock };
         (radius.is_finite() && radius > 0.0 && tool.flute_length.is_finite()).then_some(clear)
     }
 
@@ -93,8 +96,8 @@ impl ClearEntry {
 
     /// The height everything under the tool at `p` is cut down to, or `None`. The points read
     /// stand for the whole disc: each is taken as cut only when the pass reaches past it by as far
-    /// as the next point can be. Without `opening`, only whether it is all cut at some time, its
-    /// lowest pass anywhere.
+    /// as the next point can be. Without `opening`, only whether all of it in the stock is cut
+    /// at some time.
     fn floor_under(&self, moves: &[Move], p: Vec2, opening: bool) -> Option<f64> {
         let full_at = self.full_at?;
         let step = self.radius / ACROSS;
@@ -131,6 +134,9 @@ impl ClearEntry {
         }
         let floor = points.iter().map(|(_, low)| *low).fold(f64::NEG_INFINITY, f64::max);
         if !opening {
+            let in_stock =
+                |q: Vec2| self.stock.is_none_or(|([x0, y0], [x1, y1])| q.x > x0 - share && q.x < x1 + share && q.y > y0 - share && q.y < y1 + share);
+            let floor = points.iter().filter(|(q, _)| in_stock(*q)).map(|(_, low)| *low).fold(f64::MIN, f64::max);
             return floor.is_finite().then_some(floor);
         }
         (floor < self.top && floor + full_at >= self.lowest).then_some(floor + full_at)
