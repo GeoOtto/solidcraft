@@ -31,6 +31,7 @@ fn only_values_the_form_can_vouch_for_are_read() {
 
 #[test]
 fn the_hover_names_the_source_size_material_and_parts() {
+    crate::i18n::install();
     let doc = Document { units: "in".into(), ..Default::default() };
     let f = ShopFeeds::read(&answer());
     let why = |field| why_text(&doc, f.value(field).unwrap());
