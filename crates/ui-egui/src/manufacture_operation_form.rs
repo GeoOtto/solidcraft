@@ -26,8 +26,8 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
-    EdgeProfile, Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup,
-    Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    EdgeProfile, Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate,
+    Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -2934,13 +2934,16 @@ pub(crate) fn tools_for(p: &Manufacture, strategy: StrategyChoice) -> (Vec<&Tool
 /// One tool in the op form's tool list: its type's drawing, then its label (George 2026-12-20:
 /// tool types get icons showing what they are).
 pub(crate) fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) -> egui::Response {
-    ui.horizontal(|ui| {
-        let size = ui.text_style_height(&egui::TextStyle::Body);
-        let (icon, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
-        ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), &label, selected)
-    })
-    .inner
+    let t = solidcraft_theme::Tokens::get();
+    let line = ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), "", selected);
+    let room = line.rect.shrink2(egui::vec2(t.space_4, 0.0));
+    let icon = egui::Rect::from_min_size(room.min, egui::Vec2::splat(room.height()));
+    solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(room.height() * 0.12), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
+    let words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, room.top()), room.max);
+    let ink = if selected { t.selected_ink } else { t.form_ink };
+    ui_kit::paint_text(ui, words, &label, egui::FontId::proportional(t.font_label), ink, false);
+    line.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &label));
+    line
 }
 
 /// The tool list's label for `tool`: its number and code (`T29 BM .0625`), made from the tool

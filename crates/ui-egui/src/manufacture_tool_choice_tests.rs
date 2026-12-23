@@ -36,6 +36,23 @@ fn the_shops_tools_are_offered_with_the_setups_machine_first() {
     assert_eq!(ids(Some(&umc), "far"), ["far"], "Find reaches the other machines' tools");
 }
 
+/// The open list looks through the libraries again only when what it shows would change.
+#[test]
+fn the_found_tools_are_kept_until_the_find_the_type_or_the_tools_change() {
+    let shop = Shelf::of("500", &[tool("a", 1, "flat_end_mill"), tool("b", 2, "flat_end_mill")]).tools;
+    let doc = Document::default();
+    let mut job = Manufacture::default();
+    let found = Found::look(&shop, "", &doc, &job, None, StrategyChoice::Contour);
+    assert_eq!(found.tools.len(), 2);
+    assert!(found.holds(&shop, "", &doc, &job, None, StrategyChoice::Contour));
+    assert!(!found.holds(&shop, "a", &doc, &job, None, StrategyChoice::Contour));
+    assert!(!found.holds(&shop, "", &doc, &job, None, StrategyChoice::Probe));
+    let read_again = Arc::new(shop.to_vec());
+    assert!(!found.holds(&read_again, "", &doc, &job, None, StrategyChoice::Contour));
+    job.tools.push(shop[0].tool.clone());
+    assert!(!found.holds(&shop, "", &doc, &job, None, StrategyChoice::Contour), "a tool that joined the job leaves the list");
+}
+
 /// With no tool in the job an operation still opens; the shop's tools are in its Tool list, and a
 /// press on one puts it in the job, linked to its library, and in the form.
 #[test]

@@ -845,8 +845,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
     // for the one being made.
-    if w.queued_generate.is_some()
-        && w.live_generating
+    if w.queued_generate.is_some() && w.live_generating
         && let Some(job) = &w.generating
     {
         job.stop();
@@ -1246,10 +1245,7 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
-        (
-            ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"),
-            RowAction::NewManual { setup: id.into(), after: None },
-        ),
+        (ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"), RowAction::NewManual { setup: id.into(), after: None }),
         (
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "cam_generate"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
@@ -1823,8 +1819,12 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// A sketch point or curve under the pointer, naming its sketch.
 fn sketch_sel(hit: &crate::viewport::Hit) -> Option<solidcraft_engine::Sel> {
     match hit {
-        crate::viewport::Hit::SketchPoint { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() }),
-        crate::viewport::Hit::SketchCurve { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }),
+        crate::viewport::Hit::SketchPoint { sketch, id, .. } => {
+            Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() })
+        }
+        crate::viewport::Hit::SketchCurve { sketch, id, .. } => {
+            Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() })
+        }
         _ => None,
     }
 }
@@ -2228,8 +2228,7 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines =
-            ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
         // The red box's own margins (`Text::Error`), and the gap over and under it.
         (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });
