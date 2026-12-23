@@ -41,6 +41,10 @@ fn a_second_vise_joined_to_the_part_holds_it_in_the_firsts_offset() {
         add(&doc, &mut f, &vise());
         for (u, offset) in f.uses.iter_mut().filter(|u| u.def.seat.is_some()).zip(["G54", "G55"]) {
             u.offset = offset.into();
+            // Where the preview puts one beside the other on the table.
+            if u.place_beside.take().is_some() {
+                (u.table_x, u.table_y, u.table_z) = ("12 in".into(), "0 in".into(), "0 in".into());
+            }
         }
         assert_eq!(state(&doc, &f), [(true, false, true), (false, false, true)]);
         join(&doc, &mut f, "vise-2", JawPoint::default(), corner("+x+y+z"));
@@ -119,7 +123,8 @@ fn the_typed_distances_are_kept_in_the_setup_and_read_back() {
     let j = f.uses[0].joined.as_mut().unwrap();
     (j.along, j.up) = ("-1.5".into(), "0.25".into());
     let uses = sent(&doc, &f);
-    assert_eq!(uses[0].joined.as_ref().unwrap().offset, [-38.1, 6.35]);
+    let [along, up] = uses[0].joined.as_ref().unwrap().offset;
+    assert!((along + 38.1).abs() < 1e-9 && (up - 6.35).abs() < 1e-9, "{along} {up}");
     let again = crate::manufacture_workholding::edit_fields(&doc, &json!({"workholding": uses.clone()}));
     assert_eq!(sent(&doc, &again)[0].joined, uses[0].joined);
     // One that does not read is said by the vise's name.
