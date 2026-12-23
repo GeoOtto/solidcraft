@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
+use solidcraft_engine::doc::manufacture::model::probe::{ProbeKind, ProbeUpdate};
 
 use super::*;
 use crate::scenario::Harness;
@@ -388,6 +389,28 @@ fn make_keeps_it_and_back_goes_to_the_shops() {
     form.mine.asked.push((F::WallStock, Ask::Make(Amount::Mm(-0.1))));
     act(doc, &mut form, &mut mine);
     assert!(mine.is_empty());
+}
+
+/// Probe Geometry's two limits: how far a size may be off, and the most the control corrects.
+#[test]
+fn probe_geometry_starts_with_the_persons_own_limits() {
+    let (mut app, setup) = job();
+    let own = saved(&[(F::SizeTolerance, S::ProbeGeometry, Amount::Mm(0.0508)), (F::CorrectionLimit, S::ProbeGeometry, Amount::Mm(0.127))]);
+    let mut form = new_form(&mut app, &setup, S::ProbeGeometry, "half");
+    let doc = &app.session.doc;
+    follow(doc, &mut form, &own);
+    near(mm(doc, &form.probe_size_tolerance), 0.0508);
+    near(mm(doc, &form.probe_limit), 0.127);
+    assert!(form.mine.holds(F::SizeTolerance) && form.mine.holds(F::CorrectionLimit));
+    // The most that is taken is one the toolpath takes too.
+    let most = ProbeUpdate::ToolOffset { tool: "half".into(), null_band: 0.0, limit: MAX_SIZE_ERROR };
+    assert_eq!(most.check(ProbeKind::Bore), Ok(()));
+    for field in [F::SizeTolerance, F::CorrectionLimit] {
+        assert!(typed(doc, field, "0.099").is_ok(), "{field:?}");
+        assert!(typed(doc, field, "0.1").is_err() && typed(doc, field, "0").is_err(), "{field:?}");
+    }
+    // A probe that sets a work offset has neither.
+    assert!(!F::SizeTolerance.applies(S::Probe) && !F::CorrectionLimit.applies(S::Probe));
 }
 
 #[test]
