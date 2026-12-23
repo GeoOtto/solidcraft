@@ -147,25 +147,29 @@ fn a_save_can_ask_for_a_new_number_or_name_one_and_lists_its_pieces() {
     let ask = FixtureSaved {
         proshop: None,
         built: true,
-        number: Some(new_record("plate", " Two vises on a riser ")),
+        number: Some(new_record("plate", FIRST, " Two vises on a riser ")),
         pieces: vec![piece.clone()],
         ..record()
     };
     let ask = FixtureSaved { fixture: "plate".into(), ..ask };
     assert_eq!(ask.problem(), None);
-    assert_eq!(ask.number, Some(NumberAsk::NewRecord { description: "Two vises on a riser [millmold plate]".into() }));
+    assert_eq!(ask.number, Some(NumberAsk::NewRecord { description: "Two vises on a riser [millmold plate 2026-12-22T14:05:09Z]".into() }));
     let json = serde_json::to_value(&ask).unwrap();
-    assert_eq!(json["number"], serde_json::json!({"ask": "new_record", "description": "Two vises on a riser [millmold plate]"}));
+    assert_eq!(json["number"], serde_json::json!({"ask": "new_record", "description": "Two vises on a riser [millmold plate 2026-12-22T14:05:09Z]"}));
     assert_eq!(json["pieces"][0]["count"], 2);
     assert_eq!(serde_json::from_value::<FixtureSaved>(json).unwrap(), ask);
     // However long the words, the id it is found again by stays.
-    let long = FixtureSaved { number: Some(new_record("plate", &"x".repeat(2000))), ..ask.clone() };
+    let long = FixtureSaved { number: Some(new_record("plate", FIRST, &"x".repeat(2000))), ..ask.clone() };
     assert_eq!(long.problem(), None);
     let typed = FixtureSaved { number: Some(NumberAsk::Existing { fixture_number: "48".into() }), ..ask.clone() };
     assert_eq!(typed.problem(), None);
     for bad in [
         FixtureSaved { proshop: Some(FX42.into()), ..ask.clone() },
         FixtureSaved { number: Some(NumberAsk::NewRecord { description: "no id".into() }), ..ask.clone() },
+        // The id alone is not enough: another fixture may be saved under it later.
+        FixtureSaved { number: Some(NumberAsk::NewRecord { description: "Riser [millmold plate]".into() }), ..ask.clone() },
+        FixtureSaved { number: Some(new_record("plate-7", FIRST, "Riser")), ..ask.clone() },
+        FixtureSaved { number: Some(new_record("plate", "yesterday", "Riser")), ..ask.clone() },
         FixtureSaved { number: Some(NumberAsk::Existing { fixture_number: String::new() }), ..ask.clone() },
         FixtureSaved { pieces: vec![Piece { count: 0, ..piece.clone() }], ..ask.clone() },
         FixtureSaved { pieces: vec![Piece { proshop: Some("ftp://x".into()), ..piece }], ..ask.clone() },
@@ -175,4 +179,24 @@ fn a_save_can_ask_for_a_new_number_or_name_one_and_lists_its_pieces() {
     // A plain save writes none of it, so a reader of the first records sees what it knew.
     let plain = serde_json::to_value(record()).unwrap();
     assert!(plain.get("number").is_none() && plain.get("built").is_none() && plain.get("pieces").is_none());
+}
+
+/// The save that first asked for a number.
+const FIRST: &str = "2026-12-22T14:05:09Z";
+
+#[test]
+fn only_one_form_of_time_is_a_time() {
+    assert!(is_time(FIRST));
+    for bad in [
+        "2026-12-22T14:05:09.5Z",
+        "2026-12-22T14:05:09+00:00",
+        "2026-12-22 14:05:09Z",
+        "2026-13-22T14:05:09Z",
+        "2026-12-22T24:05:09Z",
+        "+026-12-22T14:05:09Z",
+        "2026-12-2éT14:05:0Z",
+        "",
+    ] {
+        assert!(!is_time(bad), "{bad}");
+    }
 }

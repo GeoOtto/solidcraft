@@ -84,16 +84,37 @@ pub struct Piece {
 /// The most different pieces one record lists.
 pub const MAX_PIECES: usize = 200;
 
-/// What a new record's description ends with: the library id, to find the record again by.
+/// Whether `t` is a time as every file here writes it: UTC to the second,
+/// `2026-12-21T14:05:09Z`. One form only, so times compare as text.
 #[must_use]
-pub fn library_mark(fixture: &str) -> String {
-    format!("[millmold {fixture}]")
+pub fn is_time(t: &str) -> bool {
+    const FORM: &[u8] = b"0000-00-00T00:00:00Z";
+    let shaped = t.len() == FORM.len() && t.bytes().zip(FORM).all(|(c, f)| if *f == b'0' { c.is_ascii_digit() } else { c == *f });
+    let part = |from: usize| t.get(from..from + 2).and_then(|d| d.parse::<u32>().ok()).unwrap_or(u32::MAX);
+    shaped && (1..=12).contains(&part(5)) && (1..=31).contains(&part(8)) && part(11) < 24 && part(14) < 60 && part(17) < 60
+}
+
+/// What a new record's description ends with, to find the record again by: the library id and
+/// `first_asked`, the time of the save that first asked for the number ([`is_time`]). An id alone
+/// is used again when a fixture is deleted and another saved under its name; the two never share
+/// the time.
+#[must_use]
+pub fn library_mark(fixture: &str, first_asked: &str) -> String {
+    format!("[millmold {fixture} {first_asked}]")
+}
+
+/// Whether `description` ends in a [`library_mark`] of `fixture`.
+fn is_marked(description: &str, fixture: &str) -> bool {
+    let time = description.strip_suffix(']').and_then(|d| d.rsplit_once(' ')).map(|(_, time)| time);
+    time.is_some_and(|time| is_time(time) && description.ends_with(&library_mark(fixture, time)))
 }
 
 /// The ask for a new ProShop record of the library entry `fixture`, described as typed.
+/// `first_asked` is the time of the entry's first save that asked for a number: the same one each
+/// time it is asked again, so asking twice makes one record.
 #[must_use]
-pub fn new_record(fixture: &str, description: &str) -> NumberAsk {
-    let mark = library_mark(fixture);
+pub fn new_record(fixture: &str, first_asked: &str, description: &str) -> NumberAsk {
+    let mark = library_mark(fixture, first_asked);
     let room = MAX_TEXT_CHARS.saturating_sub(mark.chars().count() + 1);
     let words: String = description.trim().chars().take(room).collect();
     NumberAsk::NewRecord { description: format!("{} {mark}", words.trim_end()).trim_start().to_string() }
@@ -145,8 +166,8 @@ impl FixtureSaved {
             Some(NumberAsk::NewRecord { .. }) if self.proshop.is_some() => {
                 return Some("it has a ProShop record already, so it can't ask for a new one".into());
             }
-            Some(NumberAsk::NewRecord { description }) if !plain(description) || !description.ends_with(&library_mark(&self.fixture)) => {
-                return Some("its description for ProShop is too long, holds control characters or has lost its library id".into());
+            Some(NumberAsk::NewRecord { description }) if !plain(description) || !is_marked(description, &self.fixture) => {
+                return Some("its description for ProShop is too long, holds control characters or has lost its library id and time".into());
             }
             Some(NumberAsk::Existing { fixture_number }) if !plain(fixture_number) => {
                 return Some("its ProShop fixture number is empty, too long or holds control characters".into());

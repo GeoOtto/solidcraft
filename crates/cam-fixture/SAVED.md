@@ -29,15 +29,17 @@ another one: skip files whose name starts with `.`.
 | `sha256` | string | SHA-256 of the model file's bytes, 64 lower-case hex digits, so it compares as text. Check it before attaching; a file that differs was changed or replaced since. |
 | `replaced` | boolean | True when the save replaced the entry's model (a new version of the same fixture), false for a new entry. |
 | `saved` | string | When it was saved, UTC, ISO 8601 (`2026-12-21T14:05:09Z`). |
-| `built` | boolean, left out when false | The fixture is built from other fixtures. `model` is then its recipe, `built/<id>.json`: nothing to attach. |
+| `built` | boolean, left out when false | The fixture is built from other fixtures. `model` is then its recipe, `built/<id>.json`: nothing to attach. Millmold writes no such record until the ProShop side says its reader knows this field (proshop-project issue #45): an older reader would attach the recipe. |
 | `number` | object, left out when nothing is asked | The ProShop fixture number this save asks for, see below. |
 | `pieces` | list, left out when empty | The fixtures it is made of, one level down: `fixture` (library id), `name`, `count` (1 or more) and `proshop` (the piece's own record page, left out when it has none). Written one per line in the record's Notes. |
 
 `number` is one of:
 
-- `{"ask": "new_record", "description": "Two vises on a riser [millmold plate-7]"}`: make a new Fixture
-  record with that description. ProShop gives the number. The description ends with the library id
-  in brackets: look for a record holding that mark first, so a run stopped halfway never makes two.
+- `{"ask": "new_record", "description": "Two vises on a riser [millmold plate-7 2026-12-22T14:05:09Z]"}`: make a new Fixture
+  record with that description. ProShop gives the number. The description ends with a mark
+  in brackets, the library id and the time of the save that first asked: look for a record holding
+  that whole mark first, so a run stopped halfway never makes two. Match the whole mark, never the
+  id alone: an id is used again when a fixture is deleted and another saved under its name.
 - `{"ask": "existing", "fixture_number": "48"}`: use the record that has this number, as the person
   typed it. Nothing new is made; a number ProShop doesn't have is answered with a `problem`.
 
@@ -52,11 +54,13 @@ starting with `.`, then renamed):
 |---|---|---|
 | `format`, `version` | string, number | `"millmold-fixture-answer"`, `1`. |
 | `fixture` | string | The library id, as the record had it. |
+| `record` | string | The file name of the record it answers, the same as this file's own. Millmold takes an answer only for a save the fixture itself made. |
 | `fixture_number`, `proshop` | strings | The number and its `https://` record page. Both, or neither with a `problem`. |
 | `problem` | string | Why there is no number, in plain words for the person. |
-| `answered` | string | UTC, ISO 8601. The later answer for a fixture wins. |
+| `answered` | string | UTC to the second, exactly like `2026-12-22T14:05:09Z`; any other form is reported and not used. The later answer to a fixture's saves wins. |
 
-Millmold links the library fixture to that page. It never removes an answer; the ProShop side may
+Millmold links the library fixture to that page. A later `problem` never takes away a link the
+fixture already has. Millmold never removes an answer; the ProShop side may
 clear old ones away.
 
 ## What the reader does with it (ProShop side)
