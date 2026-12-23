@@ -591,6 +591,10 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::StockHeldTwice { fixture, first } => {
             ("stock_held_twice", format!("Fixture {fixture} holds the same stock as {first}: give it a place on the table, or take it out"))
         }
+        SetupFinding::PlaceGuessed { fixture } => (
+            "place_guessed",
+            format!("Nothing on {fixture} holds the stock yet: its place is a guess until a vise is on it or its place is typed"),
+        ),
         SetupFinding::FixtureTwiceInTemplate { fixture } => {
             ("fixture_twice_in_template", format!("The setup's template named fixture {fixture} twice: the setup was made with the first only"))
         }

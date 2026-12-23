@@ -131,6 +131,18 @@ fn with_nothing_holding_the_stock_the_bottom_piece_stands_at_zero() {
     assert_eq!((r.table, r.table_x.as_str(), r.table_y.as_str(), r.table_z.as_str()), (true, "0", "0", "0"));
 }
 
+#[test]
+fn a_riser_alone_is_said_to_be_a_guess_until_a_vise_is_on_it_or_its_place_is_typed() {
+    assert_eq!(guessed(&WorkholdingFields::default()), None);
+    let mut f = built(&[riser()]);
+    assert_eq!(guessed(&f), Some("RISER"));
+    stand_on_table(&mut f, "riser");
+    f.uses[0].table = true;
+    assert_eq!(guessed(&f), None);
+    assert_eq!(guessed(&built(&[riser(), vise()])), None);
+    assert_eq!(guessed(&built(&[vise()])), None);
+}
+
 /// The pieces of a saved "two vises on a riser", as the engine hands them over.
 fn saved_pieces(group: &str) -> Vec<FixtureUse> {
     let of = |d: FixtureDef, name: &str, idle: bool, at: Option<u32>| FixtureUse {

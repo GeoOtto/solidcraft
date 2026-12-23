@@ -223,20 +223,27 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         }
     }
 
-    // 3b. A plate or riser with nothing on it and no place, while nothing holds the stock: the
-    //     stock sits on its first joint point (its own origin when it has none), its bottom's
-    //     middle there. The riser picked first shows, and moves under the vise put on it next.
-    if holder.is_none() {
-        for (i, u) in workholding.iter().enumerate() {
-            let bare = !workholding.iter().any(|o| o.config.on.as_ref().is_some_and(|m| m.fixture == u.use_id()));
-            if placed[i].is_some() || !bare || u.idle || u.config.on.is_some() || seat_of(u)?.is_some() {
-                continue;
-            }
-            let (min, max) = stock_bounds(stock, stock_box)?;
-            let under = Frame { origin: [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]], ..Frame::IDENTITY };
-            let joint = rigid(u.def.stations.first().unwrap_or(&Frame::IDENTITY), "joint point")?;
-            placed[i] = Some(joint.inverse().then(&rigid(&under, "place")?));
+    // 3b. A plate or riser with nothing on it and no place: drawn where the stock would sit on it
+    //     (its first joint point, else its own origin, at the middle of the stock's bottom) while
+    //     nothing holds the stock, and beside the last one when there is one already. That place
+    //     is a guess, and said to be one; it moves under the vise put on it next.
+    let mut last = (0..workholding.len()).rev().find(|&i| placed[i].is_some() && workholding[i].config.on.is_none() && is_bare_kind(&workholding[i]));
+    for (i, u) in workholding.iter().enumerate() {
+        let carries = workholding.iter().any(|o| o.config.on.as_ref().is_some_and(|m| m.fixture == u.use_id()));
+        if placed[i].is_some() || carries || u.idle || u.config.on.is_some() || !is_bare_kind(u) {
+            continue;
         }
+        placed[i] = Some(match last.and_then(|p| Some((&workholding[p].def, placed[p]?))) {
+            Some((beside, frame)) => beside_it(&u.def, beside).then(&frame),
+            None => {
+                let (min, max) = stock_bounds(stock, stock_box)?;
+                let under = Frame { origin: [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]], ..Frame::IDENTITY };
+                let joint = rigid(u.def.stations.first().unwrap_or(&Frame::IDENTITY), "joint point")?;
+                joint.inverse().then(&rigid(&under, "place")?)
+            }
+        });
+        last = Some(i);
+        findings.push(SetupFinding::PlaceGuessed { fixture: u.use_id().to_string() });
     }
 
     // 4. The rest stand on something placed: the second vise on a riser, a clamp on its top,
@@ -326,6 +333,26 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         });
     }
     Ok(Placement { fixtures, bodies, parallels, findings })
+}
+
+/// How far past a plate's outer joint points another is stood clear of it, mm (5 in on each): the
+/// pure placement knows no model sizes, and the shop's risers end 4 in past theirs.
+const BESIDE: f64 = 127.0;
+
+/// Whether `u` is a plate or riser: nothing in it grips the stock.
+fn is_bare_kind(u: &FixtureUse) -> bool {
+    u.def.seat.is_none() && u.def.jaw_sets.iter().all(|s| s.seat.is_none())
+}
+
+/// Where `def` stands in `beside`'s own frame to be clear of it along X, their first joint points
+/// at one height and in one line.
+fn beside_it(def: &FixtureDef, beside: &FixtureDef) -> Rigid3 {
+    let first = |d: &FixtureDef| d.stations.first().map_or([0.0; 3], |s| s.origin);
+    let ends = |d: &FixtureDef| {
+        d.stations.iter().map(|s| s.origin[0]).fold(None, |e: Option<(f64, f64)>, x| Some(e.map_or((x, x), |(a, b)| (a.min(x), b.max(x))))).unwrap_or_default()
+    };
+    let (a, b) = (first(beside), first(def));
+    Rigid3 { shift: v3([ends(beside).1 + 2.0 * BESIDE - ends(def).0, a[1] - b[1], a[2] - b[2]]), ..Rigid3::IDENTITY }
 }
 
 /// Where `mount` puts a fixture's own mount, in its parent's model frame: the parent's station,

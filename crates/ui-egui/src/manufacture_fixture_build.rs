@@ -180,6 +180,14 @@ pub(crate) fn waiting(f: &WorkholdingFields) -> Vec<&str> {
     f.uses.iter().map(UseFields::use_id).filter(|id| under(f, id).iter().any(waits)).collect()
 }
 
+/// The plate or riser drawn under the stock only as a guess (`cam_fixture::place`, step 3b): no
+/// place typed, on nothing, nothing on it. Its name, for the line that says so.
+pub(crate) fn guessed(f: &WorkholdingFields) -> Option<&str> {
+    let carries = |id: &str| f.uses.iter().any(|o| o.on.as_deref() == Some(id));
+    let guess = f.uses.iter().find(|u| u.on.is_none() && !u.table && !u.idle && !seated(&u.def) && !carries(u.use_id()))?;
+    Some(&guess.def.name)
+}
+
 /// What use `id` can stand on, id and name: any other with joint points that does not stand on it.
 pub(crate) fn parents(f: &WorkholdingFields, id: &str) -> Vec<(String, String)> {
     let me = id.to_string();
@@ -417,6 +425,9 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
             ui_kit::text(ui, tr!("ui.cam.fix_joint_tip"), ui_kit::Text::Note("cam_fix_joint_tip"));
         }
         None => {}
+    }
+    if let Some(name) = guessed(f) {
+        ui_kit::text(ui, &tr!("ui.cam.fix_place_guessed", name = name), ui_kit::Text::Error("cam_fix_place_guessed"));
     }
     let Some(kind) = f.build.kind.checked_sub(1) else {
         show_notes(ui, f);

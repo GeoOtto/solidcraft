@@ -556,6 +556,10 @@ pub enum SetupFinding {
     /// given a place on the table): it is placed on the stock too, one inside the other. Give
     /// the one that stands idle its place on the table, or take it out.
     StockHeldTwice { fixture: String, first: String },
+    /// Plate or riser `fixture` has no place of its own and nothing on it holds the stock: it is
+    /// drawn under the stock, or beside the last one, as a guess. Red (Verify Vera, 2026-12-23):
+    /// toolpaths keep clear of the guessed place, so it is said until the place is real.
+    PlaceGuessed { fixture: String },
     /// The setup's template named fixture `fixture` (a use id) twice: the setup was made with the
     /// first only. Cleared once the setup no longer holds `fixture`, or holds another use of the
     /// same library fixture beside it.
@@ -634,6 +638,7 @@ impl SetupFinding {
             | SetupFinding::PartInWorkholding { .. }
             | SetupFinding::FixtureMissing { .. }
             | SetupFinding::StockHeldTwice { .. }
+            | SetupFinding::PlaceGuessed { .. }
             | SetupFinding::FixtureTwiceInTemplate { .. }
             | SetupFinding::JawSetMissing { .. }
             | SetupFinding::OpeningNotOnStock { .. }
