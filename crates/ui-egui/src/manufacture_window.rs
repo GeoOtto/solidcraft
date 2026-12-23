@@ -1447,11 +1447,12 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 Some(op) => Pick::Operation(op.clone()),
                 None => Pick::Setup(setup.clone()),
             });
-            w.form =
-                Some(Form::Manual(Box::new(crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref()))));
+            let form = crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref());
+            w.open_form(Form::Manual(Box::new(form)));
         }
         RowAction::EditOperation(id) => {
             let shop = shop_defaults(app);
+            w.error = None;
             // A Manual NC entry has its own short form.
             w.form = match crate::manufacture_manual_form::ManualForm::edit(&app.session.doc, program, &id) {
                 Some(f) => Some(Form::Manual(Box::new(f))),
