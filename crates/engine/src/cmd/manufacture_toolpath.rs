@@ -2040,6 +2040,9 @@ fn strategy_toolpath(
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
+            // A named thread gives the sizes the operation leaves blank.
+            let (named, named_notes) = super::manufacture_thread_name::sized(op);
+            let op = &named;
             // Over the material really there: after `bore_starts`, which reads the holes' own tops.
             let before = if starts_over_stock(strategy) { Some(holes_over_stock(s, st, op, stop)?) } else { None };
             let lifted = match (&before, tool) {
@@ -2099,6 +2102,7 @@ fn strategy_toolpath(
                 used.sort();
                 used.dedup();
             }
+            raw.findings.extend(named_notes);
             Ok((Arc::new(raw), used, None))
         }
     }
