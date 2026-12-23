@@ -19,7 +19,7 @@ use web_time::Instant;
 
 use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
 use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_fixtures};
-use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup};
+use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup, Stock};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
@@ -119,17 +119,33 @@ static LAST: Mutex<Option<(String, Answer)>> = Mutex::new(None);
 
 /// The setup whose workholding is drawn: the one in the open setup form (its fixtures as picked
 /// there, once it has been made), else the picked setup, else the picked operation's.
-fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
+pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
     let w = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
     let mfg = &app.session.doc.manufacture;
     if let Some(Form::Setup(f)) = &w.form {
-        // As the form's rows make it, a new setup too; while a row is half typed, the saved one.
-        if let Some(made) = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(|p| p.made.as_ref()) {
-            return Some(made.as_ref().clone());
+        let uses = || {
+            let list = crate::manufacture_workholding::list_param(&app.session.doc, &f.workholding).ok()?;
+            serde_json::from_value::<Vec<FixtureUse>>(list).ok()
+        };
+        // As the form's rows make it, a new setup too.
+        if let Some((params, Some(p))) = &f.preview
+            && let Some(made) = &p.made
+        {
+            let (mut setup, stock_box) = made.as_ref().clone();
+            // A row that does not read, a size left blank say, keeps the stock and zero as they
+            // were; a fixture added or taken out shows all the same. One that needs the stock's
+            // box waits when there is none.
+            let boxed = stock_box.is_some() || !matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
+            if params.is_null()
+                && boxed
+                && let Some(now) = uses()
+            {
+                setup.workholding = now;
+            }
+            return Some((setup, stock_box));
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
-        let list = crate::manufacture_workholding::list_param(&app.session.doc, &f.workholding).ok()?;
-        setup.workholding = serde_json::from_value::<Vec<FixtureUse>>(list).ok()?;
+        setup.workholding = uses()?;
         return Some((setup, None));
     }
     let setup = match w.pick.as_ref()? {
@@ -344,7 +360,10 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         let solid = opacity >= 100;
         let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, tokens.control_height));
         let label = if solid { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
-        if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal).on_hover_text(tr!("ui.cam.fix_view_solid_tip")).clicked() {
+        if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal)
+            .on_hover_text(tr!("ui.cam.fix_view_solid_tip"))
+            .clicked()
+        {
             let back = app.preferences.cam_fixture_see_through.clamp(LEAST_OPACITY, 99);
             app.preferences.cam_fixture_opacity = if solid { back } else { 100 };
             ui.ctx().request_repaint();

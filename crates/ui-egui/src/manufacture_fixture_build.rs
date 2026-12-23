@@ -481,10 +481,14 @@ pub(crate) fn settle_save(app: &mut SolveApp, f: &mut WorkholdingFields, params:
     }
 }
 
-/// The open setup form's fixtures and joint points.
-fn form(app: &SolveApp) -> Option<(&WorkholdingFields, &[ShownJoint])> {
+/// The open setup form's fixtures and joint points. The points may be from before a row that does
+/// not read: those of a piece taken out since are left out.
+fn form(app: &SolveApp) -> Option<(&WorkholdingFields, Vec<&ShownJoint>)> {
     match app.manufacture.as_ref()?.form.as_ref()? {
-        Form::Setup(f) => Some((&f.workholding, &f.preview.as_ref()?.1.as_ref()?.joints)),
+        Form::Setup(f) => {
+            let joints = &f.preview.as_ref()?.1.as_ref()?.joints;
+            Some((&f.workholding, joints.iter().filter(|j| find(&f.workholding, &j.on).is_some()).collect()))
+        }
         _ => None,
     }
 }
