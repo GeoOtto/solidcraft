@@ -2012,6 +2012,25 @@ pub(crate) fn count_prefix(count: Option<u32>, asme: bool) -> String {
     count.filter(|n| *n > 1).map(|n| format!("{n}{} ", if asme { 'X' } else { '×' })).unwrap_or_default()
 }
 
+/// A length in the other unit, after a model dimension's text: ` [60.62]` (mm, two places) in an
+/// inch design, ` [2.387]` (inch, three places) in a metric one. Empty for any other unit.
+pub(crate) fn dual_units(mm: f64, design_unit: &str) -> String {
+    match design_unit {
+        "in" | "ft" => format!(" [{}]", crate::prefs::length_number(mm, "mm", 2)),
+        "mm" | "cm" | "m" => format!(" [{}]", crate::prefs::length_number(mm, "in", 3)),
+        _ => String::new(),
+    }
+}
+
+/// A model dimension's other-unit text, from the dimension's own value (not the model's
+/// measurement): empty for an angle, or when the Preferences option is off.
+pub(crate) fn model_dual(kind: &ConstraintKind, design_unit: &str, on: bool) -> String {
+    match kind.value() {
+        Some(v) if on && !kind.is_angle() => dual_units(v, design_unit),
+        _ => String::new(),
+    }
+}
+
 pub(crate) fn canvas_label(label: String, design_unit: &str, hide_design_unit: bool) -> String {
     if !hide_design_unit {
         return label;
@@ -4149,6 +4168,16 @@ mod tests {
         assert_eq!(crate::prefs::length_number(25.4 * (1.0 + 1e-12), "in", 2), "1.000");
         assert_eq!(crate::prefs::length_number(25.4, "in", 5), "1.00000");
         assert_eq!(crate::prefs::length_number(25.4, "cm", 2), "2.54");
+        // A model dimension's other unit, as a shop print writes it.
+        assert_eq!(dual_units(60.6298, "in"), " [60.63]");
+        assert_eq!(dual_units(60.6298, "mm"), " [2.387]");
+        assert_eq!(dual_units(1.0, "deg"), "");
+        // Taken from the dimension's own value, and only while the option is on.
+        let own = ConstraintKind::Distance { p: 0, q: 1, value: 60.6298 };
+        assert_eq!(model_dual(&own, "in", true), " [60.63]");
+        assert_eq!(model_dual(&own, "in", false), "");
+        let tilted = ConstraintKind::Angle { a: 0, b: 1, value: 1.0, flip: false };
+        assert_eq!(model_dual(&tilted, "in", true), "");
         let angle = ConstraintKind::Angle { a: 0, b: 1, value: std::f64::consts::FRAC_PI_4, flip: false };
         assert_eq!(label(&angle, Some("45 deg"), false, "in", 2, 1), "45.0°");
         // #18231: the label follows the Angle decimals preference.

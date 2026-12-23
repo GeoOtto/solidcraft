@@ -589,6 +589,7 @@ mod tests {
             home_centre: None,
             proshop_resources: Vec::new(),
             tool_library: None,
+            table: None,
         }
     }
 
