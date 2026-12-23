@@ -533,17 +533,25 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::Blend3d { extension, order, cusp, direction, .. } => {
+        Strategy::Blend3d { extension, curves, order, cusp, direction, .. } => {
             if follow.is_empty() {
                 return Err("none of the faces picked for Blend could be read".into());
             }
             let cutters = cutters_for(&stack, &follow, &exact)?;
             let frame_in = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
             let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
+            let between = match curves {
+                Some(c) => Some([
+                    guide_curve(st, setup, &c.start, "start", &frame_in, FACET_SHARE * tolerance)?,
+                    guide_curve(st, setup, &c.end, "end", &frame_in, FACET_SHARE * tolerance)?,
+                ]),
+                None => None,
+            };
             let smoothing = 0.5 * tolerance;
             let s = Blend {
                 stepover: passes.stepover,
                 cusp: *cusp,
+                between,
                 extension: *extension,
                 order: match order {
                     BlendOrder::OutsideIn => blend::BlendOrder::OutsideIn,
@@ -866,6 +874,29 @@ fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &S
         base += faces;
     }
     Ok(out)
+}
+
+/// The edges `edges` names, as places along each in the toolpath's frame, no further than `sag`
+/// off it: Blend's `which` curve.
+fn guide_curve(st: &ModelState, setup: &Setup, edges: &[String], which: &str, frame: &SurfaceFrame, sag: f64) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    if edges.is_empty() {
+        return Err(format!("pick the {which} curve for Blend: edges of the picked faces"));
+    }
+    edges
+        .iter()
+        .map(|reference| {
+            let (b, i) = locate(st, &setup.part_bodies, reference, RefKind::Edge)?;
+            let points = solidcraft_kernel::query::Query::of(&b.body).edge_points(i, sag).filter(|p| p.len() >= 2);
+            let points = points.ok_or_else(|| format!("an edge of Blend's {which} curve could not be read"))?;
+            Ok(points
+                .iter()
+                .map(|(_, p)| {
+                    let p = frame.map([p.x, p.y, p.z, 1.0]);
+                    [p[0], p[1], p[2]]
+                })
+                .collect())
+        })
+        .collect()
 }
 
 /// Whether `picked` holds any face to outline.
