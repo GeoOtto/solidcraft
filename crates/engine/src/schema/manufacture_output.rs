@@ -138,6 +138,17 @@ pub struct PostParams {
     /// As `cam.simulate`'s `check_every_operation`.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Post without running the part and stock checks (George, 2026-12-22: "why cant i post
+    /// without checking the stock"). With `found` the lines are what a check already found on
+    /// these same toolpaths (the Manufacture panel's background check); without it nothing was
+    /// checked, which is said in red. Either way the program is written at once.
+    #[serde(default)]
+    pub skip_checks: bool,
+    /// With `skip_checks`: the red lines the part and stock checks found on these toolpaths
+    /// (`cam.simulate`'s `alerts`), put first in `alerts` and on the sheet. Empty: checked and
+    /// nothing found.
+    #[serde(default)]
+    pub found: Option<Vec<String>>,
 }
 
 /// The result of `cam.post`.

@@ -406,9 +406,21 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         marks: Vec::new(),
         marked_on: fingerprint(&now),
         left: LeftUnchecked::default(),
+        every: false,
+        finished: true,
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
     assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
+    // "Check every operation" turned on: a check that left some out does not cover it, and one
+    // that checked them all still holds once it is off again.
+    c.every = true;
+    assert!(should_start(&c, Some("s"), true, rev, 20.0), "the short check does not stand for the full one");
+    if let Some(d) = c.done.as_mut() {
+        d.every = true;
+    }
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0));
+    c.every = false;
+    assert!(!should_start(&c, Some("s"), true, rev, 20.0), "the full check covers the short one");
     // op2's toolpath made again with no edit to the design: checked again after a quiet moment.
     let again: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
     c.now = again.clone();
@@ -419,7 +431,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
     assert!(!should_start(&c, Some("s"), true, rev, 30.0), "the switch is off");
     c.off = false;
     let (run, _tx) = waiting("cam.simulate");
-    c.running = Some(Started { run, revision: rev, toolpaths: Vec::new() });
+    c.running = Some(Started { run, revision: rev, toolpaths: Vec::new(), every: false });
     assert!(!should_start(&c, Some("s"), true, rev, 30.0), "one at a time");
 }
 
@@ -455,7 +467,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
     let (run, _tx) = waiting("cam.simulate");
     let c = &mut h.app.manufacture_actions.check;
     c.now = vec![("op1".into(), a.clone())];
-    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone() });
+    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone(), every: false });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Checking);
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::NotChecked);
     // Finished: clear where it found nothing, problems where it found some.
@@ -472,6 +484,8 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
         marks: Vec::new(),
         marked_on: 0,
         left: LeftUnchecked::default(),
+        every: false,
+        finished: true,
     });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Clear);
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::Problems(2));
@@ -524,7 +538,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     // The harness has no setup: a check on "s" ends with no toolpaths, so nothing it found holds
     // in the tree, and the outcome is still its words.
     let (run, tx) = waiting("cam.simulate");
-    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [{"operation": "op1", "kind": "gouge", "message": "m", "move_index": 1}], "checked": true}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     let c = &h.app.manufacture_actions.check;
@@ -547,7 +561,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     // Stop: it ends and is not started again on the same design.
     let (run, _tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check { all_made: true, ..Check::default() };
-    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new() });
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     check_stopped(&mut h.app);
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
@@ -556,8 +570,75 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     // An answer for a design that has since changed is let go.
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check::default();
-    h.app.manufacture_actions.check.running = Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new() });
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: (at.0, at.1.wrapping_add(1)), toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": []}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
+}
+
+/// A post that carried the background check's red lines says them once, under the check
+/// (George, 2026-12-22: the same summary lines showed twice).
+#[test]
+fn a_post_after_a_check_says_the_checks_lines_once() {
+    let line = "a tool meets the part or a fixture in 2 places (the first: BM .0625 Engrave, move 2)".to_string();
+    let hit = Hit { what: "BM .0625 Engrave, move 2".into(), depth: Some(0.1), at: None, design_at: None };
+    let check = Outcome { alerts: vec![line.clone()], hits: vec![hit.clone()], ..quiet_outcome() };
+    let post = Outcome {
+        alerts: vec![line.clone(), "Chamfer is left out of the program: no edge".into()],
+        hits: vec![hit],
+        text: "Posted".into(),
+        ..quiet_outcome()
+    };
+    let shown = without(post.clone(), Some(&check));
+    assert_eq!(shown.alerts, vec!["Chamfer is left out of the program: no edge".to_string()]);
+    assert!(shown.hits.is_empty());
+    assert_eq!(shown.text, "Posted");
+    // No check shown: the post says all of its own.
+    assert_eq!(without(post.clone(), None), post);
+}
+
+/// A post takes the background check's lines only from one that ran to its end: stopped or failed
+/// it found nothing either way, so the post must say the part was not checked, never look clean
+/// (Verify Vera, 2026-12-22).
+#[test]
+fn a_post_takes_nothing_from_a_check_that_was_stopped_or_failed() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = (h.app.session.uid, h.app.session.doc_revision());
+    let start = |h: &mut crate::scenario::Harness| {
+        let (run, tx) = waiting("cam.simulate");
+        h.app.manufacture_actions.check = Check::default();
+        h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+        tx
+    };
+    assert_eq!(found_for_post(&h.app, "s"), None, "never checked");
+    // Finished: what it found, and an empty list when it found nothing.
+    let tx = start(&mut h);
+    tx.send(Ok(json!({"issues": [], "checked": true, "alerts": ["a line"]}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(found_for_post(&h.app, "s"), Some(vec!["a line".to_string()]));
+    let tx = start(&mut h);
+    tx.send(Ok(json!({"issues": [], "checked": true, "alerts": []}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(found_for_post(&h.app, "s"), Some(Vec::new()));
+    // The full check asked for since: the short one is not taken for it.
+    h.app.preferences.cam_check_every_operation = true;
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    h.app.preferences.cam_check_every_operation = false;
+    // Still running, stopped, failed, and lost without an answer.
+    let _tx = start(&mut h);
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    check_stopped(&mut h.app);
+    assert!(h.app.manufacture_actions.check.done.is_some());
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    let tx = start(&mut h);
+    tx.send(Err("it broke".into())).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.is_some());
+    assert_eq!(found_for_post(&h.app, "s"), None);
+    drop(start(&mut h));
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.is_some());
+    assert_eq!(found_for_post(&h.app, "s"), None);
 }
