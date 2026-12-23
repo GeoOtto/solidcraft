@@ -96,6 +96,7 @@ fn a_chamfer_saved_before_profile_and_cusp_reads_as_a_chamfer_and_a_radius_round
         leads: None,
         profile: EdgeProfile::Radius,
         cusp: 0.01,
+        open_chain: false,
     };
     let text = serde_json::to_string(&round).unwrap();
     assert!(text.contains("\"profile\":\"radius\"") && text.contains("\"past_model\":true"), "{text}");

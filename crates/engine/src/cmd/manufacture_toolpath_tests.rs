@@ -1594,10 +1594,13 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
     let strategy: Strategy =
         serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
     let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
-    assert!(left.is_empty(), "{left:?}");
-    assert_eq!(g.regions.len(), 2, "{:?}", g.regions);
-    assert_eq!(g.region_tops.len(), 2);
-    let mut tops: Vec<f64> = g.region_tops.iter().map(|z| (z * 1e9).round() / 1e9).collect();
+    // One edge of the floor's four is picked: the whole outline is cut, and said once.
+    let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Only some edges of an outline are picked"));
+    assert!(left.len() == 1 && said(&left[0]), "{left:?}");
+    // The floor's outline, and the hole's rim, which is cut from inside it.
+    assert_eq!((g.regions.len(), g.openings.len()), (1, 1), "{g:?}");
+    assert_eq!((g.region_tops.len(), g.opening_tops.len()), (1, 1), "{g:?}");
+    let mut tops: Vec<f64> = g.region_tops.iter().chain(&g.opening_tops).map(|z| (z * 1e9).round() / 1e9).collect();
     tops.sort_by(f64::total_cmp);
     // The two picks 5 apart, as on the part (the heights are in the setup's frame).
     assert!((tops[1] - tops[0] - 5.0).abs() < 1e-9, "{tops:?}");
@@ -1715,7 +1718,11 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         let frame = Frame::of_operation(&su.wcs, o).unwrap();
         let OperationKind::ThreeAxis(strategy) = &o.kind else { panic!("a three-axis operation") };
         let (g, _, findings) = geometry(&st, su, &frame, strategy).unwrap();
-        assert!(findings.is_empty(), "{findings:?}");
+        // One wall's edge of four, cut all round: said, and nothing else is.
+        assert!(
+            matches!(&findings[..], [Finding { kind: FindingKind::Note { text, .. }, .. }] if text.contains("the whole outline is cut")),
+            "{findings:?}"
+        );
         // Cut at the chamfer's top (the plate's top), round the walls' outline: the plate's
         // 60 x 40 outline and, from inside, the Ø6 hole.
         assert_eq!(g.top, Some(20.0));
@@ -1739,12 +1746,16 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         assert!(g.opening_chamfers.len() == 1 && (g.opening_chamfers[0] - 0.5).abs() < 1e-9, "{:?}", g.opening_chamfers);
     }
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    // Exactly the note that Width is cut past the model, once a height: 1 mm past the plate's
+    // One edge of the plate's outline is picked, so the whole outline is said to be cut, once. With
+    // that, exactly the note that Width is cut past the model, once a height: 1 mm past the plate's
     // 1 mm chamfer is 2 mm from the sharp edge, and past the hole's 0.5 mm one 1.5 mm (Verify Vera
     // on #661). Nothing asks for Width to be confirmed: a command that leaves `past_model` out
     // means past the model.
-    let past = |made: &Value| {
-        let found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
+    let past = |made: &Value, outlines: usize| {
+        let mut found: Vec<Finding> = serde_json::from_value(made["generated"][0]["findings"].clone()).unwrap();
+        let all = found.len();
+        found.retain(|f| !matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("the whole outline is cut")));
+        assert_eq!(all - found.len(), outlines, "{made}");
         let mut whole: Vec<f64> = found
             .iter()
             .map(|f| match &f.kind {
@@ -1758,7 +1769,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         whole.sort_by(f64::total_cmp);
         whole
     };
-    assert!(matches!(past(&made)[..], [a, b] if (a - 1.5).abs() < 1e-9 && (b - 2.0).abs() < 1e-9), "{made}");
+    assert!(matches!(past(&made, 1)[..], [a, b] if (a - 1.5).abs() < 1e-9 && (b - 2.0).abs() < 1e-9), "{made}");
     // A 60° mill on a 45° chamfer is said, not refused.
     let other = chamfer(&mut s, "T3", json!([front]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": other}));
@@ -1773,7 +1784,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
     assert!(said.contains("45.0° from vertical") && said.contains("this 60° chamfer mill cuts 30.0°"), "{said}");
     let alone = chamfer(&mut s, "T2", json!([rim]));
     let made = run(&mut s, "cam.operation.generate", json!({"operation": alone}));
-    assert!(matches!(past(&made)[..], [a] if (a - 1.5).abs() < 1e-9), "{made}");
+    assert!(matches!(past(&made, 0)[..], [a] if (a - 1.5).abs() < 1e-9), "{made}");
 }
 
 /// Each hole a drill operation on `holes` reads: (top, depth).
@@ -2479,4 +2490,91 @@ fn each_drawn_move_says_what_it_does_for_its_colour() {
     for (i, r) in ShownRole::ALL.iter().enumerate() {
         assert_eq!(r.index(), i);
     }
+}
+
+/// One top edge of a 3 x 2 x .5 in block chamfered alone (Open chain ticked on a 2D Chamfer): only
+/// that side is cut, one pass from end to end beside it; unticked, the edge means its whole loop.
+#[test]
+fn a_chamfer_of_one_picked_edge_cuts_only_that_edge() {
+    let mut s = Session::default();
+    let (l, w, h) = (3.0 * INCH, 2.0 * INCH, 0.5 * INCH);
+    run(&mut s, "solid.box", json!({"length": l, "width": w, "height": h, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let setup = inch_setup(&mut s);
+    let mut mill = end_mill("CM1");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let front = edge_where(&s, |p| (p.z - h).abs() < 1e-9 && p.y.abs() < 1e-9);
+    let mut cut = |open: bool| {
+        let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.05 * INCH, "open_chain": open});
+        let op = add_op_with(&mut s, &setup, "CM1", kind);
+        let notes = findings_of(&mut s, &op);
+        assert!(!notes.iter().any(|(k, _)| k == "pick_left_out"), "{notes:?}");
+        cuts_at(&mut s, &op, h - 0.08 * INCH)
+    };
+    // The tip runs .05 in off the wall (the tip offset at 45 degrees), .08 in down.
+    let one = cut(true);
+    assert!(!one.is_empty() && one.iter().all(|p| (p[1] + 0.05 * INCH).abs() < 1e-6), "{one:?}");
+    let (lo, hi) = one.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+    assert!(lo.abs() < 1e-6 && (hi - l).abs() < 1e-6, "from end to end of the edge: {lo} {hi}");
+    let round = cut(false);
+    assert!(round.iter().any(|p| p[1] > w), "the whole loop: {round:?}");
+}
+
+/// With Open chain on (Verify Vera, 2026-12-23): a whole hole rim is chamfered from inside the
+/// hole, and an edge along the bottom of a modelled chamfer alone is cut past the model there.
+#[test]
+fn an_open_chain_chamfer_takes_a_hole_rim_and_one_side_of_a_modelled_chamfer() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20], [60, 20, 20], [30, 40, 20], [0, 20, 20]], "distance": 1, "body": "Part"}));
+    let mut mill = end_mill("CM1");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let rim = edge_where(&s, |p| (p.z - 20.0).abs() < 1e-9 && ((p.x - 45.0).det_hypot(p.y - 20.0) - 3.0).abs() < 1e-6);
+    let front = edge_where(&s, |p| p.y.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9);
+    let wall = edge_where(&s, |p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9);
+    let (width, tip) = (0.03 * INCH, 0.02 * INCH);
+    let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim, front, wall], "width": width, "past_model": true, "tip_offset": tip, "open_chain": true});
+    let op = add_op_with(&mut s, &setup, "CM1", kind);
+    // The upright corner can't be chamfered: left out alone, by name.
+    let notes = findings_of(&mut s, &op);
+    assert_eq!(notes.iter().filter(|(k, _)| k == "pick_left_out").count(), 1, "{notes:?}");
+    let hole = cuts_at(&mut s, &op, 20.0 - width - tip);
+    assert!(!hole.is_empty() && hole.iter().all(|p| (p[0] - 45.0).det_hypot(p[1] - 20.0) < 3.0), "{hole:?}");
+    // The modelled 1 mm chamfer and the operation's width past it.
+    let side = cuts_at(&mut s, &op, 20.0 - 1.0 - width - tip);
+    assert!(!side.is_empty() && side.iter().all(|p| (p[1] + tip).abs() < 1e-6), "{side:?}");
+}
+
+/// One edge picked with Open chain off still cuts the whole outline, and says so; every edge of it
+/// picked, or Open chain on, says nothing (Integrator Iggy, 2026-12-23).
+#[test]
+fn a_whole_outline_cut_from_one_picked_edge_is_said() {
+    let mut s = Session::default();
+    let (l, w) = (3.0 * INCH, 2.0 * INCH);
+    run(&mut s, "solid.box", json!({"length": l, "width": w, "height": 0.5 * INCH, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    let setup = inch_setup(&mut s);
+    let low = |p: &Vec3| p.z.abs() < 1e-9;
+    let sides = [
+        edge_where(&s, |p| low(p) && p.y.abs() < 1e-9),
+        edge_where(&s, |p| low(p) && (p.x - l).abs() < 1e-9),
+        edge_where(&s, |p| low(p) && (p.y - w).abs() < 1e-9),
+        edge_where(&s, |p| low(p) && p.x.abs() < 1e-9),
+    ];
+    let mut said = |edges: &[String], open: bool| {
+        let passes = passes(0.5 * INCH, 0.0);
+        let op = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes, "side": "outside", "open_chain": open}),
+        );
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("the whole outline is cut")))
+    };
+    assert!(said(&sides[..1], false));
+    assert!(said(&[sides[0].clone(), sides[0].clone(), sides[0].clone(), sides[0].clone()], false), "one edge four times is one edge");
+    assert!(!said(&sides, false));
+    assert!(!said(&sides[..1], true));
 }
