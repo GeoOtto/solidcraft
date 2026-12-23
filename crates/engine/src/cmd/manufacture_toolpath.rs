@@ -385,7 +385,7 @@ fn cleared_loop(
     reference: &str,
     from_outside: bool,
 ) -> std::result::Result<(Vec<Region2>, String, FloorSides), String> {
-    let found = edge_loops(st, bodies, frame, &[reference.to_string()])?;
+    let found = edge_loops(st, bodies, frame, &[reference.to_string()], true)?;
     let name = found.used.first().cloned().ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
     let opening = found.loops.iter().any(|(_, hole, _)| *hole);
     let mut area: Vec<Region2> = found.loops.iter().map(|(r, _, _)| r.clone()).collect();
