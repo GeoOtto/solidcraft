@@ -13,7 +13,8 @@ use std::time::{Duration, SystemTime};
 
 use model::{FeedField, FeedFrom, FeedsSource, FilledFeed, Operation, OperationKind, Setup, Strategy, Tool};
 use serde_json::{Value, json};
-use solidcraft_cam_library::materials::{self, Materials};
+use solidcraft_cam_library::feeds::preset_for;
+use solidcraft_cam_library::materials::{self, Material, Materials};
 use solidcraft_cam_library::shop_feeds::{self, ChipIs, Given, Query, Suggestion, Table};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
@@ -118,6 +119,32 @@ impl Shop {
         Shop { table, materials }
     }
 
+    /// The setup's material in the materials file: the one chosen, else the one the job's words name.
+    fn listed(&self, setup: &Setup) -> Option<(&Material, &Materials)> {
+        let all = self.materials.as_ref()?;
+        let chosen = setup.material.as_deref().and_then(|id| all.by_id(id));
+        chosen.or_else(|| all.matching(setup.material_text.as_deref()?)).map(|m| (m, all))
+    }
+
+    /// The tool's preset to use where the table has no row: the one for the setup's material, else
+    /// one for its group, else (`general`) the first that names no material. One made for another
+    /// material is never taken.
+    fn preset(&self, setup: &Setup, tool: &Tool, general: bool) -> Option<usize> {
+        let usable = |p: &model::Preset| p.spindle_rpm > 0.0 && p.cutting_feed > 0.0 && p.plunge_feed > 0.0;
+        let find = |want: &dyn Fn(&model::Preset) -> bool| tool.presets.iter().position(|p| usable(p) && want(p));
+        if general {
+            let says_nothing = |p: &model::Preset| p.material.as_deref().is_none_or(|t| t.trim().is_empty());
+            let no_material = setup.material.is_none() && setup.material_text.is_none();
+            return find(&|p| no_material || says_nothing(p));
+        }
+        let listed = self.listed(setup).and_then(|(m, _)| preset_for(tool, m));
+        let group = self.material(setup);
+        listed.and_then(|l| find(&|p| p == l)).or_else(|| {
+            let group = group?;
+            find(&|p| p.material.as_deref().and_then(shop_feeds::material_group).is_some_and(|(g, b)| g == group.0 && b == group.1))
+        })
+    }
+
     /// The table's group and band for the setup's material: from the job's own words for it, else
     /// the materials file's name and group for it, else its id.
     fn material(&self, setup: &Setup) -> Option<(String, String)> {
@@ -129,13 +156,14 @@ impl Shop {
             .map(|(g, b)| (g.to_string(), b.to_string()))
     }
 
-    fn suggest(&self, m: &Manufacture, setup: &Setup, tool: &Tool, cut: &str) -> Option<(Query, Suggestion)> {
+    fn suggest(&self, m: &Manufacture, setup: &Setup, tool: &Tool, cut: &str) -> Option<(Query, Suggestion, Option<usize>)> {
         let q = Query {
             material: self.material(setup),
             tool: shop_feeds::tool_words(tool.kind)?.to_string(),
             cut: cut.to_string(),
             diameter: tool.diameter,
             flutes: tool.flutes,
+            made_of: shop_feeds::tool_material(tool),
             tap_pitch: (tool.kind == model::ToolKind::Tap).then_some(tool.thread_pitch).flatten(),
             max_rpm: setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.max_spindle_rpm),
         };
@@ -145,7 +173,19 @@ impl Shop {
             d.value = tool.flute_length;
             s.notes.push("the stepdown is held to the tool's flute length".into());
         }
-        Some((q, s))
+        // With no row: the tool's own preset for the material, else the materials file's numbers,
+        // else the tool's general preset, and the built-in ones only when there is nothing else.
+        if !matches!(s.spindle_rpm.from, FeedFrom::BuiltIn { .. }) {
+            return Some((q, s, None));
+        }
+        let mut preset = self.preset(setup, tool, false);
+        if preset.is_none() {
+            match self.listed(setup).and_then(|(x, all)| shop_feeds::from_materials(&s, tool, x, all, q.max_rpm)) {
+                Some(worked_out) => s = worked_out,
+                None => preset = self.preset(setup, tool, true),
+            }
+        }
+        Some((q, s, preset))
     }
 }
 
@@ -242,7 +282,7 @@ fn words(text: &str) -> String {
 /// The tool's preset brings its coolant with all three speeds, unless `keep_coolant`.
 pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool, shop: &Shop, m: &Manufacture, setup: &Setup) {
     let Some(tool) = m.tool(&op.tool) else { return };
-    let Some((_, s)) = cut_of(&op.kind, tool).and_then(|cut| shop.suggest(m, setup, tool, cut)) else { return };
+    let Some((_, s, chosen)) = cut_of(&op.kind, tool).and_then(|cut| shop.suggest(m, setup, tool, cut)) else { return };
     let asked = |f: FeedField| fields.contains(&f);
     let put = |filled: &mut Vec<FilledFeed>, field: FeedField, from: FeedFrom| {
         filled.retain(|x| x.field != field);
@@ -250,27 +290,28 @@ pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool,
             FeedFrom::ShopRow { row } => FeedFrom::ShopRow { row: words(&row) },
             FeedFrom::NearestDiameter { row, row_diameter } => FeedFrom::NearestDiameter { row: words(&row), row_diameter },
             FeedFrom::ToolPreset { name } => FeedFrom::ToolPreset { name: words(&name) },
+            FeedFrom::MaterialsFile { material } => FeedFrom::MaterialsFile { material: words(&material) },
             FeedFrom::BuiltIn { why } => FeedFrom::BuiltIn { why: words(&why) },
         };
         filled.push(FilledFeed { field, from });
     };
-    let built_in = matches!(s.spindle_rpm.from, FeedFrom::BuiltIn { .. });
-    // The tool's own preset is the shop's number too: it goes before a built-in one.
-    let preset = tool.presets.first().filter(|p| built_in && p.spindle_rpm > 0.0 && p.cutting_feed > 0.0 && p.plunge_feed > 0.0);
+    let preset = chosen.and_then(|i| Some((i, tool.presets.get(i)?)));
     if SPEEDS.iter().any(|f| asked(*f)) {
         op.preset = None;
-        if let Some(p) = preset {
+        if let Some((i, p)) = preset {
             if SPEEDS.iter().all(|f| asked(*f)) {
                 if !keep_coolant {
                     op.coolant = p.coolant;
                 }
                 // With another coolant the values are the operation's own, as for one given by hand.
-                op.preset = (op.coolant == p.coolant).then_some(0);
+                op.preset = (op.coolant == p.coolant).then_some(i);
             }
+            // Beside a speed typed by hand the feeds keep the preset's feed for each turn.
+            let turns = if asked(FeedField::SpindleRpm) { 1.0 } else { op.spindle_rpm / p.spindle_rpm };
             for (field, at, v) in [
                 (FeedField::SpindleRpm, &mut op.spindle_rpm, p.spindle_rpm),
-                (FeedField::CuttingFeed, &mut op.cutting_feed, p.cutting_feed),
-                (FeedField::PlungeFeed, &mut op.plunge_feed, p.plunge_feed),
+                (FeedField::CuttingFeed, &mut op.cutting_feed, p.cutting_feed * turns),
+                (FeedField::PlungeFeed, &mut op.plunge_feed, p.plunge_feed * turns),
             ] {
                 if asked(field) {
                     *at = v;
@@ -359,6 +400,18 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
     // all three speeds.
     let preset_took = given.preset || (given.folder.is_none() && op.preset.is_some() && op.tool != before.tool);
     op.feeds_filled.retain(|x| !typed.contains(&x.field) && !(preset_took && SPEEDS.contains(&x.field)));
+    // A new speed on its own: the feeds nobody typed follow it, keeping their feed for each turn.
+    if typed.contains(&FeedField::SpindleRpm) && before.spindle_rpm > 0.0 {
+        let turns = op.spindle_rpm / before.spindle_rpm;
+        let filled = |f: FeedField| op.feeds_filled.iter().any(|x| x.field == f);
+        let (cutting, plunge) = (filled(FeedField::CuttingFeed), filled(FeedField::PlungeFeed));
+        if cutting {
+            op.cutting_feed = before.cutting_feed * turns;
+        }
+        if plunge {
+            op.plunge_feed = before.plunge_feed * turns;
+        }
+    }
     if let Some(folder) = given.folder {
         let mut fields = asked;
         if new_cut {
@@ -375,12 +428,12 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
 }
 
 /// Fills afresh every value the table filled in the operations of a setup whose material or
-/// machine changed; answers the operations that changed. One whose new values its checks refuse
-/// keeps what it had.
-pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -> Vec<String> {
-    let mut changed = Vec::new();
+/// machine changed; answers the operations that changed, and those that kept what they had because
+/// their checks refused the new values.
+pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -> (Vec<String>, Vec<String>) {
+    let (mut changed, mut kept) = (Vec::new(), Vec::new());
     if setup.operations.iter().all(|o| o.feeds_filled.is_empty()) {
-        return changed;
+        return (changed, kept);
     }
     let shop = Shop::kept(folder, true);
     for i in 0..setup.operations.len() {
@@ -392,14 +445,19 @@ pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -
         let mut op = before.clone();
         fill(&mut op, &fields, true, &shop, m, setup);
         let fits = mfg::check_operation(&mut op).is_ok() && m.tool(&op.tool).is_none_or(|t| mfg::check_operation_tool(&op, t).is_ok());
-        if fits && setup.operations.get(i) != Some(&op) {
+        if setup.operations.get(i) == Some(&op) {
+            continue;
+        }
+        if !fits {
+            kept.push(op.id.clone());
+        } else {
             changed.push(op.id.clone());
             if let Some(at) = setup.operations.get_mut(i) {
                 *at = op;
             }
         }
     }
-    changed
+    (changed, kept)
 }
 
 fn ask(s: &mut Session, p: &Value) -> Result<Value> {
@@ -441,14 +499,12 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None) => cut_of_tag(if holes_only(tool.kind) { "drill" } else { "contour2d" }, tool),
     };
     let shop = Shop::kept(&r.folder, false);
-    let (q, g) = cut
+    let (q, g, chosen) = cut
         .and_then(|c| shop.suggest(m, setup, tool, c))
         .ok_or_else(|| bad(CMD, "this kind of operation takes no speeds and feeds from the table"))?;
     let speeds = [(FeedField::SpindleRpm, &g.spindle_rpm), (FeedField::CuttingFeed, &g.cutting_feed), (FeedField::PlungeFeed, &g.plunge_feed)];
     let steps = [(FeedField::Stepover, &g.stepover), (FeedField::Stepdown, &g.stepdown)];
-    // The same order `fill` keeps: the tool's preset goes before a built-in number.
-    let preset = tool.presets.first().filter(|p| p.spindle_rpm > 0.0 && p.cutting_feed > 0.0 && p.plunge_feed > 0.0);
-    let preset = preset.filter(|_| matches!(g.spindle_rpm.from, FeedFrom::BuiltIn { .. }));
+    let preset = chosen.and_then(|i| tool.presets.get(i));
     let row = g.row.as_ref();
     let said = |f: FeedField, v: &Given| {
         let mut out = json!({ "field": f, "value": v.value, "from": v.from });
