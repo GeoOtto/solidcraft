@@ -240,6 +240,21 @@ impl Catalog {
     }
 }
 
+/// The ids that say "operation" where the message under the rest of the id says "toolpath": both
+/// words name one cut of a setup, and a machine shop that calls the steps of a job its operations
+/// wants the other one. [`say_operation`] picks which a thread shows.
+const OPERATION_WORD: &str = "operation_word.";
+
+/// Message id → the id that says it with "operation" ([`OPERATION_WORD`]).
+fn operation_words() -> &'static BTreeMap<&'static str, &'static str> {
+    static WORDS: OnceLock<BTreeMap<&'static str, &'static str>> = OnceLock::new();
+    static NONE: OnceLock<BTreeMap<&'static str, &'static str>> = OnceLock::new();
+    if english().messages().is_empty() {
+        return NONE.get_or_init(BTreeMap::new);
+    }
+    WORDS.get_or_init(|| english().ids().iter().filter_map(|id| Some((id.strip_prefix(OPERATION_WORD)?, *id))).collect())
+}
+
 /// Id prefixes (ending in `.`) or exact ids of messages the interface reads only by id,
 /// never by their English text.
 ///
@@ -255,6 +270,7 @@ impl Catalog {
 /// rules' words are read by id only so its "Arc" (a plate outline) doesn't replace shared
 /// labels (#21885).
 const READ_BY_ID_ONLY: &[&str] = &[
+    OPERATION_WORD,
     "ui.joint_plate_title",
     "ui.joint_plate.",
     "ui.joint_rules.",
@@ -465,9 +481,15 @@ impl Locale {
         self.0.display_name()
     }
 
-    /// This catalog's own text for `id`, as it is shown: from its table when it has one, else from
-    /// its JSON. No fall back to English.
+    /// This catalog's own text for `id`, as it is shown, in the thread's word for a toolpath
+    /// ([`say_operation`]). No fall back to English.
     fn own(self, id: &str) -> Option<&'static str> {
+        SAY_OPERATION.get().then(|| operation_words().get(id)).flatten().and_then(|said| self.held(said)).or_else(|| self.held(id))
+    }
+
+    /// This catalog's own text for exactly `id`: from its table when it has one, else from its
+    /// JSON.
+    fn held(self, id: &str) -> Option<&'static str> {
         if self.0.packed_table.is_empty() {
             return self.0.shown().get(id).map(String::as_str);
         }
@@ -489,7 +511,7 @@ impl Locale {
     /// The message with the id `id`: in this language, then in English, then the id itself. For
     /// an id built at run time; one written in the code is `tr!("id")`, which checks it.
     pub fn text(self, id: &str) -> &str {
-        self.own(id).or_else(|| english().messages().get(id).map(String::as_str)).unwrap_or(id)
+        self.own(id).or_else(|| Self(english()).own(id)).or_else(|| english().messages().get(id).map(String::as_str)).unwrap_or(id)
     }
 
     /// Translate source labels from engine/UI tables, preserving unknown labels.
@@ -557,6 +579,12 @@ impl Locale {
     /// no table has, which reads as its id. A message numbered among other ids than the installed
     /// English catalog's, or read before any is installed, reads as the id the macro kept.
     pub fn message(self, msg: Msg) -> &'static str {
+        if SAY_OPERATION.get()
+            && let Some(id) = english().id_of(msg)
+            && operation_words().contains_key(id)
+        {
+            return self.text(id);
+        }
         if let Some(text) = numbered::lookup(self.0.table(), msg).or_else(|| numbered::lookup(english().table(), msg)) {
             return text;
         }
@@ -597,6 +625,8 @@ thread_local! {
     // their caller's locale; no owned language strings or persistent global setting.
     // `None` is English.
     static CURRENT: Cell<Option<Locale>> = const { Cell::new(None) };
+    /// Whether a cut of a setup is called an operation, not a toolpath ([`say_operation`]).
+    static SAY_OPERATION: Cell<bool> = const { Cell::new(false) };
     /// Theme-authored language maps are already resolved and are not catalog source labels.
     static RESOLVED_LABELS: Cell<bool> = const { Cell::new(false) };
 }
@@ -655,6 +685,18 @@ impl Drop for LanguageScope {
     fn drop(&mut self) {
         CURRENT.with(|current| current.set(self.previous));
     }
+}
+
+/// Which word this thread's messages use for one cut of a setup: "operation" when `yes`, else
+/// "toolpath". It stays until it is set again; a host sets it for each frame, as it does the
+/// language. A cache of shown words keys on [`says_operation`] with [`language`].
+pub fn say_operation(yes: bool) {
+    SAY_OPERATION.set(yes);
+}
+
+/// The word [`say_operation`] picked on this thread.
+pub fn says_operation() -> bool {
+    SAY_OPERATION.get()
 }
 
 /// This thread's language, to carry into a worker thread with [`scope`].

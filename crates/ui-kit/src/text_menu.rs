@@ -237,6 +237,11 @@ pub fn menu(ui: &Ui, response: &mut Response, text: &mut dyn TextBuffer, field: 
     if response.has_focus() {
         super::keyboard_focus::note_focused_text(ui.ctx(), id, len);
     }
+    // A form row's own entries come first (`row_menu`).
+    let row = super::row_menu::RowEntries::of(ui);
+    if let Some(row) = row {
+        row.note_box(ui.ctx(), response.rect);
+    }
     let range = keep_selection(ui, response, len);
     if !super::Menu::context_active(response) {
         return;
@@ -254,19 +259,26 @@ pub fn menu(ui: &Ui, response: &mut Response, text: &mut dyn TextBuffer, field: 
         pastable: clip().is_some_and(|c| !c.is_empty()),
         text: len > 0,
     };
-    let entries = Edit::ALL
-        .into_iter()
-        .map(|edit| {
-            let (row, message, icon, key) = edit.row();
-            super::Item::action(row, solidcraft_ui_text::tr_by_id(message), icon).key(&super::chord_label(key)).on_if(enabled(edit, state))
-        })
-        .collect::<Vec<_>>();
+    let edits = Edit::ALL.into_iter().map(|edit| {
+        let (row, message, icon, key) = edit.row();
+        super::Item::action(row, solidcraft_ui_text::tr_by_id(message), icon).key(&super::chord_label(key)).on_if(enabled(edit, state))
+    });
+    let extra: &[super::Item] = row.map_or(&[], |row| &row.items);
+    let mut entries = extra.to_vec();
+    if !entries.is_empty() {
+        entries.push(super::Item::sep());
+    }
+    entries.extend(edits);
     let escape = super::Menu::response_is_open(response) && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape));
     let output = super::Menu::context_items_output(response, &entries);
     if escape {
         ui.ctx().memory_mut(|memory| memory.request_focus(id));
     }
     let open = output.open;
+    if let (Some(row), Some(item)) = (row, output.picked.as_ref().filter(|item| extra.iter().any(|e| e.id == item.id))) {
+        row.note_picked(ui.ctx(), item.clone());
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+    }
     let picked = output.picked.and_then(|item| Edit::ALL.into_iter().find(|edit| edit.row().0 == item.id));
     if open {
         let pass = ui.ctx().cumulative_pass_nr();

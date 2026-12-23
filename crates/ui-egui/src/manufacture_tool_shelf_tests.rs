@@ -107,7 +107,7 @@ fn the_libraries_kept_on_this_pc_show_before_the_shared_drive_answers() {
     let from = ReadFrom { folder: shop.to_string_lossy().to_string(), jobs: Vec::new(), design: None };
     let read = || {
         let mut first = None;
-        let read = from.read(Some(&kept), |r| first = Some(tools_of(&r).len()));
+        let read = from.read(Some(&kept), false, |r| first = Some(tools_of(&r).len()));
         (first, tools_of(&read).len(), read.no_folder.is_some())
     };
     write(&["a"]);

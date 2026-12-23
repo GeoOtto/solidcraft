@@ -88,7 +88,7 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
         {
             let at = paths.iter().position(|(id, _)| id == op).ok_or_else(|| {
                 if su.operations.iter().any(|o| o.id == op) {
-                    bad(CMD, format!("operation {op:?} is suppressed: it leaves no stock of its own"))
+                    bad(CMD, format!("{op:?} is suppressed: it leaves no stock of its own"))
                 } else {
                     bad(CMD, format!("setup {setup:?} has no operation {op:?}"))
                 }
@@ -103,7 +103,7 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
                 .manufacture
                 .tool(&tool_id)
                 .cloned()
-                .ok_or_else(|| bad(CMD, format!("operation {id:?}: its tool {tool_id:?} is not in the program")))?;
+                .ok_or_else(|| bad(CMD, format!("{id:?}: its tool {tool_id:?} is not in the program")))?;
             runs.push((t, tool));
         }
         setups.push((su, runs));

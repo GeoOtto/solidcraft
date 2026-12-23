@@ -235,6 +235,7 @@ pub(crate) fn bore_cone(
                     angle: if width >= tool.diameter { PI } else { ring_engagement(true, rc, r, Some(rc + r - width)) },
                     limit: (1.0 - set.ae_limit / r).clamp(-1.0, 1.0).acos(),
                     length: 2.0 * PI * rc * (turns + 1.0),
+                    mean: None,
                 },
             });
         }
