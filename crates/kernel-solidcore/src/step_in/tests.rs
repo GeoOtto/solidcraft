@@ -4940,6 +4940,40 @@ fn an_import_under_a_pressed_kernel_stop_is_never_short_nor_kept() {
     }
 }
 
+/// The same, stopped at every point of the read: three bored discs, stopped at the n-th time the
+/// kernel looks for a stop (Verify Vera: 9 of 511 stops gave two bodies of the three, and went on
+/// giving two). A read whose stop was pressed by its end is an error; read again it is whole.
+#[test]
+fn an_import_stopped_at_any_point_is_an_error_and_reads_whole_again() {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let bodies: Vec<_> = (0..3)
+        .map(|i| {
+            let x = 60.0 * i as f64;
+            let disc = cylinder(Vec3::new(x, 0.0, 0.0), up, 20.0, 30.0).unwrap();
+            let hole = cylinder(Vec3::new(x + 5.0 + i as f64, 0.0, -1.0), up, 6.0, 40.0).unwrap();
+            boolean(&disc, &hole, BoolOp::Cut).unwrap().unwrap()
+        })
+        .collect();
+    let refs: Vec<_> = bodies.iter().collect();
+    let mut stopped = 0;
+    for n in (1..400_u64).chain((400..6000).step_by(50)) {
+        // A new text each time, so nothing is kept from the read before.
+        let text = step_export(&refs, &format!("stopped at {n}")).unwrap();
+        let (read, spent) = solidcraft_smlib::stop::within_polls(n, || step_import_shared(&text).map(|i| i.bodies.len()));
+        if spent {
+            stopped += 1;
+            assert!(read.is_err(), "stopped at {n}, yet {read:?}");
+        } else {
+            assert_eq!(read.unwrap(), 3, "never stopped, {n}");
+        }
+        if n % 10 == 0 || (60..80).contains(&n) {
+            assert_eq!(step_import_shared(&text).unwrap().bodies.len(), 3, "read again after a stop at {n}");
+        }
+    }
+    println!("stopped {stopped} reads");
+    assert!(stopped > 50, "only {stopped} of the reads were stopped");
+}
+
 #[test]
 fn large_imports_are_freed_with_their_last_user() {
     let text = boxes_step(400, "large shared import");
