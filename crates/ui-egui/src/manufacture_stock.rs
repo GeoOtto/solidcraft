@@ -97,6 +97,8 @@ pub struct StockFields {
     pub inner_diameter: String,
     /// A fixed stock's top above the part's top.
     pub fixed_top: String,
+    /// What the form put in the sizes above itself.
+    pub filled: FilledSizes,
     /// A dovetail blank's tenon: its width at the top, height, flank angle from vertical, and
     /// the axis it runs along (0 X, 1 Y).
     pub tenon_width: String,
@@ -124,6 +126,21 @@ pub struct StockFields {
     /// The parameter the fields made when the form opened: an edit sends the stock only when it
     /// differs.
     pub loaded: Option<(String, Value)>,
+}
+
+/// The sizes the form filled in itself, as it wrote them. A box that still holds its own follows
+/// the part; one typed over, or cleared to type again, is left alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilledSizes {
+    size: [String; 3],
+    diameter: String,
+    length: String,
+    inner_diameter: String,
+    tenon_width: String,
+    /// The top above the part as it was before the extra on top went in it, and with it in.
+    top: Option<(String, String)>,
+    /// What the sizes were last worked out from, so an unchanged form does not do it again.
+    pub from: Option<Value>,
 }
 
 /// One saw cut as the model stores it (a plane in design coordinates, its normal into the
@@ -162,6 +179,7 @@ impl StockFields {
     }
 
     /// Whether the picked type has a size left blank that [`fill_blanks`] fills.
+    #[cfg(test)]
     pub fn has_blank_size(&self) -> bool {
         let t = self.stock_type();
         let blank = |v: &String| v.trim().is_empty();
@@ -170,6 +188,32 @@ impl StockFields {
             || (fixed && !t.boxed() && (blank(&self.diameter) || blank(&self.length)))
             || (matches!(t, StockType::FixedTube | StockType::RelativeTube) && blank(&self.inner_diameter))
             || (t.dovetail() && blank(&self.tenon_width))
+    }
+
+    /// Each size box a fixed stock, a tube or a tenon can have, with what the form last filled in it.
+    fn size_boxes(&mut self) -> [(&mut String, &mut String); 7] {
+        let [x, y, z] = &mut self.size;
+        let was = &mut self.filled;
+        let [wx, wy, wz] = &mut was.size;
+        [
+            (x, wx),
+            (y, wy),
+            (z, wz),
+            (&mut self.diameter, &mut was.diameter),
+            (&mut self.length, &mut was.length),
+            (&mut self.inner_diameter, &mut was.inner_diameter),
+            (&mut self.tenon_width, &mut was.tenon_width),
+        ]
+    }
+
+    /// Another type picked: a box cleared earlier is filled again like any blank one.
+    pub fn forget_cleared(&mut self) {
+        for (text, was) in self.size_boxes() {
+            if text.trim().is_empty() {
+                was.clear();
+            }
+        }
+        self.filled.from = None;
     }
 
     /// Adds `bodies` (one body, or a component's) to the picked stock, or takes them out when
@@ -547,6 +591,28 @@ fn selected_face(app: &SolveApp) -> Result<String, String> {
 /// 2026-12-09: two thirds, editable).
 const TENON_SHARE: f64 = 2.0 / 3.0;
 
+/// The sizes the form filled in, worked out again from `around` (see [`fill_blanks`]): the ones
+/// typed over and the ones cleared to type again stay as they are.
+pub fn refill(doc: &Document, f: &mut StockFields, around: &Value) {
+    let cleared = f.size_boxes().map(|(text, was)| text.trim().is_empty() && !was.is_empty());
+    for (text, was) in f.size_boxes() {
+        if *text == *was {
+            text.clear();
+        }
+    }
+    if let Some((before, with)) = f.filled.top.take()
+        && f.fixed_top == with
+    {
+        f.fixed_top = before;
+    }
+    fill_blanks(doc, f, around);
+    for ((text, _), cleared) in f.size_boxes().into_iter().zip(cleared) {
+        if cleared {
+            text.clear();
+        }
+    }
+}
+
 /// Fills the sizes `f` leaves blank from `around`, the stock (as saved, in the setup's WCS) that a
 /// box or cylinder around the part would be: a fixed-size stock starts at that size, a tube's
 /// bore at half its outside, a tenon at two thirds of the blank across it, kept clear of the
@@ -554,6 +620,20 @@ const TENON_SHARE: f64 = 2.0 / 3.0;
 /// height has its tenon under the part, and what was added on top around the part stays on top
 /// (Verify Vera on #682). A typed size stays.
 pub fn fill_blanks(doc: &Document, f: &mut StockFields, around: &Value) {
+    let blank = f.size_boxes().map(|(text, _)| text.trim().is_empty());
+    let top = f.fixed_top.clone();
+    fill_from(doc, f, around);
+    for ((text, was), blank) in f.size_boxes().into_iter().zip(blank) {
+        if blank {
+            was.clone_from(text);
+        }
+    }
+    if f.fixed_top != top {
+        f.filled.top = Some((top, f.fixed_top.clone()));
+    }
+}
+
+fn fill_from(doc: &Document, f: &mut StockFields, around: &Value) {
     let t = f.stock_type();
     let num = |k: &str| around[k].as_f64().filter(|v| v.is_finite());
     let fill = |v: &mut String, mm: Option<f64>| {

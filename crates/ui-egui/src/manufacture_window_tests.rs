@@ -828,41 +828,105 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     f.stock.kind = index_of(StockType::FixedBox);
     // The form's own 0, in the shop's unit.
     let no_top = f.stock.fixed_top.clone();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
     // A typed size stays; only the blank ones are filled.
     f.stock.size = ["3".into(), String::new(), String::new()];
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size, ["3".to_string(), inch(1.2), inch(0.5)]);
     // A dovetail blank: the tenon along X takes 2/3 of the 1.2" across it.
     f.stock.kind = index_of(StockType::FixedDovetail);
     f.stock.tenon_width.clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.tenon_width, inch(0.8));
     // The tenon is under the part, so a dovetail blank's height has it too: 0.5 + 0.08.
     f.stock.size[2].clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size[2], inch(0.58));
     // Extra on top around the part stays on top, and the bottom's stays at the bottom.
     assert_eq!(f.stock.fixed_top, no_top);
     (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
     f.stock.size[2].clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.125"));
     // One typed stays.
     f.stock.size[2].clear();
     f.stock.fixed_top = "0.05".into();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.05"));
     // A tube: its outside around the part, its bore half of that; its top as the box's.
     f.stock.kind = index_of(StockType::FixedTube);
     f.stock.fixed_top = inch(0.0);
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.fixed_top, "0.125");
     assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
     let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
     assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
     assert!(!f.stock.has_blank_size());
+}
+
+/// The stock type picked again: every blank size is filled.
+fn pick_again(app: &crate::SolveApp, f: &mut SetupForm) {
+    f.stock.forget_cleared();
+    follow_stock_sizes(app, f);
+}
+
+/// George (2026-12-23): "the fixed size stock boxes have been blank". They fill whatever else in
+/// the form is unfinished, follow the part until typed over, and one cleared stays clear.
+#[test]
+fn fixed_stock_sizes_fill_with_the_rest_unfinished_and_follow_the_part() {
+    use crate::manufacture_setup::{DIRECTIONS, Origin};
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let mut f = *f;
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    // Zero set to picks with none picked, words for the offset and an op number that isn't one:
+    // Save would refuse all of them.
+    f.place.origin = Origin::Picks(Vec::new());
+    (f.offset, f.op_number, f.offset_place) = ("nope".into(), "ten".into(), "left".into());
+    assert!(setup_params(&doc, &f).is_err());
+    let part = std::mem::take(&mut f.place.part);
+    f.stock.kind = index_of(StockType::FixedBox);
+    pick_again(&h.app, &mut f);
+    assert!(f.stock.has_blank_size(), "no part ticked yet: nothing to go by");
+    // The part ticked later fills them.
+    f.place.part = part;
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(2.0), inch(1.0), inch(0.5)]);
+    // Turned so the part's X is up, the sizes turn with it, and the extra around it counts.
+    let dir = |k: &str| DIRECTIONS.iter().position(|(key, _)| solidcraft_ui_text::tr_by_id(key) == k);
+    (f.place.z, f.place.x) = (dir("+X"), dir("+Y"));
+    assert!(f.place.z.is_some() && f.place.x.is_some());
+    f.stock.side = "0.1".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(1.2), inch(0.7), inch(2.0)]);
+    // One typed over stays, and so does one cleared to type again.
+    f.stock.size = ["3".into(), String::new(), inch(2.0)];
+    f.stock.side = "0.2".into();
+    f.stock.top = "0.25".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), String::new(), inch(2.25)]);
+    assert_eq!(f.stock.fixed_top, "0.25", "the extra on top stays on top");
+    f.stock.top = "0.5".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(2.5).as_str(), "0.5"));
+    // Another type picked fills the cleared one again.
+    f.stock.kind = index_of(StockType::FixedDovetail);
+    pick_again(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), inch(0.9), inch(2.58)]);
+    // Its tenon is two thirds of the blank across it, and follows a width typed over.
+    assert_eq!(f.stock.tenon_width, inch(0.6));
+    f.stock.size[1] = "1.5".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!((f.stock.size[1].as_str(), f.stock.tenon_width.as_str()), ("1.5", inch(1.0).as_str()));
 }
 
 /// George (2026-12-22): "this from body should be from selection, and i should be able to select

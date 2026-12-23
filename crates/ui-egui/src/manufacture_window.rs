@@ -1904,23 +1904,36 @@ fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
     f.zero_read = Some((bare, picks.clone(), read));
 }
 
-/// A stock type picked with sizes blank starts them at the size of the stock around the part
-/// (George, 2026-12-17: nothing starts blank). Only on picking the type, so a size cleared to
-/// type again stays clear.
-fn fill_stock_blanks(app: &SolveApp, f: &mut SetupForm) {
-    let Some(around) = f.stock.stock_type().around().filter(|_| f.stock.has_blank_size()) else {
-        return;
-    };
+/// Fills a fixed-size stock's boxes with the size of the stock around the part (George,
+/// 2026-12-17: nothing starts blank; 2026-12-23: "the fixed size stock boxes have been blank"),
+/// and keeps the ones it filled at it while the part, its direction or the extra around it
+/// change. It reads only those, so nothing else in the form left unfinished (no zero picked yet, a
+/// fixture that can't be placed) leaves the boxes blank.
+fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
+    let Some(around) = f.stock.stock_type().around() else { return };
     let mut probe = f.clone();
     probe.stock.kind = crate::manufacture_stock::index_of(around);
-    probe.preview = None;
+    (probe.preview, probe.zero_read) = (None, None);
+    probe.workholding = crate::manufacture_workholding::new_fields();
+    probe.offset = "G54".into();
+    probe.offset_place.clone_from(&probe.offset_place_was);
+    probe.op_number.clear();
     if probe.machine.is_none() {
         probe.machine = probe.machines.first().map(|(id, _)| id.clone());
     }
-    let Ok(params) = setup_params(&app.session.doc, &probe) else { return };
-    let Ok(stock) = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &params) else { return };
-    let Ok(stock) = serde_json::to_value(stock) else { return };
-    crate::manufacture_stock::fill_blanks(&app.session.doc, &mut f.stock, &stock);
+    let Some(params) = params_without_picks(&app.session.doc, &probe) else { return };
+    // The bore follows a typed diameter, a tenon's width the blank across it, and a dovetail
+    // blank's height its tenon, so those count too.
+    let s = &f.stock;
+    let from = json!([app.session.doc_revision(), s.kind, s.diameter, s.size, s.tenon_height, s.tenon_angle, s.tenon_along, params]);
+    if f.stock.filled.from.as_ref() == Some(&from) {
+        return;
+    }
+    let stock = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &params).ok().and_then(|s| serde_json::to_value(s).ok());
+    if let Some(stock) = stock {
+        crate::manufacture_stock::refill(&app.session.doc, &mut f.stock, &stock);
+    }
+    f.stock.filled.from = Some(from);
 }
 
 /// "From selection" picked as the stock: it starts from the bodies and components selected now,
@@ -2058,11 +2071,12 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     });
     let selection = f.stock.stock_type() == crate::manufacture_stock::StockType::Body;
     if f.stock.kind != kind_was {
-        fill_stock_blanks(app, f);
+        f.stock.forget_cleared();
         if selection {
             start_stock_selection(app, f);
         }
     }
+    follow_stock_sizes(app, f);
     if !selection && f.place.pick == Some(PickFor::Stock) {
         f.place.pick = None;
     }
