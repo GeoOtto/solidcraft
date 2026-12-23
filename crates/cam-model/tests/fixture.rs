@@ -242,7 +242,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         o
     };
     let finishes = [
-        finish("op3", "parallel3d", r#","angle":0.0"#),
+        finish("op3", "parallel3d", r#","angle":0.0,"boundary":{"boundary":"region","loops":[[[0.0,0.0],[20.0,0.0],[20.0,10.0]]]}"#),
         finish("op4", "flow3d", ""),
         finish("op5", "blend3d", ""),
         finish("op6", "contour3d", ""),
@@ -277,6 +277,14 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
     let old = s.wcs.clone();
     s.wcs.origin = [5.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
+    // A drawn boundary is in the setup's XY: it stays where it was on the part.
+    let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Parallel3d { boundary, passes, .. }) = &s.operations[2].kind
+    else {
+        panic!("{:?}", s.operations[2].kind)
+    };
+    let drawn = vec![vec![[-5.0, 0.0], [15.0, 0.0], [15.0, 10.0]]];
+    assert_eq!(boundary, &solidcraft_cam_model::Boundary3d::Region { loops: drawn });
+    assert!((passes.top - 25.4).abs() < 1e-9, "{passes:?}");
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!()
     };
