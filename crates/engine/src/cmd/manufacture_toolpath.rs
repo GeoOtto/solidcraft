@@ -4121,11 +4121,37 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
             },
         ));
     }
+    drop(kept);
     out.sort_by_key(|(i, _)| *i);
-    out.into_iter().map(|(_, t)| t).collect()
+    let mut out: Vec<ShownToolpath> = out.into_iter().map(|(_, t)| t).collect();
+    if let Some(st) = st.as_deref() {
+        let ops: Vec<&str> = out.iter().map(|t| t.operation.as_str()).collect();
+        let old = super::manufacture_import_compare::old_compares(s, st, &ops);
+        for (op, gone) in old.iter() {
+            if let Some(t) = out.iter_mut().find(|t| t.operation == *op) {
+                t.findings = Arc::new(not_compared(&t.findings, gone));
+            }
+        }
+    }
+    out
 }
 
-pub(super) fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, ToolpathStats)> {
+/// `findings` with one of each kind in `gone` taken out and "not yet compared" in their place.
+fn not_compared(findings: &[ShownFinding], gone: &[Finding]) -> Vec<ShownFinding> {
+    let mut left = findings.to_vec();
+    let mut at = None;
+    for g in gone {
+        if let Some(k) = left.iter().position(|f| f.kind == g.kind) {
+            at.get_or_insert(left.remove(k).at);
+        }
+    }
+    if let Some(at) = at {
+        left.push(ShownFinding { at, kind: FindingKind::ImportNotCompared });
+    }
+    left
+}
+
+fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, ToolpathStats)> {
     let mut kept = store();
     kept.iter_mut()
         .filter(|e| e.session == s.uid && e.operation == op_id)
