@@ -360,7 +360,12 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     h.frame_with(vec![egui::Event::PointerMoved(tag)]);
     h.frames(1);
     assert_eq!(CARD.with(|c| c.borrow().as_ref().and_then(|k| k.linked)), Some((plane, number)));
-    assert!(!highlighted(&h.app).is_empty(), "its faces are lit");
+    // The list lights them the next time it is drawn.
+    let lit = (0..3).any(|_| {
+        h.frames(1);
+        !highlighted(&h.app).is_empty()
+    });
+    assert!(lit, "its faces are lit: {:?}", rows());
     let selection = h.app.session.selection.clone();
     let press = |pressed| egui::Event::PointerButton { pos: tag, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     h.frame_with(vec![press(true), press(false)]);
