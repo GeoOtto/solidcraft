@@ -1680,6 +1680,9 @@ fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
     // What the print says itself is never overruled.
     let reply = run(&mut s, "print.match", json!({"callouts": metric(&["ALL DIMENSIONS IN INCHES"])}));
     assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("note")), "{reply}");
+    // The words George's print has, and no others.
+    let reply = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "note", "lines": ["METRIC LIMITS"]}]}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("note")), "{reply}");
     // One or two sizes can fit by chance: still inches.
     let few = json!([{"number": 1, "kind": "dimension", "value": 60.0, "places": 1}, {"number": 2, "kind": "dimension", "value": 40.0, "places": 1}]);
     let reply = run(&mut s, "print.match", json!({"callouts": few}));
