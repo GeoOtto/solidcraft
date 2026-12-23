@@ -164,6 +164,7 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
             feed: 1016.0,
             clearance: 5.08,
             from_stock: false,
+            picks: Vec::new(),
             update: ProbeUpdate::WorkOffset,
             angle: Default::default(),
         }

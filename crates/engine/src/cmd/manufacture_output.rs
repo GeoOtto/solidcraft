@@ -759,6 +759,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
                 FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
                 FindingKind::EngraveCharsLeftOut { cut, left_out } => format!("{op}: {}", model::engrave_left_out_text(cut, left_out)),
+                FindingKind::ProbeEmptyFixture => {
+                    format!("{op} probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock")
+                }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
