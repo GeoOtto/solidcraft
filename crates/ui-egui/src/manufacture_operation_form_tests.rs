@@ -2099,7 +2099,10 @@ fn a_colour_on_a_contour_picks_its_walls_loops_and_leaves_its_floors_out() {
         .collect();
     assert!(picked.len() >= 5, "outline and ring: {:?} {:?}", form.geometry, form.note);
     assert!(picked.iter().all(|e| e.iter().all(|q| q.z.abs() < 1e-9)), "all at the bottom");
-    assert!(picked.iter().any(|e| e.iter().all(|q| ((q.x - 20.0).powi(2) + (q.y - 15.0).powi(2)).sqrt() < 4.0 + 1e-6)), "the ring");
+    assert!(
+        picked.iter().any(|e| e.iter().all(|q| (q.x - 20.0) * (q.x - 20.0) + (q.y - 15.0) * (q.y - 15.0) < (4.0 + 1e-6) * (4.0 + 1e-6))),
+        "the ring"
+    );
     let note = form.note.clone().unwrap_or_default();
     assert!(note.contains(&tr!("ui.cam_op_why_floor_for_walls").to_string()), "{note}");
     pick_colour(&mut app, &mut form, [255, 0, 0]);
