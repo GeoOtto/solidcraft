@@ -337,7 +337,8 @@ pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, p
     let t = Tokens::get();
     let mut pressed = None;
     let side = ui_kit::row_height();
-    let tall = ui.available_height() >= side * 24.0;
+    // The library below keeps at least a dozen rows; on a short screen the strip gives way first.
+    let room_for = (ui.available_height() - side * 12.0).min(side * 5.5);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), t.control_height.max(side)),
         egui::Layout::right_to_left(egui::Align::Center),
@@ -351,7 +352,7 @@ pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, p
             ui_kit::paint_text(ui, room, &words, egui::FontId::proportional(t.font_label), t.form_ink, false);
         },
     );
-    if !tall || pass.tools.is_empty() {
+    if room_for < side * 2.0 || pass.tools.is_empty() {
         return pressed;
     }
     let columns = [
@@ -360,7 +361,7 @@ pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, p
         ui_kit::Column::new(column_label(ToolColumn::Diameter), 0.1).min_content_width(side * 1.8),
     ];
     let doc = &app.session.doc;
-    egui::ScrollArea::vertical().id_salt("cam_tools_strip").max_height(side * 5.5).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("cam_tools_strip").max_height(room_for).auto_shrink([false, true]).show(ui, |ui| {
         ui_kit::table_fitted(ui, "cam_tools_strip", &columns, "", |ui, table| {
             for tool in &pass.tools {
                 let id = tool["id"].as_str().unwrap_or_default();

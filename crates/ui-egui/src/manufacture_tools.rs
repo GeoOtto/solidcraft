@@ -911,6 +911,7 @@ fn finish(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow, p
         w.show_picker(ctx);
     }
     if let Some(p) = w.picker.as_mut() {
+        p.machine = crate::manufacture_window::setup_machine(app);
         p.refresh(app, ctx);
     }
     if pass.order != pass.order_before {

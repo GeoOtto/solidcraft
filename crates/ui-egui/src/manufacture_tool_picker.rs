@@ -5,15 +5,15 @@
 //! Only reads the library; the job's list changes through `cam.tools.add`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
-use solidcraft_engine::doc::manufacture::model::{Tool, ToolKind};
+use solidcraft_engine::doc::manufacture::model::{Machine, Tool, ToolKind};
 use solidcraft_theme::Tokens;
 
 use crate::length_input;
+use crate::manufacture_tool_shelf::{self as shelf, Read};
 use crate::manufacture_tools::list::{self, tip};
 use crate::manufacture_tools::{kind_icon, kind_label};
 use crate::ui_kit;
@@ -122,82 +122,9 @@ pub struct LibraryPicker {
     pub names: Vec<String>,
     pub shared: usize,
     /// The libraries being read: a thread puts them here.
-    waiting: Option<Arc<OnceLock<Read>>>,
-}
-
-/// Where the libraries are read from.
-#[derive(Clone)]
-struct ReadFrom {
-    folder: String,
-    jobs: Vec<String>,
-    /// The open design's file: a job file's link is kept relative to it.
-    design: Option<String>,
-}
-
-/// One library as read: the name or path a link keeps, the name shown, and its tools.
-#[derive(Clone, Debug)]
-struct Library {
-    link: String,
-    name: String,
-    job: bool,
-    tools: Value,
-}
-
-/// Every library as read.
-#[derive(Clone, Debug, Default)]
-struct Read {
-    libraries: Vec<Library>,
-    /// Why the folder could not be read.
-    no_folder: Option<String>,
-    /// The libraries that could not be read, by name.
-    failed: Vec<String>,
-    problems: usize,
-    left_out: Vec<String>,
-}
-
-impl ReadFrom {
-    /// Read the folder's libraries, then the job files: a tool both hold shows from the shared
-    /// one. Needs no design, only where the open one is.
-    fn read(&self) -> Read {
-        let mut session = solidcraft_engine::Session::default();
-        session.path = self.design.clone();
-        let folder = &self.folder;
-        let mut out = Read::default();
-        let mut names: Vec<String> = Vec::new();
-        if !folder.is_empty() {
-            match session.execute("cam.tools.library", &json!({ "folder": folder })) {
-                Ok(listing) => {
-                    let listed = listing["libraries"].as_array().into_iter().flatten();
-                    names = listed.filter_map(|n| n.as_str().map(str::to_string)).take(MAX_LIBRARIES).collect();
-                }
-                Err(e) => out.no_folder = Some(e.to_string()),
-            }
-        }
-        for name in names {
-            match session.execute("cam.tools.library", &json!({ "folder": folder, "name": name })) {
-                Ok(v) => {
-                    let library = &v["library"];
-                    for why in library["left_out"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        out.problems += 1;
-                        out.left_out.push(format!("{name}: {why}"));
-                    }
-                    out.libraries.push(Library { link: name.clone(), name, job: false, tools: library["tools"].clone() });
-                }
-                Err(_) => out.failed.push(name),
-            }
-        }
-        for path in self.jobs.iter().take(MAX_LIBRARIES) {
-            match session.execute("cam.tools.design_library", &json!({ "path": path })) {
-                Ok(v) => {
-                    out.problems += v["left_out"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
-                    let word = |key: &str| v[key].as_str().unwrap_or(path).to_string();
-                    out.libraries.push(Library { link: word("library"), name: word("name"), job: true, tools: v["tools"].clone() });
-                }
-                Err(_) => out.failed.push(std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().to_string())),
-            }
-        }
-        out
-    }
+    pub(crate) waiting: Option<shelf::Slot>,
+    /// The machine of the setup being worked on: its tools are listed first.
+    pub(crate) machine: Option<Machine>,
 }
 
 /// Where the job files read as libraries are kept between sessions.
@@ -205,16 +132,9 @@ fn jobs_id() -> egui::Id {
     egui::Id::unique("sc_cam_tool_library_jobs")
 }
 
-/// Most libraries read from one folder.
-const MAX_LIBRARIES: usize = 200;
-
-/// The folder George's Fusion add-in writes the shop's libraries to, used when no folder is set
-/// yet and this PC has it.
-pub const SHOP_FOLDER: &str = r"K:\SolidCraft Tool Library";
-
-/// Where the last library picked is kept between sessions.
-fn remembered_id() -> egui::Id {
-    egui::Id::unique("sc_cam_tool_library_picked")
+/// The job files read as libraries, as kept from last time.
+pub(crate) fn remembered_jobs(ctx: &egui::Context) -> Vec<String> {
+    ctx.data_mut(|m| m.get_persisted(jobs_id())).unwrap_or_default()
 }
 
 fn num(v: &Value) -> f64 {
@@ -334,12 +254,11 @@ impl LibraryPicker {
         Ok(out)
     }
 
-    /// A picker showing the library picked last time (or every library); the folder is read
-    /// afresh each time it opens, so a library exported since shows without an import.
+    /// A picker showing every library's tools: nobody has to pick a library (George, 2026-12-23).
+    /// The folder is read afresh each time it opens, so a library exported since shows without an
+    /// import.
     pub fn open(ctx: &egui::Context) -> Self {
-        let library: String = ctx.data_mut(|m| m.get_persisted(remembered_id())).unwrap_or_default();
-        let jobs: Vec<String> = ctx.data_mut(|m| m.get_persisted(jobs_id())).unwrap_or_default();
-        LibraryPicker { libraries: vec![library], library: 1, reload: true, jobs, ..Default::default() }
+        LibraryPicker { reload: true, jobs: remembered_jobs(ctx), ..Default::default() }
     }
 
     fn library_name(&self) -> Option<&str> {
@@ -361,48 +280,35 @@ impl LibraryPicker {
     /// libraries are on the shop's shared drive, so a thread reads them and wakes the panel; what
     /// was read before stays listed meanwhile.
     pub fn refresh(&mut self, app: &mut crate::SolveApp, ctx: &egui::Context) {
-        if let Some(slot) = self.waiting.take() {
-            match slot.get() {
-                Some(read) => self.take(read.clone()),
-                None => {
-                    self.waiting = Some(slot);
-                    return;
-                }
-            }
+        if let Some(read) = self.waiting.as_ref().and_then(|w| w.get()).cloned() {
+            self.waiting = None;
+            self.take(&read);
         }
-        if app.preferences.cam_tool_library.trim().is_empty() && std::path::Path::new(SHOP_FOLDER).is_dir() {
-            app.preferences.cam_tool_library = SHOP_FOLDER.to_string();
+        if self.waiting.is_some() {
+            return;
         }
-        let folder = app.preferences.cam_tool_library.trim().to_string();
-        let moved = self.folder.as_deref() != Some(folder.as_str());
+        let from = shelf::ReadFrom { jobs: self.jobs.clone(), ..shelf::place(app, ctx) };
+        let moved = self.folder.as_deref() != Some(from.folder.as_str());
         if !self.reload && !moved {
             return;
         }
-        if moved && self.folder.is_some() {
-            // Another folder's tools are never added or copied as this one's.
-            self.take(Read::default());
-            self.error = None;
-        }
         self.reload = false;
-        self.folder = Some(folder.clone());
-        let from = ReadFrom { folder, jobs: self.jobs.clone(), design: app.session.path.clone() };
-        let slot = Arc::new(OnceLock::new());
-        let (put, asked, wake) = (Arc::clone(&slot), from.clone(), ctx.clone());
-        let started = crate::worker::spawn("tool libraries", move || {
-            // A panic is a folder that could not be read, never a panel that waits for ever.
-            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| asked.read()));
-            let _ = put.set(read.unwrap_or_else(|_| Read { no_folder: Some(asked.folder.clone()), ..Default::default() }));
-            wake.request_repaint();
-        });
-        match started {
-            Ok(()) => self.waiting = Some(slot),
-            // No thread to be had (the browser has none): read here.
-            Err(_) => self.take(from.read()),
+        self.folder = Some(from.folder.clone());
+        // What was read before shows meanwhile; another folder's tools are never added or copied
+        // as this one's.
+        match shelf::last(ctx, &from) {
+            Some(read) => self.take(&read),
+            None if moved => {
+                self.take(&Read::default());
+                self.error = None;
+            }
+            None => {}
         }
+        self.waiting = Some(shelf::start(ctx, from));
     }
 
     /// Show what was read. Ticks and typed T numbers stay on the tools still there.
-    fn take(&mut self, read: Read) {
+    fn take(&mut self, read: &Read) {
         let wanted = self.library_name().map(str::to_string);
         self.error = None;
         self.tools.clear();
@@ -414,10 +320,10 @@ impl LibraryPicker {
             .collect();
         self.shared = read.libraries.iter().filter(|l| !l.job).count();
         self.problems = read.problems;
-        self.left_out = read.left_out;
+        self.left_out.clone_from(&read.left_out);
         self.libraries.clear();
-        for (i, library) in read.libraries.into_iter().enumerate() {
-            self.libraries.push(library.link);
+        for (i, library) in read.libraries.iter().enumerate() {
+            self.libraries.push(library.link.clone());
             self.take_tools(&library.tools, i);
         }
         if self.folder.as_deref().is_none_or(str::is_empty) {
@@ -450,18 +356,20 @@ impl LibraryPicker {
         }
     }
 
-    /// The listed tools in the library shown, in T order. With every library shown, a tool copied
+    /// The listed tools in the library shown, the setup's machine's first, each in T order. With every library shown, a tool copied
     /// to a second one is there once: the ticked copy, else the first.
     fn shown(&self) -> Vec<usize> {
         let mut out: Vec<usize> =
             (0..self.tools.len()).filter(|i| self.library == 0 || self.tool_library.get(*i).is_some_and(|l| l + 1 == self.library)).collect();
+        let ranks: Vec<u8> = self.libraries.iter().map(|l| shelf::rank(l, self.machine.as_ref())).collect();
+        let rank = |i: usize| self.tool_library.get(i).and_then(|l| ranks.get(*l)).copied().unwrap_or(shelf::OTHER);
+        out.sort_by(|a, b| rank(*a).cmp(&rank(*b)).then(num(&self.tools[*a]["number"]).total_cmp(&num(&self.tools[*b]["number"]))));
         if self.library == 0 {
             let id = |i: usize| self.tools[i]["id"].as_str().unwrap_or_default();
             let ticked: BTreeMap<&str, usize> = self.ticked_tools().map(|i| (id(i), i)).collect();
             let mut seen = BTreeSet::new();
             out.retain(|i| ticked.get(id(*i)).is_none_or(|t| t == i) && seen.insert(id(*i)));
         }
-        out.sort_by(|a, b| num(&self.tools[*a]["number"]).total_cmp(&num(&self.tools[*b]["number"])));
         out
     }
 
@@ -526,12 +434,6 @@ impl LibraryPicker {
         let ids: Vec<&str> = self.ticked_tools().filter_map(|i| self.tools[i]["id"].as_str()).collect();
         Ok(json!({ "folder": self.folder.clone().unwrap_or_default(), "from": from, "to": to, "tools": ids, "remove": remove }))
     }
-
-    /// Keep the library shown for next time.
-    fn remember(&self, ctx: &egui::Context) {
-        let name = self.library_name().unwrap_or_default().to_string();
-        ctx.data_mut(|m| m.insert_persisted(remembered_id(), name));
-    }
 }
 
 /// Draw the picker. `job` is the program's tools. Add puts `cam.tools.add` in `run`. Returns
@@ -541,6 +443,7 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
     line(ui, |ui| {
         ui_kit::text(ui, tr!("ui.cam_tools_pick_heading"), ui_kit::Text::Inline);
         settings(app, ui, p);
+        one_library(ui, p);
     });
     if let Some(e) = &p.error {
         ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_pick_error"));
@@ -555,14 +458,6 @@ pub fn show(app: &mut crate::SolveApp, ui: &mut egui::Ui, job: &[Value], p: &mut
                 why.push_str("\n…");
             }
             tip(note, &why);
-        }
-    }
-    if !p.names.is_empty() {
-        let names: Vec<&str> = std::iter::once(tr!("ui.cam_tools_pick_all")).chain(p.names.iter().map(String::as_str)).collect();
-        let before = p.library;
-        ui_kit::choice_row(ui, tr!("ui.cam_tools_pick_library"), "cam_tools_pick_library", &mut p.library, &names);
-        if p.library != before {
-            p.remember(ui.ctx());
         }
     }
     ui_kit::search_field(ui, egui::Id::unique("cam_tools_pick_find"), &mut p.filter, tr!("ui.cam_tools_find_hint"));
@@ -676,6 +571,23 @@ fn settings(app: &mut crate::SolveApp, ui: &mut egui::Ui, p: &mut LibraryPicker)
     if p.reload {
         let jobs = p.jobs.clone();
         ui.ctx().data_mut(|m| m.insert_persisted(jobs_id(), jobs));
+    }
+}
+
+/// The button that shows one library only. Nobody has to touch it: every library shows until then,
+/// and its name is on the button while only one does.
+fn one_library(ui: &mut egui::Ui, p: &mut LibraryPicker) {
+    if p.names.len() < 2 {
+        return;
+    }
+    let all = tr!("ui.cam_tools_pick_all");
+    let one = p.library.checked_sub(1).and_then(|i| p.names.get(i)).cloned();
+    let button = ui_kit::icon_label_action(ui, one.as_deref().unwrap_or(all), Some("library"), true, false);
+    let button = tip(button, tr!("ui.cam_tools_pick_library_help"));
+    let names = std::iter::once(all).chain(p.names.iter().map(String::as_str));
+    let items: Vec<_> = names.enumerate().map(|(i, name)| ui_kit::Item::action(&i.to_string(), name, "library")).collect();
+    if let Some(i) = ui_kit::Menu::button_items(&button, &items).and_then(|i| i.id.parse::<usize>().ok()) {
+        p.library = i;
     }
 }
 

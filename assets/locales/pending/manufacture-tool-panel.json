@@ -1,6 +1,12 @@
 {
   "en": {
     "help.cam.tools.library": "Opens the job's tools: their sizes, speeds and feeds, and which operations use them. Use it to add tools from the library, or to change or remove one.",
+    "ui.cam_op_tool_none": "Pick a tool",
+    "ui.cam_op_tools_machine": "Shop tools for {machine}",
+    "ui.cam_op_tools_more": "{count} more: type in the find box to narrow the list.",
+    "ui.cam_op_tools_none": "No shop tools found. Press Tools on the ribbon to choose the library folder, or to type a tool in.",
+    "ui.cam_op_tools_none_found": "No tools match. Clear the find box to see them all.",
+    "ui.cam_op_tools_shop": "Other shop tools",
     "ui.cam_tools_check_libraries": "Check the libraries again",
     "ui.cam_tools_check_libraries_help": "Read the tool libraries again and mark the job's tools that differ from them now.",
     "ui.cam_tools_column_name": "Name",
@@ -52,6 +58,7 @@
     "ui.cam_tools_pick_from": "Diameter from",
     "ui.cam_tools_pick_from_help": "Show only tools this diameter or bigger. Blank shows every small one.",
     "ui.cam_tools_pick_in_job_as": "in job T{number}",
+    "ui.cam_tools_pick_library_help": "Show one library's tools only. Every library shows until you pick one here.",
     "ui.cam_tools_pick_more": "Library folder, job files and refresh",
     "ui.cam_tools_pick_pocket_help": "The T number this tool takes in this job.",
     "ui.cam_tools_pick_reading": "Reading the tool libraries…",

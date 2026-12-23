@@ -502,7 +502,8 @@ fn the_tools_button_opens_on_the_library_with_the_jobs_tools_above() {
     assert_eq!(picker(&h), Some((3, 1)), "and stays when the libraries are read again");
 
     // A tool form with nothing typed gives way; one being typed stays and says why.
-    let form = ToolForm::new(&h.app.session.doc, &h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone());
+    let program = h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone();
+    let form = ToolForm::new(&h.app.session.doc, &program);
     let put = |h: &mut crate::scenario::Harness, f: ToolForm| {
         if let Some(w) = h.app.manufacture_tools.as_mut() {
             (w.picker, w.form) = (None, Some(Box::new(f)));

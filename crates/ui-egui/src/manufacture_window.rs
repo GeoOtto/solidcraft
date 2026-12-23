@@ -259,8 +259,22 @@ pub(crate) fn operation_type(id: &str) -> Option<crate::manufacture_operation_fo
     })
 }
 
+/// The machine of the setup being worked on: the picked setup's (or the picked operation's), else
+/// the last setup's.
+pub(crate) fn setup_machine(app: &SolveApp) -> Option<solidcraft_engine::doc::manufacture::model::Machine> {
+    let m = &app.session.doc.manufacture;
+    let setup = match app.manufacture.as_ref().and_then(|w| w.pick.as_ref()) {
+        Some(Pick::Setup(id)) => m.setups.iter().find(|s| s.id == *id),
+        Some(Pick::Operation(id)) => m.setups.iter().find(|s| s.operations.iter().any(|o| o.id == *id)),
+        None => None,
+    };
+    let machine = setup.or(m.setups.last())?.machine.as_ref()?;
+    m.machines.iter().find(|x| x.id == *machine).cloned()
+}
+
 /// A new operation's form from the ribbon: in the picked setup (or the picked operation's, or the
-/// last one), of `strategy` (Face when `None`). The reason when there is no setup or no tool yet.
+/// last one), of `strategy` (Face when `None`). The reason when there is no setup yet. The job needs
+/// no tool first: the form offers the shop's (George, 2026-12-23).
 pub(crate) fn new_operation_form(
     app: &mut SolveApp,
     program: &Value,
@@ -275,9 +289,6 @@ pub(crate) fn new_operation_form(
     }
     .or_else(|| setups.last().map(|s| text(&s["id"]).to_string()))
     .ok_or_else(|| tr!("ui.cam.no_setup").to_string())?;
-    if program["tools"].as_array().is_none_or(Vec::is_empty) {
-        return Err(tr!("ui.cam.no_tools").to_string());
-    }
     let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
     let shop = shop_defaults(app);
     let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
@@ -834,7 +845,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
     // for the one being made.
-    if w.queued_generate.is_some() && w.live_generating
+    if w.queued_generate.is_some()
+        && w.live_generating
         && let Some(job) = &w.generating
     {
         job.stop();
@@ -1234,7 +1246,10 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
-        (ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"), RowAction::NewManual { setup: id.into(), after: None }),
+        (
+            ui_kit::Item::action("cam:new_manual", tr!("cmd.cam.operation.manual_nc"), "cam_manual_nc"),
+            RowAction::NewManual { setup: id.into(), after: None },
+        ),
         (
             ui_kit::Item::action("cam:generate", tr!("ui.cam.generate"), "cam_generate"),
             RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": id })),
@@ -1317,19 +1332,10 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
         }
         RowAction::NewOperation(setup) => {
             w.pick = Some(Pick::Setup(setup.clone()));
-            if program["tools"].as_array().is_none_or(Vec::is_empty) {
-                w.error = Some(tr!("ui.cam.no_tools").to_string());
-            } else {
-                let shop = shop_defaults(app);
-                let form = crate::manufacture_operation_form::OperationForm::new(
-                    &app.session.doc,
-                    program,
-                    &setup,
-                    crate::manufacture_operation_form::StrategyChoice::Face,
-                )
-                .seeded(&app.session.doc, program, shop);
-                w.form = Some(Form::Operation(Box::new(form)));
-            }
+            let shop = shop_defaults(app);
+            let face = crate::manufacture_operation_form::StrategyChoice::Face;
+            let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &setup, face);
+            w.form = Some(Form::Operation(Box::new(form.seeded(&app.session.doc, program, shop))));
         }
         RowAction::SaveTemplate(setup) => {
             let name = program["setups"]
@@ -1608,7 +1614,7 @@ fn program_view(
     crate::manufacture_print_rows::panel_section(app, ui);
     ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
         if tools.is_empty() {
-            ui_kit::text(ui, tr!("ui.cam.no_tools"), ui_kit::Text::Note("cam_no_tools"));
+            ui_kit::text(ui, tr!("ui.cam_tools_none_yet"), ui_kit::Text::Note("cam_no_tools"));
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
@@ -1817,12 +1823,8 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// A sketch point or curve under the pointer, naming its sketch.
 fn sketch_sel(hit: &crate::viewport::Hit) -> Option<solidcraft_engine::Sel> {
     match hit {
-        crate::viewport::Hit::SketchPoint { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() })
-        }
-        crate::viewport::Hit::SketchCurve { sketch, id, .. } => {
-            Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() })
-        }
+        crate::viewport::Hit::SketchPoint { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() }),
+        crate::viewport::Hit::SketchCurve { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }),
         _ => None,
     }
 }
@@ -2226,7 +2228,8 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     let t = solidcraft_theme::Tokens::get();
     // The reason's own lines; a very long one scrolls instead of taking over the form.
     let reason = error.map_or(0.0, |e| {
-        let lines = ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        let lines =
+            ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
         // The red box's own margins (`Text::Error`), and the gap over and under it.
         (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
     });
