@@ -1851,6 +1851,39 @@ fn a_picked_face_smaller_than_the_stock_says_the_tool_comes_down_on_it() {
     assert!(said(2.0, 1.1, 0.0).is_empty(), "nothing stands there");
 }
 
+/// Stock that can't be read costs a picked face its note, never its toolpath; a stop that cut the
+/// read short is still a stop (Verify Vera).
+#[test]
+fn a_picked_face_on_unreadable_stock_is_still_made_and_a_stopped_read_still_stops() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    /// Refuses its section, and sets the flag first when `stops`.
+    struct Unreadable<'a> {
+        flag: &'a AtomicBool,
+        stops: bool,
+    }
+    impl solidcraft_cam_toolpath::remaining::Remaining for Unreadable<'_> {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            self.flag.store(self.stops, Ordering::Relaxed);
+            Err("no stock".into())
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.0)
+        }
+    }
+    const IN: f64 = 25.4;
+    let mut su = setup();
+    su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [6.0 * IN, 3.0 * IN, 0.0], tenon: None };
+    let face = op(Strategy::Face { passes: passes(0.0, -0.1 * IN, 0.05 * IN, 0.3 * IN), ends: None });
+    let geo = Geometry { regions: vec![region(rect(2.0 * IN, 0.0, 6.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
+    let flag = AtomicBool::new(false);
+    let made =
+        |rem: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining>| generate_with(&K, &su, &face, &tool(), &geo, rem, None, Stop::on(&flag));
+    let read = made(None).unwrap();
+    assert!(!read.moves.is_empty());
+    assert_eq!(made(Some(&Unreadable { flag: &flag, stops: false })).unwrap().moves, read.moves);
+    assert!(matches!(made(Some(&Unreadable { flag: &flag, stops: true })), Err(ToolpathError::Cancelled)));
+}
+
 /// A width of a whole number of stepovers: the last row still hangs over the far edge, so stock
 /// a hair over size keeps no fin there, and no row is added. As wide as one stepover, one row.
 #[test]

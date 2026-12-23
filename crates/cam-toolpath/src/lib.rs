@@ -567,9 +567,17 @@ fn made<K: Regions>(
                     _ => Some(face::stock_outline(&setup.stock, work_plane.as_ref())?),
                 }
             };
-            // The metal a picked face stands in; the area itself where that isn't known.
+            // The metal a picked face stands in; the area itself where that isn't known, or can't be
+            // read: it is only for a note, so the Face is made without it.
             let around = match (&setup.stock, remaining) {
-                (_, Some(rem)) => face::carried_outline(rem, passes.bottom)?,
+                _ if geometry.regions.is_empty() => None,
+                (_, Some(rem)) => match face::carried_outline(rem, passes.bottom) {
+                    Ok(outline) => outline,
+                    Err(_) => {
+                        stop.check()?;
+                        None
+                    }
+                },
                 (stock, None) => face::stock_extent(stock, work_plane.as_ref())
                     .ok()
                     .filter(|(_, hi)| hi[2] > passes.bottom)
