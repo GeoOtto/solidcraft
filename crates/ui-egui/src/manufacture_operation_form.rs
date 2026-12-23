@@ -36,7 +36,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -3136,11 +3136,12 @@ fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BoreCount {
     pub(crate) read: Option<BorePasses>,
-    /// The session, its revision, the tool and the operation as the form had it.
-    built_from: Option<(u64, u64, String, Value)>,
+    /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
+    /// landed), the tool and the operation as the form had it.
+    built_from: Option<(u64, u64, u64, String, Value)>,
 }
 
-/// Count a bore's passes again when the design or the form's values changed. While a value can't
+/// Count a bore's passes again when the design, a toolpath or the form's values changed. While a value can't
 /// be read, only the row stays as it was: a count of the old values would be wrong.
 pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
     if form.strategy != StrategyChoice::Bore || form.kept_kind.is_some() {
@@ -3154,11 +3155,11 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
         form.bore_count.built_from = None;
         return;
     };
-    let key = (app.session.uid, app.session.revision, form.tool.clone(), kind);
+    let key = (app.session.uid, app.session.revision, toolpaths_made(), form.tool.clone(), kind);
     if form.bore_count.built_from.as_ref() == Some(&key) {
         return;
     }
-    form.bore_count.read = serde_json::from_value::<OperationKind>(key.3.clone())
+    form.bore_count.read = serde_json::from_value::<OperationKind>(key.4.clone())
         .ok()
         .and_then(|k| bore_passes(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
     form.bore_count.built_from = Some(key);

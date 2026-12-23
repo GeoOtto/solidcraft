@@ -59,7 +59,8 @@ pub struct BoreHole {
     /// Inside: how high the hole that is there now goes (absolute Z; `None`: at least to the
     /// bore's top), for one drilled from the other side. Short of the top it is not used either.
     pub start_top: Option<f64>,
-    /// Inside: whether the part closes the hole's bottom, so a core left standing stays put.
+    /// Inside: whether metal stays under the bore (the hole's floor, or what a bore that stops
+    /// short of the hole's foot leaves), so a core left standing stays put.
     pub floor: bool,
     /// Whether the picked face is a whole cylinder. A half hole or a slot end is not bored.
     pub full: bool,
