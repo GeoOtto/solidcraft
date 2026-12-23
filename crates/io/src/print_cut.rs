@@ -81,7 +81,7 @@ pub fn cut_view(picture: &PagePicture, page: &PageLines, spans: &[TextSpan], vie
     for (row, line) in ink.chunks_exact_mut(w).enumerate() {
         let from = ((top + row) * wide + left) * 4;
         let seen = picture.rgba.get(from..from + w * 4).unwrap_or_default();
-        for (x, (a, c)) in line.iter_mut().zip(seen.chunks_exact(4)).enumerate() {
+        for (x, (a, c)) in line.iter_mut().zip(seen.as_chunks::<4>().0).enumerate() {
             let gray = 0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2]);
             let dark = 1.0 - gray / 255.0;
             if dark >= LEAST_INK && !kept.off[row * w + x] {

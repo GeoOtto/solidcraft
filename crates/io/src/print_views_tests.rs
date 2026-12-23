@@ -1,3 +1,5 @@
+use cad_geom::det::DetMath;
+
 use super::*;
 
 const IN: f64 = 25.4;
@@ -9,7 +11,7 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Vec<[[f64; 2]; 2]> {
 }
 
 fn ring((c, r): ([f64; 2], f64)) -> Vec<[f64; 2]> {
-    (0..=48).map(|k| f64::from(k) * std::f64::consts::TAU / 48.0).map(|a| [c[0] + r * a.cos(), c[1] + r * a.sin()]).collect()
+    (0..=48).map(|k| f64::from(k) * std::f64::consts::TAU / 48.0).map(|a| [c[0] + r * a.det_cos(), c[1] + r * a.det_sin()]).collect()
 }
 
 fn view(side: Side, lines: Vec<[[f64; 2]; 2]>, circles: Vec<([f64; 2], f64)>) -> ModelView {

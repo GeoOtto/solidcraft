@@ -1,3 +1,4 @@
+use cad_geom::det::DetMath;
 use pdf_writer::{Finish, Name, Pdf, Rect, Ref};
 
 use super::*;
@@ -50,7 +51,7 @@ fn a_circle_drawn_in_arcs_or_in_short_lines_is_one_circle() {
     let mut chords = String::from("318 200 m ");
     for k in 1..24 {
         let a = f64::from(k) * std::f64::consts::TAU / 24.0;
-        chords += &format!("{:.4} {:.4} l ", 300.0 + 18.0 * a.cos(), 200.0 + 18.0 * a.sin());
+        chords += &format!("{:.4} {:.4} l ", 300.0 + 18.0 * a.det_cos(), 200.0 + 18.0 * a.det_sin());
     }
     let read = read_page_lines(&sheet(&format!("{CIRCLE} {chords} h S"), None, None), 1).expect("reads");
     assert_eq!(read.circles.len(), 2, "{:?}", read.circles);
