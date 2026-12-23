@@ -1270,6 +1270,34 @@ fn name_part(ui: &egui::Ui, label: &str, row: egui::Rect, indent: f32) -> egui::
     egui::Rect::from_x_y_ranges(left..=right.min(row.right()).max(left), row.y_range())
 }
 
+/// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
+/// or how many the last Stop left; then how long the `picked` operation's toolpath took.
+fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow, picked: Option<&str>) {
+    if let Some(job) = &w.generating {
+        let now = job.now();
+        let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+        ui.horizontal_wrapped(|ui| {
+            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
+            crate::scenario::publish_target("cam:generate-stop", stop.rect);
+            if stop.clicked() {
+                job.stop();
+            }
+            if job.stopping() {
+                // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
+                ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+            } else if !now.working.is_empty() {
+                let line = crate::manufacture_generate::progress_text(&now, name);
+                ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
+            }
+        });
+    } else if w.stopped > 0 {
+        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    }
+    if let Some(op) = picked {
+        crate::manufacture_toolpath_view::generate_time_line(app, ui, op);
+    }
+}
+
 /// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
 /// dot once checked as it is now (clear, or problems), a ring while it is checked or until it is;
 /// what it means on hover.
@@ -1599,17 +1627,32 @@ fn program_view(
         drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
-            let label = operation_line(program, op);
+            let mut label = operation_line(program, op);
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
+            // While Generate makes it, how far along and for how long goes in front of its name: a
+            // line of its own under the row moved the Simulate and Post buttons as a generate ran.
+            let state = w.generating.as_ref().and_then(|job| job.row(&oid));
+            if let Some(Some(done)) = state {
+                let at = format!("{}%", crate::manufacture_generate::percent(done));
+                let seconds = w.generating.as_ref().and_then(|job| job.seconds(&oid));
+                label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
+            }
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
             if !suppressed {
                 check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
             }
             let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
-                Some(took) => row.on_hover_text(took),
+                Some(took) if state.is_none() => row.on_hover_text(took),
+                _ => row,
+            };
+            let row = match state {
+                Some(Some(done)) => {
+                    row.on_hover_text(tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string())
+                }
+                Some(None) => row.on_hover_text(tr!("ui.cam.generate_waiting").to_string()),
                 None => row,
             };
             // One of several picked: its eye and its menu are for all of them.
@@ -1678,19 +1721,8 @@ fn program_view(
                     }
                 });
             }
-            // While Generate makes it, how far along; else a toolpath's findings show as a badge
-            // under its operation.
-            if let Some(state) = w.generating.as_ref().and_then(|job| job.row(&oid)) {
-                let line = match state {
-                    Some(done) => tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string(),
-                    None => tr!("ui.cam.generate_waiting").to_string(),
-                };
-                let line = crate::manufacture_generate::with_seconds(ui.ctx(), &line, w.generating.as_ref().and_then(|job| job.seconds(&oid)));
-                ui.horizontal(|ui| {
-                    ui.add_space(indent * 2.0);
-                    ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_generating_{oid}")));
-                });
-            } else if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+            // A toolpath's findings show as a badge under its operation, also while it is made again.
+            if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 3.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
@@ -1717,9 +1749,6 @@ fn program_view(
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
     };
-    if let Some(op) = &picked_operation {
-        crate::manufacture_toolpath_view::generate_time_line(app, ui, op);
-    }
     // The stock is shown after the picked operation; with a setup picked, after its last
     // operation; with nothing picked, after the last operation of the program. So the stock
     // shows as soon as there is an operation, without a pick (George, 2026-12-07).
@@ -1731,7 +1760,7 @@ fn program_view(
         Some(Pick::Setup(id)) => setups.iter().find(|s| s["id"].as_str() == Some(id.as_str())).and_then(last_live),
         _ => setups.iter().rev().find_map(last_live),
     };
-    crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
+    crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation.clone());
     // Not while a drag is still picking: each row it crosses would start the stock over.
     if w.sweep.is_none() {
         crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
@@ -1753,34 +1782,18 @@ fn program_view(
         Some(a) => row_action(app, program, w, a, run),
         None => {}
     }
-    // The Generate being made: which operation, how far, and Stop beside it.
-    if let Some(job) = &w.generating {
-        let now = job.now();
-        let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
-        ui.horizontal_wrapped(|ui| {
-            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
-            crate::scenario::publish_target("cam:generate-stop", stop.rect);
-            if stop.clicked() {
-                job.stop();
-            }
-            if job.stopping() {
-                // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
-                ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
-            } else if !now.working.is_empty() {
-                let line = crate::manufacture_generate::progress_text(&now, name);
-                ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
-            }
-        });
-    } else if w.stopped > 0 {
-        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
-    }
     // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
     // setup and nothing picked, on that one.
     let target = target_setup(w, &setups);
     // With several setups and none picked the buttons still show, greyed with the reason, and a
     // running Simulate or Post keeps its line and Stop.
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+        crate::manufacture_actions::buttons(app, ui, target.as_deref());
+        // Under the buttons, so they stay where they are as a Generate starts and ends.
+        generate_lines(app, ui, program, w, picked_operation.as_deref());
         crate::manufacture_actions::show(app, ui, target.as_deref());
+    } else {
+        generate_lines(app, ui, program, w, picked_operation.as_deref());
     }
     // The simulation plays the same setup Simulate and Post act on.
     crate::manufacture_playback_view::panel(app, ui, w.generating.is_some());
