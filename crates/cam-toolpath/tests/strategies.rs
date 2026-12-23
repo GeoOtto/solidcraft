@@ -1970,6 +1970,7 @@ fn a_chamfer_mill_on_a_modelled_chamfer_of_another_angle_names_both() {
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(90f64.to_radians());
     let s = Strategy::Chamfer2d {
+        open_chain: false,
         past_model: true,
         edges: vec![],
         width: 1.0,
@@ -5385,7 +5386,7 @@ mod open_chains {
         };
         assert!(notes(100.0).is_empty());
         let half = notes(50.0);
-        let [Finding { at, kind: FindingKind::Note { lengths, .. } }] = &half[..] else { panic!("{half:?}") };
+        let [solidcraft_cam_model::Finding { at, kind: FindingKind::Note { lengths, .. } }] = &half[..] else { panic!("{half:?}") };
         assert!((at[0] - 50.0).abs() < 1e-9 && (lengths[0] / 25.4 - 0.0624).abs() < 1e-4, "{half:?}");
     }
 
