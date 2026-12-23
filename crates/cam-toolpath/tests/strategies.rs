@@ -5123,3 +5123,41 @@ fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
     stub.flute_length = 3.0;
     assert_eq!(rapids(2.0, 0.3, 2, &stub), 0);
 }
+
+#[test]
+fn a_contour_helix_that_goes_all_the_way_round_cuts_at_the_cutting_feed() {
+    // SurfCAM row 39 (2026-12-23): an outside helix ran its whole 3,861 in at the plunge feed, 128
+    // min in place of 43. With no preset the ramp feed is the plunge feed.
+    let part = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], ..Default::default() };
+    let slow = |angle: f64, tabs: Option<Tabs>| {
+        let p = Passes { ramp_angle: Some(angle.to_radians()), ..passes(0.0, -12.0, 12.0, 4.0) };
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: p,
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.5,
+            tabs,
+            entry: None,
+        };
+        let tp = generate(&K, &setup(), &op(s), &tool(), &part).unwrap();
+        // How far it runs along the wall slower than the cutting feed of 1000, and the fastest it
+        // goes down on the way (mm/min).
+        tp.moves.windows(2).filter(|w| w[1].feed > 0.0).fold((0.0f64, 0.0f64), |(slow, down), w| {
+            let (a, b) = (w[0].to, w[1].to);
+            let along = (a[0] - b[0]).hypot(a[1] - b[1]);
+            let fall = (a[2] - b[2]).max(0.0);
+            let down = if along > 1.0 { down.max(w[1].feed * fall / along.hypot(fall)) } else { down };
+            (slow + if along > 1.0 && w[1].feed < 999.0 { along } else { 0.0 }, down)
+        })
+    };
+    // 4.5 laps down at half a degree, with and without tabs in the last: none of it slow.
+    let tabs = Tabs { placement: TabPlacement::Even { count: 3 }, width: 6.0, height: 2.0, ramp: false };
+    for tabs in [None, Some(tabs)] {
+        let (at_plunge, down) = slow(0.5, tabs);
+        assert!(at_plunge < 1e-9 && down < 300.0, "{at_plunge} mm slow, {down} down");
+    }
+    // Down in part of a lap is a way in: at the ramp feed.
+    assert!(slow(5.0, None).0 > 100.0);
+}

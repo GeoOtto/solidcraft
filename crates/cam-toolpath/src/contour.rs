@@ -43,7 +43,7 @@ pub fn contour<K: Regions>(
             match (passes.ramp_angle, lead) {
                 (Some(angle), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
-                    let rest = path.ramp_on_loop(&segs, z_above, z, angle);
+                    let rest = path.helix_on_loop(&segs, z_above, z, angle);
                     path.segs_at(&rest, z);
                 }
                 (None, Some((lead_in, lead_out))) => {
@@ -525,16 +525,16 @@ fn pass_round<K: Regions>(
                 (None, Some((lead_in, lead_out))) => {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
-                    crate::tabs::follow(path, &segs, &prof);
+                    crate::tabs::follow(path, &segs, &prof, None);
                     path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
-                (Some(_), _) => {
+                (Some(angle), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
-                    crate::tabs::follow(path, &segs, &prof);
+                    crate::tabs::follow(path, &segs, &prof, helix_entry(path, z_above - z, angle, lap));
                 }
                 (None, None) => {
                     path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
-                    crate::tabs::follow(path, &segs, &prof);
+                    crate::tabs::follow(path, &segs, &prof, None);
                 }
             }
             continue;
@@ -542,7 +542,7 @@ fn pass_round<K: Regions>(
         match (ramp, lead) {
             (Some(angle), _) => {
                 path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
-                let rest = path.ramp_on_loop(&segs, z_above, z, angle);
+                let rest = path.helix_on_loop(&segs, z_above, z, angle);
                 path.segs_at(&rest, z);
             }
             (None, Some((lead_in, lead_out))) => {
@@ -628,19 +628,19 @@ fn cut_runs<K: Regions>(
             Entry::Ramp(run) => {
                 path.retract_and_enter(p, z_above.max(prof.start()), passes.retract_height, passes.clearance_height);
                 let entered = crate::tabs::Profile::through(&[(0.0, z_above), (run, z), (rest_len, z)]);
-                crate::tabs::follow(path, &rest, &prof.max(&entered, rest_len));
+                crate::tabs::follow(path, &rest, &prof.max(&entered, rest_len), None);
             }
             Entry::Lead(arc) => {
                 path.retract_and_enter(arc.start(), z, passes.retract_height, passes.clearance_height);
                 path.segs_at(&[arc], z);
-                crate::tabs::follow(path, &rest, &prof);
+                crate::tabs::follow(path, &rest, &prof, None);
             }
             Entry::Down => {
                 path.retract_and_enter(p, prof.start(), passes.retract_height, passes.clearance_height);
                 if passes.ramp_angle.is_some() || lead_radius > MIN_LEAD {
                     log.plunged.get_or_insert(p);
                 }
-                crate::tabs::follow(path, &rest, &prof);
+                crate::tabs::follow(path, &rest, &prof, None);
             }
         }
     }
@@ -878,4 +878,11 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         rho /= 2.0;
     }
     Ok(None)
+}
+
+/// How far along the walk round a loop `lap` long the way down of `drop` at `angle` runs at
+/// [`helix_feed`], and that feed: where it goes all the way round, and so is the cut itself.
+fn helix_entry(path: &Path, drop: f64, angle: f64, lap: f64) -> Option<(f64, f64)> {
+    let run = drop / angle.tan();
+    (run.is_finite() && run >= lap - TOL).then(|| (run, crate::build::helix_feed(&path.feeds(), angle)))
 }

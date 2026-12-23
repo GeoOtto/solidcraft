@@ -586,7 +586,7 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
 /// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 1 mm too deep:
 /// the toolpath goes into the part under the floor.
 fn too_deep_pocket() -> (Session, String) {
-    use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
+    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 14.0)}));
@@ -629,14 +629,14 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
 
 #[test]
 fn rapids_down_over_cut_floor_are_said_clear_by_simulate_and_post() {
-    // SurfCAM row 18 (2026-12-23): a pocket in several depths is entered at rapid down to just
+    // SurfCAM row 18 (2026-12-23): a contour in several depths is entered at rapid down to just
     // over the depth before, which the stock check must find empty.
-    use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
+    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
     let (mut s, setup) = plate();
-    let floor = floor_face(&s);
+    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
     let mut p = passes(20.0, 15.0);
-    p["stepdown"] = json!(1.0);
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
+    (p["stepdown"], p["lead_radius"]) = (json!(1.0), json!(2.0));
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
     with_machine(&mut s, &setup);
     run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
