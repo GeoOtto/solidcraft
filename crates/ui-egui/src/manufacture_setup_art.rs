@@ -14,6 +14,8 @@ struct Pen<'a> {
     t: Tokens,
     origin: Pos2,
     scale: f32,
+    /// What the solid faces are tinted with: metal, or the stock's own color.
+    solid: Color32,
 }
 
 impl<'a> Pen<'a> {
@@ -21,7 +23,14 @@ impl<'a> Pen<'a> {
         // A picture button's square is narrower than these: they run a little past its sides.
         let scale = (at.width() * 1.3 / WIDE).min(at.height() / TALL);
         let origin = at.center() - vec2(WIDE, TALL) * scale / 2.0;
-        Self { p, t: Tokens::get(), origin, scale }
+        let t = Tokens::get();
+        let solid = t.form_dim;
+        Self { p, t, origin, scale, solid }
+    }
+
+    /// For a picture of the stock itself: in the color the view draws it in.
+    fn of_stock(p: &'a Painter, at: Rect) -> Self {
+        Self { solid: crate::manufacture_setup_figure::stock_color(p.ctx()), ..Self::new(p, at) }
     }
 
     fn at(&self, x: f32, y: f32) -> Pos2 {
@@ -34,7 +43,7 @@ impl<'a> Pen<'a> {
 
     /// Metal: 0 the light top, 1 the front, 2 the shaded side.
     fn metal(&self, shade: usize) -> Color32 {
-        self.t.form_dim.gamma_multiply(match shade {
+        self.solid.gamma_multiply(match shade {
             0 => 0.75,
             1 => 0.5,
             _ => 0.3,
@@ -43,7 +52,7 @@ impl<'a> Pen<'a> {
 
     /// The stock where the picture is of something else.
     fn stock(&self) -> Color32 {
-        self.t.form_primary.gamma_multiply(0.8)
+        crate::manufacture_setup_figure::stock_color(self.p.ctx()).gamma_multiply(0.8)
     }
 
     /// A filled outline, which must not turn inwards anywhere.
@@ -84,30 +93,30 @@ impl<'a> Pen<'a> {
 }
 
 pub(crate) fn block(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
+    let pen = Pen::of_stock(p, at);
     pen.plate(36.0, 20.0, 14.0);
 }
 
 pub(crate) fn round(p: &Painter, at: Rect) {
-    Pen::new(p, at).bar();
+    Pen::of_stock(p, at).bar();
 }
 
 pub(crate) fn tube(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
+    let pen = Pen::of_stock(p, at);
     pen.bar();
     pen.oval(27.0, 10.0, 8.0, 3.4, pen.t.panel);
 }
 
 /// A blank on its dovetail tenon.
 pub(crate) fn dovetail(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
+    let pen = Pen::of_stock(p, at);
     pen.slab((7.0, 47.0), (5.0, 23.0), pen.metal(1));
     pen.face(&[(20.0, 23.0), (34.0, 23.0), (39.0, 34.0), (15.0, 34.0)], pen.stock());
 }
 
 /// What an earlier setup left: a block with its top corners cut away.
 pub(crate) fn left_over(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
+    let pen = Pen::of_stock(p, at);
     let points: Vec<Pos2> = [(7.0, 33.0), (7.0, 16.0), (16.0, 16.0), (16.0, 6.0), (38.0, 6.0), (38.0, 16.0), (47.0, 16.0), (47.0, 33.0)]
         .map(|(x, y)| pen.at(x, y))
         .to_vec();
@@ -123,7 +132,7 @@ pub(crate) fn left_over(p: &Painter, at: Rect) {
 
 /// Anything else: three dots.
 pub(crate) fn other(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
+    let pen = Pen::of_stock(p, at);
     for x in [16.0, 27.0, 38.0] {
         pen.p.circle_filled(pen.at(x, 19.0), 3.0 * pen.scale, pen.t.form_dim);
     }

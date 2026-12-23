@@ -2132,6 +2132,7 @@ pub(crate) fn orientation_summary(p: &crate::manufacture_setup::Placement) -> St
 
 /// The setup form. False when it closes (Cancel, or OK sent its command).
 fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mut Option<(&'static str, Value)>, error: &mut Option<String>) -> bool {
+    crate::manufacture_setup_figure::set_stock_color(ui.ctx(), crate::prefs::cam_stock_colour(&app.preferences));
     load_machines(app, f);
     setup_head(app, ui, f);
     page::pair(ui, f, machine_row, |ui, f| {

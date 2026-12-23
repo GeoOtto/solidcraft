@@ -10,6 +10,21 @@ use crate::manufacture_stock::StockType;
 use crate::manufacture_tool_figure::dimension;
 use crate::ui_kit::BackingTooltipExt as _;
 
+fn stock_color_id() -> egui::Id {
+    egui::Id::unique("manufacture_setup_figure.stock_color")
+}
+
+/// Keep the color the view draws the stock in ([`crate::prefs::cam_stock_colour`]) for the form's
+/// pictures, so the two are always the same.
+pub(crate) fn set_stock_color(ctx: &egui::Context, color: Color32) {
+    ctx.data_mut(|d| d.insert_temp(stock_color_id(), color));
+}
+
+/// The stock's color for a picture.
+pub(crate) fn stock_color(ctx: &egui::Context) -> Color32 {
+    ctx.data(|d| d.get_temp(stock_color_id())).unwrap_or(Tokens::view().cam_stock)
+}
+
 /// A box beside the stock's picture, as drawn on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StockDim {
@@ -35,6 +50,7 @@ pub(crate) struct Shown<'a> {
 /// Draw the stock and its part into `pic`; `hot` is the box under the pointer or with the keyboard.
 pub(crate) fn paint_stock(p: &Painter, pic: Rect, shown: &Shown<'_>, hot: Option<StockDim>) {
     let t = Tokens::get();
+    let yellow = stock_color(p.ctx());
     let p = &p.with_clip_rect(p.clip_rect().intersect(pic));
     let font = FontId::proportional(t.font_small);
     let line = t.font_small + 4.0;
@@ -45,7 +61,7 @@ pub(crate) fn paint_stock(p: &Painter, pic: Rect, shown: &Shown<'_>, hot: Option
         stock.min + vec2(stock.width() * 0.13, stock.height() * 0.24),
         stock.max - vec2(stock.width() * 0.13, stock.height() * 0.16),
     );
-    p.rect(stock, 0.0, t.cam_stock.gamma_multiply(0.3), Stroke::new(1.5, t.cam_stock), egui::StrokeKind::Inside);
+    p.rect(stock, 0.0, yellow.gamma_multiply(0.3), Stroke::new(1.5, yellow), egui::StrokeKind::Inside);
     p.rect(part, 0.0, t.form_dim.gamma_multiply(0.6), Stroke::new(1.0, t.form_ink), egui::StrokeKind::Inside);
     let thin = Stroke::new(0.8, t.form_dim);
     if matches!(shown.kind, StockType::RelativeTube | StockType::FixedTube) {
@@ -58,7 +74,7 @@ pub(crate) fn paint_stock(p: &Painter, pic: Rect, shown: &Shown<'_>, hot: Option
         let (mid, top) = (stock.center().x, part.bottom());
         let (r, low) = (stock.width() * 0.2, stock.bottom());
         let tenon = vec![pos2(mid - r, top), pos2(mid + r, top), pos2(mid + r * 1.35, low), pos2(mid - r * 1.35, low)];
-        p.add(Shape::convex_polygon(tenon, t.cam_stock.gamma_multiply(0.7), Stroke::new(1.0, t.cam_stock)));
+        p.add(Shape::convex_polygon(tenon, yellow.gamma_multiply(0.7), Stroke::new(1.0, yellow)));
     }
     let words = |at: Pos2, align: Align2, text: &str, ink: Color32| {
         p.text(at, align, text, font.clone(), ink);
@@ -125,13 +141,14 @@ pub(crate) type Spot = [usize; 2];
 /// places' words, left to right, then front to back.
 pub(crate) fn zero_dots(ui: &egui::Ui, pic: Rect, now: Option<Spot>, size: Option<[f64; 2]>, names: [[&str; 3]; 2], caption: &str) -> Option<Spot> {
     let t = Tokens::get();
+    let yellow = stock_color(ui.ctx());
     let room = Rect::from_min_max(pic.min + vec2(12.0, 12.0), pic.max - vec2(12.0, 14.0 + t.font_small));
     // Never a sliver: a long bar still has room for three dots across it.
     let shape = size.filter(|[x, y]| *x > 0.0 && *y > 0.0).map_or(1.4, |[x, y]| (x / y) as f32).clamp(0.6, 2.6);
     let wide = room.width().min(room.height() * shape);
     let stock = Rect::from_center_size(room.center(), vec2(wide, wide / shape));
     let p = ui.painter().clone();
-    p.rect(stock, 0.0, t.cam_stock.gamma_multiply(0.3), Stroke::new(1.5, t.cam_stock), egui::StrokeKind::Inside);
+    p.rect(stock, 0.0, yellow.gamma_multiply(0.3), Stroke::new(1.5, yellow), egui::StrokeKind::Inside);
     p.rect_filled(stock.shrink2(stock.size() * 0.09), 0.0, t.form_dim.gamma_multiply(0.35));
     p.text(pos2(pic.center().x, pic.bottom()), Align2::CENTER_BOTTOM, caption, FontId::proportional(t.font_small), t.form_dim);
     let place = |[x, y]: Spot| pos2(stock.left() + stock.width() * x as f32 / 2.0, stock.bottom() - stock.height() * y as f32 / 2.0);
