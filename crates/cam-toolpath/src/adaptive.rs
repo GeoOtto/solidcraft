@@ -345,6 +345,11 @@ fn plan_centres<K: Regions>(
     if l0.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
+    let corridors = match air.filter(|a| style == FrontStyle::Sharp && !a.is_empty()) {
+        Some(air) => by_corridor(kernel, l0, r, ae, air, stop)?,
+        None => l0.into_iter().map(|p| (p, None)).collect(),
+    };
+    let (l0, cut_before): (Vec<Region2>, Vec<Option<Vec<Region2>>>) = corridors.into_iter().unzip();
     // Progress: the share of the pieces' area the fronts have reached. Each piece keeps its own
     // reach, so pieces worked out at the same time add up; the report never goes backwards.
     let own: Vec<f64> = l0.iter().map(area_of).collect();
@@ -365,6 +370,7 @@ fn plan_centres<K: Regions>(
     };
     let made = spread_jobs(l0.len(), spread, &|i| {
         let piece = l0.get(i).cloned().ok_or(ToolpathError::NoGeometry)?;
+        let air = cut_before.get(i).and_then(|a| a.as_deref()).or(air);
         let p = piece_plan(kernel, piece, r, ae, radii, style, stop, &|at| tell(i, at), air);
         tell(i, f64::INFINITY);
         p
@@ -1275,6 +1281,69 @@ const LANE_STATIONS: usize = 40;
 /// The share of a corridor's length that must have walls, not air, beside it.
 const LANE_WALLED: f64 = 0.8;
 
+/// How far in from the air, in tool radii, stock is taken off before the corridors behind it: more
+/// than a blank usually stands out past the part, and never through a block to the floor behind
+/// it (its two sides are at least this far apart for the tool's centre).
+const MOUTH: f64 = 2.0;
+
+/// `pieces`, one whose stock has corridors for a lane ([`with_lane`]) joined by the stock standing
+/// out round the part, or by one another, split: first all but the corridors, then each of those
+/// by itself, with the air it meets once the first is cut. A kernel refusal, and a piece that is
+/// one corridor or has none, keep the piece whole, with no air of its own.
+#[allow(clippy::type_complexity)]
+fn by_corridor<K: Regions>(
+    kernel: &K,
+    pieces: Vec<Region2>,
+    r: f64,
+    ae: f64,
+    air: &[Region2],
+    stop: Stop,
+) -> Result<Vec<(Region2, Option<Vec<Region2>>)>, ToolpathError> {
+    let split = |piece: &Region2| -> Result<Option<Vec<(Region2, Option<Vec<Region2>>)>>, ToolpathError> {
+        stop.check()?;
+        let one = std::slice::from_ref(piece);
+        let seed = kernel.region_boolean(air, one, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        if seed.is_empty() {
+            return Ok(None);
+        }
+        let stock = cut(kernel, one, &seed)?;
+        if let [s] = stock.as_slice()
+            && s.holes.is_empty()
+            && lane(piece, s, &seed, r, ae).is_some()
+        {
+            return Ok(None);
+        }
+        let mouths = offset_regions_until(kernel, &seed, MOUTH * r, stop)?;
+        let deep = cut(kernel, &stock, &mouths)?;
+        let opened = kernel.region_boolean(&mouths, one, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let corridors: Vec<Region2> = deep.into_iter().filter(|s| s.holes.is_empty() && lane(piece, s, &opened, r, ae).is_some()).collect();
+        if corridors.is_empty() {
+            return Ok(None);
+        }
+        stop.check()?;
+        let first = cut(kernel, one, &corridors)?;
+        let mut out: Vec<_> = first.iter().map(|p| (p.clone(), None)).collect();
+        for c in &corridors {
+            // The corridor, and the floor cut by then that it opens to.
+            let near = offset_regions_until(kernel, std::slice::from_ref(c), MOUTH * r, stop)?;
+            let before = kernel.region_boolean(&near, &first, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            let own = kernel.region_boolean(&before, std::slice::from_ref(c), BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            let Some(own) = own.into_iter().max_by(|a, b| area_of(a).total_cmp(&area_of(b))) else { return Ok(None) };
+            out.push((own, Some(before)));
+        }
+        Ok(Some(out))
+    };
+    let mut out = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        match split(&piece) {
+            Ok(Some(parts)) => out.extend(parts),
+            Ok(None) | Err(ToolpathError::Kernel(_)) => out.push((piece, None)),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
 /// `piece` cut along its length where it is a corridor: stock much longer than it is wide, walled
 /// on both sides and open to the air at one end or both. Fronts from its open ends would run
 /// across it, each pass followed by about as long a way back for the next (a 1.28 in wide step
@@ -1294,7 +1363,7 @@ fn with_lane<K: Regions>(
     air: Option<&[Region2]>,
 ) -> Result<Option<Piece>, ToolpathError> {
     let one = std::slice::from_ref(piece);
-    let Some(air) = air.filter(|a| !a.is_empty() && piece.holes.is_empty()) else { return Ok(None) };
+    let Some(air) = air.filter(|a| !a.is_empty()) else { return Ok(None) };
     let seed: Vec<Region2> = kernel
         .region_boolean(air, one, BoolOp::Intersect, BOOLEAN_TOLERANCE)
         .map_err(ToolpathError::kernel)?
@@ -1306,6 +1375,9 @@ fn with_lane<K: Regions>(
     }
     let left = cut(kernel, one, &seed)?;
     let [stock] = left.as_slice() else { return Ok(None) };
+    if !stock.holes.is_empty() {
+        return Ok(None);
+    }
     let Some(lane) = lane(piece, stock, &seed, r, ae) else { return Ok(None) };
     let Some(centre) = air_entry(&seed, r, stop)? else { return Ok(None) };
     let rho = LANE_RADIUS * r;
@@ -1488,6 +1560,9 @@ fn island_rings<K: Regions>(
 ) -> Result<Option<Vec<(Vec<Region2>, Vec<Chain>)>>, ToolpathError> {
     let left = cut(kernel, std::slice::from_ref(piece), prev)?;
     let [stock] = left.as_slice() else { return Ok(None) };
+    if !stock.holes.is_empty() {
+        return Ok(None);
+    }
     let edge: Vec<Seg2> = stock.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
     let near = |p: Vec2| edge.iter().map(|t| t.distance_to(p)).fold(f64::INFINITY, f64::min);
     // The piece's island the stock wraps most of.
