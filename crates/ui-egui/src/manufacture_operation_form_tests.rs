@@ -2314,6 +2314,200 @@ fn a_floor_row_says_its_z_and_hovering_a_picked_loop_shows_it_coming_out() {
     assert_eq!(form.hover_pick.1.len(), 4);
 }
 
+/// The shop's table (George, 2026-12-22): a new operation starts at its values, a typed box
+/// stays and can go back, the app's own stepover never replaces the tool's, a contour keeps
+/// its one full-depth pass, and a saved operation is never moved.
+#[test]
+fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, ShopField, read_once};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let value = |field: &str, v: f64, from: &str| json!({"field": field, "value": v, "from": {"kind": from}, "why": {"parts": 38}});
+    let answer = json!({"values": [
+        value("spindle_rpm", 7640.0, "shop_row"),
+        value("cutting_feed", 1500.0, "nearest_diameter"),
+        value("plunge_feed", 123.0, "built_in"),
+        value("stepdown", 4.0, "shop_row"),
+        value("stepover", 3.0, "shop_row"),
+    ]});
+    let mut held = Held::default();
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    assert!(!tool.presets.is_empty(), "the test's end mill has its own feeds");
+    assert!(read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool));
+    assert!(!read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool), "asked once, not every frame");
+    held.set_answer(ShopFeeds::read(&answer));
+    let doc = &app.session.doc;
+
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    form.cutting_feed = "900".into();
+    form.shop_feeds.clone_from(&held);
+    form.take_shop(doc);
+    assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str(), form.stepover.as_str()), ("7640", "4 mm", "3 mm"));
+    assert_eq!(form.cutting_feed, "900", "a typed feed stays");
+    assert_eq!(form.plunge_feed, "123", "the speeds and feeds come as one set, never one from another material's");
+    form.use_shop(doc, ShopField::CuttingFeed);
+    assert_eq!(form.cutting_feed, "1500");
+
+    let mut adaptive = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    adaptive.switch_strategy(doc, Some(&tool), StrategyChoice::Adaptive);
+    adaptive.shop_feeds.clone_from(&held);
+    adaptive.take_shop(doc);
+    assert_eq!(adaptive.optimal_load, "3 mm", "an adaptive's stepover is its optimal load");
+
+    let mut contour = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    contour.drive_defaults(doc);
+    let one_pass = contour.stepdown.clone();
+    contour.shop_feeds.clone_from(&held);
+    contour.take_shop(doc);
+    assert_eq!(contour.stepdown, one_pass);
+    assert_eq!(contour.spindle_rpm, "7640");
+
+    // The app's own stepover never replaces one the tool gives.
+    let mut own = end_mill();
+    own["presets"][0]["stepover"] = json!(1.5);
+    run(&mut app, "cam.tools.add", json!({"tools": [own]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    let mut guess = Held::default();
+    guess.set_answer(ShopFeeds::read(&json!({"values": [value("stepover", 1.0, "built_in"), value("spindle_rpm", 5000.0, "built_in")]})));
+    pocket.shop_feeds = guess;
+    pocket.take_shop(doc);
+    assert_eq!((pocket.stepover.as_str(), pocket.spindle_rpm.as_str()), ("1.5 mm", "5000"));
+
+    let (id, params) = OperationForm::new(doc, &p, &setup, StrategyChoice::Face).command(doc).unwrap();
+    let made = run(&mut app, id, params);
+    let named = json!({"feeds_kept": [made["operation"]]});
+    let told = crate::manufacture_window::kept_feeds(&app.session.doc, &named).unwrap();
+    assert!(told.contains(&app.session.doc.manufacture.setup(&setup).unwrap().operations[0].name), "{told}");
+    assert_eq!(crate::manufacture_window::kept_feeds(&app.session.doc, &json!({"setup": setup})), None);
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut saved = OperationForm::edit(doc, &p, made["operation"].as_str().unwrap()).unwrap();
+    let before = (saved.spindle_rpm.clone(), saved.stepdown.clone());
+    saved.shop_feeds = held;
+    saved.take_shop(doc);
+    assert_eq!((saved.spindle_rpm.clone(), saved.stepdown.clone()), before, "a saved operation keeps its own");
+}
+
+/// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
+/// value back; a box holding the shop's value has the mark instead, which does nothing.
+#[test]
+fn the_button_beside_a_typed_speed_puts_the_shops_back() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, read_once};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    let mut held = Held::default();
+    read_once(&app, None, &mut held, &setup, Some("face"), &tool);
+    held.set_answer(ShopFeeds::read(&json!({"values": [{"field": "spindle_rpm", "value": 7640.0, "from": {"kind": "shop_row"}}]})));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.shop_feeds = held;
+    form.spindle_rpm = "900".into();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.frames(3);
+    let mark = format!("dialog:mark:{}", tr!("ui.cam_op_spindle"));
+    let press = |h: &mut crate::scenario::Harness| {
+        let pos = solidcraft_ui_registry::rect_of(&mark).expect("the mark is drawn").center();
+        for pressed in [None, Some(true), Some(false)] {
+            h.app.synthetic.push(match pressed {
+                None => egui::Event::PointerMoved(pos),
+                Some(pressed) => egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            });
+            h.frames(1);
+        }
+        h.frames(1);
+        match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => f.spindle_rpm.clone(),
+            _ => panic!("the form is open"),
+        }
+    };
+    assert_eq!(press(&mut h), "7640");
+    assert_eq!(press(&mut h), "7640", "the mark is not a button");
+}
+
+/// The whole way, with a made-up table in the library folder: a new operation starts at the
+/// table's numbers, the saved one remembers which are the table's, a typed one stays typed, and
+/// opening it later moves nothing until its tool changes.
+#[test]
+fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-op-form-shop-feeds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = |sfm: u32| {
+        json!({"format": "solidcraft-shop-feeds", "version": 1, "rows": [
+            {"group": "Aluminum", "band": "as supplied", "tool": "end mill", "cut": "adaptive", "size_in": 0.39370079, "sfm": sfm,
+                "chip": 0.004, "chip_is": "ipt", "woc_x_dia": 0.2, "doc_x_dia": 1.0, "parts": 12},
+        ]})
+    };
+    std::fs::write(dir.join("shop-feeds.json"), table(1000).to_string()).unwrap();
+    let (mut app, setup) = job();
+    // The table is no tool library.
+    assert_eq!(run(&mut app, "cam.tools.library", json!({"folder": dir.to_string_lossy()}))["libraries"], json!([]));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"}));
+    app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    form.top = "20 mm".into();
+    form.bottom = "10 mm".into();
+    // Asked beside the window: nothing yet, then the same answer as asked at once.
+    let ctx = egui::Context::default();
+    let mut beside = form.clone();
+    let until = web_time::Instant::now() + std::time::Duration::from_secs(60);
+    while beside.shop_feeds.answer().is_none() && web_time::Instant::now() < until {
+        read_shop_feeds(&app, Some(&ctx), &mut beside);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    read_shop_feeds(&app, None, &mut form);
+    assert!(form.shop_feeds.answer().is_some());
+    assert_eq!(beside.shop_feeds.answer(), form.shop_feeds.answer());
+    assert_eq!(beside.spindle_rpm, form.spindle_rpm);
+    let rpm = form.spindle_rpm.clone();
+    assert_ne!(rpm, "9000", "the table's speed goes before the tool's own");
+    assert_eq!(form.optimal_load, "2 mm", "0.2 of the diameter");
+    form.stepdown = "7 mm".into();
+
+    let (id, params) = form.save_command(&app.session.doc).unwrap();
+    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]), "{params}");
+    let shown = [params["spindle_rpm"].clone(), params["cutting_feed"].clone(), params["plunge_feed"].clone()];
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let saved = |app: &SolveApp| app.session.doc.manufacture.setups[0].operations[0].clone();
+    let o = saved(&app);
+    for (got, shown) in [o.spindle_rpm, o.cutting_feed, o.plunge_feed].into_iter().zip(shown) {
+        let shown = shown.as_f64().unwrap();
+        assert!((got - shown).abs() <= 1e-6 * shown, "saved {got}, shown {shown}");
+    }
+    assert_eq!(o.feeds_filled.len(), 4, "{:?}", o.feeds_filled);
+
+    // The table changes; the saved operation opens as it was saved, and says what it is now.
+    std::fs::write(dir.join("shop-feeds.json"), table(500).to_string() + " ").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let p = program(&mut app);
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    read_shop_feeds(&app, None, &mut form);
+    assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str()), (rpm.as_str(), "7 mm"));
+    let (_, now) = form.shop_value(&app.session.doc, ShopField::Rpm).unwrap();
+    assert_ne!(now, rpm);
+    let (_, params) = form.save_command(&app.session.doc).unwrap();
+    assert!(!params["fill"].as_array().is_some_and(|f| f.contains(&json!("spindle_rpm"))), "an old number is not the table's now: {params}");
+
+    // A speed typed over: its feeds are saved as shown, not scaled to it.
+    form.use_shop(&app.session.doc, ShopField::Rpm);
+    form.use_shop(&app.session.doc, ShopField::CuttingFeed);
+    form.spindle_rpm = "3000".into();
+    let (id, params) = form.save_command(&app.session.doc).unwrap();
+    let feed = params["cutting_feed"].as_f64().unwrap();
+    run(&mut app, id, params);
+    let o = saved(&app);
+    assert_eq!((o.spindle_rpm, o.cutting_feed), (3000.0, feed));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Both ways a library tool goes into a job at another T number (Add from library, and picking it
 /// in an operation), through to the posted program: a wrong H runs the tool at another one's length.
 #[test]
@@ -2432,4 +2626,61 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     assert!(old.command(&app.session.doc).unwrap().1["kind"].get("feed_height").is_none());
     old.drill_feed_height = ".1".into();
     assert_eq!(old.command(&app.session.doc).unwrap().1["kind"]["feed_height"], 2.54);
+}
+
+/// A blind hole with a drill point, picked by its wall, is drilled with nothing said about the
+/// pick; its cone says it is not a hole's wall.
+#[test]
+fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
+    let (mut app, setup) = job();
+    run(
+        &mut app,
+        "solid.hole",
+        json!({"position": [8, 8, 20], "diameter": 5, "depth": 9, "type": "drilled", "tip_angle": "118 deg", "name": "Blind"}),
+    );
+    let mut drill = end_mill();
+    drill["id"] = json!("dr5");
+    drill["number"] = json!(6);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(5.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let named: Vec<(String, Option<FaceSurface>)> = {
+        let st = app.session.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        solidcraft_engine::doc::naming::face_names(b)
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, n)| (n, solidcraft_kernel::face_surface(&b.body, i)))
+            .collect()
+    };
+    let wall = named.iter().find(|(_, f)| matches!(f, Some(FaceSurface::Cylinder { radius, .. }) if (radius - 2.5).abs() < 1e-9)).unwrap().0.clone();
+    // As the form writes it, and as a script may, with no body.
+    for pick in [format!("Part::{wall}"), wall] {
+        let p = program(&mut app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+        form.tool = "dr5".into();
+        form.auto_holes = false;
+        form.geometry = vec![pick.clone()];
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        run(&mut app, "cam.operation.generate", json!({"operation": op}));
+        let t = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
+        assert!(!t["findings"].to_string().contains("not round"), "{pick} of {named:?}: {}", t["findings"]);
+        let depths: Vec<f64> =
+            t["moves"].as_array().unwrap().iter().filter_map(|m| m.to_string().contains("\"cycle\"").then(|| find_depth(m))).collect();
+        assert_eq!(depths.len(), 1, "{pick}: {}", t["findings"]);
+        assert!((depths[0] - 9.0).abs() < 1e-6, "{depths:?}");
+    }
+}
+
+/// The first `depth` anywhere in a saved move.
+fn find_depth(v: &Value) -> f64 {
+    match v {
+        Value::Object(m) => {
+            m.get("depth").and_then(Value::as_f64).unwrap_or_else(|| m.values().map(find_depth).find(|d| d.is_finite()).unwrap_or(f64::NAN))
+        }
+        _ => f64::NAN,
+    }
 }

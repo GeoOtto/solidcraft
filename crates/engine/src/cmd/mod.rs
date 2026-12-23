@@ -318,6 +318,7 @@ pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 mod manufacture_built_fixtures;
 pub mod manufacture_casting;
 pub(crate) mod manufacture_ceiling;
+mod manufacture_feeds;
 mod manufacture_filing;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
@@ -1053,6 +1054,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_inspect::COMMANDS.iter());
     v.extend(manufacture_job_import::COMMANDS.iter());
     v.extend(manufacture_machines::COMMANDS.iter());
+    v.extend(manufacture_feeds::COMMANDS.iter());
     v.extend(manufacture_materials::COMMANDS.iter());
     v.extend(manufacture_plane::COMMANDS.iter());
     v.extend(manufacture_saw_cut::COMMANDS.iter());

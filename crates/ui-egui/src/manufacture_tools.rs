@@ -182,6 +182,8 @@ pub struct ToolForm {
     pub feeds: FeedTexts,
     pub feeds_seen: Seen,
     pub plunge_feed: String,
+    /// What the shop's speeds and feeds table gives for the tool as typed.
+    pub(crate) shop_feeds: crate::manufacture_shop_feeds::Held,
 }
 
 /// A number without trailing zeros (`0.5`, `12`).
@@ -268,6 +270,7 @@ impl ToolForm {
             },
             feeds_seen: Seen::default(),
             plunge_feed: opt(&preset["plunge_feed"], &|f| per_min(doc, f)),
+            shop_feeds: Default::default(),
         }
     }
 
@@ -900,6 +903,19 @@ fn heading_row(ui: &mut egui::Ui, words: &str) {
     ui_kit::section_heading(ui, words);
 }
 
+/// Ask the shop's speeds and feeds table for the tool as typed, in the material of the first setup
+/// that names one. Boxes that don't make a tool yet, or a job with no material, ask nothing.
+fn read_shop_feeds(app: &crate::SolveApp, ctx: &egui::Context, program: &Value, f: &mut ToolForm) {
+    let doc = &app.session.doc;
+    let setup = doc.manufacture.setups.iter().find(|s| s.material.is_some() || s.material_text.is_some()).map(|s| s.id.clone());
+    let tool = f.command(doc, program).ok().and_then(|(_, p)| serde_json::from_value(p["tools"][0].clone()).ok());
+    let (Some(setup), Some(tool)) = (setup, tool) else {
+        f.shop_feeds = Default::default();
+        return;
+    };
+    crate::manufacture_shop_feeds::read_once(app, Some(ctx), &mut f.shop_feeds, &setup, None, &tool);
+}
+
 /// Draw the tool form. False when it closes (Cancel, or Save sent its command).
 pub fn show(
     app: &mut crate::SolveApp,
@@ -973,6 +989,11 @@ pub fn show(
     let tap_pitch = if f.kind() == ToolKind::Tap { length_input::eval(doc, &f.thread_pitch, ValueKind::Length).ok() } else { None };
     let tool = crate::manufacture_feeds::FeedTool { diameter, flutes, tap_pitch };
     crate::manufacture_feeds::rows(ui, doc, &mut f.feeds, &mut f.feeds_seen, tool, per_rev);
+    read_shop_feeds(app, ui.ctx(), program, f);
+    let doc = &app.session.doc;
+    if let Some(feeds) = f.shop_feeds.answer() {
+        crate::manufacture_shop_feeds::tool_rows(ui, doc, feeds, flutes, per_rev);
+    }
     heading_row(ui, tr!("ui.cam_tools_group_holder"));
     if let Some(holder) = f.base.as_ref().map(holder_name).filter(|h| !h.is_empty()) {
         ui_kit::value_row(ui, tr!("ui.cam_tools_column_holder"), holder);
@@ -986,7 +1007,6 @@ pub fn show(
         ui_kit::choice_row(ui, tr!("ui.cam_tool_centre_cutting"), "cam_tool_centre_cutting", &mut f.centre_cutting, &centre);
         ui_kit::checkbox(ui, tr!("ui.cam_tool_manual_change"), &mut f.manual_tool_change);
     });
-    let doc = &app.session.doc;
     crate::manufacture_window::form_buttons(ui, || f.command(doc, program), run, error)
 }
 

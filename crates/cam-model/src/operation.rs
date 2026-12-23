@@ -40,6 +40,12 @@ pub struct Operation {
     /// is set. Older designs read `Typed`.
     #[serde(default)]
     pub feeds_source: FeedsSource,
+    /// The speeds, feeds and steps the shop's speeds-and-feeds table filled in, and where each
+    /// came from. A field not listed was typed (or came from a preset) and is never filled again;
+    /// a field listed is filled afresh when the tool or the setup's material changes, and leaves
+    /// the list once a person types it. Empty for an operation never filled, and older designs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_filled: Vec<FilledFeed>,
     /// Set when the operation was rebuilt from another CAM program's job (plan
     /// `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`): where it came from, the
     /// source's own toolpath kept beside it, and what did not carry over. `None` for an operation
@@ -112,6 +118,45 @@ pub struct ImportCompare {
     pub leaves_at_least: bool,
 }
 
+/// One value the shop's speeds-and-feeds table filled in on an operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FilledFeed {
+    pub field: FeedField,
+    pub from: FeedFrom,
+}
+
+/// The operation values the speeds-and-feeds table fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedField {
+    SpindleRpm,
+    CuttingFeed,
+    PlungeFeed,
+    /// `Passes::stepover`.
+    Stepover,
+    /// `Passes::stepdown`.
+    Stepdown,
+}
+
+/// Where a filled value came from, said in words on the form and the setup sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FeedFrom {
+    /// A row of the shop's table for this material, tool, cut and size. `row` is the row's own
+    /// words ("Aluminum · as supplied · end mill · adaptive · 1/4\"").
+    ShopRow { row: String },
+    /// The shop's row for the nearest tool size the table has (`row_diameter`, mm); a chip load
+    /// is scaled to this tool's size.
+    NearestDiameter { row: String, row_diameter: f64 },
+    /// The tool's own preset, used before a built-in value when the table has no row.
+    ToolPreset { name: String },
+    /// Worked out from the shop's materials file for `material` and what the tool is made of, when
+    /// the table has no row and the tool no preset for it.
+    MaterialsFile { material: String },
+    /// Built-in starting values: the table has no row for this material, tool or cut.
+    BuiltIn { why: String },
+}
+
 /// Where an operation's speeds and feeds came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,7 +166,8 @@ pub enum FeedsSource {
     Typed,
     /// The tool's preset named by `Operation::preset`.
     Preset,
-    /// Worked out from the materials file for the setup's material.
+    /// Worked out for the setup's material: from the shop's speeds-and-feeds table
+    /// ([`Operation::feeds_filled`] says which row) or the materials file.
     Calculated,
 }
 
