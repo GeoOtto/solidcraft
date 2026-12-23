@@ -818,6 +818,11 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         app.manufacture = Some(w);
         return;
     }
+    // The workers below copy the session as it is now, so it has the fixture folder first; another
+    // folder makes the toolpaths out of date without an edit, so live updates look again.
+    if crate::manufacture_workholding::sync_fixture_folder(&mut app.session, &app.preferences) {
+        w.live_saved = crate::manufacture_live::Saved::default();
+    }
     // An operation deleted or changed while it is being made stops at once.
     if let Some(job) = w.generating.as_mut() {
         job.stop_changed(app);
