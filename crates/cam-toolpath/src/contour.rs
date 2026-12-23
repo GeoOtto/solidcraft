@@ -284,7 +284,7 @@ pub fn contour_passes_around<K: Regions>(
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
         }
         if let Some(p) = log.plunged {
-            let text = "Goes straight down where it comes back in past a fixture: no room for a ramp or lead there";
+            let text = "Goes straight down where it comes in beside a fixture or a wall of the part: no room for a ramp or lead there";
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
         }
     }
