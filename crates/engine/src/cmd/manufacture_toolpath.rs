@@ -1812,6 +1812,16 @@ fn strategy_toolpath(
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry);
+                // The bodies the earlier toolpaths it reads were made from: one of them changing
+                // changes what is there before it (Verify Vera on #694).
+                if reads_earlier(setup, oi) {
+                    for from in setups_before(&s.doc.manufacture, setup).into_iter().chain([setup]) {
+                        used.extend(from.part_bodies.iter().chain(&from.fixture_bodies).cloned());
+                        if let Stock::Body { body } = &from.stock {
+                            used.push(body.clone());
+                        }
+                    }
+                }
             }
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.

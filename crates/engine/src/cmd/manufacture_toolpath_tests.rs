@@ -771,6 +771,42 @@ fn a_core_bored_from_both_sides_is_loose_once_the_two_bores_meet() {
 }
 
 #[test]
+fn a_bore_is_made_again_when_a_body_only_an_earlier_setup_uses_changes() {
+    // Setup 1 also cuts a block setup 2 doesn't name; setup 2's stock is what setup 1 left.
+    let (mut s, first) = plate();
+    for (name, x) in [("Beside", 100.0), ("Apart", 200.0)] {
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 20, "corner": [x, 0, 0], "operation": "new", "body_name": name}));
+    }
+    run(&mut s, "cam.setup.update", json!({"setup": first, "part_bodies": ["Part", "Beside"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
+    let second = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first},
+               "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let hole = hole_face(&s);
+    let op = add_op_with(
+        &mut s,
+        &second,
+        "T2",
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": passes(20.0, 12.0), "radial_passes": 1}),
+    );
+    let reused = |s: &mut Session| run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"].as_bool().unwrap();
+    assert!(!reused(&mut s) && reused(&mut s));
+    let cut = |s: &mut Session, body: &str, x: f64| {
+        run(s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [x, 0, 15], "operation": "cut", "targets": [body]}));
+    };
+    cut(&mut s, "Apart", 200.0);
+    assert!(reused(&mut s), "a body no setup names");
+    cut(&mut s, "Beside", 100.0);
+    assert!(!reused(&mut s), "what setup 1's toolpaths were made from changed");
+}
+
+#[test]
 fn a_boss_is_bored_outside_from_the_stock_round_it() {
     let (mut s, setup) = plate();
     run(
