@@ -52,7 +52,13 @@ impl NewJoint {
 /// # Errors
 /// The fixtures can't be placed, a model can't be read, or the ray meets a jaw or a face nothing
 /// can stand on, in words.
-pub fn joint_from_click(setup: &Setup, stock_box: Option<StockBox>, folder: &Path, origin: Point, direction: Point) -> Result<Option<NewJoint>, String> {
+pub fn joint_from_click(
+    setup: &Setup,
+    stock_box: Option<StockBox>,
+    folder: &Path,
+    origin: Point,
+    direction: Point,
+) -> Result<Option<NewJoint>, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
     let m = design_to_wcs(&setup.wcs);
     let turned = |d: Point| Vec3::new(sum(&m, d, 0), sum(&m, d, 1), sum(&m, d, 2));
@@ -101,6 +107,7 @@ pub fn joint_from_click(setup: &Setup, stock_box: Option<StockBox>, folder: &Pat
             });
             joint_on_face(hit.point, flat.normal, middle, &toward)?
         }
+        "round" => return Err("that round is open on a side, so it has no middle to stand on: pick the flat face, then type the place".into()),
         _ => return Err("pick a flat face, or a round hole".into()),
     };
     Ok(Some(NewJoint { on: u.use_id().to_string(), middle, off, hole: down.is_some(), place: f.frame, wcs: setup.wcs.clone() }))
