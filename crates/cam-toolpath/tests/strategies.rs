@@ -4233,6 +4233,27 @@ fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
     let tp = run(size(TabPlacement::At { points: vec![[start[0], start[1], -5.0]] }), 2);
     assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
     assert!(at_height(&tp, -4.0).is_empty(), "no pass lifts over a tab that was left out");
+    // On a wall deeper than the flutes, whose finish goes round at several depths: still once.
+    let deep = |placement| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -50.0, 0.0, 2.0),
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 1,
+            finish_stepover: 0.5,
+            tabs: Some(size(placement)),
+            entry: None,
+            open_chain: false,
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let plain = deep(TabPlacement::Even { count: 1 });
+    let finish = plain.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let start = plain.moves[finish..].iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < -1.0).map(|m| m.to).unwrap();
+    let tp = deep(TabPlacement::At { points: vec![[start[0], start[1], -50.0]] });
+    assert!(notes(&tp).iter().any(|t| t.contains("depths")), "{:?}", tp.findings);
+    assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
 }
 
 #[test]
