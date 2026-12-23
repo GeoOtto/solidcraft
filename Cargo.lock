@@ -7202,6 +7202,7 @@ dependencies = [
  "backtrace",
  "cad-geom",
  "cad-values",
+ "chrono",
  "craft-plugin",
  "craft-plugin-wasm",
  "craft-script",
