@@ -55,13 +55,13 @@ macro_rules! unpaged_preferences {
             cam_fixture_opacity: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
             /// The see-through opacity the Solid button goes back to, percent (below 100).
             cam_fixture_see_through: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
+            /// The Manufacture panel's Live toolpath updates, as last set there.
+            cam_live_toolpaths: bool = true;
             /// The person's own starting values for new toolpaths and setups, set by a right-click on a
             /// form's box and listed under Preferences > Manufacture > My defaults, which resets them
             /// one by one or all together; the page's Defaults, which is the shop's, leaves them.
             #[serde(deserialize_with = "crate::manufacture_my_defaults::that_read")]
             cam_my_defaults: crate::manufacture_my_defaults::Saved = Default::default();
-            /// The Manufacture panel's Live toolpath updates, as last set there.
-            cam_live_toolpaths: bool = true;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.
