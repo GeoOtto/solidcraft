@@ -2242,7 +2242,7 @@ fn stock_before(
         }
     }
     let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
-        solids.iter().map(|(n, p)| (n.as_str(), &**p as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
+        solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
     let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
     if stopped(stop) {
         return Err(STOPPED.into());
