@@ -42,3 +42,24 @@ fn an_edited_setup_sends_its_place_only_when_the_rows_the_machine_or_the_fixture
     // Emptied: the place is taken off.
     assert_eq!(param(&doc, &on(OnMachine { x: String::new(), ..saved })), Ok(Some(json!({ "at": null }))));
 }
+
+#[test]
+fn numbers_from_the_middle_of_a_table_are_never_read_as_machine_coordinates() {
+    let was = (["10 mm".to_string(), "5 mm".to_string(), String::new()], Some("m".to_string()));
+    let mut rows = OnMachine {
+        x: "10 mm".into(),
+        y: "5 mm".into(),
+        machine: Some("m".into()),
+        table: Some(table()),
+        was: Some(was.clone()),
+        ..OnMachine::default()
+    };
+    // Another machine with a table: the same place on it.
+    rows.put_on(Some("n"), Some(TableTop { round: true, ..table() }));
+    assert_eq!(rows.rows(), was.0);
+    rows.put_on(Some("no-table"), None);
+    assert_eq!(rows.rows(), <[String; 3]>::default());
+    rows.x = "-300 mm".into();
+    rows.put_on(Some("m"), Some(table()));
+    assert_eq!(rows.rows(), was.0);
+}
