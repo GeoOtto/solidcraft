@@ -404,6 +404,7 @@ pub fn bore(
                         angle: ring_engagement(spec.internal, rc, r, open),
                         limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
                         length: 2.0 * PI * rc * (turns + 1) as f64,
+                        mean: None,
                     },
                 });
             }
@@ -725,6 +726,7 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
                     angle: PI,
                     limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
                     length: 0.0,
+                    mean: None,
                 },
             });
         }

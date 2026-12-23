@@ -93,7 +93,7 @@ pub fn check(l: &LockedToolpath, bytes: &[u8], multi_axis: bool) -> Result<Vec<M
             return Err(format!("stored move {n}'s tool axis is not a unit direction"));
         }
         if !multi_axis && (m.axis[2] - 1.0).abs() > AXIS_TOLERANCE {
-            return Err(format!("stored move {n} tilts the tool, but the operation is not simultaneous multi-axis"));
+            return Err(format!("stored move {n} tilts the tool, but the toolpath is not simultaneous multi-axis"));
         }
         for a in 0..3 {
             lo[a] = lo[a].min(m.to[a]);

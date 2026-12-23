@@ -80,8 +80,17 @@ pub enum FindingKind {
     /// Away from any corner (mostly where a front meets a wall at a shallow angle), the engagement
     /// is above the operation's limit along a stretch of the path, and the toolpath cuts it
     /// anyway: `at` is the worst point, `angle` its engagement and `limit` the limit (radians),
-    /// `length` the stretch's length along the path (mm, to the nearest sample).
-    EngagementOverLimit { angle: f64, limit: f64, length: f64 },
+    /// `length` the stretch's length along the path (mm, to the nearest sample). `mean` is the
+    /// engagement along the stretch on average, where the feed is slowed for it (none: `angle` is
+    /// held all along it): the worst can be one spot of many inches (2026-12-23, a 2 in tool at
+    /// 136° beside a block, 180° at its corner, read as a slot 250 in long).
+    EngagementOverLimit {
+        angle: f64,
+        limit: f64,
+        length: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mean: Option<f64>,
+    },
     /// A separate pocket (or piece of one) with no room for the entry helix: it is left uncut.
     /// `helix_diameter` is the hole the smallest helix tried would cut (mm).
     NoEntry { helix_diameter: f64 },

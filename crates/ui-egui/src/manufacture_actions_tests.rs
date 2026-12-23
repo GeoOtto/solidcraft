@@ -542,7 +542,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
     if let Some(d) = h.app.manufacture_actions.check.done.as_mut() {
         d.left = LeftUnchecked::default();
         d.problems.clear();
-        d.left.all = Some("the part check was stopped before every operation was checked".into());
+        d.left.all = Some("the part check was stopped before every toolpath was checked".into());
     }
     assert!(matches!(operation_check(&h.app, "op1"), OpCheck::Unchecked(_)));
     assert!(matches!(operation_check(&h.app, "op2"), OpCheck::Unchecked(_)));
@@ -566,7 +566,7 @@ fn what_simulate_left_unchecked_is_read_per_operation() {
     assert_eq!(left.operations.len(), 1);
     assert!(left.all.is_none());
     // Stopped, failed, or an answer that does not say: nothing is clear.
-    let stopped = left_unchecked(&Ok(json!({"unchecked": ["the part check was stopped before every operation was checked"], "unchecked_whole": true})));
+    let stopped = left_unchecked(&Ok(json!({"unchecked": ["the part check was stopped before every toolpath was checked"], "unchecked_whole": true})));
     assert!(stopped.all.is_some_and(|w| w.contains("stopped")));
     assert!(left_unchecked(&Ok(json!({}))).all.is_some());
     assert!(left_unchecked(&Err("lost".into())).all.is_some());
@@ -624,7 +624,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
 #[test]
 fn a_post_after_a_check_says_the_checks_lines_once() {
     let line = "a tool meets the part or a fixture in 2 places (the first: BM .0625 Engrave, move 2)".to_string();
-    let hit = Hit { what: "BM .0625 Engrave, move 2".into(), depth: Some(0.1), at: None, design_at: None, may_touch: false, rapid: false };
+    let hit = Hit { what: "BM .0625 Engrave, move 2".into(), depth: Some(0.1), ..Hit::default() };
     let check = Outcome { alerts: vec![line.clone()], hits: vec![hit.clone()], ..quiet_outcome() };
     let post = Outcome {
         alerts: vec![line.clone(), "Chamfer is left out of the program: no edge".into()],
@@ -680,6 +680,32 @@ fn red_lines_of_two_toolpaths_stay_two_lines() {
     let groups = crate::manufacture_warnings::fold(lines);
     assert_eq!(groups.iter().map(|g| g.lines.len()).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 2], "{groups:?}");
     assert_eq!(groups[5].lines[0].size, Some(0.4), "the deepest first");
+}
+
+/// A toolpath's red line says its worst hit and counts the others: those open under it, not on a
+/// second line that says the same (the 12-toolpath plate, 2026-12-23: "Slot, move 11 ... (the
+/// worst of 6 ...)" with "Slot, move 12 ... (the worst of 5)" under it).
+#[test]
+fn a_red_line_and_the_hits_it_counts_are_one_line_that_opens() {
+    crate::i18n::install();
+    let hit = |mv: usize, kind: &str, depth: f64| json!({"operation": "op1", "kind": kind, "message": format!("Slot, move {mv}: {kind}, 0.1 in deep"), "depth": depth, "design_at": [mv, 0.0, 0.0]});
+    // One that only may touch is no worse than the plain ones, however deep.
+    let mut may = hit(20, "gouge", 9.0);
+    may["may_touch"] = json!(true);
+    let rapid = json!({"operation": "op1", "kind": "rapid_into_stock", "rapid": true, "message": "RAPID through stock: Slot, move 2", "depth": 1.0});
+    let worst = "Slot, move 11: gouge, 0.1 in deep (the worst of 3 like it in this toolpath); other moves of it may touch";
+    let o = simulated(
+        "s",
+        &json!({"issues": [rapid, hit(11, "gouge", 3.0), hit(12, "gouge", 2.0), hit(13, "gouge", 2.5), may, hit(14, "fixture", 1.0)],
+            "alerts": ["RAPID through stock: Slot, move 2", worst, "Slot, move 14: fixture, 0.1 in deep"]}),
+    );
+    let found = Found::new(&o, None);
+    assert_eq!(found.counts().red, 6, "each hit once in the count");
+    let groups = crate::manufacture_warnings::fold(found.lines("in"));
+    assert_eq!(groups.iter().map(|g| g.lines.len()).collect::<Vec<_>>(), [1, 4, 1], "{groups:?}");
+    assert_eq!(groups[1].lines[0].text, worst);
+    assert_eq!(crate::manufacture_warnings::head_text(&groups[1]), worst, "its count is not said twice");
+    assert_eq!(groups[1].lines[0].at, Some([11.0, 0.0, 0.0]));
 }
 
 /// An answer that found nothing to list keeps its own color, as nothing under it says why.

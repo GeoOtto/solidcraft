@@ -25,6 +25,7 @@ use solidcraft_theme::Tokens;
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_fixture_build::{self as build, Build};
+use crate::manufacture_my_defaults::{self as my_defaults, Field as Own};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
 use crate::ui_kit;
@@ -862,7 +863,17 @@ fn grip_row(ui: &mut egui::Ui, u: &mut UseFields, label: &str) {
 }
 
 /// The jaws' opening, and what the stock sits on in them: the grip, or the parallels.
-fn jaw_rows(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields, shop_height: &str, stock_height: Option<f64>) {
+/// What a right-click asked for the parallels' height, for [`my_defaults::setup_act`].
+fn jaw_rows(
+    doc: &Document,
+    ui: &mut egui::Ui,
+    u: &mut UseFields,
+    shop_height: &str,
+    stock_height: Option<f64>,
+    own: &my_defaults::Saved,
+    shop: Option<&solidcraft_cam_library::shop_defaults::ShopDefaults>,
+) -> Option<my_defaults::Ask> {
+    let mut asked = None;
     if u.def.slide.is_some() {
         let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed")];
         ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, &kinds);
@@ -871,13 +882,15 @@ fn jaw_rows(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields, shop_height: &
         }
     }
     if u.def.seat.is_none() && u.def.jaw_sets.is_empty() {
-        return;
+        return None;
     }
     if ui_kit::checkbox_row_with_help(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels, tr!("ui.cam.fix_parallels_tip")) {
         tick_parallels(doc, u, shop_height, stock_height);
     }
     if u.parallels {
-        ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), &mut u.parallel_height);
+        asked = my_defaults::setup_row(doc, own, shop, ui, Own::ParallelsHeight, &mut u.parallel_height, |ui, text| {
+            ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_height"), text);
+        });
         ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_fixed"), &mut u.parallel_fixed);
         ui_kit::expr_row(ui, tr!("ui.cam.fix_parallel_moving"), &mut u.parallel_moving);
         let follows = !u.parallel_length.is_empty() && u.parallel_length == u.length_shown;
@@ -886,10 +899,15 @@ fn jaw_rows(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields, shop_height: &
     } else if !u.cut {
         grip_row(ui, u, tr!("ui.cam.fix_grip"));
     }
+    asked
 }
 
 /// One fixture's rows. True when it is to be removed.
 fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i: usize) -> bool {
+    // Only a right-click's menu says the shop's value: no file is read for a form left open.
+    let shop = ui_kit::row_menu_wanted(ui.ctx()).then(|| crate::manufacture_window::shop_defaults(app)).flatten();
+    let own = app.preferences.cam_my_defaults.clone();
+    let mut parallels = None;
     let doc = &app.session.doc;
     // What it can stand on: any other with a joint point that does not stand on this one.
     let others: Vec<(String, String)> = f.uses.get(i).map(|u| build::parents(f, u.use_id())).unwrap_or_default();
@@ -1071,12 +1089,12 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let can_save = library_def.is_some() && !f.folder.is_empty();
     let (shop_height, stock_height) = (&f.parallels_height, f.stock_height);
     if u.holds() {
-        jaw_rows(doc, ui, u, shop_height, stock_height);
+        parallels = jaw_rows(doc, ui, u, shop_height, stock_height, &own, shop.as_ref());
     }
     ui_kit::section(ui, "cam_fix_more", tr!("ui.cam.fix_more"), false, |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
         if !u.holds() {
-            jaw_rows(doc, ui, u, shop_height, stock_height);
+            parallels = jaw_rows(doc, ui, u, shop_height, stock_height, &own, shop.as_ref());
         }
         if can_save {
             ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
@@ -1122,6 +1140,11 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     if hold.is_some() {
         f.hold = hold;
         f.hold_note = None;
+    }
+    if let Some(ask) = parallels {
+        // Parallels ticked on another fixture of this setup start the same way.
+        f.parallels_height = f.uses.get(i).map(|u| u.parallel_height.clone()).unwrap_or_default();
+        my_defaults::setup_act(&app.session.doc, &mut app.preferences.cam_my_defaults, Own::ParallelsHeight, ask);
     }
     if save {
         save_config(app, f, i);

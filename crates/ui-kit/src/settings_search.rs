@@ -746,16 +746,17 @@ fn english_hit(query: &str, shown: &str) -> bool {
     use std::cell::RefCell;
     type Map = HashMap<String, Vec<String>>;
     thread_local! {
-        // (language, shown text -> English sources, English text -> shown text in the language)
+        // (language and word for a toolpath, shown text -> English sources, English text -> shown text in the language)
         static MAP: RefCell<(String, Map, Map)> = RefCell::new((String::new(), Map::new(), Map::new()));
     }
     MAP.with(|slot| {
-        let lang = solidcraft_ui_text::language().to_string();
+        let lang = solidcraft_ui_text::language();
+        let key = format!("{lang}:{}", solidcraft_ui_text::says_operation());
         let mut slot = slot.borrow_mut();
-        if slot.0 != lang {
+        if slot.0 != key {
             let mut map = Map::new();
             let mut translated = Map::new();
-            let locale = solidcraft_ui_text::Locale::for_language(&lang);
+            let locale = solidcraft_ui_text::Locale::for_language(lang);
             solidcraft_ui_text::each_english_message(|id, english| {
                 if english.contains('{') {
                     return;
@@ -766,7 +767,7 @@ fn english_hit(query: &str, shown: &str) -> bool {
                     translated.entry(english.to_lowercase()).or_default().push(shown.to_string());
                 }
             });
-            *slot = (lang, map, translated);
+            *slot = (key, map, translated);
         }
         let translated = &slot.2;
         slot.1.get(shown).is_some_and(|lines| {

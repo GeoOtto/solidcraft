@@ -4887,10 +4887,14 @@ fn findings_of<K: Regions>(
         }
         // Stretches over the limit outside the zones, one finding each at its worst sample.
         let mut run: Option<(Sample, Sample, Sample)> = None; // first, last, worst
-        let flush = |run: &mut Option<(Sample, Sample, Sample)>, out: &mut Vec<Finding>| {
+        let mut bite = (0.0, 0usize); // the angles of the run's samples, and how many
+        let flush = |run: &mut Option<(Sample, Sample, Sample)>, (sum, count): (f64, usize), out: &mut Vec<Finding>| {
             if let Some((first, last, worst)) = run.take() {
                 let length = last.along - first.along + spacing.min(last.along);
-                out.push(Finding { at: at3(worst.at), kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length } });
+                out.push(Finding {
+                    at: at3(worst.at),
+                    kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length, mean: Some(sum / count.max(1) as f64) },
+                });
             }
         };
         for sm in samples {
@@ -4898,18 +4902,20 @@ fn findings_of<K: Regions>(
             match (&mut run, counts) {
                 (Some((first, last, worst)), true) if first.front == sm.front && first.chain == sm.chain => {
                     *last = *sm;
+                    bite = (bite.0 + sm.angle, bite.1 + 1);
                     if sm.angle > worst.angle {
                         *worst = *sm;
                     }
                 }
                 (_, true) => {
-                    flush(&mut run, &mut out);
+                    flush(&mut run, bite, &mut out);
                     run = Some((*sm, *sm, *sm));
+                    bite = (sm.angle, 1);
                 }
-                (_, false) => flush(&mut run, &mut out),
+                (_, false) => flush(&mut run, bite, &mut out),
             }
         }
-        flush(&mut run, &mut out);
+        flush(&mut run, bite, &mut out);
     }
     Ok(out)
 }
@@ -4949,7 +4955,7 @@ pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// The findings of one clearing with its [`FindingKind::EngagementOverLimit`] stretches folded
-/// into one: the worst angle, at its place, and the stretches' whole length. A big open area at
+/// into one: the worst angle, at its place, the stretches' whole length and the average along it. A big open area at
 /// a small width has a stretch on nearly every pass (hundreds a level), which would bury every
 /// other finding; the per-stretch list stays with [`findings`]. The one finding stands where the
 /// first stretch stood.
@@ -4957,13 +4963,17 @@ pub fn grouped(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     let mut one: Option<usize> = None;
     for f in found {
-        let FindingKind::EngagementOverLimit { angle, length, .. } = f.kind else {
+        let FindingKind::EngagementOverLimit { angle, length, mean, .. } = f.kind else {
             out.push(f);
             continue;
         };
         match one.and_then(|i| out.get_mut(i)) {
             Some(kept) => {
-                if let FindingKind::EngagementOverLimit { angle: worst, length: total, .. } = &mut kept.kind {
+                if let FindingKind::EngagementOverLimit { angle: worst, length: total, mean: along, .. } = &mut kept.kind {
+                    if (mean.is_some() || along.is_some()) && *total + length > 0.0 {
+                        let (a, b) = (along.unwrap_or(*worst), mean.unwrap_or(angle));
+                        *along = Some((a * *total + b * length) / (*total + length));
+                    }
                     *total += length;
                     if angle > *worst {
                         *worst = angle;
