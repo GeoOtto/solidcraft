@@ -41,7 +41,7 @@ use solidcraft_kernel::{Body, MeshTolerance, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::bound::{Need, box_gap, ray_to_box};
-use crate::whole::{Crossing, Cylinder};
+use crate::whole::{Crossing, Cylinder, EDGE_CHORD};
 use crate::{Member, PartSolid};
 
 /// The most triangles a part is measured on; a finer mesh than this is not made, and the exact
@@ -1740,12 +1740,12 @@ mod facet_tests {
         let f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, 0.02, &walls).unwrap();
         assert_eq!(f.bare, walls, "the floor the right way round is kept");
         assert!(f.piece.iter().any(|&n| n > 0), "it is a piece of its own");
-        assert!(f.between(m, gouge).1 < 0.0);
+        assert!(f.between(m, gouge).high < 0.0);
         let over: Vec<[u32; 3]> =
             mesh.triangles.iter().zip(&mesh.tri_face).map(|(t, on)| if floor.contains(&(*on as usize)) { [t[0], t[2], t[1]] } else { *t }).collect();
         let f = Facets::of_faces(m, &points, &over, &mesh.tri_face, 0.02, &walls).unwrap();
         assert!(f.bare.contains(&floor[0]), "turned over: {:?} bare", f.bare);
-        assert!(f.between(m, gouge).0 < 0.0, "never read as clear");
+        assert!(f.between(m, gouge).low < 0.0, "never read as clear");
     }
 
     /// A sliver's facet with two corners a hair apart (a sharp corner of an imported face) used to
