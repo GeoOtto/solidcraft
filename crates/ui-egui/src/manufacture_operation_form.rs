@@ -546,6 +546,11 @@ pub struct OperationForm {
     /// still on each measured wall (lengths).
     pub probe_size_tolerance: String,
     pub probe_stock_left: String,
+    /// What the form itself put in for those two, so a value the person gives stays: the tool is
+    /// still the form's pick, and the stock text it filled in with the tool it was read from
+    /// (`None` while only checking).
+    probe_tool_offered: bool,
+    probe_stock_filled: (Option<String>, String),
     /// An angle probing's settings (P9843), kept as the operation has them until the form shows
     /// them, so an edit never drops them.
     pub probe_angle: AngleSettings,
@@ -821,6 +826,8 @@ impl OperationForm {
             probe_limit: len(DEFAULT_CORRECTION_LIMIT),
             probe_size_tolerance: len(DEFAULT_SIZE_TOLERANCE),
             probe_stock_left: len(0.0),
+            probe_tool_offered: true,
+            probe_stock_filled: (None, len(0.0)),
             overtravel: len(DEFAULT_OVERTRAVEL),
             probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
@@ -1090,12 +1097,15 @@ impl OperationForm {
                 self.probe_print = probe.print;
                 self.probe_stock_left = len(probe.stock_left);
                 self.probe_corrects = false;
+                self.probe_stock_filled = (None, self.probe_stock_left.clone());
                 match &probe.update {
                     ProbeUpdate::WorkOffset => {}
                     ProbeUpdate::CheckSize { tolerance } => self.probe_size_tolerance = len(*tolerance),
                     ProbeUpdate::ToolOffset { tool, null_band, limit } => {
                         self.probe_corrects = true;
                         self.probe_update_tool = tool.clone();
+                        self.probe_tool_offered = false;
+                        self.probe_stock_filled.0 = Some(tool.clone());
                         self.probe_null_band = len(*null_band);
                         self.probe_limit = len(*limit);
                     }
@@ -3754,27 +3764,60 @@ fn offset_name(offset: WorkOffset) -> String {
     }
 }
 
-/// The last operation that cuts before `form`'s own place in its setup: the tool whose size a
-/// Probe Geometry measures, and the stock it leaves on the walls (mm).
-fn last_cut(p: &Manufacture, form: &OperationForm) -> Option<(String, f64)> {
+/// The last operation before `form`'s own place in its setup that cuts walls to size (with
+/// `tool`, or any): the tool whose size a Probe Geometry measures, and the stock it leaves on the
+/// walls (mm). One that cuts a face the form has picked comes first; a drill, a chamfer or a face
+/// is never one.
+fn last_cut(p: &Manufacture, form: &OperationForm, tool: Option<&str>) -> Option<(String, f64)> {
     let ops = &p.setup(&form.setup)?.operations;
     let end = form.editing.as_ref().and_then(|id| ops.iter().position(|o| &o.id == id)).unwrap_or(ops.len());
-    ops.iter().take(end).rev().filter(|o| !o.suppressed).find_map(|o| {
-        p.tool(&o.tool).filter(|t| t.kind != ToolKind::Probe)?;
-        let strategy = match &o.kind {
-            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
-            _ => return None,
-        };
-        let left = match strategy {
-            Strategy::Contour2d { passes, .. }
-            | Strategy::Pocket2d { passes, .. }
-            | Strategy::Adaptive2d { passes, .. }
-            | Strategy::Slot { passes, .. }
-            | Strategy::Bore { passes, .. } => passes.radial_stock_to_leave.max(0.0),
-            _ => 0.0,
-        };
-        Some((o.tool.clone(), left))
-    })
+    // A contour picks edges, named by the two faces they lie between.
+    let cuts_pick = |picked: &[String]| {
+        picked.iter().any(|cut| {
+            let (body, name) = parse_geometry_ref(cut);
+            form.geometry.iter().any(|g| {
+                let (pick_body, face) = parse_geometry_ref(g);
+                body == pick_body && name.split('~').next().unwrap_or(name).split('|').any(|n| n == face)
+            })
+        })
+    };
+    let mut cuts = ops
+        .iter()
+        .take(end)
+        .rev()
+        .filter(|o| !o.suppressed && tool.is_none_or(|t| o.tool == t))
+        .filter_map(|o| o.kind.strategy()?.wall_cut().map(|(left, picked)| (o, left, cuts_pick(picked))));
+    let last = cuts.next()?;
+    let (o, left, _) = if last.2 { last } else { cuts.find(|c| c.2).unwrap_or(last) };
+    Some((o.tool.clone(), left.max(0.0)))
+}
+
+/// Fills in what the form can tell when a probe corrects a tool: the tool that cut the walls it
+/// measures, until one is chosen, and the stock that tool's cut leaves on them, again when the
+/// tool changes. Checking a size only goes back to 0. A stock the person typed stays.
+fn fill_correction(p: &Manufacture, form: &mut OperationForm, doc: &Document, corrects: bool) {
+    if corrects && form.probe_tool_offered {
+        // With no such cut yet: the first tool that could make one.
+        let first = || p.tools.iter().find(|t| cuts_walls(t.kind)).map(|t| t.id.clone());
+        form.probe_update_tool = last_cut(p, form, None).map(|(tool, _)| tool).or_else(first).unwrap_or_default();
+    }
+    let tool = corrects.then(|| form.probe_update_tool.clone());
+    if form.probe_stock_filled.0 == tool {
+        return;
+    }
+    let typed = form.probe_stock_left != form.probe_stock_filled.1;
+    form.probe_stock_filled.0 = tool;
+    if typed {
+        return;
+    }
+    let left = form.probe_stock_filled.0.as_deref().and_then(|t| last_cut(p, form, Some(t))).map_or(0.0, |(_, left)| left);
+    form.probe_stock_left = length_input::shown(doc, left);
+    form.probe_stock_filled.1 = form.probe_stock_left.clone();
+}
+
+/// Whether a tool of this kind cuts walls to size with its side.
+fn cuts_walls(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::BallEndMill | ToolKind::SlotMill | ToolKind::TaperedMill)
 }
 
 /// The probe's rows: what it measures, from the model or the stock box, the work offset it
@@ -3839,26 +3882,28 @@ fn draw_probe_size(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm,
         form.probe_corrects = at == 1;
     }
     let corrects = form.probe_corrects && PROBE_KINDS.get(form.probe_kind).is_some_and(|k| k.corrects_tool());
+    fill_correction(p, form, doc, corrects);
     if corrects {
         let cutters: Vec<&Tool> = p.tools.iter().filter(|t| t.kind != ToolKind::Probe).collect();
         if cutters.is_empty() {
             ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
         } else {
-            // The last cut before the probe until one is chosen: its tool, and the stock it leaves.
-            if form.probe_update_tool.is_empty()
-                && let Some((tool, left)) = last_cut(p, form)
-            {
-                form.probe_update_tool = tool;
-                form.probe_stock_left = length_input::shown(doc, left);
-            }
-            let names: Vec<String> = cutters.iter().map(|t| format!("T{} {}", t.number, t.description)).collect();
+            // None fits yet: a blank first line, so no tool is offered that didn't cut the wall.
+            let was = cutters.iter().position(|t| t.id == form.probe_update_tool);
+            let blank = usize::from(was.is_none());
+            let names = cutters.iter().map(|t| format!("T{} {}", t.number, t.description));
+            let names: Vec<String> = std::iter::repeat_n("-".to_string(), blank).chain(names).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let mut at = cutters.iter().position(|t| t.id == form.probe_update_tool).unwrap_or(0);
+            let mut at = was.unwrap_or(0);
             tip(ui, tr!("ui.cam_op_tip_probe_update_tool"), |ui| {
                 ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update_tool_pick"), "cam_op_probe_update_tool", &mut at, &names)
             });
-            if let Some(t) = cutters.get(at) {
+            if at != was.unwrap_or(0)
+                && let Some(t) = at.checked_sub(blank).and_then(|at| cutters.get(at))
+            {
                 form.probe_update_tool = t.id.clone();
+                form.probe_tool_offered = false;
+                fill_correction(p, form, doc, corrects);
             }
         }
         ui_kit::status_line(ui, tr!("ui.cam_op_probe_needs_comp"), ui_kit::StatusTone::Dim);

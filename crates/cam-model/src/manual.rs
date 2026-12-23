@@ -263,6 +263,7 @@ impl ManualNc {
                 feed: 0.0,
             }],
             findings,
+            control_profile: None,
         })
     }
 }
