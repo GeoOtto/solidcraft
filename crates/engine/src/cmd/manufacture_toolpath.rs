@@ -954,6 +954,9 @@ pub(crate) struct EdgeChains {
 /// below its height (mm).
 const CHAIN_PROBE: f64 = 1e-3;
 
+/// A body standing less than this over the edge of another (mm, under .001 in) is level with it.
+const CHAIN_HAIR: f64 = 0.02;
+
 /// How far either side, and a quarter of that above and below, [`edge_chains`] looks when the
 /// two sides read the same next to the edge (mm): an edge where a flat face runs smoothly into a
 /// radius has the same metal on both sides at first, and the radius falls away or rises further
@@ -1264,15 +1267,34 @@ pub(crate) fn edge_chains(
                     }
                 }
             }
-            // Another body stands against a stretch of the edge: the edge's own body says which side
-            // is out, and the tool is kept off the other body, so the rest of the edge is cut.
-            if left == right && !both_air {
+            // With more than one body, what the edge's own body alone says.
+            if solids.len() > 1 {
                 let (own_above, own_below) = (own(CHAIN_PROBE)?, own(-CHAIN_PROBE)?);
                 let (l, r) = (hits(&inner, &own_above, &own_below)?, hits(&outer, &own_above, &own_below)?);
-                let out = if r < l { &outer } else { &inner };
-                let free = out.iter().map(region_area).sum::<f64>() * 0.99;
-                if l != r && metal(out, above)? < free && metal(out, below)? < free {
-                    (left, right) = (l, r);
+                // Another body a hair higher than this one's top edge, as a STEP's welded parts
+                // are, is no wall to run along: the side it leaves is this body's own metal.
+                if ((left < right && r < l) || (right < left && l < r))
+                    && let Ok(above) = sections(z, CHAIN_HAIR, None)
+                {
+                    let (over_l, over_r) = (hits(&inner, &above, below)?, hits(&outer, &above, below)?);
+                    if over_l == over_r {
+                        (left, right) = (over_l, over_r);
+                    }
+                }
+                // Another body stands against a stretch of the edge: the edge's own body says which
+                // side is out, and the tool is kept off the other body, so the rest of the edge is
+                // cut. Room is looked for only at the level where its own body has metal on one side
+                // and none on the other: over a wall's foot, not in the base it stands on.
+                if left == right && l != r {
+                    let out = if r < l { &outer } else { &inner };
+                    let whole = out.iter().map(region_area).sum::<f64>();
+                    let mut room = false;
+                    for (own, all) in [(&own_above, above), (&own_below, below)] {
+                        room |= meets(&inner, own)? != meets(&outer, own)? && metal(out, all)? < 0.99 * whole;
+                    }
+                    if room {
+                        (left, right) = (l, r);
+                    }
                 }
             }
             if left == right {
