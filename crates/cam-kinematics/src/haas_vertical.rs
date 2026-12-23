@@ -41,16 +41,7 @@ fn linear(address: char, direction: [f64; 3], travel_mm: f64) -> Axis {
 /// whether it has a tool setter on its table (George, 2026-12-22: the VF-2SS, VM-6 and Super Mini
 /// Mill 2 do; the VF-9 and both VM-3s don't).
 #[allow(clippy::too_many_arguments)]
-fn vertical(
-    id: &str,
-    name: &str,
-    resource: &str,
-    travel_in: [f64; 3],
-    rpm: f64,
-    rapid_ipm: f64,
-    max_feed_ipm: f64,
-    tool_setter: bool,
-) -> Machine {
+fn vertical(id: &str, name: &str, resource: &str, travel_in: [f64; 3], rpm: f64, rapid_ipm: f64, max_feed_ipm: f64, tool_setter: bool) -> Machine {
     let [x, y, z] = travel_in.map(|t| t * INCH);
     Machine {
         id: id.into(),
