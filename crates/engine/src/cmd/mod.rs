@@ -318,6 +318,7 @@ mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub(crate) mod manufacture_ceiling;
+pub mod manufacture_clear_top;
 mod manufacture_feeds;
 mod manufacture_filing;
 pub mod manufacture_fixture_keepout;
