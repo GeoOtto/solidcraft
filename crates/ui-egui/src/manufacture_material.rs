@@ -131,13 +131,8 @@ pub fn read_answer(answer: &Value) -> (Vec<Entry>, Option<String>) {
         })
         .collect();
     let left_out = answer["problems"].as_array().map_or(0, Vec::len);
-    let note = if answer["found"] == false {
-        Some(tr!("ui.cam.material_no_file").to_string())
-    } else if left_out > 0 {
-        Some(tr!("ui.cam.material_left_out", n = &left_out.to_string()).to_string())
-    } else {
-        None
-    };
+    // A folder with no materials file is not a fault: the material is typed.
+    let note = (left_out > 0).then(|| tr!("ui.cam.material_left_out", n = &left_out.to_string()).to_string());
     (list, note)
 }
 
