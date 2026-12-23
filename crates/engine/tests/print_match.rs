@@ -1719,7 +1719,7 @@ fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
     assert_eq!(metric.units, solidcraft_cam_sheet::features::PrintUnits::Millimetres);
     let f = metric.features.iter().find(|f| u64::from(f.number) == number).unwrap();
     // 1.575 in is 40.005 mm, +.005 is 0.127 mm and -.002 is -0.0508 mm, on the block's 40 mm.
-    assert!(near(f.nominal, 40.005) && near(f.upper, 0.127) && near(f.lower, -0.0508) && near(f.model_value, 40.0), "{f:?}");
+    assert!(near(f.nominal, 40.005) && near(f.upper, 0.127) && near(f.lower, -0.0508) && near(f.model_value, 40.0) && f.places == Some(3), "{f:?}");
     assert!(metric.warnings.iter().any(|w| w.starts_with(&format!("F{number}: read in inches"))), "{:?}", metric.warnings);
 
     // Back in inches it is the print's own again.

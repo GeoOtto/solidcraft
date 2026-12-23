@@ -254,18 +254,25 @@ fn check_op(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// A row's lengths from the unit it was read in to the list's; angles stay degrees.
+/// The decimal places a length turned into the other unit is listed to, as the app shows sizes.
+const TURNED_PLACES_INCH: u32 = 4;
+const TURNED_PLACES_MM: u32 = 3;
+
+/// A row's lengths from the unit it was read in to the list's. An angle stays degrees, and the
+/// number of a note, a finish or a row of no known kind is no length.
 fn in_units(f: &mut Feature, from: PrintUnits, to: PrintUnits) {
     let scale = |u| if u == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
     let by = scale(from) / scale(to);
-    let gdt = f.gdt.as_mut().map(|g| &mut g.tolerance);
-    let lengths = [&mut f.nominal, &mut f.upper, &mut f.lower, &mut f.default_upper, &mut f.default_lower];
-    let lengths = lengths.into_iter().filter(|_| f.kind != FeatureKind::Angle);
-    for v in lengths.chain(gdt).flatten() {
+    if let Some(v) = f.gdt.as_mut().and_then(|g| g.tolerance.as_mut()) {
         *v = tidy(*v * by);
     }
-    // The places were the other unit's: as many as tell the same size.
-    f.places = f.places.map(|p| if to == PrintUnits::Inches { p + 1 } else { p.saturating_sub(1) });
+    if matches!(f.kind, FeatureKind::Angle | FeatureKind::Finish | FeatureKind::Note | FeatureKind::Other) {
+        return;
+    }
+    for v in [&mut f.nominal, &mut f.upper, &mut f.lower, &mut f.default_upper, &mut f.default_lower].into_iter().flatten() {
+        *v = tidy(*v * by);
+    }
+    f.places = f.places.map(|_| if to == PrintUnits::Inches { TURNED_PLACES_INCH } else { TURNED_PLACES_MM });
 }
 
 /// The list of one print as the model has it now.
@@ -433,4 +440,28 @@ fn write_file(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
         let _ = std::fs::remove_file(&scratch);
         io(e)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_length_turns_into_the_other_unit_and_an_angle_does_not() {
+        let feature = |kind: &str, nominal: f64, places: u32| -> Feature {
+            serde_json::from_value(serde_json::json!({
+                "number": 1, "kind": kind, "nominal_text": "", "nominal": nominal, "places": places, "upper": 0.5, "lower": -0.5,
+                "status": "confirmed", "source": "text"
+            }))
+            .expect("a feature")
+        };
+        let mut length = feature("linear", 40.0, 1);
+        in_units(&mut length, PrintUnits::Millimetres, PrintUnits::Inches);
+        assert_eq!((length.nominal, length.places, length.upper), (Some(1.574803), Some(4), Some(0.019685)));
+        for kind in ["angle", "note", "other"] {
+            let mut kept = feature(kind, 30.5, 1);
+            in_units(&mut kept, PrintUnits::Millimetres, PrintUnits::Inches);
+            assert_eq!(kept, feature(kind, 30.5, 1));
+        }
+    }
 }
