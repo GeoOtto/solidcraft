@@ -432,6 +432,7 @@ fn a_bore_and_a_trace_save_and_read_back() {
     }
     // The number All takes is read for the picked holes, whatever number is typed, and only holes
     // have the row.
+    bore.bore_passes = "100".into();
     refresh_bore_count(&app, &mut bore);
     assert_eq!(bore.bore_count.read.unwrap().all, None, "a 10 mm tool in the 8 mm hole");
     let mut small = end_mill();
@@ -1200,6 +1201,41 @@ fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() 
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!(back.strategy, StrategyChoice::Adaptive);
     assert_eq!((back.optimal_load.as_str(), back.heavy_bite), ("1.5 mm", 1));
+}
+
+#[test]
+fn an_adaptives_light_cuts_speed_up_until_unticked() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let floor = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    for choice in [StrategyChoice::Adaptive, StrategyChoice::Adaptive3d] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        assert!(form.speed_up_light_cuts, "on for a new operation");
+        form.geometry = floor.clone();
+        form.bottom = ".5".into();
+        form.cutting_feed = "80".into();
+        assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up, up to 1.5 x: 120 in/min");
+        form.cutting_feed = "?".into();
+        assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
+        form.cutting_feed = "80".into();
+        form.speed_up_light_cuts = false;
+        assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
+        assert!(!form.draft(&app.session.doc, &p).unwrap().1.speed_up_light_cuts, "the live toolpath follows the box");
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        let now = program(&mut app);
+        let mut back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
+        assert!(!back.speed_up_light_cuts, "kept when the operation is opened again");
+        back.speed_up_light_cuts = true;
+        let (id, params) = back.command(&app.session.doc).unwrap();
+        run(&mut app, id, params);
+        let now = program(&mut app);
+        assert!(OperationForm::edit(&app.session.doc, &now, &op).unwrap().speed_up_light_cuts);
+    }
+    let pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    assert!(!pocket.strategy.speeds_up_light_cuts(), "no such row on a pocket");
 }
 
 #[test]
@@ -2091,6 +2127,58 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     assert_eq!(form.lead_radius, "5 mm");
 }
 
+/// A new Face is saved with the shop's run-out and arc for the tool it has (Verify Vera); an
+/// operation saved before keeps what it has, and so does one made with no shop file.
+#[test]
+fn a_new_face_takes_the_shops_run_out_and_arc() {
+    const IN: f64 = 25.4;
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let new = || OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+    let ends = |form: &OperationForm| form.kind(doc).unwrap()["ends"].clone();
+    assert!(ends(&new()).is_null(), "no shop file: the strategy's own numbers");
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { face_run_out: 0.1 * IN, face_arc_of_diameter: 0.2, ..Default::default() };
+    let mut form = new().seeded(doc, &p, Some(shop));
+    // The job's 10 mm tool: half of it and .1 in past the stock, on an arc a fifth of it.
+    let saved = ends(&form);
+    let (extension, arc) = (saved["extension"].as_f64().unwrap(), saved["arc_radius"].as_f64().unwrap());
+    assert!((extension - (5.0 + 0.1 * IN)).abs() < 1e-9 && (arc - 2.0).abs() < 1e-9, "{saved}");
+    form.editing = Some("op-1".to_string());
+    assert!(ends(&form).is_null(), "a saved operation is left as it is");
+}
+
+/// Another tool on a saved Face keeps its run past the stock, not the old tool's distance
+/// (Verify Vera): a bigger cutter would come down with its edge over the stock.
+#[test]
+fn a_saved_face_keeps_its_run_out_when_the_tool_changes() {
+    let (mut app, setup) = job();
+    let mut big = end_mill();
+    (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [big]}));
+    let p = program(&mut app);
+    let mut kind = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).kind(&app.session.doc).unwrap();
+    // The job's 10 mm tool, 2 mm past the stock on an arc of a fifth of it.
+    kind["ends"] = json!({"extension": 7.0, "arc_radius": 2.0});
+    let tool = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face).tool;
+    let new = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    app.run("cam.operation.create", new).unwrap();
+    let p = program(&mut app);
+    let op = p["setups"][0]["operations"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let doc = &app.session.doc;
+    let mut form = OperationForm::edit(doc, &p, &op).unwrap();
+    let ends = |form: &OperationForm| {
+        let ends = form.kind(doc).unwrap()["ends"].clone();
+        (ends["extension"].as_f64().unwrap(), ends["arc_radius"].as_f64().unwrap())
+    };
+    assert_eq!(ends(&form), (7.0, 2.0));
+    form.tool = "em50".to_string();
+    let (extension, arc) = ends(&form);
+    assert!((extension - 27.0).abs() < 1e-9 && (arc - 10.0).abs() < 1e-9, "{extension} {arc}");
+    form.tool = tool;
+    assert_eq!(ends(&form), (7.0, 2.0), "and back");
+}
+
 /// Lean forms (plan #398, Verify Vera): the tool orientation waits in the More fold on a 3-axis
 /// machine, and stays on the form on a machine that can tilt, with no machine named, or for an
 /// operation already on a face.
@@ -2471,6 +2559,67 @@ fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
     saved.shop_feeds = held;
     saved.take_shop(doc);
     assert_eq!((saved.spindle_rpm.clone(), saved.stepdown.clone()), before, "a saved operation keeps its own");
+}
+
+/// A spindle speed typed on the form moves the feeds the form filled, so the chip stays the same
+/// (half the speed at the full feed is twice the chip), says so, and goes back with the speed. A
+/// feed the person typed stays.
+#[test]
+fn a_typed_speed_moves_the_feeds_nobody_typed() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, ShopField, read_once, why_text};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    let mut held = Held::default();
+    read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool);
+    let value = |field: &str, v: f64| json!({"field": field, "value": v, "from": {"kind": "shop_row"}});
+    held.set_answer(ShopFeeds::read(&json!({"values": [value("spindle_rpm", 8000.0), value("cutting_feed", 1500.0), value("plunge_feed", 600.0)]})));
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    form.shop_feeds = held;
+    form.take_shop(doc);
+    form.follow_speed(doc);
+    // Typed a digit at a time, the feeds never drift.
+    for typed in ["3", "33", "333", "3333", "", "4000"] {
+        form.spindle_rpm = typed.into();
+        form.follow_speed(doc);
+    }
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("750", "300"));
+    let (moved, shown) = form.shop_value(doc, ShopField::CuttingFeed).unwrap();
+    assert!(form.holds_shop(doc, ShopField::CuttingFeed, &shown), "still the shop's, for this speed: {shown}");
+    assert!(why_text(doc, &moved).contains(&tr!("ui.cam_shop_feeds_moved", rpm = "4000").to_string()));
+    form.plunge_feed = "123".into();
+    form.spindle_rpm = "8000".into();
+    form.follow_speed(doc);
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("1500", "123"));
+    let (own, _) = form.shop_value(doc, ShopField::CuttingFeed).unwrap();
+    assert!(!why_text(doc, &own).contains("8000"));
+}
+
+/// A tap's program feeds one pitch a turn: another feed typed is said not to be used, and a tap
+/// with no pitch asks for one.
+#[test]
+fn a_tap_says_when_its_feed_is_not_its_pitch() {
+    crate::i18n::install();
+    let (mut app, setup) = job();
+    let tap = |id: &str, number: u32, pitch: Option<f64>| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["thread_pitch"]) = (json!(id), json!(number), json!("tap"), json!(pitch));
+        t
+    };
+    run(&mut app, "cam.tools.add", json!({"tools": [tap("tap", 7, Some(1.25)), tap("bare", 8, None)]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Drill);
+    form.cycle = CYCLES.iter().position(|c| *c == "tap").unwrap();
+    form.tool = "tap".into();
+    (form.spindle_rpm, form.plunge_feed) = ("400".into(), "500".into());
+    assert_eq!(form.tap_feed_note(doc), None);
+    form.plunge_feed = "900".into();
+    let said = form.tap_feed_note(doc).unwrap();
+    assert!(said.contains("500"), "{said}");
+    form.tool = "bare".into();
+    assert_eq!(form.tap_feed_note(doc).as_deref(), Some(tr!("ui.cam_op_tap_no_pitch")));
 }
 
 /// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's

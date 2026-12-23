@@ -740,3 +740,29 @@ fn a_tool_renumbered_without_its_length_offset_is_posted_with_a_red_line() {
     t[0].length_offset = 9;
     assert!(run(&t).1.is_empty() && run(&tools()).1.is_empty());
 }
+
+#[test]
+fn g17_is_back_before_anything_that_follows_an_upright_arc_on_the_mazak() {
+    use solidcraft_cam_model::ManualAction;
+    let hole = |c| cycle(p(1.0, 1.0, 0.0), c, 0.5, 0.1, 10.0);
+    let paths = [
+        upright("Round A"),
+        path("Drill", "drill", 3000.0, vec![hole(DrillCycle::Drill { dwell_s: 0.0 })]),
+        upright("Round B"),
+        path("Tap", "tap", 500.0, vec![hole(DrillCycle::Tap { rigid: true })]),
+    ];
+    let (text, warnings) = posted(&mill(), &paths, PostOptions::default(), None);
+    assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
+    assert_order(&text, &["(ROUND A)", "G18 G03", "T2 ", "(DRILL)", "G17", "G43", "G98 G81"]);
+    assert_order(&text, &["(ROUND B)", "G18 G03", "T3 ", "(TAP)", "G17", "G43", "G98 G84"]);
+    assert_eq!(g17s(&text), 2, "{text}");
+    // Inside one operation.
+    let mut moves = upright("x").moves;
+    moves.push(hole(DrillCycle::Drill { dwell_s: 0.0 }));
+    let (text, _) = posted(&mill(), &[path("Mixed", "em", 5000.0, moves)], PostOptions::default(), None);
+    assert_order(&text, &["G18 G03", "G17", "G98 G81"]);
+    // Typed lines run in G17, and the arc after the safe-start line writes its plane again.
+    let typed = manual_nc("Typed", ManualAction::PassThrough { lines: vec!["G00 X1.".into()] });
+    let (text, _) = posted(&mill(), &[upright("Round A"), typed, upright("Round B")], PostOptions::default(), None);
+    assert_order(&text, &["G18 G03", "G17", "(MANUAL NC", "G00 X1.", "G00 G17 G40", "G18 G03"]);
+}

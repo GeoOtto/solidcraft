@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::manufacture_casting::{casting_changes, short_of_part};
 use solidcraft_engine::doc::expr::Kind;
+use solidcraft_engine::kernel::query::Query;
+use solidcraft_engine::kernel::{FaceSurface, face_surface};
 use solidcraft_engine::schema::manufacture_casting::{CastingChange, ShortFace};
 
 use crate::SolveApp;
@@ -62,6 +64,8 @@ pub struct CastingFields {
     pub changes: Vec<CastingChange>,
     /// Where the part stands out of the casting.
     pub short: Vec<ShortFace>,
+    /// Whether a copy could not be held against the part.
+    pub unchecked: bool,
     /// The design revision `changes` was read at.
     read_at: Option<u64>,
     pub notes: Vec<String>,
@@ -231,18 +235,36 @@ pub(crate) fn tick(app: &mut SolveApp) {
 }
 
 fn set_visible(app: &mut SolveApp, bodies: &[String], visible: bool) {
-    let bodies: Vec<&String> = bodies.iter().filter(|b| app.session.body_visible(b) != visible).collect();
+    // A body gone since (its copy was undone, another design opened) has nothing to show or hide.
+    let here = |b: &str| app.session.model.state().body(b).is_some();
+    let bodies: Vec<&String> = bodies.iter().filter(|b| here(b) && app.session.body_visible(b) != visible).collect();
     if !bodies.is_empty() {
-        // A body gone since (its copy was undone) has nothing to show or hide.
         let _ = app.run("browser.visibility", json!({ "items": bodies, "visible": visible }));
     }
+}
+
+/// The hole or boss whose rim was clicked: a click on a small hole mostly lands on its edge.
+fn rim_of(app: &SolveApp, clicked: &Sel) -> Option<Sel> {
+    let Sel::Edge { body, index, point } = clicked else { return None };
+    let st = app.session.model.state();
+    let b = &st.body(body)?.body;
+    let topology = Query::of(b);
+    if topology.edge_is_line(*index) {
+        return None;
+    }
+    let round = |i: &usize| matches!(face_surface(b, *i), Some(FaceSurface::Cylinder { .. }));
+    let face = topology.edge_faces(*index).into_iter().find(round)?;
+    Some(Sel::Face { body: body.clone(), index: face, point: *point })
 }
 
 /// A click in the view while a tool here is on: taken by it, and the selection cleared so the
 /// click does nothing else.
 pub(crate) fn take_click(app: &mut SolveApp, ctx: &egui::Context, f: &mut CastingFields) {
     let Some(tool) = f.tool else { return };
-    let clicked = app.session.selection.first().cloned();
+    let mut clicked = app.session.selection.first().cloned();
+    if let Some(round) = clicked.as_ref().and_then(|c| rim_of(app, c)) {
+        clicked = Some(round);
+    }
     let Some(Sel::Face { body, index, .. }) = clicked.clone() else { return };
     if clicked == f.lit {
         return;
@@ -389,6 +411,11 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
 
 /// Where the casting measures short of the finished part, in orange: nothing to machine there.
 fn short_rows(app: &SolveApp, ui: &mut egui::Ui, f: &CastingFields) {
+    if f.unchecked {
+        let t = solidcraft_theme::Tokens::get();
+        let line = tr!("ui.cam.casting_short_unchecked").to_string();
+        ui.add(egui::Label::new(egui::RichText::new(line).size(t.font_small).color(t.warning)).wrap());
+    }
     let doc = &app.session.doc;
     let mut said: Vec<String> = Vec::new();
     for s in &f.short {
@@ -422,7 +449,8 @@ fn refresh(app: &SolveApp, f: &mut CastingFields) {
     f.copies.retain(|c| st.body(c).is_some());
     drop(st);
     f.changes = casting_changes(&app.session, &f.copies).changes;
-    f.short = short_of_part(&app.session, &f.copies);
+    let (short, unchecked) = short_of_part(&app.session, &f.copies);
+    (f.short, f.unchecked) = (short, !unchecked.is_empty());
     // A face picked before the change may be gone or somewhere else.
     if f.copies.is_empty() {
         f.arm(None);

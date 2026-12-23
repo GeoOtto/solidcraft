@@ -386,6 +386,7 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
 /// Contour passes along every open chain of `chains`: `stepovers` roughing passes `stepover`
 /// apart, then `finish_passes` `finish_stepover` apart, at every depth of `passes`, the tool
 /// lifting between passes. Among fixtures (`keep`) each pass is cut where it is clear of them.
+/// An edge the tool does not fit beside is left out in red; no moves where that is all of them.
 #[allow(clippy::too_many_arguments)]
 pub fn open_chain_passes<K: Regions>(
     kernel: &K,
@@ -444,17 +445,33 @@ pub fn open_chain_passes<K: Regions>(
             notes.extend(first_notes);
             continue;
         }
-        for (k, &left) in rough.iter().enumerate() {
-            // The run-out notes are the same on every pass: kept from the first.
-            let into = if k == 0 { &mut first_notes } else { &mut Vec::new() };
-            rough_paths.push(chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, into)?);
+        // The run-out notes are the same on every pass: kept from the first.
+        let mut along = |left: &f64, first: bool| {
+            let into = if first { &mut first_notes } else { &mut Vec::new() };
+            chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, into)
+        };
+        let roughs = rough.iter().enumerate().map(|(k, left)| along(left, k == 0)).collect::<Result<Vec<_>, _>>();
+        let both = roughs.and_then(|r| Ok((r, finish.iter().map(|left| along(left, false)).collect::<Result<Vec<_>, _>>()?)));
+        match both {
+            Ok((roughs, finishes)) => {
+                rough_paths.extend(roughs);
+                finish_paths.extend(finishes);
+                notes.extend(first_notes);
+            }
+            // One edge the tool has no room beside is said, and the rest still cut.
+            Err(ToolpathError::ToolDoesNotFit) => {
+                let p = oc.chain.first().map(|s| s.start()).unwrap_or_default();
+                let why = "A picked edge was left out: the tool does not fit beside it".to_string();
+                notes.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+            }
+            Err(e) => return Err(e),
         }
-        for &left in &finish {
-            finish_paths.push(chain_path(kernel, oc, cutter.radius + left, cutter.radius, run, stop, &mut Vec::new())?);
-        }
-        notes.extend(first_notes);
     }
-    let fences = levels.iter().map(|&z| keep.map(|k| k.at(kernel, z)).transpose()).collect::<Result<Vec<_>, _>>()?;
+    if rough_paths.is_empty() {
+        return Ok((Vec::new(), notes));
+    }
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut path = Path::new(*feeds);
     let mut findings = notes;
     let last = levels.len();
@@ -467,7 +484,7 @@ pub fn open_chain_passes<K: Regions>(
         stop.check()?;
         let segs = &cp.segs[..];
         let runs: Vec<clip::Run> = match fence {
-            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f)?,
+            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f, stop)?,
             _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None, air: false, blocked_from: None }],
         };
         for r in runs {

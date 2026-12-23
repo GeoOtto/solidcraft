@@ -67,6 +67,11 @@ pub trait Fixtures {
     fn avoid(&self) -> FixtureAvoid {
         FixtureAvoid::DEFAULT
     }
+    /// The fixtures the operation ignores, as [`Fixtures`] of their own (their `unchecked`: those
+    /// that could not be read): cuts are not kept off them, links still go over or past them.
+    fn ignored(&self) -> Option<&dyn Fixtures> {
+        None
+    }
     /// The setup's other part bodies (not the ones the operation's picks are on), kept off with
     /// the fixtures but by [`Fixtures::part_stock`] instead of the avoid distances: a part body
     /// may stand against the picked one, so only a cut into it is left out.
@@ -77,6 +82,11 @@ pub trait Fixtures {
     /// ([`OwnSection`]).
     fn own_part(&self) -> &[OwnSection] {
         &[]
+    }
+    /// How far past the picked part's own walls the operation cuts on purpose (mm, 0 or less:
+    /// negative stock to leave).
+    fn past_own_part(&self) -> f64 {
+        0.0
     }
     /// The radial stock the operation leaves, left on the other part bodies too (mm).
     fn part_stock(&self) -> f64 {
@@ -175,11 +185,17 @@ impl Fixtures for Surroundings<'_> {
     fn avoid(&self) -> FixtureAvoid {
         self.fixtures.map_or(FixtureAvoid::DEFAULT, |f| f.avoid())
     }
+    fn ignored(&self) -> Option<&dyn Fixtures> {
+        self.fixtures.and_then(|f| f.ignored())
+    }
     fn parts(&self) -> &[Obstacle] {
         self.parts
     }
     fn own_part(&self) -> &[OwnSection] {
         self.own
+    }
+    fn past_own_part(&self) -> f64 {
+        if self.stock.is_finite() { self.stock.min(0.0) } else { 0.0 }
     }
     fn part_stock(&self) -> f64 {
         if self.stock.is_finite() { self.stock.max(0.0) } else { 0.0 }
@@ -187,11 +203,14 @@ impl Fixtures for Surroundings<'_> {
 }
 
 /// The height every link and rapid must stay at or above: over the tallest fixture by the axial
-/// avoid distance, and over the highest other part body by [`PART_CLEAR_OVER`].
+/// avoid distance, the ones the operation ignores included, and over the highest other part body
+/// by [`PART_CLEAR_OVER`].
 fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
     let over = fixtures.top().filter(|t| t.is_finite()).map(|t| t + avoid_of(fixtures).axial);
     let parts = fixtures.parts().iter().map(|o| o.top + PART_CLEAR_OVER).filter(|t| t.is_finite());
-    over.into_iter().chain(parts).reduce(f64::max)
+    // Those the operation ignores too: its cuts are not kept off them, its links go over them.
+    let ignored = fixtures.ignored().and_then(clear_height);
+    over.into_iter().chain(parts).chain(ignored).reduce(f64::max)
 }
 
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
@@ -427,7 +446,7 @@ impl<'a> KeepOut<'a> {
         // The material by how far it is grown, so alike radii are grown once.
         let mut by_radius: Vec<(&str, f64, Vec<Region2>)> = Vec::new();
         // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
-        let past = self.fixtures.part_stock().min(0.0);
+        let past = self.fixtures.past_own_part();
         // The edges a chamfer's cut is at: the lowest at or over its tip.
         let own = self.fixtures.own_part();
         let at = own.iter().filter_map(|s| s.over).filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min);

@@ -7,7 +7,7 @@ use std::path::Path;
 use solidcraft_cam_fixture::StockBox;
 
 use super::manufacture_fixture_solids::{Unchecked, solids_of};
-use solidcraft_doc::manufacture::model::{Setup, Wcs};
+use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Wcs};
 
 /// The most triangles [`shown_fixtures`] gives, so a detailed vise model can't stall the view.
 pub const MAX_SHOWN_TRIANGLES: usize = 1_500_000;
@@ -24,6 +24,8 @@ pub struct ShownFixtures {
     pub to_design: [[f64; 4]; 4],
     /// Fixtures with nothing to draw (no library folder, a missing or changed model), and why.
     pub unchecked: Vec<Unchecked>,
+    /// What to know about soft jaws cut to the part.
+    pub soft_jaws: Vec<SetupFinding>,
     /// Only part of the workholding is in `meshes`: the models had more than
     /// [`MAX_SHOWN_TRIANGLES`] triangles, a body would not mesh, or the work was cancelled. The
     /// view says so, so a part drawing never reads as all.
@@ -44,9 +46,32 @@ pub fn wcs_to_design(w: &Wcs) -> [[f64; 4]; 4] {
 /// # Errors
 /// The placement's refusal, in words.
 pub fn shown_fixtures(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Result<ShownFixtures, String> {
-    let solids = solids_of(setup, folder, stock_box, cancel, true)?;
+    shown_with_part(setup, &super::manufacture_soft_jaws::Held::default(), folder, stock_box, cancel)
+}
+
+/// [`shown_fixtures`], soft jaws told to be cut to the part shown cut. `held` is what
+/// they hold ([`super::manufacture_soft_jaws::held`]).
+///
+/// # Errors
+/// The placement's refusal, in words.
+pub fn shown_with_part(
+    setup: &Setup,
+    held: &super::manufacture_soft_jaws::Held,
+    folder: Option<&Path>,
+    stock_box: Option<StockBox>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<ShownFixtures, String> {
+    let mut solids = solids_of(setup, folder, stock_box, cancel, true)?;
+    let cut = super::manufacture_soft_jaws::cut_to_part(&mut solids, setup, held, cancel);
     let to_design = wcs_to_design(&setup.wcs);
-    let mut out = ShownFixtures { meshes: Vec::new(), boxes: Vec::new(), to_design, unchecked: solids.unchecked.clone(), cut_short: false };
+    let mut out = ShownFixtures {
+        meshes: Vec::new(),
+        boxes: Vec::new(),
+        to_design,
+        unchecked: solids.unchecked.clone(),
+        soft_jaws: cut.findings,
+        cut_short: false,
+    };
     let mut triangles = 0;
     for s in &solids.solids {
         if cancel() {

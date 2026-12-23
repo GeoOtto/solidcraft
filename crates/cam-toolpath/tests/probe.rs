@@ -708,6 +708,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         turn: QuarterTurn::R0,
         on: None,
         parallels: None,
+        cut: None,
     };
     let mut held = probe_setup();
     held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None }];

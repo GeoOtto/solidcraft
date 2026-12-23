@@ -13,6 +13,7 @@ use solidcraft_cam_surface::trim::TrimPiece;
 use solidcraft_cam_surface::{Box3, Frame, Part, Part3d, Stack, Stop, SurfaceError, path, waterline};
 use solidcraft_kernel::BoolOp;
 use solidcraft_kernel_api::record::Vec3;
+use solidcraft_math::prelude::*;
 
 const TOL: f64 = 0.01;
 
@@ -648,6 +649,60 @@ fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
     assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
 }
 
+/// A holder that keeps the tool off every picked face is named though no pass is left to say it
+/// with: a deep slot's floor under Parallel. A pass held off a face that was not picked says
+/// nothing (Vera, 2026-12-23).
+#[test]
+fn a_holder_that_keeps_every_pass_off_the_picked_faces_is_named() {
+    use solidcraft_cam_model::{CutDirection, FindingKind, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -30.0), Vec3::new(40.0, 40.0, 0.0)));
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -8.0, -25.0), Vec3::new(30.0, 8.0, 5.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &slot, BoolOp::Cut)).unwrap();
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let only = |keep: &dyn Fn(&[f64; 3], &[f64; 3]) -> bool| {
+        let mut some = whole.clone();
+        some.patches.retain(|p| keep(&p.bounds.min, &p.bounds.max));
+        assert!(!some.patches.is_empty());
+        some
+    };
+    let floor = only(&|lo, hi| (lo[2] + 25.0).abs() < 1e-6 && (hi[2] + 25.0).abs() < 1e-6);
+    let faceted = facets_of(&body, 0.001, 0);
+    // The holder, 24 across and 12 above the tip, does not go into the slot, 16 wide.
+    let mut t = tool(ToolKind::BallEndMill, 6.0, 3.0);
+    t.holder = Some(Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 24.0, upper_diameter: 24.0 }],
+    });
+    t.body_length = 12.0;
+    let stack = Stack::of(&t, 0.0).unwrap();
+    let set = Parallel {
+        stepover: 2.0,
+        angle: 0.0,
+        floor: -30.0,
+        tolerance: TOL,
+        link_z: 10.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+    };
+    let region = solidcraft_cam_surface::silhouette::outline(&floor, 3.0 + 0.02, Stop::NEVER).unwrap();
+    let says = |got: &solidcraft_cam_surface::parallel::Planned| got.findings.iter().any(|f| matches!(f.kind, FindingKind::HolderLimited { .. }));
+    let got = parallel(&Picked { whole: &faceted, picked: &floor }, &stack, &region, &set, Stop::NEVER).unwrap();
+    assert!(!got.moves.iter().any(|m| m.kind == MoveKind::Linear), "the holder keeps every pass off the floor: {:?}", got.moves);
+    assert!(says(&got), "{:?}", got.findings);
+    // The top picked instead: over the slot the same tool is held up, and that is not the top's.
+    let top = only(&|lo, hi| lo[2].abs() < 1e-6 && hi[2].abs() < 1e-6);
+    // (The passes keep clear of the slot's rim, which is the top's own edge.)
+    let middle = vec![vec![[-20.0, -4.0], [20.0, -4.0], [20.0, 4.0], [-20.0, 4.0]]];
+    let got = parallel(&Picked { whole: &faceted, picked: &top }, &stack, &middle, &set, Stop::NEVER).unwrap();
+    assert!(!says(&got), "{:?}", got.findings);
+}
+
 /// The steepest place of each face of a block, seen straight and from a frame tipped 10 degrees.
 #[test]
 fn the_steepest_place_of_faces_is_their_angle_from_level() {
@@ -666,7 +721,7 @@ fn the_steepest_place_of_faces_is_their_angle_from_level() {
     };
     // The block's top and bottom and the hole's floor lie flat; four sides and the bore stand up.
     assert_eq!(steepest(&Frame::IDENTITY), [0.0, 0.0, 0.0, 90.0, 90.0, 90.0, 90.0, 90.0]);
-    let (s, c) = 10f64.to_radians().sin_cos();
+    let (s, c) = 10f64.to_radians().det_sin_cos();
     let tipped = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c]).unwrap();
     let tipped = steepest(&tipped);
     assert_eq!(tipped[..5], [10.0, 10.0, 10.0, 80.0, 80.0], "{tipped:?}");
@@ -1294,7 +1349,7 @@ fn area_and_length(loops: &[Vec<[f64; 2]>]) -> (f64, f64) {
     let area = loops.iter().map(|lp| signed_area2(lp)).sum::<f64>() / 2.0;
     let length = loops
         .iter()
-        .map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>())
+        .map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).det_hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>())
         .sum();
     (area, length)
 }
@@ -1610,6 +1665,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
         smoothing: Some(0.005),
         edge_band: None,
         spiral: false,
+        wall_left: 0.0,
     };
     for (axis, value) in [(0, -0.5 * lx), (0, 0.5 * lx), (1, -0.5 * ly), (1, 0.5 * ly)] {
         let mut face = whole.clone();

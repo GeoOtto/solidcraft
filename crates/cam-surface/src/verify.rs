@@ -9,6 +9,7 @@
 use solidcraft_cam_model::{Move, MoveKind};
 
 use crate::search::MoveCheck;
+use crate::smooth::Proved;
 use crate::{search::Surface, Stack, Stop, SurfaceError};
 
 /// Checks `moves` from `start` (the tool's place before the first move, if known). `region`: the
@@ -20,6 +21,22 @@ pub fn verify(
     moves: &[Move],
     start: Option<[f64; 3]>,
     tolerance: f64,
+    stop: Stop,
+) -> Result<(), SurfaceError> {
+    verify_rest(part, stack, region, moves, start, tolerance, &Proved::at(tolerance), stop)
+}
+
+/// [`verify`], but the moves in `proved`, which the smoothing had proved with this part, tool,
+/// boundary and tolerance, are not worked out a second time; every other move is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_rest(
+    part: &dyn Surface,
+    stack: &Stack,
+    region: Option<&[Vec<[f64; 2]>]>,
+    moves: &[Move],
+    start: Option<[f64; 3]>,
+    tolerance: f64,
+    proved: &Proved,
     stop: Stop,
 ) -> Result<(), SurfaceError> {
     // Each move with where it starts: the moves are proved one by one, so on every core at once
@@ -46,6 +63,9 @@ pub fn verify(
         let unsafe_at = |why| SurfaceError::Unsafe { x: q[0], y: q[1], z: q[2], why };
         if let MoveKind::Arc { center, normal, ccw } = m.kind {
             let arc = solidcraft_cam_smooth::Arc { to: q, center, normal, ccw };
+            if proved.holds(p, q, Some(&arc), tolerance) {
+                return Ok(());
+            }
             if !crate::smooth::arc_clear(part, stack, region, p, &arc, tolerance, stop)? {
                 return Err(unsafe_at("an arc not proved clear of the surfaces or inside the boundary"));
             }
@@ -53,6 +73,9 @@ pub fn verify(
         }
         if !matches!(m.kind, MoveKind::Rapid | MoveKind::Linear) {
             return Err(unsafe_at("a move kind a 3D strategy does not make"));
+        }
+        if m.kind == MoveKind::Linear && proved.holds(p, q, None, tolerance) {
+            return Ok(());
         }
         // A move straight along the tool axis is clear when its lower end is: every piece of the
         // tool is open upward, so the tool anywhere above a placement lies inside it there.
@@ -75,4 +98,56 @@ pub fn verify(
         Ok(())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use solidcraft_cam_model::MoveRole;
+    use solidcraft_cam_smooth::{Arc, Guard};
+
+    use super::*;
+    use crate::facets::Facets;
+    use crate::smooth::SharedGuard;
+    use crate::stack::{Part, Piece};
+
+    const TOL: f64 = 0.01;
+
+    fn cut(kind: MoveKind, to: [f64; 3]) -> Move {
+        Move { role: MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0 }
+    }
+
+    /// Only the very move that was proved is passed over: one through the part is still found
+    /// when it was refused, never asked, a hair elsewhere, a rapid, an arc instead of a line, or
+    /// proved at another tolerance.
+    #[test]
+    fn the_last_check_passes_over_only_the_very_moves_already_proved() {
+        // A 20 mm square plate at Z0 under a 6 mm ball.
+        let (a, b, c, d) = ([0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]);
+        let plate = Facets::new(vec![([a, b, c], 0), ([a, c, d], 0)], 0.001).unwrap();
+        let ball = vec![Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes }];
+        let stack = Stack { pieces: ball.clone(), groups: vec![ball] };
+        let from = [5.0, 10.0, 0.5];
+        let through = [15.0, 10.0, -1.0];
+        let arc = Arc { to: [15.0, 10.0, 0.5], center: [10.0, 10.0, 0.5], normal: [0.0, 0.0, 1.0], ccw: true };
+        let proved = Proved::at(TOL);
+        let guard = SharedGuard { part: &plate, stack: &stack, region: None, proved: &proved, flag: None };
+        let rest =
+            |m: &Move, proved: &Proved, tol: f64| verify_rest(&plate, &stack, None, std::slice::from_ref(m), Some(from), tol, proved, Stop::NEVER);
+        // The fitter's own proofs: a clear line and arc are noted, a line through the plate isn't.
+        assert!(guard.line(from, [15.0, 10.0, 0.5]) && guard.arc(from, &arc) && !guard.line(from, through));
+        assert!(proved.holds(from, [15.0, 10.0, 0.5], None, TOL) && proved.holds(from, arc.to, Some(&arc), TOL));
+        assert!(rest(&cut(MoveKind::Linear, through), &proved, TOL).is_err());
+        // The move through the plate noted as if proved, to see what is passed over and what not.
+        let wrong = Proved::at(TOL);
+        wrong.keep(from, through, None);
+        assert!(rest(&cut(MoveKind::Linear, through), &wrong, TOL).is_ok());
+        assert!(rest(&cut(MoveKind::Linear, through), &wrong, 2.0 * TOL).is_err(), "another tolerance");
+        assert!(rest(&cut(MoveKind::Rapid, through), &wrong, TOL).is_err(), "a rapid");
+        let hair = [15.0, 10.0, -1.0 + f64::EPSILON];
+        assert!(rest(&cut(MoveKind::Linear, hair), &wrong, TOL).is_err(), "a hair elsewhere");
+        let low = Arc { to: [15.0, 10.0, -1.0], center: [10.0, 10.0, -1.0], normal: [0.0, 0.0, 1.0], ccw: true };
+        let curved = MoveKind::Arc { center: low.center, normal: low.normal, ccw: low.ccw };
+        assert!(rest(&cut(curved, low.to), &wrong, TOL).is_err(), "an arc between the same ends");
+        assert!(verify(&plate, &stack, None, &[cut(MoveKind::Linear, through)], Some(from), TOL, Stop::NEVER).is_err(), "the whole check");
+    }
 }

@@ -9,6 +9,7 @@
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
+use crate::Stop;
 use crate::grow::winding;
 
 /// `regions` grown by `d` exactly (without booleans), `None` when neither exact growth is sure.
@@ -16,7 +17,7 @@ pub(crate) fn grown(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
     if regions.is_empty() {
         return Some(Vec::new());
     }
-    crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d))
+    crate::grow::grow_exactly(regions, d).or_else(|| crate::dilate::grow_any(regions, d, Stop::NEVER))
 }
 
 /// `regions` shrunk by `d` exactly: the complement grown by `d`, complemented back. `None` when

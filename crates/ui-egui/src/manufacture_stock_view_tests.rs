@@ -24,7 +24,7 @@ fn the_stock_follows_the_operation_it_is_told_not_the_pick() {
     assert_eq!(target(&ctx).as_deref(), Some("op-9"));
     let shared = state(&ctx);
     if let Ok(mut st) = shared.lock() {
-        st.settling = Some(((1, 1, "op-9".to_string()), 0.0));
+        st.settling = Some(((1, 1, "op-9".to_string(), 1), 0.0));
     }
     assert_eq!(status(&ctx), Some(tr!("ui.cam.stock_working").to_string()));
     assert_eq!(crate::manufacture_toolpath_view::picked(&ctx), None);

@@ -26,7 +26,7 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
-    EdgeProfile, Engrave, EngraveContent, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate,
+    EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate,
     Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -113,6 +113,11 @@ impl StrategyChoice {
             StrategyChoice::SteepShallow => tr!("ui.cam_op_strategy_steep_shallow"),
             StrategyChoice::Contour3d => tr!("ui.cam_op_strategy_contour3d"),
         }
+    }
+
+    /// Whether its light cuts may run faster than the cutting feed (`speed_up_light_cuts`).
+    fn speeds_up_light_cuts(self) -> bool {
+        matches!(self, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d)
     }
 
     /// What the strategy cuts, picked from the model.
@@ -523,6 +528,10 @@ pub struct OperationForm {
     /// form shows them (Fern).
     pub chamfer_profile: EdgeProfile,
     pub chamfer_cusp: f64,
+    /// Face: the passes' run past the stock and the arcs at their ends, as the operation holds
+    /// them (`None`: worked out from the tool), and the diameter of the tool they were for.
+    pub face_ends: Option<FaceEnds>,
+    face_ends_tool: f64,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -570,6 +579,8 @@ pub struct OperationForm {
     /// it yet, so the form does not offer it.
     pub optimal_load: String,
     pub heavy_bite: usize,
+    /// 2D and 3D Adaptive: light cuts run faster than the cutting feed.
+    pub speed_up_light_cuts: bool,
     pub from_outside: bool,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
@@ -672,7 +683,21 @@ pub struct OperationForm {
     /// An operation opened as it was saved, its tool and type not changed yet: its numbers stay
     /// as they are, even one the table gave and would give differently now.
     pub(crate) shop_as_saved: bool,
+    /// What the feed boxes were at which speed, for [`OperationForm::follow_speed`].
+    speed_base: Option<SpeedBase>,
 }
+
+/// The feeds as the form filled them and the speed they go with, so a typed speed moves them
+/// from the same start each time and never from a rounded step on the way.
+#[derive(Clone, Debug)]
+struct SpeedBase {
+    rpm: f64,
+    /// Each feed: its value at `rpm`, and the text it was last shown as.
+    feeds: [Option<(f64, String)>; 2],
+}
+
+/// The feed boxes a typed speed moves.
+const FEEDS: [ShopField; 2] = [ShopField::CuttingFeed, ShopField::PlungeFeed];
 
 /// The heights the form filled in by itself, as text; `None` for one it never filled (an edited
 /// operation's saved heights are the person's).
@@ -904,6 +929,8 @@ impl OperationForm {
             tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
+            face_ends: None,
+            face_ends_tool: 0.0,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -917,6 +944,7 @@ impl OperationForm {
             sharp_corners: true,
             optimal_load: len(1.0),
             heavy_bite: 0,
+            speed_up_light_cuts: true,
             from_outside: false,
             rest: false,
             internal: true,
@@ -978,6 +1006,7 @@ impl OperationForm {
             shop_feeds: Default::default(),
             shop_filled: Default::default(),
             shop_as_saved: false,
+            speed_base: None,
         };
         form.filled = Filled {
             top: Some(form.top.clone()),
@@ -1051,6 +1080,22 @@ impl OperationForm {
         self
     }
 
+    /// The ends a new facing operation is saved with: the shop's run-out and arc for its tool,
+    /// worked out when it is saved so they follow a change of tool. `None` for a saved operation
+    /// (it keeps what it has) and with no shop file (the strategy's own numbers, the same ones).
+    fn new_face_ends(&self, doc: &Document) -> Option<FaceEnds> {
+        let shop = self.shop.as_ref().filter(|_| self.editing.is_none())?;
+        let tool = doc.manufacture.tool(&self.tool)?;
+        Some(FaceEnds::of(tool.diameter, shop.face_run_out, shop.face_arc_of_diameter))
+    }
+
+    /// The ends a facing operation is saved with: what it holds, keeping its run past the stock
+    /// and its share of an arc when the form's tool is another size, else [`Self::new_face_ends`].
+    fn saved_face_ends(&self, doc: &Document) -> Option<FaceEnds> {
+        let Some(ends) = self.face_ends else { return self.new_face_ends(doc) };
+        Some(doc.manufacture.tool(&self.tool).map_or(ends, |t| ends.for_another_tool(self.face_ends_tool, t.diameter)))
+    }
+
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
     fn lead_share(&self) -> f64 {
         self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
@@ -1074,6 +1119,7 @@ impl OperationForm {
         form.name = o.name.clone();
         form.tool = o.tool.clone();
 
+        form.speed_up_light_cuts = o.speed_up_light_cuts;
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
@@ -1091,6 +1137,7 @@ impl OperationForm {
             Some((choice, s)) => {
                 form.strategy = choice;
                 form.read_strategy(doc, s);
+                form.face_ends_tool = p.tool(&o.tool).map_or(0.0, |t| t.diameter);
             }
             None => {
                 form.kept_kind = Some(o.kind.clone());
@@ -1120,7 +1167,10 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes } => self.read_passes(doc, passes),
+            Strategy::Face { passes, ends } => {
+                self.face_ends = *ends;
+                self.read_passes(doc, passes);
+            }
             Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
@@ -1438,6 +1488,7 @@ impl OperationForm {
         self.shop_filled = ShopField::ALL.map(|f| Some(self.shop_text(f).clone()));
         self.shop_feeds = Default::default();
         self.shop_as_saved = false;
+        self.speed_base = None;
     }
 
     /// The box a table value goes in.
@@ -1469,13 +1520,61 @@ impl OperationForm {
 
     /// The table's value for a box, and its text as the box shows it.
     fn shop_value(&self, doc: &Document, field: ShopField) -> Option<(ShopValue, String)> {
-        let value = self.shop_feeds.answer()?.value(field)?.clone();
+        let mut value = self.shop_feeds.answer()?.value(field)?.clone();
+        // A feed goes with a speed: beside another speed it is offered for each turn the same.
+        if FEEDS.contains(&field)
+            && let Some(at) = self.shop_feeds.answer().and_then(|a| a.value(ShopField::Rpm)).map(|v| v.value)
+            && shown_rpm(at) != self.spindle_rpm.trim()
+            && let Some(rpm) = self.typed_rpm(doc)
+        {
+            value.value *= rpm / at;
+            value.why.moved_to = Some(shown_rpm(rpm));
+        }
         let shown = match field {
             ShopField::Rpm => shown_rpm(value.value),
             ShopField::CuttingFeed | ShopField::PlungeFeed => mm_per_min(doc, value.value),
             ShopField::Stepdown | ShopField::Stepover => length_input::shown(doc, value.value),
         };
         Some((value, shown))
+    }
+
+    /// The speed in the box, when it reads as one.
+    fn typed_rpm(&self, doc: &Document) -> Option<f64> {
+        length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless).ok().filter(|v| v.is_finite() && *v > 0.0)
+    }
+
+    /// A new speed moves the feeds nobody typed, so each turn feeds the same (Vera, 2026-12-23:
+    /// half the speed at the full feed is twice the chip). A typed feed stays, and so do an
+    /// engraving's and a probe's, which go with no speed.
+    pub(crate) fn follow_speed(&mut self, doc: &Document) {
+        if matches!(self.strategy, StrategyChoice::Engrave | StrategyChoice::Probe) {
+            return;
+        }
+        let Some(rpm) = self.typed_rpm(doc) else { return };
+        let mut base = self.speed_base.take().unwrap_or(SpeedBase { rpm, feeds: [None, None] });
+        for (slot, field) in base.feeds.iter_mut().zip(FEEDS) {
+            let at = ShopField::ALL.iter().position(|f| *f == field);
+            let last = at.and_then(|i| self.shop_filled.get(i)).and_then(Option::as_ref);
+            let text = self.shop_text(field).clone();
+            if last != Some(&text) {
+                *slot = None;
+                continue;
+            }
+            match slot {
+                Some((feed, shown)) if *shown == text => {
+                    // Also when the speed is back where it started: the box is at the last one's.
+                    let to = mm_per_min(doc, *feed * rpm / base.rpm);
+                    self.shop_text_mut(field).clone_from(&to);
+                    if let Some(last) = at.and_then(|i| self.shop_filled.get_mut(i)) {
+                        *last = Some(to.clone());
+                    }
+                    *shown = to;
+                }
+                // Filled since: it goes with the speed there now.
+                _ => *slot = eval_feed(doc, &text).ok().map(|feed| (feed * base.rpm / rpm, text)),
+            }
+        }
+        self.speed_base = Some(base);
     }
 
     /// Whether the box holds the table's value, however it is written (`.25` for `0.25 in`).
@@ -1531,6 +1630,7 @@ impl OperationForm {
                 self.use_shop(doc, field);
             }
         }
+        self.speed_base = None;
     }
 
     /// A new operation's name, the shop's way (George, 2026-12-06): the tool's code and what the
@@ -1650,6 +1750,7 @@ impl OperationForm {
             *slot = ours.then(|| self.shop_text(field).clone());
         }
         self.shop_filled = filled;
+        self.speed_base = None;
     }
 
     /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
@@ -1764,7 +1865,7 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()? },
+            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.saved_face_ends(doc) },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
@@ -2278,12 +2379,27 @@ impl OperationForm {
             None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
         };
         let o = v.as_object_mut()?;
-        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "kind", "name"] {
+        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "speed_up_light_cuts", "kind", "name"] {
             if let Some(x) = p.get(key) {
                 o.insert(key.into(), x.clone());
             }
         }
         serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
+    }
+
+    /// The light cuts tick box's words: with the fastest feed they reach while it is ticked and
+    /// the cutting feed reads.
+    fn light_cuts_text(&self, doc: &Document) -> String {
+        let up = solidcraft_engine::cmd::manufacture_toolpath::LIGHT_CUTS_UP_TO;
+        match eval_feed(doc, &self.cutting_feed) {
+            Ok(feed) if self.speed_up_light_cuts && feed.is_finite() && feed > 0.0 => {
+                let unit = length_input::unit(doc);
+                let shown = feed * up / if unit == "in" { 25.4 } else { 1.0 };
+                let shown = trim_number((shown * 10.0).round() / 10.0);
+                tr!("ui.cam_op_light_cuts_to", times = &trim_number(up), feed = &shown, unit = unit).to_string()
+            }
+            _ => tr!("ui.cam_op_light_cuts").to_string(),
+        }
     }
 
     /// What Save runs: [`OperationForm::command`], naming the boxes that still hold what the
@@ -2297,6 +2413,24 @@ impl OperationForm {
             p.insert("fill".into(), json!(fill));
         }
         Ok((id, p))
+    }
+
+    /// What to say beside a tap's feeds: the program feeds a tap one pitch a turn whatever is
+    /// typed, and a tap with no pitch at the feed typed.
+    fn tap_feed_note(&self, doc: &Document) -> Option<String> {
+        let tool = doc.manufacture.tool(&self.tool).filter(|t| t.kind == ToolKind::Tap)?;
+        if self.strategy != StrategyChoice::Drill || CYCLES.get(self.cycle) != Some(&"tap") {
+            return None;
+        }
+        let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) else {
+            return Some(tr!("ui.cam_op_tap_no_pitch").to_string());
+        };
+        let feed = pitch * self.typed_rpm(doc)?;
+        let typed = eval_feed(doc, &self.plunge_feed).ok()?;
+        ((typed - feed).abs() > 5e-3 * feed).then(|| {
+            let (shown, unit) = (mm_per_min(doc, feed), length_input::unit(doc));
+            tr!("ui.cam_op_tap_feed_is_pitch", feed = &format!("{shown} {unit}/min")).to_string()
+        })
     }
 
     /// The boxes the form filled from the table and nobody typed in since. A feed beside a typed
@@ -2354,6 +2488,11 @@ impl OperationForm {
             "coolant": coolant,
             "kind": kind,
         });
+        if self.strategy.speeds_up_light_cuts()
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("speed_up_light_cuts".into(), json!(self.speed_up_light_cuts));
+        }
         let name = self.name.trim();
         if !name.is_empty()
             && let Some(o) = p.as_object_mut()
@@ -2590,7 +2729,7 @@ pub(crate) fn named_thread(text: &str) -> Option<ScrewThread> {
         {
             return read.clone();
         }
-        let read = threads::read_thread(text).ok();
+        let read = threads::read_shop_thread(text).ok();
         *kept = Some((text.to_string(), read.clone()));
         read
     })
@@ -2895,7 +3034,7 @@ fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label: String) ->
         let size = ui.text_style_height(&egui::TextStyle::Body);
         let (icon, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         solidcraft_ui_kit::tint::icon(ui.painter(), icon.shrink(size * 0.15), crate::manufacture_window::tool_kind_icon(tool.kind), 1.0);
-        ui.selectable_label(selected, label)
+        ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), &label, selected)
     })
     .inner
 }
@@ -5039,13 +5178,22 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     if form.shop_feeds.reading() {
         ui_kit::status_line(ui, tr!("ui.cam_shop_feeds_reading"), ui_kit::StatusTone::Dim);
     }
+    form.follow_speed(doc);
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| shop_row(doc, ui, form, ShopField::Rpm, tr!("ui.cam_op_spindle"), ""));
+    form.follow_speed(doc);
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::CuttingFeed, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), "")
     });
+    if form.strategy.speeds_up_light_cuts() {
+        let text = form.light_cuts_text(doc);
+        tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| ui_kit::checkbox(ui, &text, &mut form.speed_up_light_cuts));
+    }
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), "")
     });
+    if let Some(why) = form.tap_feed_note(doc) {
+        ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
+    }
     let coolants = [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),

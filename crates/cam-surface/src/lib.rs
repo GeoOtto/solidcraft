@@ -26,6 +26,7 @@ pub mod cusp;
 mod error;
 pub mod facets;
 pub mod flow;
+pub mod hop;
 pub mod outline;
 pub mod parallel;
 pub mod part;

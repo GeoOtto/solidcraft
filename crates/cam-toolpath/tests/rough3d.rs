@@ -10,8 +10,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d, Rough3dError,
-    WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside, Rough3d,
+    Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -1278,6 +1278,92 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for Jaws {
     }
 }
 
+/// No fixture to keep the cuts off, but one the operation ignores, and one not read when `unread`.
+struct Ignoring {
+    ignored: Jaws,
+    unread: bool,
+}
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Ignoring {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(Vec::new())
+    }
+    fn top(&self) -> Option<f64> {
+        None
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        if self.unread { vec![("clamp".to_string(), "its model is missing".to_string())] } else { Vec::new() }
+    }
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn ignored(&self) -> Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures> {
+        Some(&self.ignored)
+    }
+}
+
+/// A hop that stays low goes up to the link height where it would come near a fixture the
+/// operation ignores, and always when a fixture could not be read (Verify Vera, 2026-12-23).
+#[test]
+fn a_low_hop_goes_over_a_fixture_the_passes_are_not_kept_off() {
+    use solidcraft_cam_model::{Move, MoveRole};
+    let tool = flat_tool(10.0);
+    let hop = |to: [f64; 3]| Move { role: MoveRole::Link, ..Move::rapid(to) };
+    // Two hops at z 8: one 60 across the jaw (y -40 to -25), one clear of it.
+    let moves = vec![
+        Move::rapid([0.0, 0.0, 20.0]),
+        Move::linear([0.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        hop([0.0, 0.0, 8.0]),
+        hop([5.0, 0.0, 8.0]),
+        Move::linear([5.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        hop([5.0, 0.0, 8.0]),
+        hop([5.0, -60.0, 8.0]),
+        Move::linear([5.0, -60.0, 5.0], 300.0, MoveRole::Plunge),
+    ];
+    let low = |unread: bool, jaws: Vec<([f64; 3], [f64; 3])>| {
+        let f = Ignoring { ignored: Jaws(jaws), unread };
+        let got = solidcraft_cam_toolpath::keep_clear::raise_low_hops(&K, &f, &tool, moves.clone(), 15.0).unwrap();
+        // Same cuts, and what is taken up is no link to be fed.
+        assert_eq!(got.iter().filter(|m| m.role == MoveRole::Plunge).count(), 3);
+        let across = |w: &&[Move]| (w[0].to[0] - w[1].to[0]).hypot(w[0].to[1] - w[1].to[1]) > 1e-9;
+        got.windows(2).filter(across).map(|w| (w[0].to[2].min(w[1].to[2]), w[1].role == MoveRole::Link)).collect::<Vec<_>>()
+    };
+    let jaw = || vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0])];
+    assert_eq!(low(false, jaw()), [(8.0, true), (15.0, false)]);
+    assert_eq!(low(true, jaw()), [(15.0, false), (15.0, false)]);
+    assert_eq!(low(false, Vec::new()), [(8.0, true), (8.0, true)]);
+}
+
+/// The link height goes over a fixture the operation ignores by the axial avoid distance, as over
+/// one it is kept off; the passes' depths stay (Verify Vera, 2026-12-23).
+#[test]
+fn links_go_over_a_fixture_the_operation_ignores() {
+    use solidcraft_cam_toolpath::fixtures::KeepOut;
+    let f = Ignoring { ignored: Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 60.0])]), unread: false };
+    let over = 60.0 + solidcraft_cam_model::FixtureAvoid::DEFAULT.axial;
+    assert!((KeepOut::clearance_over(&f, 15.0) - over).abs() < 1e-9);
+    assert!((KeepOut::clearance_over(&f, over + 5.0) - (over + 5.0)).abs() < 1e-9);
+    let passes = solidcraft_cam_model::Passes {
+        top: 0.0,
+        bottom: -10.0,
+        stepdown: 5.0,
+        stepover: 2.0,
+        radial_stock_to_leave: 0.0,
+        axial_stock_to_leave: 0.0,
+        clearance_height: 25.0,
+        retract_height: 15.0,
+        ramp_angle: None,
+        lead_radius: 0.0,
+        helix_diameter: None,
+        feed_height: None,
+        height_refs: None,
+        leads: None,
+    };
+    let lifted = KeepOut::lift(&f, &passes);
+    assert!((lifted.retract_height - over).abs() < 1e-9 && lifted.clearance_height >= over - 1e-9);
+    assert_eq!((lifted.top, lifted.bottom, lifted.stepdown), (passes.top, passes.bottom, passes.stepdown));
+}
+
 #[test]
 fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
     // The open-level stock (50 x 50, top 16) held by jaws on its -Y and +Y sides up to z 10: the
@@ -1369,6 +1455,25 @@ fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_the
     // The plunge (15) and both ends of the low pass.
     assert_eq!(blocked.len(), 1, "{findings:?}");
     assert!((blocked[0].1 - (15.0 + 2.0 * (30.0 - edge))).abs() < 1e-6, "{blocked:?}");
+
+    // A low hop across a jaw between two passes goes over it instead, and with no cutting taken
+    // away nothing is said.
+    let hop = vec![
+        Move::rapid([0.0, 0.0, 20.0]),
+        Move::linear([0.0, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        Move::rapid([0.0, 0.0, 8.0]),
+        Move::rapid([0.0, -60.0, 8.0]),
+        Move::linear([0.0, -60.0, 5.0], 300.0, MoveRole::Plunge),
+    ];
+    let (kept, findings) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, hop, 15.0, 2.0, 300.0).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    for w in kept.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        assert!(
+            a[2].min(b[2]) >= 10.0 + avoid.axial || a[1].min(b[1]) >= -edge - 1e-6 || a[1].max(b[1]) <= -40.0 - 5.0,
+            "{a:?} to {b:?} crosses the jaw"
+        );
+    }
 }
 
 #[test]
@@ -1695,4 +1800,61 @@ fn samples(from: [f64; 3], m: &solidcraft_cam_model::Move, step: f64) -> Vec<[f6
             [q.x, q.y, from[2] + t * (m.to[2] - from[2])]
         })
         .collect()
+}
+
+/// A side load over the tool's radius (George's .600 in on a .75 in tool is 1.6 of it) clears every
+/// level as far as a light one does: no post of stock is left where passes meet. Both entered from
+/// outside the stock and down a ramp in it.
+#[test]
+fn a_heavy_side_load_clears_every_level_like_a_light_one() {
+    const CELL: f64 = 0.4;
+    let stock = BoxStock { half: 30.0, top: 16.0 };
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, SPHERE));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 10.0)));
+    let (dome, boss) = (facets_of(&[&sphere, &plate], 0.0125), facets_of(&[&block, &plate], 0.0125));
+    let run = |part: &solidcraft_cam_surface::facets::Facets, load: f64, outside: bool| {
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let s = Rough3d { style: FrontStyle::Sharp, ae: load * 5.0, ..settings() };
+        let outside = outside.then_some(Outside { stock: &stock as &dyn Remaining, fixtures: None, past_boundary: true });
+        let got = match rough_outside(&K, part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, None, None, outside) {
+            Ok(g) => g.moves,
+            Err(e) => panic!("{load}: {e}"),
+        };
+        // The cells of the square the tool covered whole or part, level by level.
+        let n = (60.0 / CELL) as usize;
+        let points = level_points(&got);
+        [12.0, 8.0, 4.0].map(|z| {
+            let mut cut = vec![f64::INFINITY; n * n];
+            for q in points.iter().filter(|q| (q[2] - z).abs() < 0.3) {
+                let cells = |c: f64| (((c - 5.5 + 30.0) / CELL).max(0.0) as usize)..(((c + 5.5 + 30.0) / CELL).max(0.0) as usize).min(n);
+                for i in cells(q[0]) {
+                    for j in cells(q[1]) {
+                        let at = |k: usize| (k as f64 + 0.5) * CELL - 30.0;
+                        cut[i * n + j] = cut[i * n + j].min((at(i) - q[0]).hypot(at(j) - q[1]));
+                    }
+                }
+            }
+            cut
+        })
+    };
+    std::thread::scope(|scope| {
+        for (name, part) in [("dome", &dome), ("boss", &boss)] {
+            for outside in [true, false] {
+                let run = &run;
+                scope.spawn(move || {
+                    let light = run(part, 0.4, outside);
+                    for load in [1.0, 1.3, 1.6] {
+                        for (level, (a, b)) in light.iter().zip(run(part, load, outside)).enumerate() {
+                            let took = a.iter().filter(|d| **d < 5.0).count();
+                            assert!(took > 1000, "{name}, level {level}: only {took} cells cut");
+                            let left = a.iter().zip(&b).filter(|(x, y)| **x < 4.9 && **y > 5.1).count();
+                            assert_eq!(left, 0, "{name}, outside {outside}, load {load} of the radius, level {level}: {left} cells left");
+                        }
+                    }
+                });
+            }
+        }
+    });
 }

@@ -2723,8 +2723,11 @@ impl LiveReading {
         while self.step() {}
         let _span = solidcraft_profile::span("import", "step.finish");
         let rd = &mut self.rd;
-        // Cancelled: what was read so far is dropped here, not cached.
-        if rd.cancelled || rd.watch.as_ref().is_some_and(|w| w.cancelled()) {
+        // Cancelled: what was read so far is dropped here, not cached. So is a read under a
+        // kernel stop that was pressed: a body refused because of it is noted as not in the
+        // design, and the short import would be kept for every later read of the same text.
+        let stopped = solidcraft_smlib::stop::current().is_some_and(|token| token.is_stopped());
+        if rd.cancelled || stopped || rd.watch.as_ref().is_some_and(|w| w.cancelled()) {
             return Err(crate::watch::cancelled_error("STEP import"));
         }
         let mut tree = std::mem::take(&mut self.tree);

@@ -869,8 +869,9 @@ fn follow_passes(
     if let Some(end) = last {
         out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
     }
+    let proved = crate::smooth::Proved::at(s.tolerance);
     if let Some(t) = s.smoothing {
-        let guard = crate::smooth::SharedGuard { part, stack, region: None, tolerance: s.tolerance, flag };
+        let guard = crate::smooth::SharedGuard { part, stack, region: None, proved: &proved, flag };
         let cancelled = || Stop::quiet(flag).check().is_err();
         let smoothed =
             solidcraft_cam_smooth::smooth_spread(&out.moves, None, t - lift, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
@@ -880,7 +881,7 @@ fn follow_passes(
                 })?;
         out.moves = smoothed.moves;
     }
-    crate::verify::verify(part, stack, None, &out.moves, None, s.tolerance, stop)?;
+    crate::verify::verify_rest(part, stack, None, &out.moves, None, s.tolerance, &proved, stop)?;
     if let Some((q, h)) = most_held {
         out.findings.push(Finding { at: q, kind: FindingKind::note(HELD_NOTE, &[h]) });
     }

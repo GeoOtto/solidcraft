@@ -43,6 +43,7 @@ use crate::path::{follow, widened};
 use crate::search::{Fit, MoveCheck};
 use crate::stack::{Part, Stack};
 use crate::{Stop, SurfaceError, search::Surface};
+use solidcraft_math::prelude::*;
 
 /// Most cells the split may read (memory and time bound); a coarser cell is taken to fit.
 pub const MAX_SPLIT_CELLS: usize = 250_000;
@@ -90,6 +91,9 @@ pub struct SteepShallow {
     /// over one lap instead of stepping down, and the last of the run is cut flat once. Always
     /// one way round (climb, or conventional when asked).
     pub spiral: bool,
+    /// The most stock (mm) the operations before this one leave on the walls, as far as is known:
+    /// contours no farther apart than this are cut a height at a time ([`FEATURE_APART`] at least).
+    pub wall_left: f64,
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
@@ -357,8 +361,9 @@ fn prove(
     if section.is_empty() {
         return Ok(Kept::Nothing);
     }
+    let proved = crate::smooth::Proved::at(check.first().copied().unwrap_or(s.tolerance));
     if let Some(t) = s.smoothing {
-        let guard = crate::smooth::SurfaceGuard { part, stack, region: Some(region), tolerance: check.first().copied().unwrap_or(s.tolerance), stop };
+        let guard = crate::smooth::SurfaceGuard { part, stack, region: Some(region), proved: &proved, stop };
         let cancelled = || stop.check().is_err();
         let smoothed = solidcraft_cam_smooth::smooth(&section, at, t, &guard, &|k| k == cut_from, &cancelled).map_err(|e| match e {
             solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
@@ -369,7 +374,7 @@ fn prove(
     // The last check, at each resolution in turn (a proof at any of them is a proof).
     let mut failed = None;
     for &t in check {
-        match crate::verify::verify(part, stack, Some(region), &section, at, t, stop) {
+        match crate::verify::verify_rest(part, stack, Some(region), &section, at, t, &proved, stop) {
             Ok(()) => return Ok(Kept::Moves(section)),
             Err(SurfaceError::Unsafe { x, y, z, .. }) => failed = Some([x, y, z]),
             Err(e) => return Err(e),
@@ -433,22 +438,26 @@ const HOP_CLEAR: f64 = 0.508;
 
 /// The height, under `link_z`, a tool at `end` may cross at to over `to`: the lowest of
 /// [`LOW_HOPS`] over the higher of the two proved [`HOP_CLEAR`] clear of the part. A lift to the link height goes
-/// over the raw stock's top and back for every pass (P-4142, 2026-12-23: 12,600 of them).
+/// over the raw stock's top and back for every pass (P-4142, 2026-12-23: 12,600 of them). `None`
+/// where none is, or where going up is quicker: down there the tool crosses at the link feed, not at
+/// a rapid ([`crate::hop`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn low_hop(
     part: &dyn Surface,
     stack: &Stack,
     end: [f64; 3],
     to: [f64; 3],
     link_z: f64,
+    feed: f64,
     tolerance: f64,
     stop: Stop,
 ) -> Result<Option<f64>, SurfaceError> {
     for rise in LOW_HOPS {
         let h = end[2].max(to[2]) + rise;
-        if h >= link_z {
+        if h >= link_z || !crate::hop::low_is_quicker(end, to, h, link_z, feed) {
             return Ok(None);
         }
-        // Clear from a little lower: a rapid never skims the part it hops over.
+        // Clear from a little lower: a hop never skims the part.
         let low = h - HOP_CLEAR;
         if part.check_move(stack, [end[0], end[1], low], [to[0], to[1], low], 0.25 * tolerance, stop)? == MoveCheck::Clear {
             return Ok(Some(h));
@@ -463,7 +472,7 @@ pub(crate) fn low_hop(
 /// the move between them inside the region. The move itself is proved with the pass.
 fn may_stay(region: &[Vec<[f64; 2]>], s: &SteepShallow, at: Option<[f64; 3]>, first: Option<&[f64; 3]>) -> bool {
     let (Some(end), Some(to)) = (at, first) else { return false };
-    (to[0] - end[0]).hypot(to[1] - end[1]) <= 2.0 * s.stepover.max(s.stepdown)
+    (to[0] - end[0]).det_hypot(to[1] - end[1]) <= 2.0 * s.stepover.max(s.stepdown)
         && (to[2] - end[2]).abs() <= 2.0 * s.stepdown.max(s.stepover)
         && crate::parallel::inside(region, [end[0], end[1]], [to[0], to[1]])
 }
@@ -490,7 +499,7 @@ fn prove_pass(
     // retract), whichever way the passes run.
     let tolerance = check.first().copied().unwrap_or(s.tolerance);
     if let (Some(end), Some(&to)) = (at, pts.first())
-        && let Some(h) = low_hop(part, stack, end, to, link_z, tolerance, stop)?
+        && let Some(h) = low_hop(part, stack, end, to, link_z, s.feed, tolerance, stop)?
     {
         tries.push(Link::Low(h));
     }
@@ -1015,23 +1024,28 @@ fn steep_passes(
     } else {
         (0..all.len()).map(|k| piece_of(k).cloned().unwrap_or_default()).collect()
     };
-    // Only where the tool touches a face picked, if some were.
-    let trimmed = crate::picked::only_picked(part, stack, trimmed, s.tolerance, stop)?;
-    let (all, trimmed): (Vec<(usize, usize)>, Vec<Vec<[f64; 3]>>) =
-        all.into_iter().zip(trimmed).flat_map(|(at, runs)| runs.into_iter().map(move |p| (at, p))).unzip();
-    // Holder or shank held a piece off the wall: named once per piece (read before the
-    // pieces are turned for the cut direction, while the part is on their right).
+    // Holder or shank held a piece off the wall: named once per piece, read before the pieces are
+    // turned for the cut direction (while the part is on their right) and before those off the
+    // picked faces go, as one held off a picked wall the whole way does.
     let held = solidcraft_cam_par::try_map(trimmed.len(), |k| match trimmed.get(k) {
         Some(piece) if piece.len() >= 2 => held_off(part, &flutes, piece, s, Stop::quiet(flag)),
         _ => Ok(None),
     })?;
+    for (found, &(li, _)) in held.into_iter().zip(&all) {
+        if let Some((level, _)) = proved_levels.get_mut(li) {
+            level.extend(found);
+        }
+    }
+    // Only where the tool touches a face picked, if some were.
+    let trimmed = crate::picked::only_picked(part, stack, trimmed, s.tolerance, stop)?;
+    let (all, trimmed): (Vec<(usize, usize)>, Vec<Vec<[f64; 3]>>) =
+        all.into_iter().zip(trimmed).flat_map(|(at, runs)| runs.into_iter().map(move |p| (at, p))).unzip();
     let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
-    let mut kept = trimmed.into_iter().zip(held).zip(all.iter().map(|&(li, _)| li)).peekable();
+    let mut kept = trimmed.into_iter().zip(all.iter().map(|&(li, _)| li)).peekable();
     for (li, (found, _)) in proved_levels.into_iter().enumerate() {
         out.findings.extend(found);
         let mut proved: Vec<Vec<[f64; 3]>> = Vec::new();
-        while let Some(((piece, held), _)) = kept.next_if(|(_, l)| *l == li) {
-            out.findings.extend(held);
+        while let Some((piece, _)) = kept.next_if(|(_, l)| *l == li) {
             if piece.len() >= 2 {
                 proved.push(piece);
             }
@@ -1060,14 +1074,14 @@ fn steep_passes(
     clock.lap("roll trim and holder check");
     let groups = if s.spiral { spiralled(part, stack, region, groups, dz, s, room, resolve, stop)? } else { groups };
     clock.lap("spiral");
-    let groups = by_feature(groups, (dz / s.slope.tan().max(1e-6)).max(FEATURE_APART) + 2.0 * s.tolerance, *at);
+    let groups = by_feature(groups, (dz / s.slope.det_tan().max(1e-6)).max(FEATURE_APART).max(s.wall_left) + 2.0 * s.tolerance, *at);
     keep_all(part, stack, region, s, link_z, groups, &[2.0 * room, 4.0 * resolve], true, out, at, stop)?;
     clock.lap("link and smooth");
     clock.report();
     Ok(())
 }
 
-/// How close (mm) two contours of one level or another run at least for them to count as one
+/// How close (mm) two contours of one level or another run at least ([`SteepShallow::wall_left`] says more) for them to count as one
 /// feature's: what a roughing leaves on two walls side by side, so finishing one all the way down
 /// first never takes the other's leftover from top to bottom.
 const FEATURE_APART: f64 = 1.0;
@@ -1103,7 +1117,7 @@ fn by_feature(groups: Vec<Vec<Vec<[f64; 3]>>>, near: f64, from: Option<[f64; 3]>
     let mut squares: std::collections::HashMap<(i64, i64), Vec<([f64; 2], usize)>> = std::collections::HashMap::new();
     for (i, (_, piece)) in pieces.iter().enumerate() {
         for (a, b) in piece.iter().zip(piece.iter().skip(1).chain(piece.last())) {
-            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / spacing).ceil().max(1.0) as usize;
+            let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / spacing).ceil().max(1.0) as usize;
             for k in 0..n {
                 let t = k as f64 / n as f64;
                 let q = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
@@ -1111,7 +1125,7 @@ fn by_feature(groups: Vec<Vec<Vec<[f64; 3]>>>, near: f64, from: Option<[f64; 3]>
                 for x in -1..=1 {
                     for y in -1..=1 {
                         for &(p, j) in squares.get(&(at.0.saturating_add(x), at.1.saturating_add(y))).into_iter().flatten() {
-                            if (p[0] - q[0]).hypot(p[1] - q[1]) <= reach {
+                            if (p[0] - q[0]).det_hypot(p[1] - q[1]) <= reach {
                                 let (ri, rj) = (root(&mut up, i), root(&mut up, j));
                                 if let Some(u) = up.get_mut(ri) {
                                     *u = rj;
@@ -1121,7 +1135,7 @@ fn by_feature(groups: Vec<Vec<Vec<[f64; 3]>>>, near: f64, from: Option<[f64; 3]>
                     }
                 }
                 let here = squares.entry(at).or_default();
-                if !here.iter().any(|(p, _)| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.1 * near) {
+                if !here.iter().any(|(p, _)| (p[0] - q[0]).det_hypot(p[1] - q[1]) < 0.1 * near) {
                     here.push((q, i));
                 }
             }
@@ -1151,7 +1165,7 @@ fn by_feature(groups: Vec<Vec<Vec<[f64; 3]>>>, near: f64, from: Option<[f64; 3]>
                 .into_iter()
                 .flatten()
                 .filter_map(|p| p.first())
-                .map(|p| (p[0] - t[0]).hypot(p[1] - t[1]))
+                .map(|p| (p[0] - t[0]).det_hypot(p[1] - t[1]))
                 .fold(f64::INFINITY, f64::min)
         };
         let next = features
@@ -1360,15 +1374,31 @@ fn held_off(part: &dyn Surface, flutes: &Stack, piece: &[[f64; 3]], s: &SteepSha
         let n = [dy / l, -dx / l];
         let mut d = s.tolerance;
         let mut held = 0.0;
+        let mut meets = false;
         while d < 64.0 {
             let q = [a[0] + d * n[0], a[1] + d * n[1]];
             if part.fits(flutes, q[0], q[1], a[2], s.tolerance, stop)? != Fit::Proved {
+                meets = true;
                 break;
             }
             held = d;
             d *= 2.0;
         }
-        if held > 0.0 {
+        // With faces picked, only what keeps the flutes off one of them is theirs to name.
+        let named = held > 0.0
+            && (part.picked().is_none() || {
+                let mut out = d;
+                while meets && out - held > s.tolerance {
+                    let mid = 0.5 * (held + out);
+                    if part.fits(flutes, a[0] + mid * n[0], a[1] + mid * n[1], a[2], s.tolerance, stop)? == Fit::Proved {
+                        held = mid
+                    } else {
+                        out = mid
+                    }
+                }
+                meets && crate::picked::on_picked(part, flutes, [a[0] + held * n[0], a[1] + held * n[1], a[2]], s.tolerance, stop)?
+            });
+        if named {
             return Ok(Some(Finding { at: a, kind: FindingKind::HolderLimited { lift: held } }));
         }
     }
@@ -2070,6 +2100,7 @@ mod window_tests {
             smoothing: None,
             edge_band: None,
             spiral: false,
+            wall_left: 0.0,
         };
         // Sixty passes along X, one every 0.5 mm in Y; every third one through the sphere.
         let passes: Vec<Vec<[f64; 3]>> = (0..60)

@@ -51,7 +51,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .params("operation: id → passes: [{index, start, end, z, length}] of its current (edited) toolpath, the references edits name passes by"),
-    CommandSpec::new("cam.toolpath.edit.add", "Edit Toolpath", crate::checked!("cam.toolpath.edit.add", edit_add))
+    CommandSpec::new("cam.toolpath.edit.add", "Add Toolpath Edit", crate::checked!("cam.toolpath.edit.add", edit_add))
         .icon("edit")
         .contract(&ADD)
         .output(output_schema_for::<EditResult>)
@@ -131,7 +131,7 @@ fn context(op: &Operation, tool: &Tool, raw: &Toolpath) -> Context {
         OperationKind::MultiAxis(_) => None,
     };
     let passes = strategy.and_then(|s| match s {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
