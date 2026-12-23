@@ -20,7 +20,10 @@ use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use place::{Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, hold_stock_in, joints, mount_place, place, stock_bounds};
+pub use place::{
+    Joint, PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, bottom_of, hold_stock_in, joints, mount_place, offset_on_machine,
+    place, stock_bounds,
+};
 
 /// The largest fixture library file read, in bytes.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;

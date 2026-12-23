@@ -827,6 +827,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     // A new setup runs in the work offset of the vise holding its stock, when it has one.
     let was = setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
+    super::manufacture_on_machine::settle(cmd, s, &mut setup, None)?;
     Ok((setup, was))
 }
 
@@ -995,8 +996,12 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     }
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, Some(&before.wcs))?;
     // A typed place is for the zero this call leaves, so it goes in after any zero move.
-    if let Some(place) = offset_place(cmd, r.offset_place.as_ref())? {
-        setup.offset_place = place;
+    match offset_place(cmd, r.offset_place.as_ref())? {
+        Some(place) => {
+            setup.offset_place = place;
+            super::manufacture_on_machine::settle(cmd, s, &mut setup, None)?;
+        }
+        None => super::manufacture_on_machine::settle(cmd, s, &mut setup, before.offset_place.as_ref())?,
     }
     if let Some(avoid) = fixture_avoid(cmd, r.fixture_avoid.as_ref())? {
         setup.fixture_avoid = avoid;
@@ -1017,8 +1022,13 @@ fn fixture_avoid(cmd: &str, p: Option<&FixtureAvoidParams>) -> Result<Option<Opt
 
 fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
     let Some(p) = p else { return Ok(None) };
-    let Some(at) = p.at else { return Ok(Some(None)) };
-    let place = model::OffsetPlace { at, from: model::OffsetFrom::Typed };
+    let place = match (p.at, &p.fixture, p.mount) {
+        // `at` is worked out by `settle`, once the setup stands as this call leaves it.
+        (None, Some(use_id), Some(mount)) => model::OffsetPlace { at: mount, from: model::OffsetFrom::Fixture { use_id: use_id.clone(), mount } },
+        (Some(at), None, None) => model::OffsetPlace { at, from: model::OffsetFrom::Typed },
+        (None, None, None) => return Ok(Some(None)),
+        _ => return Err(bad(cmd, "`offset_place` takes either `at`, or `fixture` and `mount`")),
+    };
     mfg::check_offset_place(Some(&place)).map_err(|e| bad(cmd, format!("`offset_place.at`: {e}")))?;
     Ok(Some(Some(place)))
 }
@@ -1044,8 +1054,11 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The setup's fixtures must still hold the new stock.
     mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
-    let id = setup.id.clone();
-    manufacture(s).setups[i].stock = stock;
+    // The fixtures hold the new stock elsewhere, so zero is elsewhere on the machine.
+    let mut fitted = Setup { stock, ..setup.clone() };
+    super::manufacture_on_machine::settle(CMD, s, &mut fitted, None)?;
+    let id = fitted.id.clone();
+    manufacture(s).setups[i] = fitted;
     Ok(json!({ "setup": id }))
 }
 

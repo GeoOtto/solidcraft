@@ -889,6 +889,31 @@ pub fn mount_place(workholding: &[FixtureUse], placement: &Placement, use_id: &s
     Some(frame_of(&m.then(&rigid(&f.frame, "fixture").ok()?)))
 }
 
+/// The fixture `use_id` stands on in the end: the riser under the plate under the vise, the one on
+/// the machine's table. Itself when it stands on nothing; `None` when it is not in the workholding
+/// or what it stands on goes round in a circle.
+#[must_use]
+pub fn bottom_of<'a>(workholding: &'a [FixtureUse], use_id: &str) -> Option<&'a FixtureUse> {
+    let find = |id: &str| workholding.iter().find(|u| u.use_id() == id);
+    let mut u = find(use_id)?;
+    for _ in 0..workholding.len() {
+        match &u.config.on {
+            Some(on) => u = find(&on.fixture)?,
+            None => return Some(u),
+        }
+    }
+    None
+}
+
+/// The machine X, Y and Z of the WCS origin when `use_id`'s mount stands at `mount` in machine
+/// coordinates (every rotary at zero). The WCS axes run with the machine's there, so only the
+/// place is worked out, never a turn. `None` when that fixture is not placed.
+#[must_use]
+pub fn offset_on_machine(workholding: &[FixtureUse], placement: &Placement, use_id: &str, mount: [f64; 3]) -> Option<[f64; 3]> {
+    let at = mount_place(workholding, placement, use_id)?.origin;
+    Some([mount[0] - at[0], mount[1] - at[1], mount[2] - at[2]])
+}
+
 /// The workholding with the stock moved into `holder` (a fixture with a seat standing idle on the
 /// table, by use id), the table left as it stood: the fixture that held the stock stands idle
 /// just where it was, and every fixture standing on the table keeps its place against the
