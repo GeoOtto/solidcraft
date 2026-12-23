@@ -4137,30 +4137,26 @@ impl KeptStock {
     }
 }
 
-/// How many stocks are kept for the design being worked on whatever their size (each is one
-/// in-process stock for every setup of its chain), and at most.
-const MAX_KEPT_STOCKS: [usize; 2] = [3, 24];
+/// The most stocks kept for one design (each is one in-process stock for every setup of its
+/// chain).
+const MAX_KEPT_STOCKS: usize = 24;
 
-/// The memory all the kept stocks may hold past those: a job of many operations that read the
-/// stock keeps the stock before each, so a change that leaves a stock as it was has nothing to
-/// cut again.
-const MOST_KEPT_BYTES: usize = if cfg!(target_arch = "wasm32") { 128 << 20 } else { 512 << 20 };
+/// The memory the kept stocks may hold: of one design, and of every open design together. A job of
+/// many operations that read the stock keeps the stock before each, so a change that leaves a
+/// stock as it was has nothing to cut again.
+const MOST_KEPT_BYTES: [usize; 2] = if cfg!(target_arch = "wasm32") { [64 << 20, 128 << 20] } else { [256 << 20, 512 << 20] };
 
 /// Lets go of the stocks used longest ago: those of `session`, the design being worked on, past
-/// `most`, then, while all of them hold over `bytes`, the other designs' and last its own, all but
-/// the `few` it used last.
-fn trim_stocks(kept: &mut Vec<KeptStock>, session: u64, [few, most]: [usize; 2], bytes: usize) {
+/// `most` of them or while they hold over `design` bytes, then, while every design's together hold
+/// over `all`, the other designs' and last its own. The one it used last always stays.
+fn trim_stocks(kept: &mut Vec<KeptStock>, session: u64, most: usize, [design, all]: [usize; 2]) {
     loop {
         let mine = kept.iter().filter(|e| e.session == session).count();
-        let heavy = kept.iter().map(|e| e.bytes).sum::<usize>() > bytes;
+        let bytes = |own_only: bool| kept.iter().filter(|e| !own_only || e.session == session).map(|e| e.bytes).sum::<usize>();
         let of = |own: bool| kept.iter().position(|e| (e.session == session) == own);
-        let oldest = if mine > most {
-            of(true)
-        } else if heavy {
-            of(false).or_else(|| of(true).filter(|_| mine > few))
-        } else {
-            None
-        };
+        let own = || of(true).filter(|_| mine > 1);
+        let oldest = if mine > most || bytes(true) > design { own() } else { None };
+        let oldest = oldest.or_else(|| if bytes(false) > all { of(false).or_else(own) } else { None });
         let Some(oldest) = oldest else { return };
         kept.remove(oldest);
     }
@@ -6795,8 +6791,8 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
 }
 
 /// Lets go of what is kept only to be quicker next time: the in-process stocks but each design's
-/// newest (`all`: that too), and the toolpaths open forms tried and moved on from (each form's
-/// newest stays). Any of it is made again when it is wanted. For a computer nearly out of memory;
+/// newest (`all`: that too), the finishing toolpaths before they were fed down to the stock, and
+/// the toolpaths open forms tried and moved on from (each form's newest stays). Any of it is made again when it is wanted. For a computer nearly out of memory;
 /// `only`: that session's.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
@@ -6812,6 +6808,7 @@ pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
         kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
     let mut at = newest.into_iter();
     kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
+    kept.iter_mut().filter(|e| !theirs(e.session)).for_each(|e| e.unfed = None);
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and

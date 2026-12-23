@@ -1738,11 +1738,11 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
     let again = moves_of(&mut s, &rest);
     assert!(was.len() == again.len() && was.iter().zip(&again).all(|(a, b)| a.to == b.to && a.kind == b.kind), "another toolpath on the stock cut again");
     let one = kept(&s);
-    // Those used longest ago go: past the most for the design being worked on (1), then, past the
-    // memory for all, the other designs' first and its own down to the last few.
+    // Those used longest ago go: past the most, or the memory, for the design being worked on (1),
+    // then, past the memory for all, the other designs' first. Its last one always stays.
     let (ends, options, bytes) = stocks().iter().find(|e| e.session == s.uid).map(|e| (e.ends.clone(), e.options.clone(), e.bytes)).unwrap();
     assert!(bytes > ends.setups[0].end.dexels.dims().0 * ends.setups[0].end.dexels.dims().1 * 24, "{bytes}");
-    let left = |most: usize, stocks_worth: usize| {
+    let left = |most: usize, design: usize, all: usize| {
         let stock = |session: u64, n: usize| KeptStock {
             session,
             setup: n.to_string(),
@@ -1755,14 +1755,17 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
             bytes,
         };
         let mut many: Vec<KeptStock> = [(1, 0), (2, 0), (1, 1), (1, 2), (1, 3), (1, 4), (2, 1)].map(|(s, n)| stock(s, n)).into();
-        trim_stocks(&mut many, 1, [3, most], stocks_worth * bytes);
+        trim_stocks(&mut many, 1, most, [design * bytes, all * bytes]);
         many.iter().map(|e| format!("{}.{}", e.session, e.setup)).collect::<Vec<_>>().join(" ")
     };
-    assert_eq!(left(9, 7), "1.0 2.0 1.1 1.2 1.3 1.4 2.1");
-    assert_eq!(left(4, 7), "2.0 1.1 1.2 1.3 1.4 2.1");
-    assert_eq!(left(9, 6), "1.0 1.1 1.2 1.3 1.4 2.1");
-    assert_eq!(left(9, 4), "1.1 1.2 1.3 1.4");
-    assert_eq!(left(9, 0), "1.2 1.3 1.4");
+    assert_eq!(left(9, 7, 7), "1.0 2.0 1.1 1.2 1.3 1.4 2.1");
+    assert_eq!(left(4, 7, 7), "2.0 1.1 1.2 1.3 1.4 2.1");
+    assert_eq!(left(9, 3, 7), "2.0 1.2 1.3 1.4 2.1");
+    assert_eq!(left(9, 7, 6), "1.0 1.1 1.2 1.3 1.4 2.1");
+    assert_eq!(left(9, 7, 4), "1.1 1.2 1.3 1.4");
+    assert_eq!(left(9, 3, 4), "1.2 1.3 1.4 2.1");
+    assert_eq!(left(9, 0, 7), "2.0 1.4 2.1");
+    assert_eq!(left(9, 0, 0), "1.4");
     // The operation before it changed: the stock is simulated again, and what the rest cuts
     // follows it (a shallower roughing leaves the levels below it).
     let full = cut_length(&moves_of(&mut s, &first));
