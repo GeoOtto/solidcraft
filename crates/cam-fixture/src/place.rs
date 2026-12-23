@@ -223,20 +223,20 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         }
     }
 
-    // 3b. A plate or riser with nothing on it and no place: drawn where the stock would sit on it
-    //     (its first joint point, else its own origin, at the middle of the stock's bottom) while
-    //     nothing holds the stock, and beside the last one when there is one already. That place
-    //     is a guess, and said to be one; it moves under the vise put on it next. Only one under
-    //     what holds the stock, or earlier in the list, is stood beside: a plate added later on a
-    //     place of its own does not move the ones before it.
+    // 3b. A plate or riser with no place that nothing on it gives one (it is bare, or carries only
+    //     clamps, plates and what holds no stock): drawn where the stock would sit on it
+    //     (`stock_joint` at the middle of the stock's bottom) while nothing holds the stock, and
+    //     beside the last one when there is one already. That place is a guess, and said to be
+    //     one; it moves under the vise put on it next. Only one under what holds the stock, or
+    //     earlier in the list, is stood beside: a plate added later on a place of its own does
+    //     not move the ones before it. What stands on it follows in 4.
     let stands_alone = |i: usize| workholding[i].config.on.is_none() && is_bare_kind(&workholding[i]);
     let mut last = (0..workholding.len()).rev().find(|&i| placed[i].is_some() && stands_alone(i) && workholding[i].at.is_none());
     for (i, u) in workholding.iter().enumerate() {
-        let carries = workholding.iter().any(|o| o.config.on.as_ref().is_some_and(|m| m.fixture == u.use_id()));
         if placed[i].is_some() && u.at.is_some() && !u.idle && stands_alone(i) {
             last = Some(i);
         }
-        if placed[i].is_some() || carries || u.idle || u.config.on.is_some() || !is_bare_kind(u) {
+        if placed[i].is_some() || u.idle || u.config.on.is_some() || !is_bare_kind(u) {
             continue;
         }
         placed[i] = Some(match last.and_then(|p| Some((&workholding[p].def, placed[p]?))) {
@@ -244,7 +244,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             None => {
                 let (min, max) = stock_bounds(stock, stock_box)?;
                 let under = Frame { origin: [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, min[2]], ..Frame::IDENTITY };
-                let joint = rigid(u.def.stations.first().unwrap_or(&Frame::IDENTITY), "joint point")?;
+                let joint = stock_joint(workholding, i)?;
                 joint.inverse().then(&rigid(&under, "place")?)
             }
         });
@@ -348,6 +348,26 @@ const BESIDE: f64 = 127.0;
 /// Whether `u` is a plate or riser: nothing in it grips the stock.
 fn is_bare_kind(u: &FixtureUse) -> bool {
     u.def.seat.is_none() && u.def.jaw_sets.iter().all(|s| s.seat.is_none())
+}
+
+/// Where the stock would sit on fixture `i` while nothing holds it, in that fixture's model frame:
+/// its first joint point, else its own origin; of plates standing on each other, the top one's.
+fn stock_joint(workholding: &[FixtureUse], i: usize) -> Result<Rigid3, PlaceError> {
+    let (mut top, mut at) = (i, Rigid3::IDENTITY);
+    // Each step goes one plate up, so there are never more steps than fixtures.
+    for _ in 0..workholding.len() {
+        let on_top = |u: &FixtureUse| !u.idle && is_bare_kind(u) && !u.def.stations.is_empty();
+        let parent = &workholding[top];
+        let above = workholding.iter().enumerate().find_map(|(k, u)| {
+            let mount = u.config.on.as_ref().filter(|m| m.fixture == parent.use_id())?;
+            on_top(u).then_some((k, u, mount))
+        });
+        let Some((k, u, mount)) = above else { break };
+        let station = station_of(u.use_id(), mount, &parent.def, parent.use_id())?;
+        at = rigid(first_mount(&u.def), "mount")?.inverse().then(&station).then(&at);
+        top = k;
+    }
+    Ok(rigid(workholding[top].def.stations.first().unwrap_or(&Frame::IDENTITY), "joint point")?.then(&at))
 }
 
 /// Where `def` stands in `beside`'s own frame to be clear of it along X, their first joint points
