@@ -777,7 +777,14 @@ pub(crate) fn edge_chains(
                 continue;
             }
             if !beside.iter().any(|(at, ..)| *at == z.to_bits()) {
-                beside.push((z.to_bits(), sections(z, CHAIN_PROBE, None)?, sections(z, -CHAIN_PROBE, None)?));
+                match (sections(z, CHAIN_PROBE, None), sections(z, -CHAIN_PROBE, None)) {
+                    (Ok(above), Ok(below)) => beside.push((z.to_bits(), above, below)),
+                    // This pick alone is left out, not the operation.
+                    (Err(why), _) | (_, Err(why)) => {
+                        leave(&mut out, &format!("which side of this pick is air could not be read: {why}"));
+                        continue;
+                    }
+                }
             }
             let Some((_, above, below)) = beside.iter().find(|(at, ..)| *at == z.to_bits()) else { continue };
             // Thin strips just left (inside the area) and just right of the chain.
@@ -1424,7 +1431,19 @@ fn geometry(
             read_notes.extend(found.findings);
             if let Some(z) = z {
                 // Every part body of the setup, not only the picked edges' (Verify Vera on #541).
-                g.open_sides = open_sides(st, bodies, frame, &regions, z)?;
+                // Every side a wall when the part there can't be read: the contour is still made, and
+                // said (Fusion comparison parts 7 and 9, 2026-12-23: the whole operation was lost).
+                g.open_sides = match open_sides(st, bodies, frame, &regions, z) {
+                    Ok(sides) => sides,
+                    Err(why) => {
+                        let at =
+                            regions.iter().flat_map(|r| r.outer.segs.first()).map(|sg| sg.start()).next().map_or([0.0, 0.0, z], |q| [q.x, q.y, z]);
+                        let text =
+                            format!("The part just over the picked edges could not be read, so an open side is cut as a wall: check the ends. {why}");
+                        findings.push(Finding { at, kind: FindingKind::note(&text, &[]) });
+                        Vec::new()
+                    }
+                };
                 // The strategy checks each run-out against the whole part, at every height up to
                 // its top (the shank and holder stand over the run-out too).
                 if !g.open_sides.is_empty() {
