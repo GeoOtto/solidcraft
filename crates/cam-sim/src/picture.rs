@@ -122,6 +122,8 @@ struct Columns<'a> {
     cell: f64,
     /// The grid's corner (0, 0).
     origin: [f64; 2],
+    /// The box round the material: nothing is drawn outside it.
+    bounds: [(f64, f64); 3],
     /// By column: which ends of its intervals are part of a flat, bit 2k for interval k's bottom
     /// and 2k + 1 for its top (the first 32 intervals; the rest count as no flat).
     flats: Vec<u64>,
@@ -134,12 +136,14 @@ impl<'a> Columns<'a> {
     fn of(stock: &'a DexelStock) -> Columns<'a> {
         let (nx, ny) = stock.dims();
         let (cell, (x, y)) = (stock.cell(), stock.center(0, 0));
+        let bounds = stock.bounds().map_or([(0.0, 0.0); 3], |(lo, hi)| [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)]);
         let mut c = Columns {
             stock,
             nx: nx as i64,
             ny: ny as i64,
             cell,
             origin: [x - cell / 2.0, y - cell / 2.0],
+            bounds,
             flats: vec![0; nx * ny],
             steps: Default::default(),
         };
@@ -309,7 +313,11 @@ impl<'a> Columns<'a> {
         let normal = sum.map(|v| v / len);
         let off = (0..3).map(|k| normal[k] * mid[k] / area).sum::<f64>().clamp(-c, c);
         let [x, y] = self.place(i, j);
-        Some(Local { normal, at: [x + normal[0] * off, y + normal[1] * off, z + normal[2] * off] })
+        let mut at = [x + normal[0] * off, y + normal[1] * off, z + normal[2] * off];
+        for (v, (lo, hi)) in at.iter_mut().zip(self.bounds) {
+            *v = v.max(lo).min(hi);
+        }
+        Some(Local { normal, at })
     }
 
     fn place(&self, i: i64, j: i64) -> [f64; 2] {
