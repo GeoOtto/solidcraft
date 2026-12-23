@@ -587,14 +587,14 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
     form.side = 1;
     form.bottom = "12 mm".into();
-    refresh_tool_fit(&app, &mut form);
+    refresh_tool_fit(&app, None, &mut form);
     assert_eq!(form.tool_fit.read, None, "nothing picked");
     let said = |form: &OperationForm| tool_fit_lines(&app.session.doc, form).into_iter().map(|(line, _)| line).collect::<Vec<_>>();
     let shut: Vec<Vec<String>> = rims
         .iter()
         .filter_map(|e| {
             form.geometry = refs(e);
-            refresh_tool_fit(&app, &mut form);
+            refresh_tool_fit(&app, None, &mut form);
             form.tool_fit.read.is_some_and(|f| f.shut.is_some()).then(|| said(&form))
         })
         .collect();
@@ -602,11 +602,75 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
     assert!(!shut.is_empty() && shut.iter().all(|l| *l == [line.clone()]), "{shut:?}");
     // Round the block from outside its corners stand out: nothing to say.
     form.side = 0;
-    refresh_tool_fit(&app, &mut form);
+    refresh_tool_fit(&app, None, &mut form);
     assert!(said(&form).is_empty(), "{:?}", form.tool_fit.read);
     form.geometry.clear();
-    refresh_tool_fit(&app, &mut form);
+    refresh_tool_fit(&app, None, &mut form);
     assert_eq!(form.tool_fit.read, None, "no answer of the picks before");
+}
+
+/// The picks are read on a worker thread, so the form never waits on a big part (Verify Vera,
+/// 2026-12-23): no line until the answer for the picks as they are now is in, and an answer for
+/// picks taken back never shows, whether it lands before or after the change.
+#[test]
+fn an_answer_about_other_picks_never_shows_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    // The hole's rim, which the tool doesn't go into, and the picks it has nothing to say of.
+    let mut read = |g: Vec<String>| {
+        form.geometry = g;
+        refresh_tool_fit(&app, None, &mut form);
+        form.tool_fit.read.is_some_and(|f| f.shut.is_some())
+    };
+    let (shut, other): (Vec<_>, Vec<_>) = level_edges(&app, &setup).iter().map(refs).partition(|g| read(g.clone()));
+    let (hole, block) = (shut[0].clone(), other[0].clone());
+    let ended = |form: &OperationForm| {
+        let since = std::time::Instant::now();
+        while form.tool_fit.job.as_ref().is_some_and(|j| j.answer.get().is_none()) {
+            assert!(since.elapsed().as_secs() < 60, "the read never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    for lands_first in [true, false] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.side = 1;
+        form.bottom = "12 mm".into();
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none() && form.tool_fit.job.is_some(), "read on the window's thread");
+        if lands_first {
+            ended(&form);
+        }
+        form.geometry = block.clone();
+        for _ in 0..3 {
+            refresh_tool_fit(&app, Some(&ctx), &mut form);
+            assert!(form.tool_fit.read.is_none_or(|f| f.shut.is_none()), "the hole's answer for the block");
+            ended(&form);
+        }
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.is_none_or(|f| f.shut.is_none()));
+        // And back: the hole's own answer comes, once.
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none(), "an answer before it was read");
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_some_and(|f| f.shut.is_some()));
+        // Taken back while it is read: nothing said, whatever lands.
+        form.geometry = block.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        form.geometry.clear();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none());
+    }
 }
 
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and

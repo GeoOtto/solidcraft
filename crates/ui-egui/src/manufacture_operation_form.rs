@@ -35,9 +35,11 @@ use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, bore_passes, flute_passes, picks_fit, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, PicksFitJob, ToolFit, begin_picks_fit, bore_passes, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -3245,7 +3247,7 @@ pub(crate) fn show(
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
-    refresh_tool_fit(app, form);
+    refresh_tool_fit(app, Some(ui.ctx()), form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_)) {
@@ -3927,17 +3929,57 @@ fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PicksFit {
     pub(crate) read: Option<ToolFit>,
-    /// The session, its revision, the tool, and what of the operation the read goes by.
-    built_from: Option<(u64, u64, String, Value)>,
+    built_from: Option<FitKey>,
+    /// Being read, for the values it was started on.
+    pub(crate) job: Option<Arc<FitJob>>,
 }
 
-/// Read again how the tool goes with the picks when either changed. No answer while they can't be
-/// read, never one of other picks or another tool (Verify Vera, 2026-12-23).
-pub(crate) fn refresh_tool_fit(app: &SolveApp, form: &mut OperationForm) {
+/// The session, its revision, the tool, and what of the operation a read goes by.
+type FitKey = (u64, u64, String, Value);
+
+/// A read of the picks on a worker thread; stopped when nobody waits for it any more.
+#[derive(Debug)]
+pub(crate) struct FitJob {
+    of: FitKey,
+    stop: Arc<AtomicBool>,
+    pub(crate) answer: Arc<OnceLock<Option<ToolFit>>>,
+}
+
+impl Drop for FitJob {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts `job` on a worker thread, which has the form drawn again when it is done.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_fit(ctx: &egui::Context, of: FitKey, job: PicksFitJob) -> Option<FitJob> {
+    let (stop, answer) = (Arc::new(AtomicBool::new(false)), Arc::new(OnceLock::new()));
+    let (quit, put, ctx) = (Arc::clone(&stop), Arc::clone(&answer), ctx.clone());
+    std::thread::Builder::new()
+        .name("tool against the picks".into())
+        .spawn(move || {
+            // A panic leaves no answer rather than a form that waits for ever.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(&quit))).unwrap_or(None);
+            let _ = put.set(read);
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(FitJob { of, stop, answer })
+}
+
+/// Read again how the tool goes with the picks when either changed: on a worker thread with
+/// `ctx`, so a big part never holds the form up, else at once. No answer while there is none for
+/// the picks and tool as they are now, never one of others (Verify Vera, 2026-12-23).
+pub(crate) fn refresh_tool_fit(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
     let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
     let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
     let Some(kind) = kind else {
-        form.tool_fit = PicksFit::default();
+        form.tool_fit.read = None;
+        form.tool_fit.built_from = None;
+        if let Some(job) = &form.tool_fit.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
         return;
     };
     // Not the values the fit doesn't go by, so typing a feed or a height never reads the part again.
@@ -3953,9 +3995,43 @@ pub(crate) fn refresh_tool_fit(app: &SolveApp, form: &mut OperationForm) {
     if form.tool_fit.built_from.as_ref() == Some(&key) {
         return;
     }
-    form.tool_fit.read = serde_json::from_value::<OperationKind>(kind)
+    form.tool_fit.read = None;
+    form.tool_fit.built_from = None;
+    if let Some(job) = &form.tool_fit.job {
+        let Some(answer) = job.answer.get().copied() else {
+            // One read at a time: an older one is stopped, and the next starts when it has ended.
+            if job.of != key {
+                job.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        };
+        let current = job.of == key && !job.stop.load(Ordering::Relaxed);
+        form.tool_fit.job = None;
+        if current {
+            form.tool_fit.read = answer;
+            form.tool_fit.built_from = Some(key);
+            return;
+        }
+    }
+    let job = serde_json::from_value::<OperationKind>(kind)
         .ok()
-        .and_then(|k| picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
+        .and_then(|k| begin_picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
+    let Some(job) = job else {
+        form.tool_fit.built_from = Some(key);
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ctx) = ctx {
+        match start_fit(ctx, key.clone(), job) {
+            Some(job) => form.tool_fit.job = Some(Arc::new(job)),
+            // No thread to be had: no line rather than a form held up.
+            None => form.tool_fit.built_from = Some(key),
+        }
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = ctx;
+    form.tool_fit.read = job.run(&AtomicBool::new(false));
     form.tool_fit.built_from = Some(key);
 }
 
