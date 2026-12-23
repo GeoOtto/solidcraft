@@ -132,6 +132,9 @@ pub struct CastingChanges {
     /// Where the part stands out of the casting: there is no material there to machine.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub short: Vec<ShortFace>,
+    /// The copies that could not be held against the part, so nothing is known of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<String>,
 }
 
 /// A face of the casting that is short of the finished part.

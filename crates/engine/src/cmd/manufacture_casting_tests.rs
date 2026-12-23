@@ -169,6 +169,24 @@ fn a_casting_short_of_the_part_is_said_with_how_much_and_where() {
 }
 
 #[test]
+fn a_step_lowered_flush_with_its_neighbor_is_still_said_to_be_short() {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    for (name, length, height) in [("Part", "2 in", "0.9 in"), ("Step", "1 in", "1 in")] {
+        run(&mut s, "solid.box", json!({"length": length, "width": "2 in", "height": height, "corner": [0, 0, 0], "body_name": name}));
+    }
+    run(&mut s, "solid.combine", json!({"target": "Part", "tools": ["Step"], "operation": "join"}));
+    let copy = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}))["bodies"][0].as_str().unwrap().to_string();
+    let step = face(&s, &copy, flat(2, 1.0));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [step], "extra": -0.1 * IN}));
+    let said = run(&mut s, "cam.stock.changes", json!({"bodies": [copy]}))["short"].clone();
+    let said = said.as_array().unwrap();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["side"], json!("+Z"));
+    close(said[0]["by"].as_f64().unwrap() / IN, 0.1);
+}
+
+#[test]
 fn walls_that_lean_carry_on_leaning() {
     let mut s = Session::default();
     run(&mut s, "document.units", json!({"units": "in"}));
