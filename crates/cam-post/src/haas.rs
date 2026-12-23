@@ -200,7 +200,6 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
         Units::Millimetre => format!("{} mm", num(mm, 3)),
     };
     let mut out = Vec::new();
-    let mut mixed: Vec<(&Toolpath, String)> = Vec::new();
     let mut held = Vec::new();
     for (i, (probe_setup, tp)) in all.iter().enumerate() {
         let Some(id) = corrects(tp) else { continue };
@@ -288,16 +287,7 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>)
             warn(format!(
                 "corrects {t}, but some loops of `{name}` got no G41/G42 (its own notes say which): if the size measured is on one of those, the correction is added twice or does nothing. Measure a loop that has G41/G42, or make room for the others"
             ));
-            if !mixed.iter().any(|(c, _)| std::ptr::eq(*c, *b)) {
-                mixed.push((b, t.clone()));
-            }
         }
-    }
-    for (cut, t) in mixed {
-        out.push(crate::PostWarning::about(
-            &cut.operation,
-            format!("some loops here got G41/G42 and some didn't, and a probe corrects {t}: only the loops with G41/G42 follow the correction"),
-        ));
     }
     (out, held)
 }
@@ -1265,6 +1255,12 @@ impl<'a> Haas<'a> {
         if off {
             let text = "cut without G41: changing the wear offset won't change its size".to_string();
             self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+        }
+        // Compensation on some loops and not on others (Vera, 2026-12-23): the program is right as
+        // it stands, but a wear change would move only part of the operation.
+        if comp != Compensation::Computer && placed > 0 && solidcraft_cam_model::comp_left_off(&tp.findings) {
+            let text = "some loops got G41/G42 and some didn't (its own notes say which): a wear change or a probe's correction moves only the ones that did";
+            self.warnings.push(crate::PostWarning::about(&tp.operation, text.to_string()));
         }
         self.rpm = rpm;
         self.clamp_noted = false;
