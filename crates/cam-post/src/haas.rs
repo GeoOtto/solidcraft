@@ -1282,7 +1282,10 @@ impl<'a> Haas<'a> {
                 // (H-2000-6222, as for P9843): the next operation turns again from #520.
                 self.rotation_off();
                 if self.job.machine.tool_setter.is_none() {
-                    let text = format!("nothing says whether {} has a tool setter on its table: without one, take the tool break check out", self.job.machine.name);
+                    let text = format!(
+                        "nothing says whether {} has a tool setter on its table: without one, take the tool break check out",
+                        self.job.machine.name
+                    );
                     self.warnings.push(crate::PostWarning::about(operation, text));
                 }
                 // O9850 homes only Z and Y (H-2000-6223 p. 5-9): the table stays where the last

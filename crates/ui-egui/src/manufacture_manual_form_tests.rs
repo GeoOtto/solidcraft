@@ -97,7 +97,8 @@ fn a_break_check_is_offered_only_where_the_machine_has_a_tool_setter() {
     let doc = inch_doc();
     let mut p = program();
     p["setups"][0]["machine"] = json!("mill");
-    for (machine, offered) in [(json!({"id": "mill", "tool_setter": true}), true), (json!({"id": "mill"}), true), (json!({"id": "mill", "tool_setter": false}), false)]
+    for (machine, offered) in
+        [(json!({"id": "mill", "tool_setter": true}), true), (json!({"id": "mill"}), true), (json!({"id": "mill", "tool_setter": false}), false)]
     {
         p["machines"] = json!([machine]);
         let mut f = ManualForm::new(&doc, &p, "s1", Some("drill"));
