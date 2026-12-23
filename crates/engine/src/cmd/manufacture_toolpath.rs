@@ -395,10 +395,27 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
     if dot(arr(axis.vec()), frame.z).abs() < 1.0 - 1e-9 {
         return Err(format!("`{reference}`: the hole is not along the tool axis"));
     }
-    let (lo, hi) = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)))
+    // A wall in several pieces (two half faces) is one hole, as deep as all of them.
+    let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
+    let (lo, hi) = span(wall.into_iter().flat_map(|f| face_edge_points(&b.body, f)).map(|p| frame.height(p)))
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
     Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius) }, 2.0 * radius))
+}
+
+/// Whether two round walls, each by its centre and its sizes (diameter, top, depth: mm), are one:
+/// each half of a wall says its own axis and radius, and a file's differ in the last digits.
+fn same_round<const N: usize>(a: (Vec2, [f64; N]), b: (Vec2, [f64; N])) -> bool {
+    (a.0.x - b.0.x).abs() <= 1e-6 && (a.0.y - b.0.y).abs() <= 1e-6 && a.1.iter().zip(b.1).all(|(x, y)| (x - y).abs() <= 1e-6)
+}
+
+/// Whether two features a probe measures are the same bore or boss.
+fn same_bore(a: &ProbeFeature, b: &ProbeFeature) -> bool {
+    let sizes = |f: &ProbeFeature| match f {
+        ProbeFeature::Cylinder { center, diameter, internal, bottom, top } => Some((*internal, (*center, [*diameter, *bottom, *top]))),
+        _ => None,
+    };
+    matches!((sizes(a), sizes(b)), (Some((i, a)), Some((j, b))) if i == j && same_round(a, b))
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
@@ -702,8 +719,12 @@ fn geometry(
         Strategy::Drill { holes, chamfer, .. } => {
             for reference in holes {
                 match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
-                    Ok((h, _, body)) => {
-                        g.holes.push(h);
+                    Ok((h, diameter, body)) => {
+                        // Both halves of one wall named: one hole, drilled once.
+                        let sizes = [diameter, h.top, h.depth];
+                        if !g.holes.iter().any(|o| same_round((o.at, [o.diameter.unwrap_or(diameter), o.top, o.depth]), (h.at, sizes))) {
+                            g.holes.push(h);
+                        }
                         used.push(body);
                     }
                     Err(why) => leave_out(reference, why),
@@ -716,7 +737,9 @@ fn geometry(
             for reference in holes {
                 match drill_hole(st, bodies, frame, reference, false) {
                     Ok((h, diameter, body)) => {
-                        g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
+                        if !g.threads.iter().any(|o| same_round((o.at, [o.diameter, o.top, o.depth]), (h.at, [diameter, h.top, h.depth]))) {
+                            g.threads.push(ThreadHole { at: h.at, top: h.top, depth: h.depth, diameter });
+                        }
                         used.push(body);
                     }
                     Err(why) => leave_out(reference, why),
@@ -746,7 +769,12 @@ fn geometry(
                 });
                 match found {
                     Ok((h, w, body)) => {
-                        g.bores.extend(h);
+                        // Both halves of one wall named: bored once.
+                        if let Some(h) = h
+                            && !g.bores.iter().any(|o| o.full == h.full && same_round((o.at, [o.diameter]), (h.at, [h.diameter])))
+                        {
+                            g.bores.push(h);
+                        }
                         match w {
                             // Two walls of one loop bore it once.
                             Some(Walls::Closed(w)) => {
@@ -791,6 +819,8 @@ fn geometry(
         Strategy::Probe(p) => {
             for reference in &p.target {
                 match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((probe_target(frame, b, i, reference)?, b.name.clone()))) {
+                    // Both halves of one bore named: measured once.
+                    Ok((feature, body)) if g.probe_targets.iter().any(|t| same_bore(&t.feature, &feature)) => used.push(body),
                     Ok((feature, body)) => {
                         g.probe_targets.push(ProbeTarget { name: reference.clone(), feature });
                         used.push(body);
@@ -1023,8 +1053,56 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
     let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
         (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
         _ => false,
-    });
+    }) || pieces_go_round(frame, b, face, h.at);
     Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, full })
+}
+
+/// Whether the pieces of `face`'s wall (a hole that came in as two half faces) go all the way
+/// round the axis at `at` together: some closed run of the edges they share with other faces
+/// winds once round it. A half hole's or a slot end's edges come back the way they went.
+fn pieces_go_round(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> bool {
+    let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
+    if wall.len() < 2 {
+        return false;
+    }
+    // Each rim edge as its ends and the angle it turns round the axis, read off its exact curve.
+    let mut rims: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
+    for (i, (fs, _)) in b.body.edge_faces_and_points().into_iter().enumerate() {
+        let on = |f: &u32| wall.contains(&(*f as usize));
+        if !fs.iter().any(on) || fs.iter().all(on) {
+            continue;
+        }
+        let Some(pts) = exact_points(b, i, 16) else { return false };
+        let round: Vec<Vec2> = pts
+            .iter()
+            .map(|p| {
+                let q = frame.point_in(*p);
+                Vec2::new(q[0] - at.x, q[1] - at.y)
+            })
+            .collect();
+        let turn = round.windows(2).map(|w| (w[0].x * w[1].y - w[0].y * w[1].x).det_atan2(w[0].x * w[1].x + w[0].y * w[1].y)).sum();
+        let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return false };
+        rims.push((*first, *last, turn));
+    }
+    // Two edges meet where their ends are one point to the body's own tolerance (a file's may be
+    // as loose as 0.01 mm).
+    let one_point = solidcraft_cam_toolpath::resolve::ON_PLANE.max(2.0 * b.body.tolerance());
+    let meet = |a: [f64; 3], c: [f64; 3]| len(sub(a, c)) <= one_point;
+    while let Some((start, mut end, mut turned)) = rims.pop() {
+        while !meet(start, end) {
+            let Some(k) = rims.iter().position(|(a, e, _)| meet(*a, end) || meet(*e, end)) else { break };
+            let (a, e, turn) = rims.swap_remove(k);
+            if meet(a, end) {
+                (end, turned) = (e, turned + turn);
+            } else {
+                (end, turned) = (a, turned - turn);
+            }
+        }
+        if meet(start, end) && turned.abs() > std::f64::consts::PI {
+            return true;
+        }
+    }
+    false
 }
 
 /// `n + 1` points evenly along edge `index`'s own exact curve, from its start vertex to its end,
