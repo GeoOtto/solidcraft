@@ -628,6 +628,15 @@ fn full_jaw(doc: &Document, u: &UseFields) -> String {
     seat_of(u).map(|s| length_input::shown(doc, s.jaw_height)).unwrap_or_default()
 }
 
+/// How far the stock held by its grip alone sits above the vise's bed, mm: nothing carries it there
+/// but parallels that high (Verify Vera, 2026-12-23). `None` on the bed, on parallels, in jaws cut
+/// to the part, and while the grip doesn't read.
+fn above_bed(doc: &Document, u: &UseFields) -> Option<f64> {
+    let jaw = seat_of(u)?.jaw_height;
+    let grip = length_input::eval(doc, &u.grip, Kind::Length).ok()?;
+    (u.holds() && !u.parallels && !u.cut && jaw - grip > 0.01).then_some(jaw - grip)
+}
+
 /// Whether the grip is still the one that follows the stock, not a typed one.
 fn follows_stock(u: &UseFields) -> bool {
     u.holds() && !u.grip.is_empty() && u.grip == u.grip_shown
@@ -773,6 +782,11 @@ fn jaw_rows(doc: &Document, ui: &mut egui::Ui, u: &mut UseFields, shop_height: &
         ui_kit::marked_expr_row(ui, tr!("ui.cam.fix_parallel_length"), &mut u.parallel_length, tr!("ui.cam.fix_parallel_length_hint"), mark);
     } else if !u.cut {
         grip_row(ui, u, tr!("ui.cam.fix_grip"));
+        if let Some(up) = above_bed(doc, u) {
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_above_bed_tip"), |ui| {
+                ui_kit::value_row(ui, tr!("ui.cam.fix_above_bed"), &crate::manufacture_window::tenths(doc, up));
+            });
+        }
     }
 }
 
