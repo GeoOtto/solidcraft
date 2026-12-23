@@ -153,6 +153,11 @@ pub const DEFAULT_SIZE_TOLERANCE: f64 = 0.127;
 /// A bigger error is a chip, a wrong tool or a bad touch, not wear.
 pub const DEFAULT_CORRECTION_LIMIT: f64 = 0.254;
 
+/// A limit on a tool correction stays under this, mm (0.1 in, on the whole size): cutter comp comes
+/// on over a straight no shorter than that, which must be longer than any correction it takes up
+/// (Verify Vera, 2026-12-23).
+pub const MAX_CORRECTION_LIMIT: f64 = 2.54;
+
 fn default_correction_limit() -> f64 {
     DEFAULT_CORRECTION_LIMIT
 }
@@ -217,6 +222,9 @@ impl ProbeUpdate {
                 }
                 if !(limit.is_finite() && *limit > *null_band) {
                     return Err(format!("the most a probe may correct a tool by must be above its null band {null_band}, not {limit}"));
+                }
+                if *limit >= MAX_CORRECTION_LIMIT {
+                    return Err("the most a probe may correct a tool by must be under 0.1 in (2.54 mm)".into());
                 }
                 Ok(())
             }
