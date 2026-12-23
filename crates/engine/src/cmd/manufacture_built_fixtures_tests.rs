@@ -40,6 +40,12 @@ fn folder() -> tempfile::TempDir {
         "vise",
         "vise",
         json!({
+            "parts": [
+                {"name": "body", "bodies": ["Body"], "role": "base"},
+                {"name": "fixed", "bodies": ["Fixed"], "role": "fixed_jaw"},
+                {"name": "moving", "bodies": ["Moving"], "role": "moving_jaw"},
+            ],
+            "slide": {"axis": [0, 1, 0], "model_opening": 50.0, "open_max": 200.0},
             "seat": {"frame": frame([0.0, 0.0, 50.0]), "jaw_height": 40.0},
             "jaw_sets": [{"name": "Soft", "fixed_bodies": [], "moving_bodies": []}],
         }),
