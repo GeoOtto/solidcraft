@@ -1578,3 +1578,47 @@ fn a_check_on_a_part_with_a_bare_face_finds_what_it_finds_with_all_its_facets() 
         }
     }
 }
+
+#[test]
+fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
+    use solidcraft_kernel::build::loft;
+    use solidcraft_math::{Loop2, Plane, PlaneGeom};
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    // Three bosses, square at the foot and round at the top, on a plate: 12 spline sides.
+    let mut body = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(150.0, 60.0, 18.0)).unwrap();
+    for x in [30.0, 75.0, 120.0] {
+        let (a, b) = (Vec2::new(x - 15.0, 15.0), Vec2::new(x + 15.0, 45.0));
+        let square = Loop2::polygon(&[a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)]);
+        let boss = loft(&[(Plane::XY.offset(17.5), square), (Plane::XY.offset(35.0), Loop2::circle(Vec2::new(x, 30.0), 9.0))]).unwrap();
+        body = solidcraft_kernel::boolean(&body, &boss, solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    }
+    let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+    let whole = crate::FacetSolid::from_part(solid(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let sides: Vec<usize> = (0..body.face_count())
+        .filter(|&f| body.face_exact(f).is_some_and(|e| crate::bound::SurfaceBound::of(&e.surface, e.form.as_ref()).is_patches()))
+        .collect();
+    assert!(sides.len() >= 12, "{} spline faces of {}", sides.len(), body.face_count());
+    let few: Vec<usize> = sides.iter().copied().take(body.face_count() / 2).collect();
+    let began = std::time::Instant::now();
+    let part = crate::FacetSolid::with_bare_faces(solid(), opts.tolerance / 8.0, opts.tolerance, &few).unwrap();
+    println!("{} of {} faces bare, {} facets, made in {:?}", part.bare_faces(), body.face_count(), part.triangles(), began.elapsed());
+    let tool = flat(6.35);
+    // Past the bosses' fronts, `off` from their feet at y 15, at `z`; into one of them for 2.
+    for (off, z, xs) in
+        [(0.5, 20.0, [10.0, 75.0, 140.0]), (0.1, 18.0, [10.0, 75.0, 140.0]), (-3.0, 34.0, [10.0, 75.0, 140.0]), (-0.3, 18.0, [74.0, 75.0, 76.0])]
+    {
+        let y = 15.0 - 6.35 / 2.0 - off;
+        let at = |x: f64, y: f64| [x, y, z];
+        let cut = |to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let t = Toolpath { moves: vec![Move { kind: MoveKind::Rapid, ..cut(at(xs[0], y)) }, cut(at(xs[1], y)), cut(at(xs[2], y))], ..wall_pass(0.0) };
+        let run = |on: &dyn Obstacle| {
+            let began = std::time::Instant::now();
+            let r = check_part(&t, &tool, Some(on), None, &opts).unwrap();
+            (r.events.iter().map(|e| e.move_index).collect::<Vec<_>>(), r.cells_searched, began.elapsed())
+        };
+        let (want, got) = (run(&whole), run(&part));
+        println!("{off} off the bosses at {z}: all facets {} cells {:?}, bare {} cells {:?}, hits {:?}", want.1, want.2, got.1, got.2, want.0);
+        assert_eq!(got.0, want.0, "{off} off at {z}");
+    }
+}

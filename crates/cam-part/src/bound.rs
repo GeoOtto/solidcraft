@@ -83,6 +83,29 @@ const FORM_ON_CONE: f64 = 1e-9;
 /// The highest degree of a form [`strays`] is asked of (a cone's is 2 by 1).
 const MAX_FORM_DEGREE: usize = 6;
 
+/// How finely a distance bound is wanted. Splitting a slanted patch down to the tolerance some
+/// way off it takes thousands of splits a point, most of them for nothing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Need {
+    /// To the tolerance, unless it comes to this: more is as good as this.
+    Fine(f64),
+    /// As [`Need::Fine`], and to within a fifth of itself where that already says it stays below.
+    Rough(f64),
+}
+
+/// The share of itself a [`Need::Rough`] bound may be short.
+const ROUGH: f64 = 0.2;
+
+impl Need {
+    /// Whether the bound `d`, from a patch of `size` that may hold the nearest point, will do.
+    fn met(self, d: f64, size: f64) -> bool {
+        match self {
+            Need::Fine(enough) => d >= enough,
+            Need::Rough(enough) => d >= enough || (size <= ROUGH * d && d + size < enough),
+        }
+    }
+}
+
 impl SurfaceBound {
     /// The bound for a face on `surface`, or on `form` when the kernel parameterises the face on
     /// that B-spline. A plane, cylinder or sphere held as a rational B-spline is that surface
@@ -120,6 +143,12 @@ impl SurfaceBound {
     /// A lower bound of the distance from `p` to the surface, as far as it lies in `lo..hi`;
     /// patches are split until under `tol` across, at most `budget` splits.
     pub(crate) fn lower(&self, p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize) -> f64 {
+        self.lower_to(p, lo, hi, tol, budget, Need::Fine(f64::INFINITY))
+    }
+
+    /// [`SurfaceBound::lower`], no finer than `need` asks.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_to(&self, p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize, need: Need) -> f64 {
         match self {
             SurfaceBound::Plane { origin, normal } => normal.dot(p - *origin).abs(),
             SurfaceBound::Revolved { origin, axis, profile } => {
@@ -128,9 +157,32 @@ impl SurfaceBound {
                 let rho = (w.len2() - h * h).max(0.0).sqrt();
                 profile.distance(rho, h)
             }
-            SurfaceBound::Patches(patches) => patches_lower(patches, p, lo, hi, tol, budget),
+            SurfaceBound::Patches(patches) => patches_lower(patches, p, lo, hi, tol, budget, need),
             SurfaceBound::BoxOnly => 0.0,
         }
+    }
+
+    /// Whether the ray from `p` along the unit `dir` surely keeps further than `by` from a spline
+    /// surface as far as it lies in `lo..hi`: patches the ray passes by are dropped, those it does
+    /// not are split until under `by` across, at most `budget` splits. `None` for any other
+    /// surface.
+    pub(crate) fn ray_passes(&self, p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, by: f64, budget: usize) -> Option<bool> {
+        let SurfaceBound::Patches(patches) = self else { return None };
+        let grown = Vec3::new(by, by, by);
+        let met = |q: &Patch| {
+            let (a, b) = (q.lo.max(lo), q.hi.min(hi));
+            a.x <= b.x && a.y <= b.y && a.z <= b.z && ray_to_box(p, dir, a - grown, b + grown).is_finite()
+        };
+        let mut open: Vec<Patch> = patches.iter().filter(|q| met(q)).cloned().collect();
+        for _ in 0..budget {
+            let Some(q) = open.pop() else { return Some(true) };
+            if q.size() <= by {
+                return Some(false);
+            }
+            let Some(children) = q.split() else { return Some(false) };
+            open.extend(children.into_iter().filter(|c| met(c)));
+        }
+        Some(open.is_empty())
     }
 
     /// How far from `p` along the unit `dir` a face on this surface (within `tol` of it) keeps
@@ -181,6 +233,12 @@ impl SurfaceBound {
             }
             _ => ((self.lower(p, lo, hi, spline, budget) - level - band).max(0.0), false),
         }
+    }
+
+    /// Whether this is a spline's patches: for tests.
+    #[cfg(test)]
+    pub(crate) fn is_patches(&self) -> bool {
+        matches!(self, SurfaceBound::Patches(_))
     }
 
     /// Whether the bound is the box alone.
@@ -508,7 +566,7 @@ fn halves(points: &[[f64; 4]]) -> Option<(Vec<[f64; 4]>, Vec<[f64; 4]>)> {
 /// The least distance from `p` to the patches, as far as they lie in `lo..hi`, from below:
 /// best first, each patch's box (clipped to `lo..hi`) its bound, until the nearest open patch is
 /// under `tol` across or `budget` patches have been split.
-fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize) -> f64 {
+fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize, need: Need) -> f64 {
     use std::cmp::Ordering;
     use std::collections::BinaryHeap;
     struct Open(f64, Patch);
@@ -537,7 +595,8 @@ fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budge
     let mut heap: BinaryHeap<Open> = patches.iter().filter_map(|q| bound(q).map(|d| Open(d, q.clone()))).collect();
     let mut splits = 0;
     while let Some(Open(d, q)) = heap.pop() {
-        if q.size() <= tol || splits >= budget {
+        // No patch left is nearer than `d`: it stands as a bound wherever the search stops.
+        if q.size() <= tol || splits >= budget || need.met(d, q.size()) {
             return d;
         }
         splits += 1;

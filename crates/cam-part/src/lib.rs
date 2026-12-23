@@ -36,7 +36,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::bound::{SurfaceBound, box_gap};
+use crate::bound::{Need, SurfaceBound, box_gap};
 pub use crate::facets::FacetSolid;
 
 mod bound;
@@ -474,7 +474,8 @@ impl PartSolid {
             }
             // The face's edges may stand off its surface by up to the body's tolerance, so the
             // surface's bound gives that much up (the box already holds the edges).
-            let surface = f.surface.lower(p, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET) - m.tolerance;
+            // One no nearer than the best so far need not be bounded any finer.
+            let surface = f.surface.lower_to(p, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET, Need::Fine(best + m.tolerance)) - m.tolerance;
             let d = gap.max(surface);
             best = best.min(d);
         }
