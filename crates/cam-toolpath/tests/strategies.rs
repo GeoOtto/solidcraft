@@ -4293,7 +4293,9 @@ fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_tha
     // Passes 7.5, 6, 4.5, 3, 1.5 and 0 out: the last two only, each a whole lap.
     let tp = made(1.5, 6, Some(&stock));
     let fed = fed_at(&tp, -5.0);
-    assert!((fed - lap(1.5) - lap(0.0)).abs() < 0.01, "{fed} for {} and {}", lap(1.5), lap(0.0));
+    // (And the short step in from one to the other, as two passes with no stock to look at have.)
+    let two = fed_at(&made(1.5, 2, None), -5.0);
+    assert!((fed - two).abs() < 0.01 && (0.0..6.0).contains(&(fed - lap(1.5) - lap(0.0))), "{fed} for {two}: {} and {}", lap(1.5), lap(0.0));
     // Passes 2.6 and 0 out: the first cuts the four tips (2.83 mm out) and is not left out.
     let (full, tp) = (made(2.6, 2, None), made(2.6, 2, Some(&stock)));
     assert!(fed_at(&tp, -5.0) > lap(0.0) + 4.0, "{} for a lap of {}", fed_at(&tp, -5.0), lap(0.0));
