@@ -5257,6 +5257,45 @@ mod open_chains {
         }
     }
 
+    /// Two whole bosses .3 in apart picked with a run, with a .394 in tool: they are cut round as one
+    /// outline, so the pass round one never goes between them into the other (Verify Vera,
+    /// 2026-12-23).
+    #[test]
+    fn bosses_closer_than_the_tool_beside_an_open_chain_are_not_cut_into() {
+        let gap = 0.3 * 25.4;
+        let bosses = [(20.0, 40.0), (40.0 + gap, 70.0)];
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -10.0, 10.0, 1.0),
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry: None,
+            open_chain: true,
+        };
+        let regions = bosses.iter().map(|(a, b)| region(rect(*a, 30.0, *b, 40.0), vec![])).collect();
+        let geo = Geometry { open_chains: vec![front(true, false)], regions, ..Default::default() };
+        let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
+        let r = tool().diameter / 2.0;
+        let c = cuts(&tp.moves, -10.0);
+        assert!(c.iter().any(|c| c.1[1] > 40.0) && c.iter().any(|c| c.1[1] < 0.0), "both are cut: {c:?}");
+        for (a, b) in bosses {
+            let clear = |p: [f64; 2]| {
+                let (dx, dy) = ((a - p[0]).max(p[0] - b).max(0.0), (30.0 - p[1]).max(p[1] - 40.0).max(0.0));
+                dx * dx + dy * dy >= (r - 1e-6) * (r - 1e-6)
+            };
+            for m in &c {
+                assert!(clear(m.0) && clear(m.1), "{m:?} is in the boss at {a}");
+                // Along a straight side too (an arc's chord is nearer its corner than the arc).
+                if (m.0[0] - m.1[0]).abs() < 1e-9 || (m.0[1] - m.1[1]).abs() < 1e-9 {
+                    assert!(clear([(m.0[0] + m.1[0]) / 2.0, (m.0[1] + m.1[1]) / 2.0]), "{m:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_open_chain_is_cut_one_radius_off_on_the_air_side_climbing_and_runs_out_past_the_stock() {
         let (moves, findings) = run(&[front(true, false)], 0.0, &[]);
