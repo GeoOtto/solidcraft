@@ -1097,7 +1097,7 @@ const PICKED_UP_AGAIN: f64 = 0.254;
 const SAME_AXIS: f64 = 1e-6;
 
 /// A hole a drilling cycle made, in the frame of the bore that reads it.
-struct Made {
+struct MadeHole {
     at: Vec2,
     diameter: f64,
     /// Where its full diameter ends, below and above; `None`: open that way.
@@ -1152,7 +1152,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         return true;
     }
     let program = &s.doc.manufacture;
-    let mut made: Vec<Made> = Vec::new();
+    let mut made: Vec<MadeHole> = Vec::new();
     let here = setup.operations.iter().take(oi).map(|o| (setup, o));
     let before = setups_before(program, setup);
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
@@ -1183,18 +1183,18 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             {
                 let end = [m.to[0], m.to[1], m.to[2] - full];
                 made.push(if same_setup {
-                    Made { at: Vec2::new(end[0], end[1]), diameter: tool.diameter, bottom: Some(end[2]), top: None }
+                    MadeHole { at: Vec2::new(end[0], end[1]), diameter: tool.diameter, bottom: Some(end[2]), top: None }
                 } else {
                     let end = frame.point_in(f.point_out(end));
                     // Drilled from the other side, the hole is open below and ends above.
                     let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
-                    Made { at: Vec2::new(end[0], end[1]), diameter: tool.diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
+                    MadeHole { at: Vec2::new(end[0], end[1]), diameter: tool.diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
                 });
             }
         }
     }
     let (top, bottom) = (passes.top, passes.bottom + passes.axial_stock_to_leave);
-    let through = |m: &Made| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
+    let through = |m: &MadeHole| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
         let there = made
             .iter()
