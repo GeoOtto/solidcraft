@@ -196,14 +196,13 @@ fn with_the_folder_gone_a_tap_feeds_its_pitch_and_a_saved_toolpath_is_unchanged(
     let rpm = form.shop_feeds.answer().unwrap().value(ShopField::Rpm).unwrap().value;
     let (id, params) = form.save_command(&app.session.doc).unwrap();
     assert_eq!(params["feeds_folder_away"], true);
-    let mut copy = app.session.clone();
-    copy.execute(id, &params).unwrap();
-    let kept = &copy.doc.manufacture.setups[0].operations[0];
+    app.run(id, params).unwrap();
+    let kept = &app.session.doc.manufacture.setups[0].operations[0];
     assert!((kept.spindle_rpm - rpm).abs() < 1e-9 && kept.feeds_filled.len() >= 3, "{kept:?}");
     assert!(
         kept.feeds_filled
             .iter()
-            .all(|f| matches!(&f.from, solidcraft_engine::doc::manufacture::FeedFrom::BuiltIn { why } if why.contains("can't be reached")))
+            .all(|f| matches!(&f.from, solidcraft_engine::doc::manufacture::model::FeedFrom::BuiltIn { why } if why.contains("can't be reached")))
     );
 
     (form.spindle_rpm, form.cutting_feed, form.plunge_feed) = ("4321".into(), "1234".into(), "321".into());
