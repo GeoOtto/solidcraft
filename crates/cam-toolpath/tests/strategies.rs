@@ -2184,12 +2184,22 @@ fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
         Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     // The circles, the feed time, and the cutting along and across, of a floor `long` x `wide`
-    // between walls, the air off both ends.
-    let cut = |long: f64, wide: f64| {
-        let floor = [region(rect(-10.0, 0.0, long + 10.0, wide), vec![])];
+    // between walls, the air off both ends; or off every side of the stock, two blocks standing in
+    // it with the floor between them.
+    let cut = |long: f64, wide: f64, blocks: bool| {
+        let floor = if blocks {
+            let block = |low: f64| rect(1.0, low, long - 1.0, low + 20.0);
+            [region(rect(-10.0, -30.0, long + 10.0, wide + 30.0), vec![block(-20.0), block(wide)])]
+        } else {
+            [region(rect(-10.0, 0.0, long + 10.0, wide), vec![])]
+        };
         let tc = offset_regions(&K, &floor, -r).unwrap();
         let edge = r + 0.01;
-        let air = [region(rect(-90.0, -90.0, -edge, 90.0), vec![]), region(rect(long + edge, -90.0, long + 90.0, 90.0), vec![])];
+        let air = if blocks {
+            vec![region(rect(-90.0, -90.0, long + 90.0, 90.0), vec![rect(-edge, -20.0 - edge, long + edge, wide + 20.0 + edge)])]
+        } else {
+            vec![region(rect(-90.0, -90.0, -edge, 90.0), vec![]), region(rect(long + edge, -90.0, long + 90.0, 90.0), vec![])]
+        };
         let material = [region(rect(0.0, -20.0, long, wide + 20.0), vec![])];
         let (moves, _) = adaptive::clear_level_air(
             &K,
@@ -2232,7 +2242,7 @@ fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
         }
         (circles, along, across, lifts_and_minutes(&moves, 5.0).1)
     };
-    let (circles, along, across, minutes) = cut(120.0, 30.0);
+    let (circles, along, across, minutes) = cut(120.0, 30.0, false);
     // A circle every stepover up the 120. Then the 24 the tool's centre has across, less the 4.5
     // the circles took, in passes 1.2 apart, and one along each wall: 18.25 passes, each 126 long
     // with the tool's radius at each end.
@@ -2240,7 +2250,10 @@ fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
     assert!((along - 18.25 * 126.0).abs() < 126.0 && across < 0.1 * along, "{along} along, {across} across");
     // It took 5.49 min in passes across; a fifth less at least.
     assert!(minutes < 0.8 * 5.49, "{minutes} min");
-    assert_eq!(cut(50.0, 40.0).0, 0, "an open floor cut from a lane");
+    assert_eq!(cut(50.0, 40.0, false).0, 0, "an open floor cut from a lane");
+    let (circles, along, across, _) = cut(120.0, 30.0, true);
+    assert!(circles as f64 >= 0.9 * 120.0 / ae, "{circles} circles up the lane between blocks");
+    assert!(across < 0.3 * along, "{along} along, {across} across");
 }
 
 /// Verify Vera (2026-12-22): a rounder front that keeps stalling halves its round, and once half
