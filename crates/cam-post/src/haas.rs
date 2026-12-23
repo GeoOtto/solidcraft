@@ -114,7 +114,18 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
 /// program runs, so a hand-loaded program says at its start which tool to put away and at its
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
-    post_programs_with(job, post_one)
+    let mut programs = post_programs_with(job, post_one)?;
+    // Over the whole job: the cut before the probe and the finish after it may be in different
+    // programs. Each lands on the program its probe is in, the first when that isn't told apart.
+    // Haas only: the Mazak post leaves every probing operation out.
+    for w in tool_correction_warnings(job) {
+        let shown = w.operation.as_deref().map(|id| format!("({})", crate::op_name(&job.setups, id)));
+        let at = programs.iter().position(|p| shown.as_deref().is_some_and(|s| p.text.contains(s))).unwrap_or(0);
+        if let Some(p) = programs.get_mut(at) {
+            p.warnings.push(w);
+        }
+    }
+    Ok(programs)
 }
 
 /// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
@@ -145,17 +156,7 @@ pub(crate) struct Carry {
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.
 pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Program>, PostError> {
-    let mut programs = split_programs(job, post_one)?;
-    // Over the whole job: the cut before the probe and the finish after it may be in different
-    // programs. Each lands on the program its probe is in, the first when that isn't told apart.
-    for w in tool_correction_warnings(job) {
-        let shown = w.operation.as_deref().map(|id| format!("({})", crate::op_name(&job.setups, id)));
-        let at = programs.iter().position(|p| shown.as_deref().is_some_and(|s| p.text.contains(s))).unwrap_or(0);
-        if let Some(p) = programs.get_mut(at) {
-            p.warnings.push(w);
-        }
-    }
-    Ok(programs)
+    split_programs(job, post_one)
 }
 
 /// What to know before a probe corrects a tool: the first run, and every way the correction
