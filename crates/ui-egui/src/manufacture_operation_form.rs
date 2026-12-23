@@ -22,12 +22,12 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
-use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
+use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance, worked_out_free_feed};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, LinkFeed, Operation,
-    OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool,
-    ToolKind, TraceChamfer, WorkOffset,
+    AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
+    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind,
+    TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -466,10 +466,10 @@ pub struct OperationForm {
     pub optimal_load: String,
     pub heavy_bite: usize,
     pub from_outside: bool,
-    /// 2D adaptive's link feed over cut floor: times the cutting feed, and the fastest (a feed
-    /// in the design's unit per minute).
-    pub link_times: String,
-    pub link_most: String,
+    /// 2D adaptive's feed when not cutting, in the design's unit per minute.
+    pub free_feed: String,
+    /// Whether `free_feed` was typed (or is the shop's default); else it follows the cutting feed.
+    pub free_feed_typed: bool,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
     /// optional box is left to the thread or the hole.
@@ -755,8 +755,8 @@ impl OperationForm {
             optimal_load: len(1.0),
             heavy_bite: 0,
             from_outside: false,
-            link_times: trim_number(LinkFeed::default().times),
-            link_most: mm_per_min(doc, LinkFeed::default().most),
+            free_feed: String::new(),
+            free_feed_typed: false,
             internal: true,
             thread_series: 0,
             thread: String::new(),
@@ -840,8 +840,10 @@ impl OperationForm {
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
-        self.link_times = trim_number(d.link_feed_times);
-        self.link_most = mm_per_min(doc, d.link_feed_most);
+        self.free_feed_typed = d.free_feed > 0.0;
+        if self.free_feed_typed {
+            self.free_feed = mm_per_min(doc, d.free_feed);
+        }
         self.bore_finish = d.bore_finish_turns.to_string();
         self.spring_pass = d.spring_pass;
         self.slope = deg(d.steep_angle);
@@ -882,6 +884,8 @@ impl OperationForm {
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
+        form.free_feed_typed = o.free_feed.is_some();
+        form.free_feed = o.free_feed.map(|f| mm_per_min(doc, f)).unwrap_or_default();
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
         let strategy = match &o.kind {
             OperationKind::ThreeAxis(s) => Some(s),
@@ -935,15 +939,13 @@ impl OperationForm {
                 self.rest = *rest;
                 self.read_passes(doc, passes);
             }
-            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest, link_feed } => {
+            Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite, rest } => {
                 self.geometry = faces.clone();
                 self.rest = *rest;
                 self.read_passes(doc, passes);
                 self.optimal_load = len(*optimal_load);
                 self.from_outside = *from_outside;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
-                self.link_times = trim_number(link_feed.times);
-                self.link_most = mm_per_min(doc, link_feed.most);
             }
             Strategy::Bore { holes, internal, passes, pitch, finishing_passes, spring_pass, direction } => {
                 self.geometry = holes.clone();
@@ -1297,27 +1299,21 @@ impl OperationForm {
         }
     }
 
+    /// Show the feed when not cutting the cutting feed works out to, unless one was typed.
+    fn follow_cutting_feed(&mut self, doc: &Document) {
+        if !self.free_feed_typed
+            && let Ok(cutting) = eval_feed(doc, &self.cutting_feed)
+        {
+            self.free_feed = mm_per_min(doc, worked_out_free_feed(cutting));
+        }
+    }
+
     /// The operation's kind as the program takes it, or why it cannot be made.
     /// A typed value, which may use the operation's tool's sizes: `-flute + .02` is .020 above the
     /// end of the flutes (George, 2026-12-09). Bare numbers beside a tool word are in the design's
     /// unit, as they are alone.
     pub(crate) fn eval(&self, doc: &Document, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
         eval_with_tool(doc, doc.manufacture.tool(&self.tool), text, kind)
-    }
-
-    /// The link feed the form holds: times at least 1, the fastest above 0.
-    fn link_feed(&self, doc: &Document) -> Result<LinkFeed, String> {
-        let bad = |field: String, reason: String| tr!("ui.cam_op_bad_value", field = &field, reason = &reason).to_string();
-        let times =
-            self.eval(doc, &self.link_times, ValueKind::Unitless).map_err(|e| bad(tr!("ui.cam_op_link_feed_times").to_string(), e.to_string()))?;
-        let most = eval_feed(doc, &self.link_most).map_err(|e| bad(tr!("ui.cam_op_link_feed_most").to_string(), e.to_string()))?;
-        if !(times.is_finite() && times >= 1.0) {
-            return Err(bad(tr!("ui.cam_op_link_feed_times").to_string(), tr!("ui.cam_op_link_feed_times_low").to_string()));
-        }
-        if !(most.is_finite() && most > 0.0) {
-            return Err(bad(tr!("ui.cam_op_link_feed_most").to_string(), tr!("ui.cam_op_link_feed_most_low").to_string()));
-        }
-        Ok(LinkFeed { times, most })
     }
 
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
@@ -1403,7 +1399,6 @@ impl OperationForm {
                 from_outside: self.from_outside,
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
                 rest: self.rest,
-                link_feed: self.link_feed(doc)?,
             },
             StrategyChoice::ThreadMill => self.thread_mill(doc, geometry)?,
             StrategyChoice::Bore => {
@@ -1781,11 +1776,17 @@ impl OperationForm {
             (rpm, cutting, plunge, coolant) = (0.0, probe_feed, probe_feed, Coolant::Off);
         }
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
+        // 0: worked out from the cutting feed, so it follows it.
+        let free = match self.strategy == StrategyChoice::Adaptive && self.free_feed_typed && self.kept_kind.is_none() {
+            true => feed(&self.free_feed, tr!("ui.cam_op_free_feed").to_string())?,
+            false => 0.0,
+        };
         let mut p = json!({
             "tool": self.tool,
             "spindle_rpm": rpm,
             "cutting_feed": cutting,
             "plunge_feed": plunge,
+            "free_feed": free,
             "coolant": coolant,
             "kind": kind,
         });
@@ -3568,12 +3569,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tip(ui, tr!("ui.cam_op_tip_heavy_bite"), |ui| {
                 ui_kit::choice_row(ui, tr!("ui.cam_op_heavy_bite"), "cam_op_heavy_bite", &mut form.heavy_bite, &bites)
             });
-            // Shown filled in (Verify Vera on the links work): links over cut floor feed faster.
-            let unit = length_input::unit(&app.session.doc).to_string();
-            tip(ui, tr!("ui.cam_op_tip_link_feed"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_link_feed_times"), &mut form.link_times));
-            tip(ui, tr!("ui.cam_op_tip_link_feed"), |ui| {
-                ui_kit::expr_row(ui, &tr!("ui.cam_op_link_feed_most_unit", unit = &unit), &mut form.link_most)
-            });
         }
         if form.strategy == StrategyChoice::ThreadMill {
             draw_thread_more(ui, form);
@@ -3642,6 +3637,17 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed));
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed));
+    if form.strategy == StrategyChoice::Adaptive {
+        // Always a number: a typed one stays, else it follows the cutting feed (Verify Vera).
+        form.follow_cutting_feed(&app.session.doc);
+        let help = match form.free_feed_typed {
+            true => tr!("ui.cam_op_tip_free_feed_typed"),
+            false => tr!("ui.cam_op_tip_free_feed"),
+        };
+        if tip(ui, help, |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_free_feed_unit", unit = &unit), &mut form.free_feed)) {
+            form.free_feed_typed = !form.free_feed.trim().is_empty();
+        }
+    }
     let coolants = [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),

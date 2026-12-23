@@ -3,7 +3,7 @@
 //! it starts in the middle and works out to the wall. Islands are holes of the region and are
 //! cleared round the same way.
 
-use cad_values::{Loop2, Region2, Vec2};
+use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Move, Passes};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -367,70 +367,114 @@ pub(crate) fn stay_down_within<K: Regions>(
 }
 
 /// Where a link may run fast: `swept`, the tool-centre region the tool has already swept at
-/// this depth (so the tool's whole disc is over cut floor there), `fast` the link feed and `cut`
-/// the cutting feed for the rest.
+/// this depth, while the centre is `gap` or more inside it (so the whole tool is clear of the
+/// stock and the walls there), `fast` the free feed and `cut` the cutting feed for the rest.
 #[derive(Clone, Copy)]
 pub(crate) struct SweptSplit<'a> {
     pub swept: &'a [Region2],
+    pub gap: f64,
     pub fast: f64,
     pub cut: f64,
 }
 
-/// A straight link from where `path` is to `to` at `z`: at `split.fast` while the tool's centre
-/// stays inside `split.swept`, and at the cutting feed from where it leaves (a link stepping into
-/// the next pass takes its bite at the cutting feed, never at the link's: Verify Vera,
-/// 2026-12-22).
+/// A straight link from where `path` is to `to` at `z`: at the cutting feed off the wall it
+/// leaves, at `split.fast` over its longest stretch clear of everything, and at the cutting feed
+/// again before it can touch (a link stepping into the next pass takes its bite at the cutting
+/// feed, never at the link's: Verify Vera, 2026-12-22).
 pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit<'_>, to: Vec2, z: f64) -> Result<(), ToolpathError> {
-    let Some(at) = path.pos() else {
-        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(to, z), split.cut));
-        return Ok(());
-    };
-    let a = Vec2::new(at[0], at[1]);
-    let t = swept_until(kernel, split.swept, a, to)?;
-    path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
-        if t >= 1.0 {
-            p.line(v3(to, z), split.fast);
-            return;
+    let clear = match path.pos() {
+        Some(at) => {
+            let a = Vec2::new(at[0], at[1]);
+            clear_stretch(kernel, split.swept, split.gap, a, to)?.map(|(s, e)| (a, s, e))
         }
-        let m = a.lerp(to, t);
-        if t > 0.0 && m.dist(a) > TOL {
-            p.line(v3(m, z), split.fast);
+        None => None,
+    };
+    path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
+        if let Some((a, s, e)) = clear {
+            if s > 0.0 {
+                p.line(v3(a.lerp(to, s), z), split.cut);
+            }
+            if e >= 1.0 {
+                p.line(v3(to, z), split.fast);
+                return;
+            }
+            p.line(v3(a.lerp(to, e), z), split.fast);
         }
         p.line(v3(to, z), split.cut);
     });
     Ok(())
 }
 
-/// How far along the straight move `a`-`b` (0 to 1) the tool's centre stays inside `swept`
-/// from `a`: 1 when all of it is, 0 when `a` is not.
-pub(crate) fn swept_until<K: Regions>(kernel: &K, swept: &[Region2], a: Vec2, b: Vec2) -> Result<f64, ToolpathError> {
-    let inside = |q: Vec2| -> Result<bool, ToolpathError> {
+/// The shortest stretch of a link worth a change of feed, mm.
+const SHORTEST_CLEAR: f64 = 0.5;
+
+/// How finely [`clear_stretch`] steps along a link where it runs near the edge of the swept
+/// floor, mm: the link is never more than half of this nearer the edge than it was measured, which
+/// the measuring adds to the gap.
+const CLEAR_STEP: f64 = 0.02;
+
+/// The longest stretch of the straight move `a`-`b`, as shares of it, along which the centre is
+/// inside `swept` and `gap` or more from its edges; `None` when there is none over
+/// [`SHORTEST_CLEAR`].
+pub(crate) fn clear_stretch<K: Regions>(kernel: &K, swept: &[Region2], gap: f64, a: Vec2, b: Vec2) -> Result<Option<(f64, f64)>, ToolpathError> {
+    let whole = a.dist(b);
+    if !(whole > SHORTEST_CLEAR && gap.is_finite()) {
+        return Ok(None);
+    }
+    let gap = gap.max(0.0) + CLEAR_STEP / 2.0;
+    // Edges farther than this from the link's box never matter: from there on the measured
+    // distance only has to be more than the gap for long steps.
+    let far = gap + LONGEST_STEP;
+    let low = Vec2::new(a.x.min(b.x) - far, a.y.min(b.y) - far);
+    let high = Vec2::new(a.x.max(b.x) + far, a.y.max(b.y) + far);
+    let near: Vec<&Seg2> = swept
+        .iter()
+        .flat_map(|r| r.loops())
+        .flat_map(|l| &l.segs)
+        .filter(|s| {
+            let k = crate::trim::seg_box(s);
+            k[0] <= high.x && k[1] <= high.y && k[2] >= low.x && k[3] >= low.y
+        })
+        .collect();
+    let off = |t: f64| {
+        let q = a.lerp(b, t);
+        near.iter().fold(far, |d, s| d.min(s.distance_to(q)))
+    };
+    // Steps no longer than the distance to spare: nothing between two of them can be too near.
+    let mut stretches: Vec<(f64, f64)> = Vec::new();
+    let (mut t, mut from) = (0.0_f64, None);
+    loop {
+        let spare = off(t) - gap;
+        if spare >= 0.0 {
+            from.get_or_insert(t);
+        } else if let Some(s) = from.take() {
+            // The step before this one was still clear.
+            stretches.push((s, t - CLEAR_STEP / whole));
+        }
+        if t >= 1.0 {
+            break;
+        }
+        t = (t + spare.abs().max(CLEAR_STEP) / whole).min(1.0);
+    }
+    if let Some(s) = from {
+        stretches.push((s, 1.0));
+    }
+    stretches.retain(|(s, e)| (e - s) * whole > SHORTEST_CLEAR);
+    stretches.sort_by(|x, y| (y.1 - y.0).total_cmp(&(x.1 - x.0)));
+    // No edge is crossed along a stretch, so it is inside when its middle is.
+    for (s, e) in stretches {
+        let mid = a.lerp(b, (s + e) / 2.0);
         for region in swept {
-            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
-                return Ok(true);
+            if kernel.region_place(region, mid).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+                return Ok(Some((s, e)));
             }
         }
-        Ok(false)
-    };
-    if !inside(a)? {
-        return Ok(0.0);
     }
-    if inside(b)? && link_inside(kernel, swept, a, b)? {
-        return Ok(1.0);
-    }
-    // The last point still inside, to a part in 4096 of the move.
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..12 {
-        let m = (lo + hi) / 2.0;
-        let q = a.lerp(b, m);
-        if inside(q)? && link_inside(kernel, swept, a, q)? {
-            lo = m;
-        } else {
-            hi = m;
-        }
-    }
-    Ok(lo)
+    Ok(None)
 }
+
+/// The longest step [`clear_stretch`] takes along a link, mm.
+const LONGEST_STEP: f64 = 5.0;
 
 /// Whether the straight move `a`-`b` stays inside the tool-centre region `allowed` (so the tool
 /// stays down for it without touching a wall): it crosses no loop of it and its points between

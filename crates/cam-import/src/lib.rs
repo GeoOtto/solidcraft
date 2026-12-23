@@ -834,6 +834,7 @@ fn operation(
     };
     let operation = Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id: op.id,
         name: op.name,

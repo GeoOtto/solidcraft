@@ -62,7 +62,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, LinkFeed, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
+    worked_out_free_feed,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -112,9 +113,28 @@ pub struct Feeds {
     /// Feed for ramps (helical or along the profile).
     pub ramp: f64,
     pub coolant: Coolant,
-    /// Feed for an adaptive's links over floor already cut (mm/min), never below `cutting`:
-    /// the built-in [`solidcraft_cam_model::LinkFeed`] unless the operation sets its own.
+    /// Feed for an adaptive's links while the tool is clear of the stock (mm/min): the
+    /// operation's `free_feed`, or worked out from `cutting`.
     pub link: f64,
+    /// How far inside floor already cut the tool's centre has to be for a link to run at `link`:
+    /// [`FREE_GAP`] off the flutes, and more where the shank or holder is wider than the flutes
+    /// and reaches below the retract height.
+    pub link_gap: f64,
+}
+
+/// The least gap between the tool and the stock a link runs at the free feed with: 0.004 in, off
+/// the stock as it stands and the part's walls (Verify Vera, 2026-12-22).
+pub const FREE_GAP: f64 = 0.1016;
+
+/// [`Feeds::link_gap`] of `tool` at the deepest of `passes`: every part of it below the retract
+/// height, over which the rapids already run, stays [`FREE_GAP`] off.
+fn free_gap(tool: &Tool, passes: &Passes) -> f64 {
+    let reach = passes.retract_height - passes.bottom;
+    let column = fixtures::Column::of(tool);
+    let flutes = column.bands.first().map_or(0.0, |b| b.radius);
+    // A depth that is not a number reads as the whole tool.
+    let widest = column.bands.iter().filter(|b| !(b.low >= reach)).fold(flutes, |w, b| w.max(b.radius));
+    FREE_GAP + (widest - flutes)
 }
 
 impl Feeds {
@@ -122,16 +142,16 @@ impl Feeds {
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
         let feeds = match op.preset {
             None => {
-                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant, link: 0.0 }
+                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant, link: 0.0, link_gap: FREE_GAP }
             }
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
-                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant, link: 0.0 }
+                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant, link: 0.0, link_gap: FREE_GAP }
             }
         };
-        let feeds = Feeds { link: LinkFeed::default().feed(feeds.cutting), ..feeds };
+        let feeds = Feeds { link: op.free_feed.unwrap_or_else(|| worked_out_free_feed(feeds.cutting)), ..feeds };
         for (name, v) in
-            [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
+            [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp), ("feed when not cutting", feeds.link)]
         {
             if !(v.is_finite() && v > 0.0) {
                 return Err(ToolpathError::Parameter { name, value: v });
@@ -572,9 +592,8 @@ fn made<K: Regions>(
             findings = found;
             moves
         }
-        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, link_feed, .. } => {
-            // The operation's own link feed over cut floor (George 2026-12-22).
-            let feeds = Feeds { link: link_feed.feed(feeds.cutting), ..feeds };
+        Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {
+            let feeds = Feeds { link_gap: free_gap(tool, passes), ..feeds };
             // INTERFACES: the helix diameter is read only with a ramp angle (without one the
             // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter

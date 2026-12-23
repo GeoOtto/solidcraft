@@ -987,6 +987,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         spindle_rpm: r.spindle_rpm.unwrap_or(rpm),
         cutting_feed: r.cutting_feed.unwrap_or(feed),
         plunge_feed: r.plunge_feed.unwrap_or(plunge),
+        free_feed: r.free_feed.filter(|f| *f != 0.0),
         coolant: match &r.coolant {
             Some(v) => read_coolant(cmd, v)?,
             None => coolant,
@@ -1050,6 +1051,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = r.plunge_feed {
         op.plunge_feed = v;
+    }
+    if let Some(v) = r.free_feed {
+        op.free_feed = Some(v).filter(|f| *f != 0.0);
     }
     if let Some(v) = &r.coolant {
         op.coolant = read_coolant(CMD, v)?;

@@ -1439,6 +1439,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
     };
     Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id: id.into(),
         name: format!("{id} name"),

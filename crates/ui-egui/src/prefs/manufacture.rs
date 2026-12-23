@@ -157,8 +157,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                         .backing_on_hover_text(tr!(app, "prefs.manufacture.heavy_bite_help"));
                     app.prefs_window.cam_defaults.edit.heavy_bite = u8::from(bite == 1);
                     crate::scenario::publish_target("prefs:cam_heavy_bite", response.rect);
-                    number_row(ui, app, "prefs.manufacture.link_feed_times", "cam_link_feed_times", |d| &mut d.link_feed_times, ("×", 1.0..=10.0));
-                    feed_row(ui, app, "prefs.manufacture.link_feed_most", "cam_link_feed_most", |d| &mut d.link_feed_most);
+                    feed_row(ui, app, "prefs.manufacture.free_feed", "cam_free_feed", |d| &mut d.free_feed);
                     ui_kit::settings_row_help(
                         ui,
                         tr!(app, "prefs.manufacture.bore_finish_turns"),

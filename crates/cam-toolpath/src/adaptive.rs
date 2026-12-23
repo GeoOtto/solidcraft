@@ -1829,23 +1829,6 @@ const HUG_SHARE: f64 = 0.75;
 /// The way from `a` to `b` along one of `region`'s holes (an island's wall) when both lie on it,
 /// the shorter way round whose every stretch lies on floor in `cleared`, no longer than `most`;
 /// `None` otherwise.
-/// Whether a way round an island lies wholly in `swept` (sampled along each piece), so it may
-/// run at the link feed.
-fn hug_swept<K: Regions>(kernel: &K, swept: &[Region2], way: &[Seg2]) -> Result<bool, ToolpathError> {
-    for seg in way {
-        for q in [seg.start(), seg.mid(), seg.end()] {
-            let mut inside = false;
-            for region in swept {
-                inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
-            }
-            if !inside {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
 fn round_the_island<K: Regions>(
     kernel: &K,
     region: &Region2,
@@ -2994,12 +2977,6 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
 /// machine in the shop.
 pub const LIFT_RAPID: f64 = 25_400.0;
 
-/// The built-in feed of a link over cut floor for a cutting feed `cutting`
-/// ([`solidcraft_cam_model::LinkFeed::default`]).
-pub fn link_feed(cutting: f64) -> f64 {
-    solidcraft_cam_model::LinkFeed::default().feed(cutting)
-}
-
 /// The longest link worth staying down for instead of a lift `drop` above the floor and back,
 /// the link at `feeds.cutting`: a lift rapids up and across `d` at [`LIFT_RAPID`] and feeds back
 /// down at the plunge feed. At least [`STAY_DOWN_DIAMETERS`] tool diameters (radius `r`).
@@ -3035,8 +3012,8 @@ fn cut_plan_spread<K: Regions>(
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
     let mut path = Path::new(*feeds);
-    // Links over floor already cut run faster than the cut (George 2026-12-22, beside Fusion).
-    let link_feeds = Feeds { cutting: feeds.link.max(feeds.cutting), ..*feeds };
+    // Links clear of the stock run at the free feed (George 2026-12-22, beside Fusion).
+    let link_feeds = Feeds { cutting: feeds.link, ..*feeds };
     let reach = |from: Option<[f64; 3]>, to: Vec2, z: f64| {
         let d = from.map_or(0.0, |p| Vec2::new(p[0], p[1]).dist(to));
         stay_down_reach(d, passes.retract_height - z, &link_feeds, cutter.radius)
@@ -3067,7 +3044,7 @@ fn cut_plan_spread<K: Regions>(
                 // at the cutting feed.
                 path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.line(v3(hs, z_above), feeds.cutting));
             } else if !(piece.unreached.is_none()
-                && stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, &link_feeds, far, false, None)?)
+                && stay_down_within(kernel, &mut path, std::slice::from_ref(&piece.region), None, hs, z_above, passes, feeds, far, false, None)?)
             {
                 path.retract_and_enter(hs, z_above, passes.retract_height, passes.clearance_height);
             }
@@ -3094,7 +3071,7 @@ fn cut_plan_spread<K: Regions>(
                     let down = path.pos().is_some_and(|p| (p[2] - z).abs() <= TOL);
                     // Links run fast only over floor swept before this front (Verify Vera,
                     // 2026-12-22): this front's own region holds stock its other chains cut yet.
-                    let split = crate::pocket::SweptSplit { swept: before, fast: link_feeds.cutting, cut: feeds.cutting };
+                    let split = crate::pocket::SweptSplit { swept: before, gap: feeds.link_gap, fast: feeds.link, cut: feeds.cutting };
                     // Taper (George 2026-12-16): from the end of the last chain the tool eases out
                     // of the cut on an arc into the floor just cleared, links, and eases into the
                     // next chain on an arc, both a quarter of the diameter, where both arcs lie in
@@ -3132,11 +3109,10 @@ fn cut_plan_spread<K: Regions>(
                     let prev_end = last_end;
                     last_end = chain.segs.last().map(|s| (s.end(), s.end_tangent()));
                     if let Some(way) = &hug {
-                        // Round the island fast only where all of it lies on floor swept before.
-                        let fast = if hug_swept(kernel, before, way)? { link_feeds.cutting } else { feeds.cutting };
+                        // Along the island's wall, so at the cutting feed.
                         path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
                             for seg in way {
-                                p.seg(seg, z, z, fast);
+                                p.seg(seg, z, z, feeds.cutting);
                             }
                         });
                         path.segs_at_slowed(&chain.segs, z, slowed);
@@ -3184,7 +3160,7 @@ fn cut_plan_spread<K: Regions>(
             // cleared: linked inside the piece, or landed on that floor; fast over what the last
             // front swept.
             let swept_all = piece.fronts.last().map_or_else(|| piece.first_swept(), |f| f.region.clone());
-            let ring_split = crate::pocket::SweptSplit { swept: &swept_all, fast: link_feeds.cutting, cut: feeds.cutting };
+            let ring_split = crate::pocket::SweptSplit { swept: &swept_all, gap: feeds.link_gap, fast: feeds.link, cut: feeds.cutting };
             for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
                 let slowed = slow_of(pi, piece.fronts.len(), c);

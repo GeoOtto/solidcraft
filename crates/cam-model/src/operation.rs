@@ -16,6 +16,12 @@ pub struct Operation {
     pub spindle_rpm: f64,
     pub cutting_feed: f64,
     pub plunge_feed: f64,
+    /// The feed when not cutting, mm/min: a 2D adaptive's moves between cuts while the whole
+    /// tool is clear of the stock (George 2026-12-22, beside Fusion). `None`: worked out from the
+    /// cutting feed ([`worked_out_free_feed`]), so it follows a change of that feed. A typed one
+    /// is used as typed, slower than the cut too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_feed: Option<f64>,
     pub coolant: crate::Coolant,
     /// Where cutter radius compensation is done; most strategies use `Computer`.
     #[serde(default)]
@@ -199,10 +205,6 @@ pub enum Strategy {
         /// it.
         #[serde(default)]
         rest: bool,
-        /// How fast a link over floor already cut feeds (George 2026-12-22, beside Fusion). A
-        /// file without it reads the built-in [`LinkFeed::default`].
-        #[serde(default)]
-        link_feed: LinkFeed,
     },
     Slot {
         edges: Vec<String>,
@@ -932,30 +934,15 @@ pub enum HeavyBite {
     EvenBite,
 }
 
-/// The feed of an adaptive's links over floor already cut (George 2026-12-22, beside Fusion:
-/// links at cutting feed wasted minutes on his plate): `times` the cutting feed, at most `most`
-/// (mm/min), never slower than the cut. The built-in is three times, at most 200 in/min.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LinkFeed {
-    pub times: f64,
-    /// mm/min.
-    pub most: f64,
+/// The free feed a cutting feed works out to when the operation types none
+/// ([`Operation::free_feed`]): three times as fast, at most 200 in/min, never slower than the cut.
+pub fn worked_out_free_feed(cutting: f64) -> f64 {
+    let fast = cutting * 3.0;
+    if fast.is_finite() { fast.min(MOST_FREE_FEED).max(cutting) } else { cutting }
 }
 
-impl Default for LinkFeed {
-    fn default() -> Self {
-        LinkFeed { times: 3.0, most: 5080.0 }
-    }
-}
-
-impl LinkFeed {
-    /// The link feed for cutting feed `cutting`: `times` as fast, at most `most`, never slower
-    /// than `cutting` (a value that is not a number, or under 1 times, leaves it at `cutting`).
-    pub fn feed(&self, cutting: f64) -> f64 {
-        let fast = cutting * self.times.max(1.0);
-        if fast.is_finite() && self.most.is_finite() { fast.min(self.most).max(cutting) } else { cutting }
-    }
-}
+/// The fastest a free feed is worked out to, mm/min (200 in/min); a typed one may be faster.
+pub const MOST_FREE_FEED: f64 = 5080.0;
 
 /// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
 /// already offset and no G41/G42 is posted. `Control`: the path is the part edge and the control
