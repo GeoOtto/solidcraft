@@ -1419,6 +1419,29 @@ mod tests {
         assert!(ticks.iter().all(|b| b.x0 >= 0.0 && b.x1 <= 300.0), "{ticks:?}");
     }
 
+    /// The three rows stay inside the form once a spot is clicked, however long its words are (a
+    /// hands-on try, 2026-12-23: the boxes grew off the right edge).
+    #[test]
+    fn the_axis_rows_stay_inside_the_form_with_a_long_spot_clicked() {
+        crate::i18n::install();
+        let spot = AxisFrom::Spot(Some(json!({"on": "part", "body": "Mounting plate for the left bracket", "geometry": {"kind": "point"}})));
+        let mut f = Placement { origin: Origin::Axes([spot.clone(), spot.clone(), spot]), ..Placement::new(vec!["Part".into()], |_| true) };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| show_axes(ui, &mut f, None));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let boxes: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| matches!(n.role(), egui::accesskit::Role::ComboBox | egui::accesskit::Role::CheckBox))
+            .map(|(_, n)| n.bounds().unwrap())
+            .collect();
+        assert_eq!(boxes.len(), 6);
+        assert!(boxes.iter().all(|b| b.x0 >= 0.0 && b.x1 <= 300.0), "{boxes:?}");
+    }
+
     /// Axis by axis starts on the sides zero was on, and on the part's when the stock is carried
     /// over from an earlier setup and has no box to take a side of (a hands-on try, 2026-12-22).
     #[test]
