@@ -944,6 +944,7 @@ fn labels_above_give_the_control_the_rows_whole_width() {
 fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
     let ctx = crate::test_support::context();
     let mut typed = [String::from("a"), String::from("b"), String::from("c")];
+    let mut name = String::from("OP10");
     let mut frame = |lines: usize, events: Vec<egui::Event>| {
         let mut ids = Vec::new();
         crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
@@ -955,6 +956,8 @@ fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
                 for (label, value) in ["Stepover", "Stock", "Stock"].into_iter().zip(typed.iter_mut()) {
                     ids.push(row(ui, label, |ui| ui.add(egui::TextEdit::singleline(value)).id));
                 }
+                // A box with no label beside it, as a form's name.
+                ids.push(named_control(ui, "Name", |ui| ui.add(egui::TextEdit::singleline(&mut name)).id));
             });
         });
         (ids, typed.clone())
@@ -995,6 +998,23 @@ fn a_box_keeps_the_cursor_when_its_mark_arrives() {
         assert_eq!(ctx.memory(|m| m.focused()), Some(at), "{now}");
     }
     assert_eq!(frame(None, vec![]).matches('5').count(), 4);
+}
+
+/// A long line in a strip of one row stays on that row.
+#[test]
+fn a_short_status_line_takes_one_row() {
+    let ctx = context();
+    let height = |line: fn(&mut egui::Ui, &str, StatusTone) -> egui::Response| {
+        let mut tall = 0.0;
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                tall = line(ui, "Nothing on the riser holds the stock yet. Its place is a guess.", StatusTone::Warning).rect.height();
+            })
+        });
+        tall
+    };
+    assert!(height(status_line) > height(status_line_short) * 1.8);
 }
 
 /// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
