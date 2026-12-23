@@ -483,7 +483,7 @@ fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
             _ => panic!("the form is open"),
         }
     };
-    crate::manufacture_toolpath_view::set_selected(&h.ctx, &[op.id.clone()]);
+    crate::manufacture_toolpath_view::set_selected(&h.ctx, std::slice::from_ref(&op.id));
     for other in [StrategyChoice::Adaptive, StrategyChoice::Drill] {
         turn_to(&mut h, other);
         // Nothing is picked for the new type yet, so nothing can be made for it.
