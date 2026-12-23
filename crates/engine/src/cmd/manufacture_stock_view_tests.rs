@@ -377,3 +377,34 @@ fn an_edit_in_the_setup_a_stock_comes_from_puts_the_later_setups_stock_away() {
     let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
     assert!((volume(&shown) - full).abs() < 1e-6, "{} vs {full}, {:?}", volume(&shown), shown.notes);
 }
+
+/// A probe and a Manual NC line cut nothing: not generated, edited or moved, they leave the stock
+/// after them standing and shown whole, with nothing said to be missing from it.
+#[test]
+fn a_probe_or_a_manual_line_out_of_date_leaves_the_stock_up() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let line = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the part"}));
+    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    let before = stock_toolpaths(&s, &face);
+    assert!(!before.missing);
+    let shown = begin_stock_view(&s, &face).unwrap().run(&AtomicBool::new(false)).unwrap();
+    let faced = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 20.0]));
+    assert!(shown.notes.is_empty() && (volume(&shown) - faced).abs() < 1.0, "{} vs {faced}, {:?}", volume(&shown), shown.notes);
+    run(&mut s, "cam.operation.update", json!({"operation": probe, "cutting_feed": 900.0}));
+    run(&mut s, "cam.operation.update", json!({"operation": line, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip the part"}}));
+    run(&mut s, "cam.operation.move", json!({"operation": line, "before": probe}));
+    let now = stock_toolpaths(&s, &face);
+    assert!(!now.missing && now.still_holds(&before) && now.key == before.key);
+}
