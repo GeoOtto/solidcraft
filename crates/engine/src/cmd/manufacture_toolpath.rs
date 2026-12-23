@@ -395,7 +395,7 @@ fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::resu
     let (lo, hi) = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)))
         .ok_or_else(|| format!("`{reference}`: the hole's ends could not be read"))?;
     let at = frame.point_in(arr(origin));
-    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius) }, 2.0 * radius))
+    Ok((Hole { at: Vec2::new(at[0], at[1]), top: hi, depth: hi - lo, diameter: Some(2.0 * radius), standing: None }, 2.0 * radius))
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
@@ -1263,8 +1263,8 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
-    // 3D finishing also depends on every operation before it in the setups its stock comes from
-    // (their toolpaths make the stock its rapids keep out of), and on those setups.
+    // 3D finishing and hole work also depend on every operation before them in the setups their
+    // stock comes from (those toolpaths make the stock their rapids keep out of), and on those setups.
     for k in rest_chain(mfg, si, oi).iter().flatten() {
         let su = mfg.setups.get(*k)?;
         let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
@@ -1407,15 +1407,23 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
         .find_map(|e| current(s, Some(st), e).then(|| (e.toolpath.clone(), e.stats.clone())))
 }
 
+/// Whether `strategy` comes down over a hole or boss whose own top may still be under material (a
+/// counterbore not cut yet): it reads the stock the operations before it left there
+/// ([`start_over_stock`]).
+fn starts_over_stock(strategy: &Strategy) -> bool {
+    matches!(strategy, Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Bore { .. })
+}
+
 /// For a 3D finishing operation (`oi` of setup `si`: Parallel, Steep and shallow; their rapids
-/// keep out of the stock left, see [`super::manufacture_surface::FinishFrom`]), the setups whose
+/// keep out of the stock left, see [`super::manufacture_surface::FinishFrom`]) or one that comes
+/// down over holes ([`starts_over_stock`]), the setups whose
 /// operations make the stock it starts from, first to run first: its own, and before it each
 /// setup whose leftover stock that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
     let op = mfg.setups.get(si)?.operations.get(oi)?;
     let finish = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => {
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. })
+            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. }) || starts_over_stock(st)
         }
         OperationKind::MultiAxis(_) => false,
     };
@@ -1915,6 +1923,13 @@ fn strategy_toolpath(
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
+            // Over the material really there: after `bore_starts`, which reads the holes' own tops.
+            let before = if starts_over_stock(strategy) { Some(holes_over_stock(s, st, setup, op, stop)?) } else { None };
+            let lifted = match (&before, tool) {
+                (Some(before), Some(tool)) => start_over_stock(before, setup, op, tool, &mut geometry),
+                _ => None,
+            };
+            let op = lifted.as_ref().map_or(op, |l| &l.op);
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -1944,16 +1959,193 @@ fn strategy_toolpath(
                             t.findings.extend(notes);
                             t
                         }
-                        None => {
-                            solidcraft_cam_toolpath::generate_until(&Solidcore, setup, op, need_tool()?, &geometry, stop).map_err(|e| e.to_string())?
-                        }
+                        None => solidcraft_cam_toolpath::generate_until(&Solidcore, setup, op, need_tool()?, &geometry, stop)
+                            .map_err(|e| e.to_string())?,
                     }
                 }
             };
             raw.findings.extend(left);
+            if let (Some(l), Some(tool)) = (&lifted, tool) {
+                raw.findings.extend(l.notes.iter().cloned());
+                if !matches!(strategy, Strategy::Drill { .. })
+                    && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
+                {
+                    let radius = 0.5 * tool.diameter.max(0.0);
+                    let clearance = super::manufacture_surface::PLUNGE_FROM;
+                    solidcraft_cam_toolpath::finish_feed::feed_down(&mut raw.moves, l.over.tops(), radius, l.over.inside(), clearance, feeds.plunge);
+                }
+            }
+            if let Some(before) = before {
+                let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
+                raw.findings.extend(cut_nothing(before.skipped, at));
+                used.extend(before.used);
+                used.sort();
+                used.dedup();
+            }
             Ok((Arc::new(raw), used, None))
         }
     }
+}
+
+/// Notes at `at` for the operations before one that could not be made (name, why): the stock it
+/// reads counts them as cutting nothing.
+fn cut_nothing(skipped: Vec<(String, String)>, at: [f64; 3]) -> impl Iterator<Item = Finding> {
+    skipped.into_iter().map(move |(name, why)| Finding {
+        at,
+        kind: FindingKind::note(format!("The stock left before it was read as if {name} cut nothing: it could not be made ({why})"), &[]),
+    })
+}
+
+/// The bodies the setups of `chain` cut and start from: a toolpath that reads the stock they leave
+/// depends on them too.
+fn chain_bodies(mfg: &solidcraft_doc::manufacture::Manufacture, chain: &[usize]) -> Vec<String> {
+    let mut used = Vec::new();
+    for su in chain.iter().filter_map(|k| mfg.setups.get(*k)) {
+        used.extend(su.part_bodies.iter().cloned());
+        if let Stock::Body { body } = &su.stock {
+            used.push(body.clone());
+        }
+    }
+    used
+}
+
+/// The stock the operations before one that works on holes leave ([`stock_before`]).
+struct HolesOver {
+    /// The conservative stock at the end of the operation before it, or why it can't be read.
+    ends: std::result::Result<Arc<solidcraft_cam_sim::ProcessEnds>, String>,
+    /// The operations before it that could not be made (name, why).
+    skipped: Vec<(String, String)>,
+    /// The bodies that stock was made from.
+    used: Vec<String>,
+}
+
+/// The stock `op` of `setup` starts from, where it comes down over holes. One whose stock can't be
+/// made still goes ahead (from the raw stock's top, said in a note); an error only when stopped.
+fn holes_over_stock(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<HolesOver, String> {
+    let mfg = &s.doc.manufacture;
+    let Some((si, oi, chain)) = mfg.find_operation(&op.id).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?))) else {
+        return Ok(HolesOver { ends: Err("the operation is not in the program".into()), skipped: Vec::new(), used: Vec::new() });
+    };
+    let made = stock_before(s, st, &chain, si, oi, stop);
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    let used = chain_bodies(mfg, &chain);
+    Ok(match made {
+        Ok((ends, skipped, _)) => HolesOver { ends: Ok(ends), skipped, used },
+        Err(why) => HolesOver { ends: Err(why), skipped: Vec::new(), used },
+    })
+}
+
+/// How the material over an operation's holes is read.
+enum Over<'a> {
+    Left(super::manufacture_surface::StockLeft<'a>),
+    /// The setup's raw stock top, everywhere: never under what is there.
+    Raw(solidcraft_cam_toolpath::finish_feed::RawTop),
+}
+
+impl Over<'_> {
+    fn tops(&self) -> &dyn solidcraft_cam_toolpath::finish_feed::StockTops {
+        match self {
+            Over::Left(l) => l,
+            Over::Raw(top) => top,
+        }
+    }
+
+    /// How far (mm) a wall already cut may show past where it is: read this much inside a tool that
+    /// comes down beside one.
+    fn inside(&self) -> f64 {
+        match self {
+            Over::Left(l) => l.wall_skin() + super::manufacture_surface::WALL_LEFT,
+            Over::Raw(_) => 0.0,
+        }
+    }
+
+    /// How far (mm) above a floor already cut it may show material.
+    fn floor_skin(&self) -> f64 {
+        match self {
+            Over::Left(l) => solidcraft_cam_toolpath::remaining::Remaining::floor_skin(l),
+            Over::Raw(_) => 0.0,
+        }
+    }
+}
+
+/// What [`start_over_stock`] found for an operation.
+struct Lifted<'a> {
+    /// The operation, an inside bore's heights raised over the material on it.
+    op: Operation,
+    over: Over<'a>,
+    notes: Vec<Finding>,
+}
+
+/// Where a drill, a thread mill or a bore may start: over the material really there when it runs
+/// (`before`, the conservative in-process stock), read over the tool's whole diameter for each hole
+/// drilled and over the whole hole for each bored. A counterbore cut before it leaves the start
+/// down at the hole's own top; one cut after it does not. When the stock can't be read the setup's
+/// raw stock top is used, which is never below the counterbore's, and a note says so. `None` when
+/// there is no stock to speak of at all.
+fn start_over_stock<'a>(before: &'a HolesOver, setup: &Setup, op: &Operation, tool: &Tool, g: &mut Geometry) -> Option<Lifted<'a>> {
+    use solidcraft_cam_toolpath::{
+        drill::Standing,
+        finish_feed::{RawTop, StockTops},
+    };
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    let first = g.holes.first().map(|h| h.at).or_else(|| g.bores.first().map(|b| b.at)).or_else(|| g.threads.first().map(|t| t.at))?;
+    let radius = 0.5 * tool.diameter.max(0.0);
+    let left = before.ends.as_ref().map_err(Clone::clone).and_then(|ends| {
+        let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
+        let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
+        // A view the stock's top can't be read in (a tilted one).
+        left.top_near(first.x, first.y, radius).ok_or("not in this tool direction")?;
+        Ok(left)
+    });
+    let mut notes = Vec::new();
+    let over = match left {
+        Ok(l) => Over::Left(l),
+        Err(why) => {
+            let top = solidcraft_cam_toolpath::face::stock_top(&setup.stock, work_plane.as_ref()).ok()?;
+            let text = format!("The stock left by the operations before could not be read ({why}): it starts from above the raw stock's top");
+            notes.push(Finding { at: [first.x, first.y, top], kind: FindingKind::note(text, &[]) });
+            Over::Raw(RawTop(top))
+        }
+    };
+    let (skin, inside) = (over.floor_skin(), over.inside());
+    for h in &mut g.holes {
+        h.standing = over.tops().top_near(h.at.x, h.at.y, radius).flatten().map(|top| Standing { top, skin });
+    }
+    let mut op = op.clone();
+    if matches!(strategy_of(&op), Some(Strategy::Bore { internal: true, .. })) {
+        let standing = g
+            .bores
+            .iter()
+            .filter_map(|b| over.tops().top_near(b.at.x, b.at.y, (0.5 * b.diameter - inside).max(0.0)).flatten().map(|top| (b.at, top)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let (Some((at, top)), Some(p)) = (standing, super::manufacture_heights::passes_mut(&mut op.kind))
+            && top > p.top + skin
+        {
+            let up = top - p.top;
+            notes.push(Finding {
+                at: [at.x, at.y, p.top],
+                kind: FindingKind::note(
+                    "Starts {} above its top: that much material may still stand over the hole (a counterbore or face not cut yet)",
+                    &[up],
+                ),
+            });
+            p.top = top;
+            p.retract_height = p.retract_height.max(top + super::manufacture_surface::PLUNGE_FROM);
+            p.clearance_height = p.clearance_height.max(p.retract_height);
+        }
+    }
+    Some(Lifted { op, over, notes })
 }
 
 /// A 3D strategy's toolpath (`manufacture_surface`), made from `op` as it is given: the toolpath
@@ -1989,7 +2181,9 @@ fn surface_toolpath(
     let keep = fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync));
     // The stock the operations before leave, for a finishing operation's rapids.
     let mfg = &s.doc.manufacture;
-    let chain = mfg.find_operation(&op.id).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?)));
+    // Hole work reads it for itself ([`holes_over_stock`]).
+    let chain =
+        mfg.find_operation(&op.id).filter(|_| !strategy.is_some_and(starts_over_stock)).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?)));
     let before = match &chain {
         Some((si, oi, chain)) => match stock_before(s, st, chain, *si, *oi, stop) {
             Ok(made) => Ok(made),
@@ -2024,19 +2218,8 @@ fn surface_toolpath(
         }
         // An operation before that could not be made counts as cutting nothing: said.
         let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
-        toolpath.findings.extend(skipped.into_iter().map(|(name, why)| Finding {
-            at,
-            kind: FindingKind::note(format!("The stock left before it was read as if {name} cut nothing: it could not be made ({why})"), &[]),
-        }));
-        // It also depends on the bodies the setups before it cut and start from.
-        for k in chain.iter().flat_map(|(_, _, c)| c.iter()) {
-            if let Some(su) = mfg.setups.get(*k) {
-                used.extend(su.part_bodies.iter().cloned());
-                if let Stock::Body { body } = &su.stock {
-                    used.push(body.clone());
-                }
-            }
-        }
+        toolpath.findings.extend(cut_nothing(skipped, at));
+        used.extend(chain.iter().flat_map(|(_, _, c)| chain_bodies(mfg, c)));
         used.sort();
         used.dedup();
         (Arc::new(toolpath), used, None)

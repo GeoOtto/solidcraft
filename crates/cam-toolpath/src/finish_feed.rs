@@ -387,3 +387,46 @@ fn offset_column(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], to: [f6
         (column_clear(tops, tool, q, to[2], clearance) && across_clear(tops, tool, p, q) && (tool.part_clear)([q[0], q[1], to[2]], to)).then_some(q)
     })
 }
+
+/// Every rapid straight down in `moves` (the first move counts as one, from far above) stops
+/// `clearance` above the stock within `radius` of it, and the rest of the way is fed at
+/// `plunge_feed`; one that ends above that is left as it is, and so is every other move. For a
+/// thread mill or a bore, which comes down in a hole that may not be open yet, or beside a boss.
+/// The stock is read `inside` (mm) in from the tool's edge: what a wall already cut may show past
+/// where it is, so a tool coming down beside one is not slowed. Where the stock can't be told, the
+/// whole way down is fed. Answers how many rapids it changed.
+pub fn feed_down(moves: &mut Vec<Move>, tops: &dyn StockTops, radius: f64, inside: f64, clearance: f64, plunge_feed: f64) -> usize {
+    let reach = (radius - inside).max(0.0);
+    let mut out = Vec::with_capacity(moves.len());
+    let mut changed = 0;
+    let mut at: Option<[f64; 3]> = None;
+    for m in std::mem::take(moves) {
+        if m.kind.is_marker() {
+            out.push(m);
+            continue;
+        }
+        let to = m.to;
+        let first = at.is_none();
+        let p = at.replace(to).unwrap_or([to[0], to[1], f64::INFINITY]);
+        let down = matches!(m.kind, MoveKind::Rapid) && flat_dist(p, to) <= 1e-9 && to[2] < p[2];
+        let floor = match tops.top_near(to[0], to[1], reach) {
+            _ if !down => f64::NEG_INFINITY,
+            Some(Some(top)) if to[2] < top => top + clearance,
+            Some(_) => f64::NEG_INFINITY,
+            // The first move is where the tool is brought to, over everything.
+            None if first => f64::NEG_INFINITY,
+            None => p[2],
+        };
+        if to[2] >= floor {
+            out.push(m);
+            continue;
+        }
+        changed += 1;
+        if floor < p[2] {
+            out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+        }
+        out.push(Move { kind: MoveKind::Linear, role: MoveRole::Plunge, feed: plunge_feed, ..m });
+    }
+    *moves = out;
+    changed
+}

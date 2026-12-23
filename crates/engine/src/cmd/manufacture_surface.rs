@@ -42,7 +42,7 @@ use super::manufacture_toolpath::{Frame, RefKind, locate};
 const MAX_SAMPLE: f64 = 50.0;
 
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
-const PLUNGE_FROM: f64 = 2.54;
+pub(crate) const PLUNGE_FROM: f64 = 2.54;
 
 /// 3D adaptive roughing's levels worked out at the same time (George, 2026-12-07: a 10 x 8 in
 /// plate sat for minutes, one level after another on one core): one level per core on the
@@ -88,7 +88,7 @@ pub(crate) enum FinishFrom<'a> {
 /// How much (mm) a roughed wall may stand proud of where its roughing meant it, past the
 /// conservative copy's skin: 3 × the 0.1 mm roughing tolerance (the fitted outline's most), and
 /// a hundredth for rounding.
-const WALL_LEFT: f64 = 0.31;
+pub(crate) const WALL_LEFT: f64 = 0.31;
 
 /// [`generate_3d`] among the setup's `fixtures` (George, 2026-12-16: "i want the fixture
 /// components to be avoided by default using avoid distances set in the setup"): links rise over

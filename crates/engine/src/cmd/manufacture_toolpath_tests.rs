@@ -1614,3 +1614,305 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
 }
+
+/// An inch plate 3 x 2 x 1 with a 0.266 hole through under a 0.5 counterbore 0.296 deep, its top
+/// face 0.04 under the stock's top. The setup and the two walls.
+fn counterbored_inch_plate() -> (Session, String, String, String) {
+    counterbored_plate([3.0, 2.0], 0.5)
+}
+
+/// As [`counterbored_inch_plate`], `size` inches long and wide with a counterbore of `diameter`;
+/// besides the mill and the drill there is a tap and a small thread mill.
+fn counterbored_plate(size: [f64; 2], diameter: f64) -> (Session, String, String, String) {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    // Sizes are in the document's inches; places are millimetres.
+    run(&mut s, "solid.box", json!({"length": size[0], "width": size[1], "height": 1, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    for (radius, height) in [(0.133, 1.0), (0.5 * diameter, 0.296)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": radius, "height": height, "base": [IN, IN, IN], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    let mut mill = end_mill("mill");
+    let mut drill = end_mill("drill");
+    let (mut tap, mut threader) = (end_mill("tap"), end_mill("threader"));
+    for (tool, d) in [(&mut mill, 0.1875 * IN), (&mut drill, 0.266 * IN), (&mut tap, 0.3125 * IN), (&mut threader, 0.18 * IN)] {
+        tool["diameter"] = json!(d);
+        tool["shaft_diameter"] = json!(d);
+        tool["flute_length"] = json!(1.5 * IN);
+        tool["shoulder_length"] = json!(1.6 * IN);
+        tool["body_length"] = json!(2.0 * IN);
+        tool["overall_length"] = json!(4.0 * IN);
+    }
+    drill["number"] = json!(2);
+    drill["kind"] = json!("drill");
+    drill["tip_angle"] = json!(118.0_f64.to_radians());
+    tap["number"] = json!(3);
+    tap["kind"] = json!("tap");
+    threader["number"] = json!(4);
+    threader["kind"] = json!("thread_mill");
+    threader["profile_angle"] = json!(60.0_f64.to_radians());
+    for tool in [&mut tap, &mut threader] {
+        tool["thread_pitch"] = json!(IN / 18.0);
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [mill, drill, tap, threader]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": {"side": 0.1 * IN, "top": 0.04 * IN, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wall = |r: f64| face_named(&s, move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r * IN).abs() < 1e-6));
+    let (hole, bore) = (wall(0.133), wall(0.5 * diameter));
+    (s, setup, hole, bore)
+}
+
+/// A drill through the hole under a counterbore not cut yet never rapids into the counterbore's
+/// metal: its R plane is over the stock (Iggy, 2026-12-23, from the SurfCAM comparison). With the
+/// counterbore cut before it, it starts down at the small hole, so no time is lost.
+#[test]
+fn a_drill_starts_over_a_counterbore_not_cut_yet_and_down_in_one_already_cut() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let make = |s: &mut Session, tool: &str, kind: Value, before: Option<&str>| -> String {
+        let mut p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        if let Some(b) = before {
+            p["before"] = json!(b);
+        }
+        run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    };
+    // The cycle's top, its R plane, and whether a note says the start was raised.
+    let start = |s: &mut Session, op: &str| -> (f64, f64, bool) {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let said = g["generated"][0]["findings"].to_string().contains("above the hole's top");
+        let at = moves_of(s, op).iter().find_map(|m| if let MoveKind::Cycle { retract, .. } = &m.kind { Some((m.to[2], *retract)) } else { None });
+        let (top, r) = at.expect("a drilling cycle");
+        (top / IN, r / IN, said)
+    };
+    for (tool, cycle) in [
+        ("drill", json!({"cycle": "drill", "dwell_s": 0.0})),
+        ("drill", json!({"cycle": "peck", "peck": 2.0})),
+        ("drill", json!({"cycle": "bore", "dwell_s": 0.0})),
+        ("tap", json!({"cycle": "tap", "rigid": true})),
+    ] {
+        let drill = make(&mut s, tool, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle}), None);
+        // Not cut: 0.704 is the small hole's top, 1.04 the stock's.
+        let (top, r, said) = start(&mut s, &drill);
+        assert!((top - 0.704).abs() < 1e-6, "the depth stays measured from the hole's own top: {top}");
+        assert!((1.04..1.04 + 0.13).contains(&r), "R {r} is just over the stock's top");
+        assert!(said, "it says why it starts high");
+        // Cut before it: down at the small hole, 0.0984 over it as it always was.
+        let heights = json!({"top": 1.04 * IN, "bottom": 0.704 * IN, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0});
+        let counterbore = make(&mut s, "mill", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights}), Some(&drill));
+        let (top, r, said) = start(&mut s, &drill);
+        assert!((top - 0.704).abs() < 1e-6 && (r - 0.704 - 2.5 / IN).abs() < 1e-6, "top {top}, R {r}");
+        assert!(!said);
+        run(&mut s, "cam.operation.delete", json!({"operation": counterbore}));
+        run(&mut s, "cam.operation.delete", json!({"operation": drill}));
+    }
+}
+
+/// The same for boring the small hole with a mill: over solid it starts at the stock's top.
+#[test]
+fn a_bore_starts_over_a_counterbore_not_cut_yet() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    let heights = json!({"top": 0.704 * IN, "bottom": 0.0, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 0.8 * IN, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": heights});
+    let p = json!({"setup": setup, "tool": "mill", "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+    let op = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let moves = moves_of(&mut s, &op);
+    assert!(!moves.is_empty());
+    let lowest_rapid = moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+    assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, the stock's top is 1.04");
+}
+
+/// A counterbore only a little wider than the drill, in a plate long enough that the stock is
+/// read in coarse cells: the start stays inside the counterbore, or at worst goes back over the
+/// stock's top. It is never between the two, and never under the hole's own top.
+#[test]
+fn a_drill_in_a_tight_counterbore_on_a_long_plate_starts_clear() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_plate([24.0, 12.0], 0.4375);
+    let heights = json!({"top": 1.04 * IN, "bottom": 0.704 * IN, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0});
+    let mut drilled = String::new();
+    for (tool, kind) in [
+        ("mill", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights})),
+        ("drill", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}})),
+    ] {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        drilled = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+    }
+    run(&mut s, "cam.operation.generate", json!({"operation": drilled}));
+    let r = moves_of(&mut s, &drilled)
+        .iter()
+        .find_map(|m| if let MoveKind::Cycle { retract, .. } = &m.kind { Some(*retract / IN) } else { None })
+        .unwrap();
+    println!("R {r:.4} in");
+    let (inside, over) = (0.704 + 2.5 / IN, 1.04 + 2.5 / IN);
+    assert!((r - inside).abs() < 0.02 || (r >= 1.04 && r < over + 0.03), "R {r}: in the counterbore {inside}, over the stock {over}");
+}
+
+/// The drill after a counterbore follows what the counterbore leaves, not its feed: another feed
+/// or speed leaves the same stock and the same drilling; a shallower counterbore raises the start.
+#[test]
+fn a_drill_follows_the_counterbores_depth_and_not_its_feed() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let to = |bottom: f64| {
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": {"top": 1.04 * IN, "bottom": bottom * IN, "stepdown": 2.5,
+            "stepover": 2.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN,
+            "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let mut ids = Vec::new();
+    for (tool, kind) in [
+        ("mill", to(0.704)),
+        ("drill", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}})),
+    ] {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        ids.push(run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string());
+    }
+    let drilled = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"setup": setup}));
+        let moves = moves_of(s, &ids[1]);
+        let r = moves.iter().find_map(|m| if let MoveKind::Cycle { retract, .. } = &m.kind { Some(*retract / IN) } else { None }).unwrap();
+        (moves, r)
+    };
+    let (first, down) = drilled(&mut s);
+    assert!((down - 0.704 - 2.5 / IN).abs() < 1e-6, "R {down}");
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "cutting_feed": 610.0, "spindle_rpm": 3500.0}));
+    let (again, _) = drilled(&mut s);
+    assert_eq!(first, again);
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "kind": to(0.9)}));
+    let (_, up) = drilled(&mut s);
+    assert!((0.9..1.04 + 0.13).contains(&up), "R {up} is over the 0.9 the counterbore stops at");
+    run(&mut s, "cam.operation.update", json!({"operation": ids[0], "kind": to(0.704)}));
+    assert_eq!(drilled(&mut s).0, first);
+}
+
+/// Material an earlier operation left standing (Bill, 2026-12-22, rows 18 and 215: R under posts
+/// a pocket pass had left): a 1 in deep plate with a 2 x 1.4 in pocket 0.354 deep, its wall cut
+/// by one pass round. The hole in the middle still has the whole post over it, the one beside
+/// the wall is open to the floor; each drill starts over what is really there.
+#[test]
+fn a_drill_starts_over_a_post_an_earlier_operation_left() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 2, "width": 1.4, "height": 0.354, "corner": [0.5 * IN, 0.3 * IN, 0.646 * IN], "operation": "cut", "targets": ["Part"]}),
+    );
+    // Drilled 0.1299 radius, as row 215's; the one by the wall is on the middle of the pass.
+    for (x, radius) in [(1.5, 0.1299), (0.75, 0.1)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": radius, "height": 0.646, "base": [x * IN, IN, 0.646 * IN], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    let mut mill = end_mill("mill");
+    let mut drills = [end_mill("post"), end_mill("open")];
+    for (tool, d) in [(&mut mill, 0.5)].into_iter().chain(drills.iter_mut().zip([0.2598, 0.2])) {
+        for (k, v) in
+            [("diameter", d), ("shaft_diameter", d), ("flute_length", 1.5), ("shoulder_length", 1.6), ("body_length", 2.0), ("overall_length", 4.0)]
+        {
+            tool[k] = json!(v * IN);
+        }
+    }
+    for (i, d) in drills.iter_mut().enumerate() {
+        d["number"] = json!(i + 2);
+        d["kind"] = json!("drill");
+        d["tip_angle"] = json!(118.0_f64.to_radians());
+    }
+    let [post, open] = drills;
+    run(&mut s, "cam.tools.add", json!({"tools": [mill, post, open]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": {"side": 0.1 * IN, "top": 0.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The foot of the pocket's four walls.
+    let foot: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let at = |v: f64, inch: f64| (v - inch * IN).abs() < 1e-6;
+        let edges = b.body.edge_faces_and_points();
+        let foot = edges.iter().enumerate().filter(|(_, (_, pts))| {
+            let all = |f: &dyn Fn(&Vec3) -> bool| pts.len() >= 2 && pts.iter().all(f);
+            all(&|p| at(p.z, 0.646)) && (all(&|p| at(p.x, 0.5)) || all(&|p| at(p.x, 2.5)) || all(&|p| at(p.y, 0.3)) || all(&|p| at(p.y, 1.7)))
+        });
+        foot.map(|(i, _)| format_geometry_ref("Part", &names[i])).collect()
+    };
+    assert_eq!(foot.len(), 4, "{foot:?}");
+    let wall = |r: f64| face_named(&s, move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r * IN).abs() < 1e-6));
+    let (middle, beside) = (wall(0.1299), wall(0.1));
+    let heights = json!({"top": IN, "bottom": 0.646 * IN, "stepdown": 0.354 * IN, "stepover": 0.2 * IN, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0});
+    let drill = |hole: &str| json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let ops: Vec<String> = [
+        ("mill", json!({"kind": "three_axis", "strategy": "contour2d", "edges": foot, "passes": heights, "side": "inside"})),
+        ("post", drill(&middle)),
+        ("open", drill(&beside)),
+    ]
+    .into_iter()
+    .map(|(tool, kind)| {
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    })
+    .collect();
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let mut r = |op: &str| {
+        let moves = moves_of(&mut s, op);
+        moves.iter().find_map(|m| if let MoveKind::Cycle { retract, .. } = &m.kind { Some(*retract / IN) } else { None }).unwrap()
+    };
+    let (over_post, in_pocket) = (r(&ops[1]), r(&ops[2]));
+    println!("R {over_post:.4} over the post, {in_pocket:.4} in the open pocket");
+    assert!((1.0..1.13).contains(&over_post), "R {over_post}: the post stands to 1.0");
+    assert!(in_pocket < 0.8, "R {in_pocket}: open to the floor at 0.646");
+}
+
+/// A thread mill in a hole nothing has drilled comes down at a rapid only to above the stock, the
+/// rest at the feed; once the hole is drilled through, at a rapid down in it.
+#[test]
+fn a_thread_mill_rapids_down_only_in_a_hole_already_open() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 18.0, "major_diameter": 0.3125 * IN});
+    let op = add_op_with(&mut s, &setup, "threader", thread);
+    // The lowest a rapid goes down to: the one back up out of the hole is in metal already cut.
+    let lowest = |s: &mut Session| -> f64 {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let (mut from, mut lowest) = (f64::INFINITY, f64::INFINITY);
+        for m in moves_of(s, &op).iter().filter(|m| !m.kind.is_marker()) {
+            let z = m.to[2] / IN;
+            if matches!(m.kind, MoveKind::Rapid) && z < from {
+                lowest = lowest.min(z);
+            }
+            from = z;
+        }
+        lowest
+    };
+    let shut = lowest(&mut s);
+    assert!(shut >= 1.04, "a rapid goes down to {shut}, the stock's top is 1.04");
+    let mut drill = json!({"setup": setup, "tool": "drill", "before": op, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+    drill["kind"] = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    run(&mut s, "cam.operation.create", drill);
+    let open = lowest(&mut s);
+    assert!(open < 0.81, "down in the open hole at a rapid: {open}");
+}

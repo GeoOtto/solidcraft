@@ -522,8 +522,12 @@ fn made<K: Regions>(
             let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
-            let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge);
+            // Material standing over a hole lifts its R plane; the rapids between stay over it.
+            let above = drill::DEFAULT_RETRACT_ABOVE;
+            let clearance =
+                geometry_holes.iter().filter(|h| h.standing.is_some()).map(|h| h.r_plane(above)).fold(top + drill::DEFAULT_CLEARANCE_ABOVE, f64::max);
+            findings.extend(drill::standing_findings(geometry_holes));
+            let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);

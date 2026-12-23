@@ -1782,9 +1782,9 @@ fn engagement_of_a_slot_a_corner_and_air() {
 #[test]
 fn holes_are_drilled_nearest_first_with_one_cycle_each() {
     let holes = [
-        Hole { at: v(0.0, 0.0), top: 0.0, depth: 10.0, diameter: None },
-        Hole { at: v(100.0, 0.0), top: 0.0, depth: 10.0, diameter: None },
-        Hole { at: v(10.0, 0.0), top: -5.0, depth: 8.0, diameter: None },
+        Hole { at: v(0.0, 0.0), top: 0.0, depth: 10.0, diameter: None, standing: None },
+        Hole { at: v(100.0, 0.0), top: 0.0, depth: 10.0, diameter: None, standing: None },
+        Hole { at: v(10.0, 0.0), top: -5.0, depth: 8.0, diameter: None, standing: None },
     ];
     let moves = drill::drill(&holes, DrillCycle::Peck { peck: 2.0 }, 15.0, 2.5, 300.0).unwrap();
     let cycles: Vec<&Move> = moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
@@ -1801,8 +1801,8 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
     let geo = Geometry {
         regions: vec![],
         holes: vec![
-            Hole { at: v(10.0, 10.0), top: -30.0, depth: 5.0, diameter: None },
-            Hole { at: v(70.0, 10.0), top: -30.0, depth: 5.0, diameter: None },
+            Hole { at: v(10.0, 10.0), top: -30.0, depth: 5.0, diameter: None, standing: None },
+            Hole { at: v(70.0, 10.0), top: -30.0, depth: 5.0, diameter: None, standing: None },
         ],
         ..Default::default()
     };
@@ -1879,7 +1879,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     // Rows run along X past 0..50 and lie between Y 0 and 40 (a WCS outline would give 0..50 by 0..100).
     assert!(rows.iter().all(|m| (0.0..=40.0 + 5.0).contains(&m.to[1])), "{rows:?}");
     assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + face::RUN_OUT + 1e-9));
-    let geo = Geometry { holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0, diameter: None }], ..Default::default() };
+    let geo = Geometry { holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0, diameter: None, standing: None }], ..Default::default() };
     let tp =
         generate(&K, &s, &positional(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None }), &tool(), &geo)
             .unwrap();
@@ -1935,7 +1935,7 @@ fn hostile_params_never_panic() {
         let _ = chamfer::chamfer_geometry(x, x, x, x);
         let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
         let _ = adaptive::adaptive(&K, &r, Cutter { radius: x, centre_cutting: None }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
-        let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x, diameter: None }], DrillCycle::Peck { peck: x }, x, x, x);
+        let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x, diameter: None, standing: None }], DrillCycle::Peck { peck: x }, x, x, x);
         let path = [Seg2::Line { a: v(x, 0.0), b: v(1.0, x) }];
         let _ = engagement::engagement_after(&K, &r, &[], &path, v(x, 1.0), x, v(x, 0.0));
         let _ = engagement::engagement_after(&K, &r, &r, &path, v(5.0, 5.0), 1.0, v(1.0, x));
@@ -4065,8 +4065,8 @@ fn a_set_feed_height_cuts_nothing_and_says_why_until_the_strategies_are_built_fo
 fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
     let geo = Geometry {
         holes: vec![
-            Hole { at: v(20.0, 20.0), top: 0.0, depth: 10.0, diameter: None },
-            Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None },
+            Hole { at: v(20.0, 20.0), top: 0.0, depth: 10.0, diameter: None, standing: None },
+            Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None, standing: None },
         ],
         ..Default::default()
     };
@@ -4089,7 +4089,7 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
     assert!(tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).all(|m| m.to[2] >= top - 1e-9));
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
     // With every hole under it, the operation is still made: no moves, each hole named.
-    let geo_all = Geometry { holes: vec![Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None }], ..Default::default() };
+    let geo_all = Geometry { holes: vec![Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None, standing: None }], ..Default::default() };
     let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None };
     let none = generate_with(&K, &setup(), &op(s), &tool(), &geo_all, None, Some(&fx), Stop::NEVER).unwrap();
     assert!(!none.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. })));
@@ -4108,7 +4108,7 @@ fn a_thread_mill_orbit_is_checked_against_a_clamp_not_only_the_hole_axis() {
         &setup(),
         &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None }),
         &tool(),
-        &Geometry { holes: vec![Hole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: None }], ..Default::default() },
+        &Geometry { holes: vec![Hole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: None, standing: None }], ..Default::default() },
         None,
         Some(&fx),
         Stop::NEVER,
@@ -4157,7 +4157,7 @@ fn a_drill_op_with_a_chamfer_plunges_each_hole_as_deep_as_the_chamfer_needs() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let geo = Geometry { holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: Some(6.0) }], ..Default::default() };
+    let geo = Geometry { holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: Some(6.0), standing: None }], ..Default::default() };
     let run = |t: &Tool, c: HoleChamfer| {
         let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c) };
         generate(&K, &setup(), &op(s), t, &geo).unwrap()
@@ -4185,7 +4185,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let hole = |d: Option<f64>| Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: d };
+    let hole = |d: Option<f64>| Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: d, standing: None };
     let run = |holes: Vec<Hole>, c: HoleChamfer, cycle: DrillCycle| {
         let s = Strategy::Drill { holes: vec![], cycle, chamfer: Some(c) };
         generate(&K, &setup(), &op(s), &t, &Geometry { holes, ..Default::default() })
@@ -4503,4 +4503,30 @@ fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
     assert!(off(*deep) >= 8.0, "the shank against the stock at {deep:?}");
     let shallow = entries.iter().find(|e| (e[2] + 7.0).abs() < 1e-9).expect("the first level's entry");
     assert!(off(*shallow) >= 5.0, "{shallow:?}");
+}
+
+/// The R plane sits over material still standing on the hole; the depth stays the hole's own.
+/// Inches, as millimetres: a hole 0.296 down in a counterbore not cut yet.
+#[test]
+fn a_drills_r_plane_clears_the_material_standing_over_the_hole() {
+    const IN: f64 = 25.4;
+    let hole =
+        |standing: Option<drill::Standing>| Hole { at: v(0.0, 0.0), top: -0.296 * IN, depth: 0.704 * IN, diameter: Some(0.266 * IN), standing };
+    let stands = |top: f64| Some(drill::Standing { top: top * IN, skin: 0.01 * IN });
+    let cycle = DrillCycle::Peck { peck: 2.0 };
+    let start = |h: Hole| {
+        let moves = drill::drill(&[h], cycle, 2.0 * IN, 0.1 * IN, 100.0).unwrap();
+        moves
+            .iter()
+            .find_map(|m| if let MoveKind::Cycle { depth, retract, .. } = &m.kind { Some((m.to[2] / IN, depth / IN, retract / IN)) } else { None })
+            .unwrap()
+    };
+    let near = |a: (f64, f64, f64), b: (f64, f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && (a.2 - b.2).abs() < 1e-9;
+    assert!(near(start(hole(stands(0.0))), (-0.296, 0.704, 0.1)), "not cut");
+    assert!(near(start(hole(stands(-0.29))), (-0.296, 0.704, -0.196)), "cut: only the reader's skin shows");
+    assert!(near(start(hole(None)), (-0.296, 0.704, -0.196)), "nothing read");
+    // A feed height thinner than the skin still never lands inside what may be there.
+    assert!((hole(stands(-0.29)).r_plane(0.001 * IN) / IN + 0.29).abs() < 1e-9);
+    assert_eq!(drill::standing_findings(&[hole(None), hole(stands(-0.29))]).len(), 0);
+    assert_eq!(drill::standing_findings(&[hole(stands(0.0)), hole(stands(0.0))]).len(), 1);
 }
