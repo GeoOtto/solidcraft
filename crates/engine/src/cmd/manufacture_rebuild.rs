@@ -131,11 +131,21 @@ fn distance(p: P, c: &PickCurve) -> f64 {
 }
 
 /// How many ends of the picked curves meet no other end (within [`MATCH_TOL`]): an open chain
-/// has two, a closed loop none. A curve that closes on itself (a full circle) meets itself.
+/// has two, a closed loop none. A curve that closes on itself (a full circle) meets itself. A
+/// curve listed twice, either way round, counts once, so it never closes a chain by itself.
 pub(super) fn open_ends(picks: &[PickCurve]) -> usize {
-    let ends: Vec<P> = picks
+    let mut once: Vec<(&PickCurve, Vec<P>)> = Vec::new();
+    for c in picks {
+        let at = samples(c);
+        let near = |(a, b): (&P, &P)| len(sub(*a, *b)) <= MATCH_TOL;
+        let same = |o: &[P]| o.len() == at.len() && (o.iter().zip(&at).all(near) || o.iter().rev().zip(&at).all(near));
+        if !once.iter().any(|(_, o)| same(o)) {
+            once.push((c, at));
+        }
+    }
+    let ends: Vec<P> = once
         .iter()
-        .flat_map(|c| match *c {
+        .flat_map(|(c, _)| match **c {
             PickCurve::Line { from, to } | PickCurve::Arc { from, to, .. } => [from, to],
         })
         .collect();

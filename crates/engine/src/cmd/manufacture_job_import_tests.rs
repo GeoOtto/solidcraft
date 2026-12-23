@@ -472,6 +472,20 @@ fn open_chain_ends_are_counted_and_a_full_circle_closes_on_itself() {
     ];
     assert_eq!(open_ends(&square), 0);
     assert_eq!(open_ends(&square[..3]), 2);
+    // A side listed twice, the same way or reversed, closes nothing and opens nothing.
+    let doubled = |k: usize, reversed: bool| {
+        let PickCurve::Line { from, to } = square[k].clone() else { panic!("a square has lines") };
+        if reversed { PickCurve::Line { from: to, to: from } } else { PickCurve::Line { from, to } }
+    };
+    for reversed in [false, true] {
+        assert_eq!(open_ends(&[doubled(0, false), doubled(0, reversed)]), 2);
+        let mut chain = square[..3].to_vec();
+        chain.push(doubled(2, reversed));
+        assert_eq!(open_ends(&chain), 2);
+        let mut closed = square.to_vec();
+        closed.push(doubled(1, reversed));
+        assert_eq!(open_ends(&closed), 0);
+    }
     let circle = PickCurve::Arc { from: [1.0, 0.0, 0.0], to: [1.0, 0.0, 0.0], center: [0.0; 3], normal: [0.0, 0.0, 1.0] };
     assert_eq!(open_ends(&[circle]), 0);
 }
