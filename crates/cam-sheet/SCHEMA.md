@@ -38,7 +38,7 @@ are the definition.
 | `job` | object | The job the design was opened for (below); fields `null` when opened by hand |
 | `created` | string or null | When it was written, ISO 8601 UTC (`2026-12-05T16:00:00Z`) |
 | `design` | string or null | The design file's name, no folder |
-| `program` | object or null | `number` (O number), `file` (the program file's name; it is in the folder above this one, the `OP<n>` folder), `post` (such as `"haas-ngc"`), `comment` (the program's comment) |
+| `program` | object or null | `number` (O number), `file` (the program file's name; it is in the folder above this one, the `OP<n>` folder), `post` (such as `"haas-ngc"`), `comment` (the program's comment: its whole name), `try_mark` (such as `"R2"`, only while the program is being proven: a sheet that has it is a try's, and must not be used for production) |
 | `setups` | array | One entry per setup, in order (below) |
 | `warnings` | array of strings | Things to show the programmer: an operation with no toolpath, a missing tool, no cycle time |
 
@@ -145,6 +145,18 @@ which would land among the control's macros, 8000 + op x 10 + stage (`OP98-1` is
 programs of a job share a number: a later one takes the next free number and the post says so. Posting over a file of the
 same name moves the old one into the G-Code folder's `Archive G-code` as
 `OP<n> <old name> (replaced YYYY-MM-DD HHMM).<ext>` first, as ProShop's own G-code filer does.
+The replaced program's sheet and pictures go into a folder beside it there, `<archived name> setup sheet`,
+under their own names.
+
+Tries (`cam.post`'s `post_as`; George, 2026-12-23): while a program is being proven it is posted as
+`<part>_OP50-1AR1`, then `R2` (R rough, S semi-finish, F finish, D drill, T anything else), each with
+its own sheet, whose first warning starts with `TRY R2`. The try of the same kind before it goes to the archive.
+Posted as proven it is `<part>_OP50-1A` and its tries go to the archive; once A is there, a try is for B.
+
+The Mazak takes 16 characters in a program's name, so its files are `<short part>_OP50-1A.eia`: the
+short part name typed for the design (`11D6`), else the end of the part number (`7-0010_OP50-1AR1`).
+The whole name is in the program's first comment line and in `program.comment`.
+
 Only when there is no program name does the sheet fall back to `<OPn> <part> <WO>.sheet.json`.
 
 `--machine` may be given once per op (`OP50=VF-2SS` or `50=VF-2SS`) and once for every op (a

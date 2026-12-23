@@ -22,6 +22,7 @@ pub mod motion;
 pub mod naming;
 pub mod part_stock;
 pub mod pictures;
+pub mod tries;
 
 use std::collections::BTreeMap;
 
@@ -91,6 +92,9 @@ pub struct Program {
     /// The program's comment (the text the post puts after the O number).
     #[serde(default)]
     pub comment: Option<String>,
+    /// The try's mark (`R2`) while the program is being proven; left out on every other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_mark: Option<String>,
 }
 
 /// An axis-aligned box in a setup's WCS, mm.

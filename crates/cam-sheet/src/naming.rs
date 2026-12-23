@@ -24,9 +24,6 @@ pub fn setup_program(part: &str, op: u32, setup_name: &str, probe_only: bool) ->
         ));
     }
     let own = read.name.as_ref();
-    if let Some((mark, n)) = own.and_then(|n| n.try_mark) {
-        notes.push(format!("this program is a try ({mark}{n}): it must not run production"));
-    }
     let part = own.map(|n| n.part.trim()).filter(|p| !p.is_empty() && is_fixture_program(setup_name)).unwrap_or(part.trim());
     let name = ProgramName {
         part: part.to_string(),
