@@ -578,6 +578,18 @@ fn limit_pair(upper: &Line, lower: &Line) -> bool {
 fn is_tolerance_note(text: &str) -> bool {
     let t = text.to_ascii_uppercase();
     ["DECIMAL", "PL. DEC", "PL DEC", "PLACE", "FRACTIONAL", "ANGULAR", "TOLERANCES", "DWL POSITION"].iter().any(|k| t.contains(k))
+        || t.split_whitespace().any(|w| x_places(w).is_some())
+}
+
+/// The places a title block's "X" pattern stands for: ".XX" and "X.XX" are 2, ".XXX:" 3.
+fn x_places(word: &str) -> Option<u8> {
+    let w = word.trim_end_matches(':');
+    let (whole, after) = w.split_once('.')?;
+    let x = |c: char| c.eq_ignore_ascii_case(&'X');
+    if after.is_empty() || after.len() > 6 || !whole.chars().all(x) || !after.chars().all(x) {
+        return None;
+    }
+    u8::try_from(after.len()).ok()
 }
 
 /// A number as written: ".177", "1.500", "69", "1/8", "1-1/2".
@@ -876,9 +888,10 @@ fn default_tolerances(line: &str) -> Vec<DefaultTolerance> {
     let key = |w: &str| w.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_uppercase();
     let mut segments: Vec<Vec<&str>> = Vec::new();
     for w in line.split_whitespace() {
+        let start = STARTS.contains(&key(w).as_str()) || x_places(w).is_some();
         match segments.last_mut() {
-            Some(seg) if !STARTS.contains(&key(w).as_str()) => seg.push(w),
-            _ if STARTS.contains(&key(w).as_str()) => segments.push(vec![w]),
+            Some(seg) if !start => seg.push(w),
+            _ if start => segments.push(vec![w]),
             _ => {}
         }
     }
@@ -886,6 +899,7 @@ fn default_tolerances(line: &str) -> Vec<DefaultTolerance> {
     for seg in segments {
         let head = key(seg[0]);
         let (places, angular, fractional) = match head.as_str() {
+            _ if x_places(seg[0]).is_some() => (x_places(seg[0]), false, false),
             "ONE" => (Some(1), false, false),
             "TWO" => (Some(2), false, false),
             "THREE" => (Some(3), false, false),
