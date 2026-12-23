@@ -3132,6 +3132,12 @@ fn start_over_stock<'a>(
             .iter()
             .filter_map(|b| tops.near(b.at.x, b.at.y, 0.5 * b.diameter).flatten().map(|top| (b.at, top)))
             .max_by(|a, b| a.1.total_cmp(&b.1));
+        // Where its rapid down may end: over all that stands anywhere over the holes. Slots' and
+        // pockets' walls are not read here, so with any of those the whole stock's top counts.
+        if !g.bores.is_empty() && g.wall_loops.is_empty() && g.open_slots.is_empty() {
+            let over: Option<Vec<Option<f64>>> = g.bores.iter().map(|b| tops.near_whole(b.at.x, b.at.y, 0.5 * b.diameter)).collect();
+            g.bore_material_top = over.map(|o| o.into_iter().flatten().fold(f64::NEG_INFINITY, f64::max));
+        }
         if let (Some((at, top)), Some(p)) = (standing, super::manufacture_heights::passes_mut(&mut op.kind))
             && top > p.top + skin
         {

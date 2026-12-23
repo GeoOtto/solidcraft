@@ -109,6 +109,10 @@ pub struct Geometry {
     /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
     /// them).
     pub bores: Vec<bore::BoreHole>,
+    /// The highest material standing over the round holes to bore, read over each whole hole from
+    /// the stock left before this operation (the engine fills it). `None`: not read, and the
+    /// whole stock's top counts instead.
+    pub bore_material_top: Option<f64>,
     /// Loops of walls to bore round that are not one round hole (a slot, any closed pocket
     /// outline; George 2026-12-16 "ramp around it like Bore's helix"): each the area inside the
     /// walls, metal outside, in the frame's XY plane (the engine fills them from picked walls).
@@ -467,7 +471,8 @@ fn made<K: Regions>(
     | Strategy::Contour2d { passes, .. }
     | Strategy::Slot { passes, .. }
     | Strategy::Pocket2d { passes, .. }
-    | Strategy::Adaptive2d { passes, .. } = strategy
+    | Strategy::Adaptive2d { passes, .. }
+    | Strategy::Bore { passes, .. } = strategy
     {
         if let Some(h) = passes.feed_height
             && !(h.is_finite() && h >= 0.0)
@@ -476,7 +481,10 @@ fn made<K: Regions>(
         }
         // Carried stock (Vera, #184): the Conservative stock's highest point, which is at or
         // above its top under the tool anywhere; a stock with nothing known feeds from retract.
-        feeds.feed_plane = feed_plane(passes, stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok());
+        // A bore's tool comes down inside its own hole, so only what stands over the holes counts:
+        // one down in a counterbore already cut feeds from just over its own top.
+        let over_holes = geometry.bore_material_top.filter(|_| matches!(strategy, Strategy::Bore { internal: true, .. }));
+        feeds.feed_plane = feed_plane(passes, over_holes.or_else(|| stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok()));
     }
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();

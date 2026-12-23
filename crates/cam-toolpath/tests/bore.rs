@@ -254,16 +254,16 @@ fn hostile_values_never_panic() {
 
 #[test]
 fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
-    // From solid in a 30 mm hole, 10 mm mill, stepover 4: the first ring (edge 9.75) is a full
+    // From solid in a 30 mm hole, 10 mm mill, stepover 4: the first ring (edge 7.5) is a full
     // slot, 10 wide > 4: one EngagementOverLimit, angle pi, limit acos(1 - 4 / 5) = 78.46°. The
-    // rings after it step 9.75 to 15 in ceil(5.25 / 4) = 2 steps of 2.625, under 4: no finding.
+    // rings after it step 7.5 to 15 in ceil(7.5 / 4) = 2 steps of 3.75, under 4: no finding.
     let (_, findings) = run(&[hole(30.0, None)], &spec(true), &passes(), &mill(10.0));
     let over: Vec<_> = findings.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
     assert_eq!(over.len(), 1, "{findings:?}");
     let FindingKind::EngagementOverLimit { angle, limit, length } = over[0].kind else { unreachable!() };
     assert!((angle - std::f64::consts::PI).abs() < 1e-12 && (limit - 0.2f64.acos()).abs() < 1e-12);
-    // The ring's orbit is 9.75 - 5 = 4.75 for 15 turns and the flat one: 2 pi 4.75 x 16.
-    assert!((length - 2.0 * std::f64::consts::PI * 4.75 * 16.0).abs() < 1e-9, "{length}");
+    // The ring's orbit is 7.5 - 5 = 2.5 for 15 turns and the flat one: 2 pi 2.5 x 16.
+    assert!((length - 2.0 * std::f64::consts::PI * 2.5 * 16.0).abs() < 1e-9, "{length}");
     // Drilled 12 to 30 by 4 (widths 3, 3, 3): none. With the tool's limit 2.5 all three are named.
     let (_, findings) = run(&[hole(30.0, Some(12.0))], &spec(true), &passes(), &mill(10.0));
     assert!(findings.is_empty(), "{findings:?}");
@@ -284,16 +284,16 @@ fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
 #[test]
 fn a_drilled_hole_short_of_the_bottom_is_bored_from_solid() {
     // A 12 mm drill to -5 in a 30 mm bore to -15: below -5 the centre is metal, so the rings
-    // must not use the drilled hole: the first ring is the from-solid one (edge 9.75, orbit 4.75),
+    // must not use the drilled hole: the first ring is the from-solid one (edge 7.5, orbit 2.5),
     // named as a full slot, and no move goes to the centre below -5 before that ring is cut.
     let shallow = BoreHole { start_bottom: Some(-5.0), ..hole(30.0, Some(12.0)) };
     let (moves, findings) = run(&[shallow], &spec(true), &passes(), &mill(10.0));
     let radii: Vec<f64> = rings(&moves).iter().map(|r| r.0).collect();
-    assert!((radii[0] - 4.75).abs() < 1e-9, "{radii:?}");
+    assert!((radii[0] - 2.5).abs() < 1e-9, "{radii:?}");
     assert!(findings.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })));
     let first_deep = moves.iter().position(|m| m.to[2] < -5.0 - 1e-9).expect("goes deep");
     // The first move below the drill's bottom is the first ring's helix, on its orbit.
-    assert!((dist(moves[first_deep].to) - 4.75).abs() < 1e-9, "{:?}", moves[first_deep]);
+    assert!((dist(moves[first_deep].to) - 2.5).abs() < 1e-9, "{:?}", moves[first_deep]);
     // A drill to the bottom (or past it) is used: rings 9, 12, 15 from the 6 mm radius.
     for z in [-15.0, -16.0] {
         let deep = BoreHole { start_bottom: Some(z), ..hole(30.0, Some(12.0)) };
@@ -501,7 +501,7 @@ fn a_number_of_passes_counts_in_from_the_wall_and_names_the_core_it_leaves() {
 fn a_hole_drilled_from_the_other_side_is_used_when_it_reaches_the_top() {
     // A 12 mm hole up from below, open at the bottom, its full diameter ending at `end`: at or
     // over the bore's top (0) the rings start from it; short of it the top is solid.
-    for (end, orbit) in [(0.0, 4.0), (2.0, 4.0), (-1.0, 4.75), (f64::NAN, 4.75)] {
+    for (end, orbit) in [(0.0, 4.0), (2.0, 4.0), (-1.0, 2.5), (f64::NAN, 2.5)] {
         let h = BoreHole { start_top: Some(end), ..hole(30.0, Some(12.0)) };
         let (moves, _) = run(&[h], &spec(true), &passes(), &mill(10.0));
         assert!((rings(&moves)[0].0 - orbit).abs() < 1e-9, "{end}: {:?}", rings(&moves));
@@ -717,4 +717,22 @@ fn an_open_slot_is_entered_from_beside_the_stock_and_bored_out_through_its_mouth
         }
     }
     assert!(left.is_empty(), "{} floor points uncut, first {:?}", left.len(), left.first());
+}
+
+/// A hole too wide for one ring from solid: the first helix is only as wide as saves no ring, so
+/// the way down the middle stays short (SurfCAM row 236, .4331 through a half inch plate).
+#[test]
+fn the_first_helix_of_two_is_as_small_as_leaves_no_ring_more() {
+    let radii = |diameter: f64, stepover: f64, tool: &Tool| {
+        let p = Passes { stepover, ..passes() };
+        rings(&run(&[hole(diameter, None)], &spec(true), &p, tool).0).iter().map(|r| r.0).collect::<Vec<f64>>()
+    };
+    let is = |got: &[f64], want: &[f64]| assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?} not {want:?}");
+    // 3/16 end mill: half its radius out, .047 in, not .089; the wall's ring is .1228 out.
+    is(&radii(11.00074, 7.62, &mill(4.7625)), &[1.190625, 3.11912]);
+    // 10 mm in a 30 mm hole, 4 a step: widest edge 9.75, two more rings from it, so edge 7 does.
+    is(&radii(30.0, 4.0, &mill(10.0)), &[2.5, 6.25, 10.0]);
+    is(&radii(34.0, 4.0, &mill(10.0)), &[4.0, 8.0, 12.0]);
+    // One ring that clears the hole is still one ring.
+    is(&radii(19.0, 4.0, &mill(10.0)), &[4.5]);
 }

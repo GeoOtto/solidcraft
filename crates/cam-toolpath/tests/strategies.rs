@@ -4890,6 +4890,64 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
 
+/// A bore rapids down to the feed height over the material and feeds only from there (SurfCAM row
+/// 196, 2026-12-22: retract 5.9 in up, fed all the way, 5.8 minutes over 10 holes), whether it
+/// goes round a hole or a slot's walls.
+#[test]
+fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
+    let hole = solidcraft_cam_toolpath::bore::BoreHole {
+        at: Vec2::new(20.0, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: true,
+        full: true,
+    };
+    let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
+    let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
+    // The stock's top is 1 over the bore's top; the heights the feed down must start at.
+    let cases = [
+        (&round, None, None, 1.0 + 5.08),
+        (&round, Some(2.0), None, 3.0),
+        (&slot, None, None, 1.0 + 5.08),
+        // Down in a counterbore already cut: over what stands there, never under the bore's top.
+        (&round, Some(2.0), Some(f64::NEG_INFINITY), 2.0),
+        (&round, Some(2.0), Some(-4.0), 2.0),
+        (&round, Some(2.0), Some(7.0), 9.0),
+        // Over the retract height: fed from there, as before.
+        (&round, Some(200.0), None, 150.0),
+    ];
+    for (geo, feed_height, over, from) in cases {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 150.0;
+        p.clearance_height = 160.0;
+        p.feed_height = feed_height;
+        let bore = Strategy::Bore {
+            holes: vec![],
+            internal: true,
+            passes: p,
+            pitch: Some(1.0),
+            radial_passes: None,
+            finishing_passes: 1,
+            spring_pass: false,
+            direction: solidcraft_cam_model::CutDirection::Climb,
+        };
+        let geo = Geometry { bore_material_top: over, ..geo.clone() };
+        let tp = generate(&K, &setup(), &op(bore), &tool(), &geo).unwrap();
+        let mut at = [f64::NAN; 3];
+        let mut downs = 0;
+        for m in tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            if matches!(m.kind, MoveKind::Linear) && m.to[2] < at[2] - 1e-9 && m.to[0] == at[0] && m.to[1] == at[1] {
+                assert!((at[2] - from).abs() < 1e-9, "fed down from {} not {from} ({feed_height:?} {over:?})", at[2]);
+                downs += 1;
+            }
+            at = m.to;
+        }
+        assert!(downs >= 1, "{feed_height:?} {over:?}: {:?}", tp.findings);
+    }
+}
+
 #[test]
 fn descents_rapid_to_the_feed_height_then_feed() {
     // A pocket with its retract 25 above the top; the stock's top is 1 above the top. With no
