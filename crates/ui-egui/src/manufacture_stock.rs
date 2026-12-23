@@ -10,6 +10,7 @@
 //! (`cam.saw_cut.plane`) turns it into the model's plane in design coordinates and reads a stored
 //! one back, so this file does no geometry.
 
+use cad_geom::det::DetMath as _;
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
@@ -57,6 +58,16 @@ impl StockType {
         matches!(self, StockType::RelativeDovetail | StockType::FixedDovetail)
     }
 
+    /// The stock around the part whose size a fixed-size stock of this type starts at: a box for
+    /// a box or dovetail blank, a cylinder for a round bar or tube.
+    pub(crate) fn around(self) -> Option<StockType> {
+        match self {
+            StockType::FixedBox | StockType::FixedDovetail | StockType::RelativeDovetail => Some(StockType::RelativeBox),
+            StockType::FixedCylinder | StockType::FixedTube | StockType::RelativeTube => Some(StockType::RelativeCylinder),
+            _ => None,
+        }
+    }
+
     fn boxed(self) -> bool {
         matches!(self, StockType::FixedBox | StockType::FixedDovetail)
     }
@@ -100,9 +111,10 @@ pub struct StockFields {
     /// takes off exactly that even when the tenon's height was typed over since. `None`: nothing
     /// added in this form (a dovetail setup opened as saved).
     pub tenon_added: Option<f64>,
-    /// The design's bodies, and the picked one for a stock from a body.
+    /// The design's bodies, and the ones picked for a stock from a selection, in that order. One
+    /// that is gone from the design stays picked, so an edit doesn't change the stock by itself.
     pub bodies: Vec<String>,
-    pub body: usize,
+    pub picked: Vec<String>,
     /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
     pub setups: Vec<(String, String)>,
     pub from_setup: usize,
@@ -157,12 +169,44 @@ impl StockFields {
         self
     }
 
+    /// Whether the picked type has a size left blank that [`fill_blanks`] fills.
+    pub fn has_blank_size(&self) -> bool {
+        let t = self.stock_type();
+        let blank = |v: &String| v.trim().is_empty();
+        let fixed = !t.relative() && t.around().is_some();
+        (fixed && t.boxed() && self.size.iter().any(blank))
+            || (fixed && !t.boxed() && (blank(&self.diameter) || blank(&self.length)))
+            || (matches!(t, StockType::FixedTube | StockType::RelativeTube) && blank(&self.inner_diameter))
+            || (t.dovetail() && blank(&self.tenon_width))
+    }
+
+    /// Adds `bodies` (one body, or a component's) to the picked stock, or takes them out when
+    /// every one is in it already.
+    pub fn toggle_picked(&mut self, bodies: &[String]) {
+        if bodies.iter().all(|b| self.picked.contains(b)) {
+            self.picked.retain(|b| !bodies.contains(b));
+            return;
+        }
+        for b in bodies {
+            if self.bodies.contains(b) && !self.picked.contains(b) {
+                self.picked.push(b.clone());
+            }
+        }
+        let all = &self.bodies;
+        self.picked.sort_by_key(|b| all.iter().position(|x| x == b));
+    }
+
+    /// The bodies the stock is made of: empty unless the stock is a selection.
+    pub fn stock_bodies(&self) -> &[String] {
+        if self.stock_type() == StockType::Body { &self.picked } else { &[] }
+    }
+
     pub fn stock_type(&self) -> StockType {
         STOCK_TYPES.get(self.kind).map_or(StockType::RelativeBox, |(t, _)| *t)
     }
 }
 
-fn index_of(t: StockType) -> usize {
+pub(crate) fn index_of(t: StockType) -> usize {
     STOCK_TYPES.iter().position(|(x, _)| *x == t).unwrap_or(0)
 }
 
@@ -238,7 +282,10 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
             f.inner_diameter = length_input::shown(doc, 2.0 * num("inner_radius"));
             f.length = length_input::shown(doc, num("z_max") - num("z_min"));
         }
-        Some("body") => f.body = f.bodies.iter().position(|b| stock["body"] == **b).unwrap_or(0),
+        Some("body") => {
+            let also = stock["also"].as_array().into_iter().flatten();
+            f.picked = std::iter::once(&stock["body"]).chain(also).filter_map(|b| b.as_str().map(str::to_owned)).collect();
+        }
         Some("from_setup") => {
             f.from_setup = f.setups.iter().position(|(id, _)| stock["setup"] == **id).unwrap_or(0);
             f.cuts = stock["cuts"].as_array().into_iter().flatten().filter_map(cut_row).collect();
@@ -259,8 +306,12 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
     let t = f.stock_type();
     let param = match t {
         StockType::Body => {
-            let body = f.bodies.get(f.body).ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
-            ("stock".to_string(), json!({ "kind": "body", "body": body }))
+            let (body, also) = f.picked.split_first().ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
+            let mut p = json!({ "kind": "body", "body": body });
+            if !also.is_empty() {
+                p["also"] = json!(also);
+            }
+            ("stock".to_string(), p)
         }
         StockType::FromSetup => {
             let (setup, _) = f.setups.get(f.from_setup).ok_or_else(|| tr!("ui.cam.stock_no_setup").to_string())?;
@@ -495,6 +546,55 @@ fn selected_face(app: &SolveApp) -> Result<String, String> {
     }
 }
 
+/// Fills the sizes `f` leaves blank from `around`, the stock (as saved, in the setup's WCS) that a
+/// box or cylinder around the part would be: a fixed-size stock starts at that size, a tube's
+/// bore at half its outside, a tenon at two thirds of the blank across it, kept clear of the
+/// blank's edges by its flanks (George, 2026-12-17: nothing starts blank). A typed size stays.
+pub fn fill_blanks(doc: &Document, f: &mut StockFields, around: &Value) {
+    let t = f.stock_type();
+    let num = |k: &str| around[k].as_f64().filter(|v| v.is_finite());
+    let fill = |v: &mut String, mm: Option<f64>| {
+        if v.trim().is_empty()
+            && let Some(mm) = mm.filter(|mm| *mm > 0.0)
+        {
+            *v = length_input::shown(doc, mm);
+        }
+    };
+    let extents: Option<[f64; 3]> = (around["kind"] == "box").then(|| {
+        let side = |i: usize| around["min"][i].as_f64().zip(around["max"][i].as_f64()).map_or(0.0, |(lo, hi)| hi - lo);
+        [side(0), side(1), side(2)]
+    });
+    let round = (around["kind"] == "cylinder").then(|| (num("radius").map(|r| 2.0 * r), num("z_max").zip(num("z_min")).map(|(hi, lo)| hi - lo)));
+    if !t.relative() {
+        if let Some(e) = extents.filter(|_| t.boxed()) {
+            for (v, mm) in f.size.iter_mut().zip(e) {
+                fill(v, Some(mm));
+            }
+        }
+        if let Some((diameter, length)) = round.filter(|_| !t.boxed()) {
+            fill(&mut f.diameter, diameter);
+            fill(&mut f.length, length);
+        }
+    }
+    let typed = |v: &str| length_input::eval(doc, v, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
+    if matches!(t, StockType::FixedTube | StockType::RelativeTube) {
+        let outside = if t.relative() { round.and_then(|(d, _)| d) } else { typed(&f.diameter) };
+        fill(&mut f.inner_diameter, outside.map(|d| d / 2.0));
+    }
+    if t.dovetail() {
+        let across_at = usize::from(f.tenon_along == 0);
+        let across = if t.relative() { extents.map(|e| e[across_at]) } else { f.size.get(across_at).and_then(|v| typed(v)) };
+        let height = typed(&f.tenon_height).unwrap_or(TENON_HEIGHT_MM);
+        let angle = length_input::eval(doc, &f.tenon_angle, Kind::Angle).ok().filter(|a| a.is_finite()).unwrap_or(TENON_ANGLE_DEG.to_radians());
+        let width = across.map(|a| (a * TENON_SHARE).min(a - 2.0 * height * angle.det_tan()));
+        if f.tenon_width.trim().is_empty() {
+            fill(&mut f.tenon_width, width);
+            // Filled, not typed: it still follows the stock's size.
+            f.tenon_width_filled = Some(f.tenon_width.clone());
+        }
+    }
+}
+
 /// A dovetail blank's tenon parameter: lengths in mm, the angle in radians; no width when the
 /// width box is blank.
 fn tenon(doc: &Document, f: &StockFields) -> Result<Value, String> {
@@ -587,8 +687,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let t = f.stock_type();
     match t {
         StockType::Body => {
-            let bodies: Vec<&str> = f.bodies.iter().map(String::as_str).collect();
-            ui_kit::choice_row(ui, tr!("ui.cam.stock_body_pick"), "cam_stock_body", &mut f.body, &bodies);
+            for body in f.bodies.clone() {
+                let mut on = f.picked.contains(&body);
+                ui.push_id(("cam_stock_body", body.as_str()), |ui| {
+                    if ui_kit::checkbox(ui, &body, &mut on).changed() {
+                        f.toggle_picked(std::slice::from_ref(&body));
+                    }
+                });
+            }
         }
         StockType::FromSetup => {
             let setups: Vec<&str> = f.setups.iter().map(|(_, name)| name.as_str()).collect();

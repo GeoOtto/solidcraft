@@ -11,7 +11,7 @@
 //! checked" lines, never silent.
 
 use solidcraft_cam_post as cam_post;
-use solidcraft_cam_sheet::DisplayUnits;
+use solidcraft_cam_sheet::SheetUnits;
 use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, check_posted};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, Setup, WorkOffset};
@@ -35,9 +35,10 @@ pub(crate) fn check_programs(
     m: &Manufacture,
     setup: &Setup,
     programs: &[cam_post::Program],
-    units: DisplayUnits,
+    units: impl Into<SheetUnits>,
     cancel: &dyn Fn() -> bool,
 ) -> MachineLines {
+    let units = units.into();
     let mut out = MachineLines::default();
     if programs.is_empty() {
         return out;
@@ -171,7 +172,7 @@ pub(crate) fn not_checked_lines(of: &str, stretches: &[NotChecked], motions: &[N
 
 /// A joint value as the shop reads it: a linear axis in `units`, a rotary in degrees (the check
 /// holds radians).
-fn axis_value(machine: &Machine, axis: char, value: f64, units: DisplayUnits) -> String {
+fn axis_value(machine: &Machine, axis: char, value: f64, units: SheetUnits) -> String {
     let rotary = machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.address == axis && a.kind == AxisKind::Rotary);
     if rotary { format!("{:.3}°", value.to_degrees()) } else { length_words(value, units) }
 }

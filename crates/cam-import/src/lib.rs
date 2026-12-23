@@ -131,6 +131,8 @@ pub enum Note {
     OperationRefused { operation: String, why: String },
     /// A tool was left out (with every operation that used it).
     ToolRefused { tool: String, why: String },
+    /// A tool came in with something in it to check.
+    ToolCheck { tool: String, why: String },
     /// A tool came with no holder: the part check can't prove the holder clear until one is set.
     NoHolder { tool: String },
     /// A setup came with no stock: its imported toolpaths stay "not checked" until stock is set and
@@ -152,6 +154,7 @@ impl std::fmt::Display for Note {
         match self {
             Note::OperationRefused { operation, why } => write!(f, "Operation {operation} was not imported: {why}"),
             Note::ToolRefused { tool, why } => write!(f, "Tool {tool} was not imported: {why}"),
+            Note::ToolCheck { tool, why } => write!(f, "Tool {tool}: {why}"),
             Note::NoHolder { tool } => write!(f, "Tool {tool} has no holder: set one before the part check"),
             Note::NoStock { setup } => write!(f, "Setup {setup} has no stock: set the stock before the part check"),
             Note::RebuildRefused { operation, why } => {
@@ -609,13 +612,14 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
     let mut tools: Vec<Tool> = Vec::new();
     for (i, t) in job.tools.into_iter().enumerate() {
         let label = t.get("id").and_then(|v| v.as_str()).map_or_else(|| format!("{}", i + 1), str::to_string);
-        let tool: Tool = match serde_json::from_value(t) {
+        let mut tool: Tool = match serde_json::from_value(t) {
             Ok(tool) => tool,
             Err(e) => {
                 notes.push(Note::ToolRefused { tool: label, why: format!("it can't be read ({e})") });
                 continue;
             }
         };
+        let point = solidcraft_cam_library::point_from_side_angle(i, &mut tool);
         let errors: Vec<String> = solidcraft_cam_library::check_tool(i, &tool)
             .into_iter()
             .filter(|p| p.severity == solidcraft_cam_library::Severity::Error)
@@ -628,6 +632,9 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
         if tools.iter().any(|o| o.id == tool.id) {
             notes.push(Note::ToolRefused { tool: label, why: "another tool has the same id".into() });
             continue;
+        }
+        if let Some(p) = point {
+            notes.push(Note::ToolCheck { tool: tool.id.clone(), why: format!("its {} {}", p.field, p.message) });
         }
         if tool.holder.is_none() {
             notes.push(Note::NoHolder { tool: tool.id.clone() });
@@ -717,7 +724,7 @@ fn setup_stock(
             Ok(Stock::Cylinder { center, radius, z_min, z_max })
         }
         StockIn::Kind(StockKindIn::Body { body }) => match bodies.iter().find(|b| b.name == body) {
-            Some(_) => Ok(Stock::Body { body }),
+            Some(_) => Ok(Stock::Body { body, also: Vec::new() }),
             None => Err(format!("setup {setup}: its stock body {body:?} is not in the job's bodies")),
         },
         StockIn::Kind(StockKindIn::PrecedingSetup { setup: from }) => match earlier.iter().find(|s| s.id == from) {

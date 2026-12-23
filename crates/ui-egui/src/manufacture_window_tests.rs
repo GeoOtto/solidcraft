@@ -190,7 +190,7 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
         inner_diameter: "1".into(),
         fixed_top: "0.05".into(),
         bodies: vec!["Part".into(), "Casting".into()],
-        body: 1,
+        picked: vec!["Casting".into()],
         setups: vec![("setup-1".into(), "OP10".into())],
         ..Default::default()
     };
@@ -207,7 +207,7 @@ fn each_stock_type_sends_its_own_parameter_in_millimetres() {
     assert_eq!(stock_param(&doc, &f(StockType::FromSetup)).unwrap().unwrap().1, json!({"kind": "from_setup", "setup": "setup-1"}));
     let no_inner = StockFields { inner_diameter: "".into(), ..f(StockType::FixedTube) };
     assert!(stock_param(&doc, &no_inner).is_err());
-    let no_body = StockFields { bodies: Vec::new(), ..f(StockType::Body) };
+    let no_body = StockFields { picked: Vec::new(), ..f(StockType::Body) };
     assert!(stock_param(&doc, &no_body).is_err());
     // An edit shows the stock as it was made and sends nothing until it is changed.
     let setup = json!({
@@ -971,4 +971,105 @@ fn every_tool_type_has_its_own_shape_icon() {
     assert_eq!(tool_icon(&json!({"kind": "ball_end_mill"})), "cam_tool_ball_end_mill");
     assert_eq!(tool_icon(&json!({"kind": "garbled"})), "cam_tool");
     assert_eq!(tool_icon(&json!({})), "cam_tool");
+}
+
+/// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size
+/// stock starts its sizes at the stock around the part; a typed size stays; a tube's bore starts
+/// at half its outside and a dovetail's tenon at two thirds of the blank across it.
+#[test]
+fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed() {
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 50.8, "width": 25.4, "height": 12.7})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let mut f = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    f.stock.side = "0.1".into();
+    f.stock.kind = index_of(StockType::FixedBox);
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
+    // A typed size stays; only the blank ones are filled.
+    f.stock.size = ["3".into(), String::new(), String::new()];
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), inch(1.2), inch(0.5)]);
+    // A dovetail blank: the tenon along X takes 2/3 of the 1.2" across it.
+    f.stock.kind = index_of(StockType::FixedDovetail);
+    f.stock.tenon_width.clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.tenon_width, inch(0.8));
+    // A tube: its outside around the part, its bore half of that.
+    f.stock.kind = index_of(StockType::FixedTube);
+    fill_stock_blanks(&h.app, &mut f);
+    assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
+    let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
+    assert!(!f.stock.has_blank_size());
+}
+
+/// George (2026-12-22): "this from body should be from selection, and i should be able to select
+/// bodys components or whatever". Bodies and components, clicked or selected first, make up the
+/// stock; one clicked again comes out; the part gives up what became stock.
+#[test]
+fn a_stock_from_selection_takes_bodies_and_components() {
+    use crate::manufacture_stock::{StockType, index_of};
+    use solidcraft_engine::Sel;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 50.8, "width": 25.4, "height": 12.7, "body_name": "Part"})).unwrap();
+    h.app.run("solid.box", json!({"length": 63.5, "width": 38.1, "height": 25.4, "body_name": "Blank"})).unwrap();
+    h.app.run("component.create", json!({"name": "Weldment"})).unwrap();
+    h.app.run("solid.box", json!({"length": 25.4, "width": 25.4, "height": 25.4, "body_name": "Tab"})).unwrap();
+    h.app.run("solid.box", json!({"length": 12.7, "width": 12.7, "height": 12.7, "body_name": "Lug"})).unwrap();
+    h.app.run("component.activate", json!({"component": 0})).unwrap();
+    let path = crate::dialogs::body_placement_path(&h.app.session, "Tab").unwrap();
+    let component = Sel::Occurrence { path };
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let mut f = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    // Nothing selected: it starts on the first body that isn't the part, and waits for clicks.
+    f.place.part = vec!["Part".into()];
+    f.stock.kind = index_of(StockType::Body);
+    start_stock_selection(&mut h.app, &mut f);
+    assert_eq!((f.stock.picked.clone(), f.place.pick), (vec!["Blank".to_string()], Some(PickFor::Stock)));
+    let mut error = None;
+    let mut click = |h: &mut Harness, f: &mut SetupForm, items: &[Sel]| {
+        h.app.run("select.set", json!({"items": items})).unwrap();
+        take_setup_click(&mut h.app, f, &mut error);
+        assert!(h.app.session.selection.is_empty() && error.is_none(), "{error:?}");
+    };
+    click(&mut h, &mut f, std::slice::from_ref(&component));
+    let mut picked = f.stock.picked.clone();
+    picked.sort();
+    assert_eq!(picked, ["Blank", "Lug", "Tab"]);
+    let (_, p) = crate::manufacture_stock::stock_param(&h.app.session.doc, &f.stock).unwrap().unwrap();
+    assert_eq!((p["kind"].clone(), p["also"].as_array().map(Vec::len)), (json!("body"), Some(2)));
+    // The component again takes both of its bodies out; a body clicked goes in or out alone.
+    click(&mut h, &mut f, std::slice::from_ref(&component));
+    assert_eq!(f.stock.picked, ["Blank"]);
+    click(&mut h, &mut f, &[Sel::Body { name: "Blank".into() }]);
+    assert!(f.stock.picked.is_empty());
+    // Selected before the type is picked, they are the stock.
+    h.app.run("select.set", json!({"items": [component]})).unwrap();
+    start_stock_selection(&mut h.app, &mut f);
+    assert_eq!(f.stock.picked.len(), 2);
+    take_setup_click(&mut h.app, &mut f, &mut None);
+    assert_eq!(f.stock.picked.len(), 2, "the selection it started from is not a click");
+    // Saved and opened again, the same bodies are ticked and nothing is sent.
+    let (_, stock) = crate::manufacture_stock::stock_param(&h.app.session.doc, &f.stock).unwrap().unwrap();
+    let e = crate::manufacture_stock::edit_fields(&h.app.session.doc, &json!({"id": "s", "stock": stock}), f.stock.bodies.clone(), vec![]);
+    assert_eq!((e.stock_type(), &e.picked), (StockType::Body, &f.stock.picked));
+    assert_eq!(crate::manufacture_stock::stock_param(&h.app.session.doc, &e).unwrap(), None);
 }

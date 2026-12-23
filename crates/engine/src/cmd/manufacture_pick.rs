@@ -140,6 +140,13 @@ pub fn zero_kind(st: &ModelState, geometry: &str) -> Option<Zero> {
     solidcraft_doc::naming::face_names(b).iter().any(|n| n == name).then_some(Zero::FaceHeight)
 }
 
+/// The stock the form's `cam.setup.create` or `cam.setup.update` parameters `p` would make, in
+/// the setup's WCS; nothing changes. The form reads it to start a fixed-size stock at the size a
+/// stock around the part would be. Errors are the command's own words.
+pub fn stock_of(s: &Session, p: &Value) -> Result<Stock, String> {
+    setup_preview(s, p).map(|setup| setup.stock).map_err(|e| e.to_string())
+}
+
 /// What the view draws while the setup form is open: the WCS (zero and its axes) and the stock's
 /// outline and faces, all in design coordinates. Display only.
 #[derive(Clone, Debug, Default, PartialEq)]

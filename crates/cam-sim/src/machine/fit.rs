@@ -98,7 +98,7 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
     let r = replay(program, machine, &zeroed, cancel)?;
     // The same with every offset moved 1 mm along X, Y, then Z: a turned joint's change is how it
     // follows the offset's place.
-    let moved: Vec<Replay> = if r.from.iter().flatten().any(|f| *f == JointFrom::Turned) {
+    let moved: Vec<Replay> = if r.from.iter().flatten().any(|f| matches!(f, JointFrom::Turned(_))) {
         let mut out = Vec::with_capacity(3);
         for k in 0..3 {
             let mut unit = [0.0; 3];
@@ -121,13 +121,6 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
             *slot = sk;
         }
         (moved.len() == 3).then_some(out)
-    };
-    // Each line's work offset, for a turned sample.
-    let line_offset = |line: usize| {
-        program.motions.iter().rev().find(|m| m.line == line).and_then(|m| match m.mode {
-            NcMode::Work { offset } | NcMode::Dwo { offset } | NcMode::Tcpc { offset } => Some(offset),
-            NcMode::Machine => None,
-        })
     };
     // Lines along which the table turns (their samples' rotary joints differ): each sample has a
     // tilt of its own.
@@ -195,7 +188,12 @@ pub fn fit(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, can
                     }
                 }
                 _ => {
-                    let follows = line_offset(s.line).zip(aligned(k));
+                    // A held joint follows the offset it was placed in, whatever its own line says.
+                    let placed = match from {
+                        Some(JointFrom::Turned(offset)) => Some(offset),
+                        _ => None,
+                    };
+                    let follows = placed.zip(aligned(k));
                     match (follows, a.limits.min, a.limits.max) {
                         (Some((offset, runs)), Some(lo), Some(hi)) => {
                             let g = [0, 1, 2].map(|d| runs[d].joints[i] - v);
@@ -756,6 +754,23 @@ mod tests {
             }
         }
         worst
+    }
+
+    #[test]
+    fn a_tilted_place_held_through_g53_z0_keeps_the_offset_it_was_set_in() {
+        // Every tilt ends with G255 and G53 Z0.: X and Y stay where the tilted moves left them.
+        let dwo = |o| NcMode::Dwo { offset: o };
+        let f = run(&machine(true), vec![mv(1, dwo(G54), 0.0, 0.0, 50.0, Some((90.0, 0.0))), mv(2, dwo(G54), 40.0, 20.0, 50.0, None), g53_z0(3)]);
+        assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);
+        assert!(f.windows.iter().all(|w| w.offset == G54 && w.fits()), "{:?}", f.windows);
+        // The next offset's rotary block does not take the held X and Y as its own.
+        let mut turn = mv(4, work(G55), 0.0, 0.0, 0.0, Some((0.0, 0.0)));
+        turn.kind = NcMotionKind::Rapid;
+        turn.target = NcAxes { b: Some(0.0), c: Some(0.0), ..NcAxes::default() };
+        let g =
+            run(&machine(true), vec![mv(1, dwo(G54), 0.0, 0.0, 50.0, Some((90.0, 0.0))), mv(2, dwo(G54), 40.0, 20.0, 50.0, None), g53_z0(3), turn]);
+        assert!(g.not_checked.is_empty(), "{:?}", g.not_checked);
+        assert!(g.windows.iter().all(|w| w.offset == G54), "{:?}", g.windows);
     }
 
     #[test]

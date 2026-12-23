@@ -452,14 +452,16 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
 }
 
 /// Whether `span` is a rapid straight up world Z (same XY, a vertical axis that does not turn, Z
-/// rising) that starts where `before`, the feed move just before it, ended. Narrower than
-/// [`retract_column`]'s test (no tilted axis, nothing between): the part check skips a climb
-/// only on this one.
+/// rising) that starts where `before`, the feed move just before it (or the same move's own feed
+/// span, as an engraving's strokes are), ended. Narrower than [`retract_column`]'s test (no
+/// tilted axis, no section names between): the part check skips a climb only on this one.
 fn straight_up(before: &Span, span: &Span) -> bool {
     let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
     span.rapid
         && !before.rapid
-        && before.move_index + 1 == span.move_index
+        // George's WO 26-1131 OP98 (2026-12-22): an engraving's stroke lifts out of the line it
+        // cut inside its one move, and read "the flutes hits the part".
+        && (before.move_index + 1 == span.move_index || before.move_index == span.move_index)
         && span.fixed_axis()
         && (span.axis_from - Vec3::Z).len() <= RETRACT_TURN
         && (before.axis_to - span.axis_from).len() <= RETRACT_TURN

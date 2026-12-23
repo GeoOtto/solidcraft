@@ -4,7 +4,7 @@
 //! Read from the body's record (`kernel-api::record`), which every kernel exports: plain data,
 //! no kernel calls, so the reading is the same whichever kernel made the body.
 
-use solidcraft_kernel_api::record::brep::{Brep, Curve2, Face, Loop, Surface};
+use solidcraft_kernel_api::record::brep::{Brep, Curve2, Face, Loop, Shell, Surface};
 
 use crate::bezier::{self, H, Patch};
 use crate::trim::TrimPiece;
@@ -87,15 +87,18 @@ pub struct Part3d {
     /// counts (which only keeps the tool further out).
     pub trims: Vec<Option<Vec<TrimPiece>>>,
     pub unread: Vec<Unread>,
+    /// The level faces a closed body turns downward (its floor, the underside of a step): no tool
+    /// coming from above cuts them. A face whose side is not known is not listed.
+    pub undersides: std::collections::BTreeSet<usize>,
 }
 
 impl Part3d {
-    /// The heights of the flat faces of the part (group 0): faces whose every point stands at one
-    /// height, so a level just above each clears it (3D Adaptive's flats; George, 2026-12-10: "I
+    /// The heights of the flat faces of the part (group 0) facing up: faces whose every point
+    /// stands at one height, not turned downward ([`Part3d::undersides`]), so a level just above each clears it (3D Adaptive's flats; George, 2026-12-10: "I
     /// also want it to detect where flats are"). Lowest first, each once.
     pub fn flat_heights(&self) -> Vec<f64> {
         let mut out: Vec<f64> = Vec::new();
-        for p in self.patches.iter().filter(|p| p.group == 0) {
+        for p in self.patches.iter().filter(|p| p.group == 0 && !self.undersides.contains(&p.face)) {
             let zs: Vec<f64> = p.patch.pts.iter().flatten().filter(|h| h[3].abs() > 1e-12).map(|h| h[2] / h[3]).collect();
             let (lo, hi) = zs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &z| (a.min(z), b.max(z)));
             if zs.is_empty() || !(lo.is_finite() && hi.is_finite()) || hi - lo > FLAT_HEIGHT_TOL {
@@ -125,12 +128,18 @@ impl Part3d {
         let mut part = Part3d::default();
         for (body, groups) in bodies {
             let base = part.trims.len();
+            let sides = sides_of(body);
             for (i, face) in body.faces.iter().enumerate() {
                 let id = base + i;
                 let group = groups.get(i).copied().unwrap_or(0);
                 part.trims.push(trim_of(face));
                 match patches_of(face, frame) {
                     Some(ps) => {
+                        if let (Some(&Some(out)), Some((patch, _))) = (sides.get(i), ps.first())
+                            && natural_side(patch).is_some_and(|up| up != out)
+                        {
+                            part.undersides.insert(id);
+                        }
                         for (patch, rect) in ps {
                             match patch.bounds() {
                                 Some(bounds) => part.patches.push(FacePatch { face: id, group, patch, rect, bounds }),
@@ -171,6 +180,48 @@ impl Part3d {
     pub fn bounds(&self) -> Option<Box3> {
         self.patches.iter().map(|p| p.bounds).chain(self.unread.iter().map(|u| u.bounds)).reduce(|a, b| a.union(&b))
     }
+}
+
+/// Per face of `body`: whether its natural normal (du x dv) points out of the material (`true`)
+/// or into it; `None` for a face no closed shell round material uses, or one two shells use
+/// opposite ways.
+fn sides_of(body: &Brep) -> Vec<Option<bool>> {
+    let mut out: Vec<Option<bool>> = vec![None; body.faces.len()];
+    let mut twice = vec![false; body.faces.len()];
+    // The shells that enclose a bounded region: its outer one closes it.
+    for shell in body.regions.iter().skip(1).flat_map(|r| &r.shells) {
+        let Some(Shell::Faces { faces, .. }) = body.shells.get(*shell as usize) else { continue };
+        for f in faces {
+            let i = f.face as usize;
+            let Some(slot) = out.get_mut(i) else { continue };
+            if slot.is_some_and(|s| s != f.forward)
+                && let Some(t) = twice.get_mut(i)
+            {
+                *t = true;
+            }
+            *slot = Some(f.forward);
+        }
+    }
+    for (slot, t) in out.iter_mut().zip(twice) {
+        if t {
+            *slot = None;
+        }
+    }
+    out
+}
+
+/// Whether a level patch's natural normal points up; `None` for a patch that is not level, or
+/// whose corner is too thin to tell.
+fn natural_side(patch: &Patch) -> Option<bool> {
+    let b = patch.bounds()?;
+    if b.max[2] - b.min[2] > FLAT_HEIGHT_TOL {
+        return None;
+    }
+    let (o, u, v) = (patch.point(0.0, 0.0)?, patch.point(1.0, 0.0)?, patch.point(0.0, 1.0)?);
+    let (du, dv) = ([u[0] - o[0], u[1] - o[1]], [v[0] - o[0], v[1] - o[1]]);
+    let cross = du[0] * dv[1] - du[1] * dv[0];
+    let size = du[0].hypot(du[1]) * dv[0].hypot(dv[1]);
+    (size > 0.0 && cross.abs() > 1e-6 * size).then_some(cross > 0.0)
 }
 
 /// The face's trim pieces, every loop's pieces run the loop's way.

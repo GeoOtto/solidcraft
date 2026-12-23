@@ -173,6 +173,11 @@ pub enum FindingKind {
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
+    /// Cutting near `at` was left out because the tool would cut into `body`, another part body
+    /// of the setup than the ones the operation's picks are on (George's comparison part 3,
+    /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
+    /// the path left out at feed (mm), or 0 for a skipped hole or a floor piece. Red.
+    PartBlocked { body: String, length: f64 },
     /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
@@ -308,6 +313,7 @@ impl FindingKind {
             | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::PartNotKept { .. }
+            | Self::PartBlocked { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

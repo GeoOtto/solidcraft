@@ -350,6 +350,27 @@ fn a_tool_on_several_work_offsets_lists_its_lowest_z_in_each() {
 }
 
 #[test]
+fn an_upright_arc_lists_the_lowest_z_it_cuts() {
+    // Simone, 2026-12-23: a smoothed 3D pass, a shallow arc 100 in in radius, listed ZMIN=-100.
+    let zmin = |from: [f64; 3], to: [f64; 3], center: [f64; 3], ccw: bool| {
+        let moves = vec![rapid(p(from[0], from[1], 1.0)), line(from, 10.0), arc(to, center, [0.0, 1.0, 0.0], ccw, 20.0)];
+        let text = run(&vf2(), &[path("Pass", "em", 5000.0, moves)]);
+        text.lines().find(|l| l.starts_with("(T1 ")).and_then(|l| l.split("ZMIN=").nth(1)).and_then(|l| l.split(' ').next()).map(str::to_string)
+    };
+    // Center 100 in up, from the bottom of the circle to 1 in along it, either way: the bottom.
+    let rise = 100.0 - (100.0_f64 * 100.0 - 1.0).sqrt();
+    let c = p(0.0, 0.0, 99.5);
+    for ccw in [true, false] {
+        let x = if ccw { -1.0 } else { 1.0 };
+        assert_eq!(zmin(p(0.0, 0.0, -0.5), p(x, 0.0, -0.5 + rise), c, ccw).as_deref(), Some("-0.5"), "ccw {ccw}");
+        // Across the bottom: below both ends.
+        assert_eq!(zmin(p(-x, 0.0, -0.5 + rise), p(x, 0.0, -0.5 + rise), c, ccw).as_deref(), Some("-0.5"), "across, ccw {ccw}");
+    }
+    // Over the top of a hump (center below): the lower end, not the bottom of the circle.
+    assert_eq!(zmin(p(-1.0, 0.0, -0.5), p(1.0, 0.0, -0.5), p(0.0, 0.0, -0.5), true).as_deref(), Some("-0.5"));
+}
+
+#[test]
 fn air_through_the_tool_turns_on_and_off_where_flood_does() {
     // George, 2026-12-06: through-tool air blast is M73 on, M74 off on the shop's Haas mills.
     let mut blast = path("Blast", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);

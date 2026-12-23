@@ -267,6 +267,39 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
     assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
 }
 
+/// Engraving and scribing mark the part on purpose to their depth: their flutes are taken in by
+/// it (George's WO 26-1131 OP98, 2026-12-22: a 1/16 ball engraving read as cutting the part).
+#[test]
+fn an_engraving_and_a_scribe_may_cut_the_part_to_their_depth() {
+    use solidcraft_doc::manufacture::model::{Engrave, EngraveContent, OperationKind, Strategy};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let mut engraving = s.doc.manufacture.setups[si].operations[oi].clone();
+    engraving.kind = OperationKind::ThreeAxis(Strategy::Engrave(Engrave {
+        content: EngraveContent::Text { text: "A".into() },
+        start: [0.0, 0.0],
+        top: 0.0,
+        face: None,
+        height: 3.0,
+        depth: 0.127,
+        angle: 0.0,
+        clearance: 2.54,
+        sharp_corners: false,
+    }));
+    assert_eq!(super::stock_to_leave(&engraving), (-0.127, -0.127));
+    let mut scribe = engraving.clone();
+    let heights = serde_json::from_value(passes(20.0, 15.0)).unwrap();
+    scribe.kind = OperationKind::ThreeAxis(Strategy::Scribe { curves: vec!["Import1::a".into()], depth: 0.05, passes: heights });
+    assert_eq!(super::stock_to_leave(&scribe), (-0.05, -0.05));
+    // A depth that can't be read is no allowance at all.
+    if let OperationKind::ThreeAxis(Strategy::Engrave(e)) = &mut engraving.kind {
+        e.depth = f64::NAN;
+    }
+    assert_eq!(super::stock_to_leave(&engraving), (-0.0, -0.0));
+}
+
 /// A 3D operation whose `Cut` group (on faces the cut below never touches) leaves `group` mm
 /// where the operation leaves `op_stock`.
 fn with_a_cut_group(s: &mut crate::Session, setup: &str, op_stock: f64, group: f64) -> String {

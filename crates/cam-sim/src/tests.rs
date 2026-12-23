@@ -466,6 +466,51 @@ fn a_horizontal_tool_cuts_its_cylinder_out_of_the_side() {
 }
 
 #[test]
+fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
+    // Cuts and overlaps look only at the band under the leaning tool: the answer is still each
+    // column's own line through the tool, whichever way it leans.
+    let flutes = |k: ToolPart| k == ToolPart::Flutes;
+    for t in [flat(10.0), tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 30.0, 6.0)] {
+        let c = Cutter::from_tool(&t).unwrap();
+        for k in 0..48 {
+            let turn = f64::from(k) * std::f64::consts::TAU / 24.0;
+            let lean: f64 = if k % 2 == 0 { 0.9553 } else { 0.3 };
+            let axis = Vec3::new(lean.sin() * turn.cos(), lean.sin() * turn.sin(), lean.cos());
+            let tip = Vec3::new(50.0 + 0.37 * f64::from(k), 20.0 - 0.21 * f64::from(k), 14.0);
+            let mut s = block();
+            // Uneven material: an earlier upright cut.
+            s.cut_pose(&c, Vec3::new(55.0, 18.0, 16.0), Vec3::Z);
+            let (nx, ny) = s.dims();
+            let before = s.clone();
+            let deepest = s.overlap(&c, tip, axis, flutes);
+            let removed = s.cut_pose(&c, tip, axis);
+            let (mut most, mut taken) = (0.0f64, 0.0);
+            for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                let (x, y) = before.center(i, j);
+                let mut cut = Vec::new();
+                c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
+                let held: f64 = before.column(i, j).iter().map(|(a, b)| b - a).sum();
+                let left: f64 = s.column(i, j).iter().map(|(a, b)| b - a).sum();
+                // Halfway up each piece left, no cut may reach.
+                for &(a, b) in s.column(i, j) {
+                    let mid = (a + b) / 2.0;
+                    assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
+                }
+                for &(p, q) in &cut {
+                    for &(a, b) in before.column(i, j) {
+                        most = most.max(q.min(b) - p.max(a));
+                    }
+                }
+                taken += held - left;
+            }
+            assert!(near(deepest.unwrap_or(0.0), most, 1e-9), "{k}: {deepest:?} for {most}");
+            // Each column stands for a 0.5 × 0.5 mm square.
+            assert!(taken > 1.0 && near(removed, taken * 0.25, 1e-6 * taken), "{k}: {taken} {removed}");
+        }
+    }
+}
+
+#[test]
 fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
     let mut s = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.1).unwrap();
     // A 118° drill of radius 5 to 10 deep: a cylinder down to where the cone starts,
@@ -487,7 +532,7 @@ fn stock_that_cannot_be_modelled_is_refused() {
     assert!(DexelStock::boxed([0.0; 3], [1.0e6, 1.0e6, 1.0], 0.01).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 0.0], 0.5).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 10.0], f64::NAN).is_err());
-    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into() }, 0.5).is_err());
+    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into(), also: Vec::new() }, 0.5).is_err());
     // A cylinder of radius 10 at 0.1: the columns inside the circle make up π·100 within 1%.
     let c = DexelStock::cylinder([0.0, 0.0, 0.0], 10.0, 0.0, 1.0, 0.1).unwrap();
     assert!((c.volume() - PI * 100.0).abs() / (PI * 100.0) < 0.01, "{}", c.volume());
@@ -1496,6 +1541,46 @@ fn a_flipped_view_reads_the_stock_as_tight_as_straight_down() {
     }
 }
 
+/// A flipped view a hair (under 1e-12) off straight up the stock's Z is not read the quick way
+/// but gets the same tight growth: its section still holds every column with material in the
+/// band, out to the corners of its square. (Beside the material the two ways may differ by a
+/// sample square, where a square and a column share an edge and rounding decides.)
+#[test]
+fn a_view_a_hair_off_flipped_still_holds_all_the_material() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let at = Vec3::new(50.0, 20.0, 10.0);
+    let mut held = 0;
+    for off in [5e-13, -5e-13, 9e-13] {
+        let hair = Rigid3::frame(at, Vec3::X, Vec3::new(0.0, -1.0, off)).unwrap();
+        assert!(hair.z != Vec3::new(0.0, 0.0, -1.0) && (hair.z + Vec3::Z).len() < 1e-12, "{:?}", hair.z);
+        let (v, up) = (stock.view(&hair), hair.inverse());
+        // Design heights: through the slot, over its floor (15), under it, up to the top.
+        for (lo, hi) in [(16.0_f64, 17.5_f64), (12.0, 17.5), (15.0, 15.0), (19.99, 20.0), (0.0, 0.5)] {
+            for tol in [0.5, 0.13] {
+                let sec = v.section_between(10.0 - hi, 10.0 - lo, tol).unwrap();
+                let (nx, ny) = stock.dexels.dims();
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let (cx, cy) = stock.dexels.center(i, j);
+                        let solid = stock.dexels.column(i, j).iter().any(|&(a, b)| a < hi.max(lo + 1e-6) && b > lo);
+                        if !solid {
+                            continue;
+                        }
+                        for (dx, dy) in [(0.0, 0.0), (-0.249, -0.249), (0.249, -0.249), (-0.249, 0.249), (0.249, 0.249)] {
+                            let q = up.point(Vec3::new(cx + dx, cy + dy, lo));
+                            assert!(in_regions(&sec, q.x, q.y), "off {off}, band {lo}..{hi}, squares of {tol}: material at ({cx}, {cy}) is out");
+                            held += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(held > 100_000, "{held}");
+}
+
 #[test]
 fn a_band_section_holds_the_material_at_every_height_in_it() {
     // The block with a slot cut down to 15 (its middle at x 50, y 20): from 12 to 17.5 the slot's
@@ -1538,7 +1623,7 @@ fn a_band_section_holds_the_material_at_every_height_in_it() {
 fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     // A cylinder body of radius 20, 30 tall, as the stock of a setup whose WCS is the design's.
     let bar = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 20.0, z_min: 0.0, z_max: 30.0 };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into() });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into(), also: Vec::new() });
     let tool = flat(10.0);
     let (a, b) = (slot("a", 0.0, 25.0), slot("b", 0.0, 20.0));
     let runs = [SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
@@ -1546,15 +1631,27 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     let p = process::run(&runs, &[("bar", &bar)], &opts, &|| false).unwrap();
     let v = p.start("op1").unwrap().volume();
     assert!(near(v, PI * 400.0 * 30.0, 0.01 * PI * 400.0 * 30.0), "{v}");
-    // Cancelled after one operation: the first is there, the second is not, and it says so.
+    // Cancelled after one operation: the first is there, the second is not, and it says so. (On a
+    // box: reading a body asks for the stop too, as often as it takes.)
+    let mut boxed = s.clone();
+    boxed.stock = SetupStockKind::Box { min: [-20.0, -20.0, 0.0], max: [20.0, 20.0, 30.0], tenon: None };
+    let runs_boxed = [SetupRun { setup: &boxed, operations: runs[0].operations.clone() }];
     let calls = std::cell::Cell::new(0);
-    let p = process::run(&runs, &[("bar", &bar)], &opts, &|| {
+    let p = process::run(&runs_boxed, &[], &opts, &|| {
         calls.set(calls.get() + 1);
         calls.get() > 2
     })
     .unwrap();
     assert!(!p.complete);
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
+    // A stock of several bodies is found by all their names, never by the first alone.
+    let mut several = s.clone();
+    several.stock = SetupStockKind::Body { body: "bar".into(), also: vec!["tab".into()] };
+    let runs_several = [SetupRun { setup: &several, operations: vec![] }];
+    let p = process::run(&runs_several, &[("bar", &bar)], &opts, &|| false).unwrap();
+    assert!(p.start("op1").is_none(), "{:?}", p.not_run);
+    let p = process::run(&runs_several, &[("bar\ntab", &bar)], &opts, &|| false).unwrap();
+    assert!(p.start("op1").is_some());
     // A body with no solid, and stock from a setup that has not run, do not stop the run: each
     // setup is listed as not run, by name, and the run goes to the end (George's rule).
     let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
@@ -3609,12 +3706,12 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
     let opts = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
     let bar = SetupStockKind::Cylinder { center: [0.0, 0.0, 0.0], radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let tube = SetupStockKind::Tube { center: [0.0, 0.0, 0.0], outer_radius: 10.0, inner_radius: 6.0, z_min: 0.0, z_max: 15.0 };
-    let body = SetupStockKind::Body { body: "b".into() };
+    let body = SetupStockKind::Body { body: "b".into(), also: Vec::new() };
     let solid = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let mut rng = Lcg(3);
     for (stock, hole) in [(bar, 0.0), (tube, 6.0), (body, 0.0)] {
         let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock.clone());
-        let bodies: [(&str, &dyn Obstacle); 1] = [("b", &solid)];
+        let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
         let p = process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, &|| false).unwrap();
         let v = p.start("op1").unwrap().view(&Rigid3::IDENTITY);
         let mut real = 0;
@@ -3641,6 +3738,45 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
 }
 
 #[test]
+fn a_body_stock_reads_the_same_on_any_cores_and_stops_when_asked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A solid that counts how often it is asked.
+    struct Counted(CylinderSolid, AtomicUsize);
+    impl Obstacle for Counted {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.signed_distance(p)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            self.0.bounds()
+        }
+    }
+    let solid = Counted(CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 }, AtomicUsize::new(0));
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    let opts = ProcessOptions { cell: Some(0.2), ..ProcessOptions::default() };
+    let ran = |threads: usize, cancel: &dyn Fn() -> bool| {
+        solidcraft_cam_par::with_threads(threads, || process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, cancel).unwrap())
+    };
+    let one = ran(1, &|| false);
+    let all = solid.1.swap(0, Ordering::Relaxed);
+    assert!(one.complete);
+    assert_eq!(one.start("op1"), ran(4, &|| false).start("op1"));
+    // Stopped once the stock has been begun (the first question is before the setup): it ends
+    // there, not at the next operation, and the setup is not reported as one that failed.
+    for threads in [1, 4] {
+        solid.1.store(0, Ordering::Relaxed);
+        let asked = std::cell::Cell::new(0);
+        let stopped = ran(threads, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        });
+        assert!(!stopped.complete && stopped.not_run.is_empty() && stopped.start("op1").is_none(), "{threads}");
+        assert!(solid.1.load(Ordering::Relaxed) < all / 2, "{threads}: {} of {all}", solid.1.load(Ordering::Relaxed));
+    }
+}
+
+#[test]
 fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
     let c = 0.25;
     let s = conservative_skin(c, true);
@@ -3653,7 +3789,7 @@ fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
 /// run, then OP20 (flipped, sawn at x 70) cuts two slots of its own.
 fn three_setups() -> (Vec<Setup>, Vec<Toolpath>) {
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
-    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into() });
+    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into(), also: Vec::new() });
     let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
     let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
     let paths = vec![slot("a", 12.0, 15.0), slot("b", 26.0, 12.0), slot("c", 8.0, 16.0), slot("d", 30.0, 17.0)];
@@ -3907,6 +4043,46 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     let plain = check_part(&q, &flat(10.0), Some(&block()), None, &opts).unwrap();
     let said = check_part(&q, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
     assert_eq!(said.min_clearance, plain.min_clearance);
+}
+
+#[test]
+fn an_engraving_into_the_part_at_its_depth_is_no_gouge_and_its_strokes_lift_out_clear() {
+    // George's WO 26-1131 OP98 (2026-12-22): a 1/16 ball engraving 0.0044 in into the part's top
+    // read "the tool cuts into the part" and "the flutes hits the part" (each stroke rapids
+    // straight up out of the line it cut, inside the one engraving move). The engine takes the
+    // flutes in by the engraving's depth; the stroke's lift is a retract out of its own cut.
+    let depth = 0.127;
+    let engraving = |bottom: f64| {
+        let strokes = vec![
+            rapid([10.0, 10.0, 22.5]),
+            mv(MoveKind::Linear, [10.0, 10.0, bottom], 100.0),
+            mv(MoveKind::Linear, [16.0, 10.0, bottom], 400.0),
+            rapid([16.0, 10.0, 22.5]),
+        ];
+        let text = mv(
+            MoveKind::TextEngrave {
+                content: EngraveContent::Text { text: "-".into() },
+                height: 3.0,
+                angle: 0.0,
+                depth: 20.0 - bottom,
+                retract: 22.5,
+                plunge_feed: 100.0,
+                sharp_corners: true,
+                strokes,
+            },
+            [10.0, 10.0, 20.0],
+            400.0,
+        );
+        path(vec![rapid([10.0, 10.0, 30.0]), rapid([10.0, 10.0, 22.5]), text])
+    };
+    let ball = tool(ToolKind::BallEndMill, 1.5875, 0.79375, 3.0, 30.0, 3.175);
+    let block = || SaysMisses(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 20.0) });
+    let marking = PartCheckOptions { radial_stock_to_leave: -depth, axial_stock_to_leave: -depth, ..PartCheckOptions::default() };
+    let r = check_part(&engraving(20.0 - depth), &ball, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // Deeper than it was asked to mark: a gouge.
+    let r = check_part(&engraving(20.0 - 3.0 * depth), &ball, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::Gouge)), "{:?}", r.events);
 }
 
 /// The minimum of a convex function on `lo..=hi` by golden-section search.

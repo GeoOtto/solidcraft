@@ -423,6 +423,38 @@ fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
 }
 
+/// George (2026-12-22): the stock can be any bodies or components picked, not one body.
+#[test]
+fn a_stock_of_several_bodies_is_all_of_them() {
+    let mut s = session_with_part();
+    let boxed = |s: &mut Session, name: &str, size: [f64; 3], at: [f64; 3]| {
+        run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "body_name": name}));
+    };
+    boxed(&mut s, "Blank", [60.0, 50.0, 30.0], [0.0; 3]);
+    boxed(&mut s, "Tab", [10.0, 10.0, 30.0], [70.0, 0.0, 0.0]);
+    let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock}));
+    assert_eq!(stock_of(&mut s, 0), stock);
+    let setup = s.doc.manufacture.setups[0].clone();
+    let (min, max) = crate::cmd::manufacture::stock_box("test", &s, &setup.wcs, &setup.stock, 0).unwrap();
+    assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [80.0, 50.0, 30.0]), "{min:?} {max:?}");
+    let st = s.world_state().unwrap();
+    let solid = |stock: &solidcraft_doc::manufacture::model::Stock| crate::cmd::manufacture_stock_check::stock_solid(&st, stock);
+    let (name, both) = solid(&setup.stock).unwrap().unwrap();
+    assert_eq!(name, "Blank\nTab");
+    let (lo, hi) = solidcraft_cam_sim::Obstacle::bounds(&*both);
+    assert!((hi.x - lo.x - 80.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    // One gone from the design is named.
+    let mut gone = setup.stock;
+    if let solidcraft_doc::manufacture::model::Stock::Body { also, .. } = &mut gone {
+        also.push("Nope".into());
+    }
+    assert!(solid(&gone).is_err_and(|e| e.contains("Nope")));
+    for bad in [json!(["Nope"]), json!(["Blank"]), json!([""])] {
+        assert!(s.execute("cam.setup.create", &json!({"stock": {"kind": "body", "body": "Blank", "also": bad}})).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn stock_from_a_solid_and_updating_a_relative_stock() {
     let mut s = session_with_part();
