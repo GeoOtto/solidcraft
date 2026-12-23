@@ -2603,13 +2603,7 @@ pub(crate) struct Checks {
 /// [`with_pinned_buttons`] with `checks` on one line over the buttons. The things to check open
 /// from it in a list that scrolls, so a long one never pushes the form away or locks it (George,
 /// 2026-12-22).
-pub(crate) fn with_pinned_checks(
-    ui: &mut egui::Ui,
-    salt: &str,
-    error: Option<&str>,
-    checks: Option<&Checks>,
-    add: impl FnOnce(&mut egui::Ui),
-) {
+pub(crate) fn with_pinned_checks(ui: &mut egui::Ui, salt: &str, error: Option<&str>, checks: Option<&Checks>, add: impl FnOnce(&mut egui::Ui)) {
     let full = ui.available_rect_before_wrap();
     let height = ui_kit::row_height() * 1.6;
     let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
