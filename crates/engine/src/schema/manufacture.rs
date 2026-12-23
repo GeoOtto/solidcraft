@@ -334,6 +334,10 @@ pub struct OperationCreateParams {
     /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
     #[serde(default)]
     pub fixtures_ignored: Vec<String>,
+    /// 2D and 3D Adaptive: cuts lighter than the side load asked run up to 1.5 times the cutting
+    /// feed. Left out: on. `false`: nothing cuts faster than the cutting feed.
+    #[serde(default)]
+    pub speed_up_light_cuts: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
@@ -394,6 +398,10 @@ pub struct OperationUpdateParams {
     /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
     #[serde(default)]
     pub fixtures_ignored: Option<Vec<String>>,
+    /// 2D and 3D Adaptive: whether cuts lighter than the side load asked run up to 1.5 times the
+    /// cutting feed. Left out: kept.
+    #[serde(default)]
+    pub speed_up_light_cuts: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]

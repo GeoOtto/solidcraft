@@ -67,6 +67,11 @@ pub trait Fixtures {
     fn avoid(&self) -> FixtureAvoid {
         FixtureAvoid::DEFAULT
     }
+    /// The fixtures the operation ignores, as [`Fixtures`] of their own (their `unchecked`: those
+    /// that could not be read): cuts are not kept off them, links still go over or past them.
+    fn ignored(&self) -> Option<&dyn Fixtures> {
+        None
+    }
     /// The setup's other part bodies (not the ones the operation's picks are on), kept off with
     /// the fixtures but by [`Fixtures::part_stock`] instead of the avoid distances: a part body
     /// may stand against the picked one, so only a cut into it is left out.

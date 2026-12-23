@@ -1204,6 +1204,41 @@ fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() 
 }
 
 #[test]
+fn an_adaptives_light_cuts_speed_up_until_unticked() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let floor = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    for choice in [StrategyChoice::Adaptive, StrategyChoice::Adaptive3d] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        assert!(form.speed_up_light_cuts, "on for a new operation");
+        form.geometry = floor.clone();
+        form.bottom = ".5".into();
+        form.cutting_feed = "80".into();
+        assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up, up to 1.5 x: 120 in/min");
+        form.cutting_feed = "?".into();
+        assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
+        form.cutting_feed = "80".into();
+        form.speed_up_light_cuts = false;
+        assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
+        assert!(!form.draft(&app.session.doc, &p).unwrap().1.speed_up_light_cuts, "the live toolpath follows the box");
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        let now = program(&mut app);
+        let mut back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
+        assert!(!back.speed_up_light_cuts, "kept when the operation is opened again");
+        back.speed_up_light_cuts = true;
+        let (id, params) = back.command(&app.session.doc).unwrap();
+        run(&mut app, id, params);
+        let now = program(&mut app);
+        assert!(OperationForm::edit(&app.session.doc, &now, &op).unwrap().speed_up_light_cuts);
+    }
+    let pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    assert!(!pocket.strategy.speeds_up_light_cuts(), "no such row on a pocket");
+}
+
+#[test]
 fn a_thread_mill_takes_the_thread_named_on_the_print_or_a_typed_pitch() {
     let (mut app, setup) = job();
     run(&mut app, "document.units", json!({"units": "in"}));
@@ -2120,7 +2155,7 @@ fn a_faces_boxes_show_and_take_its_run_out_and_arc() {
     let (mut app, setup) = job();
     let mut big = end_mill();
     (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
-    app.run("cam.tools.add", json!({"tools": [big]}));
+    run(&mut app, "cam.tools.add", json!({"tools": [big]}));
     let p = program(&mut app);
     let doc = &app.session.doc;
     let shop = solidcraft_cam_library::shop_defaults::ShopDefaults { face_run_out: 3.0, face_arc_of_diameter: 0.2, ..Default::default() };

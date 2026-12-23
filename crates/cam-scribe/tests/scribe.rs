@@ -99,6 +99,7 @@ fn op(kind: OperationKind) -> Operation {
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
         imported: None,
+        speed_up_light_cuts: true,
     }
 }
 

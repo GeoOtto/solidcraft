@@ -2101,6 +2101,55 @@ fn a_chamfer_picked_at_two_heights_cuts_each_loop_at_its_own() {
     assert!((lower - (high - 0.5)).abs() < 1e-6, "the lower step cut at {lower}, the higher at {high}");
 }
 
+#[test]
+fn a_chamfer_picked_at_two_heights_leaves_the_pockets_foot() {
+    // George (2026-12-07): picks at several heights were all cut at the first pick's. The hole's
+    // top edge (Z 20) and the top edge of a wider base under the plate (Z 0) in one chamfer: the
+    // hole's rim is cut 20 - d down and the base's outline 0 - d. The pocket floor's edge (Z 15)
+    // is at the foot of a wall, where a chamfer would cut the wall: it is left, and said in red.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 5, "corner": [-10, -10, -5], "operation": "join", "targets": ["Part"]}));
+    let mut mill = end_mill("T2");
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let edge = |s: &Session, on: &dyn Fn(&Vec3) -> bool| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("edge");
+        format_geometry_ref("Part", &names[i])
+    };
+    let rim = edge(&s, &|p| (p.z - 20.0).abs() < 1e-9 && (((p.x - 45.0).powi(2) + (p.y - 20.0).powi(2)).sqrt() - 3.0).abs() < 1e-6);
+    let base = edge(&s, &|p| p.z.abs() < 1e-9 && (p.y + 10.0).abs() < 1e-9);
+    let floor = edge(&s, &|p| (p.z - 15.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9);
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim, base, floor], "width": 0.5, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let hole_z: Vec<f64> = cuts.iter().filter(|m| ((m.to[0] - 45.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt() < 3.0).map(|m| m.to[2]).collect();
+    let base_z: Vec<f64> = cuts.iter().filter(|m| m.to[1] < -9.0).map(|m| m.to[2]).collect();
+    let low = |zs: &[f64]| zs.iter().copied().fold(f64::INFINITY, f64::min);
+    let (h, f) = (low(&hole_z), low(&base_z));
+    assert!(h > 18.0 && h < 20.0, "hole rim cut at {h}");
+    assert!((f - (h - 20.0)).abs() < 1e-6, "base outline cut at {f}, the rim at {h}");
+    // Nothing is cut in the pocket (X 10 to 30, Y 10 to 30), and its edge is named.
+    let inside = |v: f64| v > 10.0 && v < 30.0;
+    assert!(!cuts.iter().any(|m| inside(m.to[0]) && inside(m.to[1])), "{cuts:?}");
+    let findings = made["generated"][0]["findings"].as_array().unwrap();
+    let left: Vec<_> = findings.iter().filter(|f| f["kind"] == "part_blocked").collect();
+    assert_eq!(left.len(), 1, "{made}");
+    assert!((left[0]["at"][2].as_f64().unwrap() - 14.0).abs() < 1e-6, "{made}");
+}
+
 /// Every edge of the plate's front face (y = 0).
 fn front_face_edges(s: &Session) -> Vec<String> {
     let st = s.world_state().unwrap();

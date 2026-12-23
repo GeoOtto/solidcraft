@@ -116,6 +116,11 @@ impl StrategyChoice {
         }
     }
 
+    /// Whether its light cuts may run faster than the cutting feed (`speed_up_light_cuts`).
+    fn speeds_up_light_cuts(self) -> bool {
+        matches!(self, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d)
+    }
+
     /// What the strategy cuts, picked from the model.
     pub(crate) fn geometry(self) -> Geometry {
         match self {
@@ -579,6 +584,8 @@ pub struct OperationForm {
     /// it yet, so the form does not offer it.
     pub optimal_load: String,
     pub heavy_bite: usize,
+    /// 2D and 3D Adaptive: light cuts run faster than the cutting feed.
+    pub speed_up_light_cuts: bool,
     pub from_outside: bool,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
@@ -946,6 +953,7 @@ impl OperationForm {
             sharp_corners: true,
             optimal_load: len(1.0),
             heavy_bite: 0,
+            speed_up_light_cuts: true,
             from_outside: false,
             rest: false,
             internal: true,
@@ -1168,6 +1176,7 @@ impl OperationForm {
         form.name = o.name.clone();
         form.tool = o.tool.clone();
 
+        form.speed_up_light_cuts = o.speed_up_light_cuts;
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
@@ -2430,12 +2439,27 @@ impl OperationForm {
             None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
         };
         let o = v.as_object_mut()?;
-        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "kind", "name"] {
+        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "speed_up_light_cuts", "kind", "name"] {
             if let Some(x) = p.get(key) {
                 o.insert(key.into(), x.clone());
             }
         }
         serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
+    }
+
+    /// The light cuts tick box's words: with the fastest feed they reach while it is ticked and
+    /// the cutting feed reads.
+    fn light_cuts_text(&self, doc: &Document) -> String {
+        let up = solidcraft_engine::cmd::manufacture_toolpath::LIGHT_CUTS_UP_TO;
+        match eval_feed(doc, &self.cutting_feed) {
+            Ok(feed) if self.speed_up_light_cuts && feed.is_finite() && feed > 0.0 => {
+                let unit = length_input::unit(doc);
+                let shown = feed * up / if unit == "in" { 25.4 } else { 1.0 };
+                let shown = trim_number((shown * 10.0).round() / 10.0);
+                tr!("ui.cam_op_light_cuts_to", times = &trim_number(up), feed = &shown, unit = unit).to_string()
+            }
+            _ => tr!("ui.cam_op_light_cuts").to_string(),
+        }
     }
 
     /// What Save runs: [`OperationForm::command`], naming the boxes that still hold what the
@@ -2524,6 +2548,11 @@ impl OperationForm {
             "coolant": coolant,
             "kind": kind,
         });
+        if self.strategy.speeds_up_light_cuts()
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("speed_up_light_cuts".into(), json!(self.speed_up_light_cuts));
+        }
         let name = self.name.trim();
         if !name.is_empty()
             && let Some(o) = p.as_object_mut()
@@ -5291,6 +5320,10 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::CuttingFeed, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), "")
     });
+    if form.strategy.speeds_up_light_cuts() {
+        let text = form.light_cuts_text(doc);
+        tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| ui_kit::checkbox(ui, &text, &mut form.speed_up_light_cuts));
+    }
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
         shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), "")
     });

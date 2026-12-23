@@ -385,12 +385,29 @@ fn a_chamfer_low_in_a_pocket_whose_tool_meets_the_walls_is_found() {
         .as_str()
         .unwrap()
         .to_string();
+    // Generate keeps the tool out of the wall over the edge: nothing is cut, and it says so.
     let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
-    // The cut is at the floor's height, not the top's.
-    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
-    let low = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    assert!(low < 15.0 && low > 13.0, "cut at {low}");
-    let check = coarse(&s, &setup, &toolpaths, &never);
+    let (_, made) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    assert!(!made.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })), "{made:?}");
+    assert!(made.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. })), "{:?}", made.findings);
+    // The check doesn't lean on that. The same operation with a cut written by hand (as an edited
+    // or imported one can have): the tip just over the floor, the axis 3 off the wall at y = 10,
+    // so the 90 degree cone is in the wall from 3 over the tip up.
+    let by_hand = Arc::new(Toolpath {
+        operation: op.clone(),
+        tool: "T2".into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves: vec![
+            mv(MoveKind::Rapid, [20.0, 20.0, 40.0]),
+            mv(MoveKind::Linear, [20.0, 20.0, 15.1]),
+            mv(MoveKind::Linear, [20.0, 13.0, 15.1]),
+        ],
+        findings: Vec::new(),
+        control_profile: None,
+    });
+    let check = coarse(&s, &setup, &[(op.clone(), by_hand)], &never);
     let hits: Vec<_> =
         check.hits.iter().filter(|h| h.operation == op && matches!(h.kind, EventKind::Gouge | EventKind::PartCollision { .. })).collect();
     assert!(!hits.is_empty(), "{check:?}");

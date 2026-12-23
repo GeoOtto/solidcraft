@@ -17,6 +17,8 @@
 //! bare name is looked up on the setup's part bodies and refused when more than one has it. A
 //! hole is named by its cylindrical wall face.
 
+/// How many times the cutting feed an adaptive's light cuts run at the most.
+pub use solidcraft_cam_toolpath::adaptive::FEED_UP_MAX as LIGHT_CUTS_UP_TO;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -3262,6 +3264,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         coolant: Default::default(),
         compensation: Default::default(),
         feeds_filled: Vec::new(),
+        speed_up_light_cuts: true,
         kind: kind.clone(),
         suppressed: false,
         fixture_avoid: None,
@@ -3670,6 +3673,16 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     }
     chain.reverse();
     Some(chain)
+}
+
+/// The setup whose own stock the setups of `chain` (first to run first) cut, or `None` when a face
+/// was sawn by hand between two of them: such a face is as rough as the blank's.
+fn blank_setup<'a>(mfg: &'a solidcraft_doc::manufacture::Manufacture, chain: &[usize]) -> Option<&'a Setup> {
+    let sawn = |k: &usize| matches!(mfg.setups.get(*k).map(|su| &su.stock), Some(Stock::FromSetup { cuts, .. }) if !cuts.is_empty());
+    if chain.iter().any(sawn) {
+        return None;
+    }
+    mfg.setups.get(*chain.first()?)
 }
 
 /// One answer of [`stock_before`] kept: everything it was made from, and each setup's stock at
@@ -4562,6 +4575,7 @@ fn strategy_toolpath(
         p.after_setup(&setup.id)
             .ok_or_else(|| "the simulation did not reach this setup".to_string())
             .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane))
+            .map(|left| left.with_blank(chain.as_deref().and_then(|c| blank_setup(mfg, c)), setup, work_plane))
     }) {
         Some(Ok(left)) => Some(left),
         Some(Err(why)) if goes_on => {
@@ -4850,7 +4864,7 @@ fn fed_through_stock(strategy: &Strategy, tops: &super::manufacture_surface::Sto
     }
 }
 
-/// A 3D finishing toolpath's plunges stopped above the stock before it (`left`, the
+/// A 3D finishing toolpath's plunges stopped just above the stock before it (`left`, the
 /// conservative in-process stock), the rest fed ([`super::manufacture_surface::feed_into_stock`]).
 /// With no stock left to read (`unread` says why, or the view can't be read), the setup's raw
 /// stock top is used, and a note says so; with neither, every plunge is fed from the link height.
@@ -4863,19 +4877,23 @@ fn feed_finishing(
     unread: Option<String>,
     toolpath: &mut Toolpath,
 ) {
-    use super::manufacture_surface::{PLUNGE_FROM, StockTops, feed_into_stock};
+    use super::manufacture_surface::{FINISH_FROM, PLUNGE_FROM, StockTops, feed_into_stock};
+    use solidcraft_doc::manufacture::model::ToolKind;
     if toolpath.moves.is_empty() {
         return;
     }
     let radius = 0.5 * tool.diameter.max(0.0);
     // A toolpath was made, so its feeds were read; failing that there is nothing to feed at.
     let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool) else { return };
-    let plunge = feeds.plunge;
     // The view must be one the stock's top can be read in: tried once at the first move.
     let first = toolpath.moves[0].to;
     let readable = left.filter(|l| l.top_near(first[0], first[1], radius).is_ok());
     let raw_top = || solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane.as_ref()).ok().map(|(_, hi)| hi[2]);
     let (tops, note) = match (readable, raw_top()) {
+        (Some(left), _) if matches!(tool.kind, ToolKind::BallEndMill | ToolKind::BullNoseEndMill) && tool.taper_angle.is_none() => {
+            let corner = if tool.kind == ToolKind::BallEndMill { radius } else { tool.corner_radius };
+            (StockTops::Round { left, corner }, None)
+        }
         (Some(l), _) => (StockTops::Left(l), None),
         (None, Some(top)) => (
             StockTops::Raw(top),
@@ -4886,19 +4904,20 @@ fn feed_finishing(
         ),
         (None, None) => (StockTops::Unknown, Some("No stock could be read: every plunge feeds from the link height".to_string())),
     };
-    let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, PLUNGE_FROM, plunge);
+    let clearance = if note.is_none() { FINISH_FROM } else { PLUNGE_FROM };
+    let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, clearance, feeds.cutting, feeds.plunge);
     if let Some(text) = note {
         toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });
     }
-    // Verify Vera (2026-12-10): a link fed through stock means the finishing tool cuts stock no
-    // roughing took (roughing missing, or after it in the program). Said at the top.
+    // Verify Vera (2026-12-10): a link planned through stock means the finishing tool cuts stock
+    // no roughing took (roughing missing, or after it in the program). Said at the top.
     if let Some(at) = fed.through {
         toolpath.findings.insert(
             0,
             Finding {
                 at,
                 kind: FindingKind::note(
-                    "This finishing operation cuts stock no roughing has taken: a move between passes goes through it at the plunge feed. Check that the roughing runs before it",
+                    "This finishing operation cuts stock no roughing has taken: moves between passes that met it go up and over it. Check that the roughing runs before it",
                     &[],
                 ),
             },

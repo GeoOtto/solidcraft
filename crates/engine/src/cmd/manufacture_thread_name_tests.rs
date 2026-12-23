@@ -26,6 +26,7 @@ fn threading(name: Option<&str>, per_inch: f64, major: Option<f64>) -> Operation
         edits: Vec::new(),
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
+        speed_up_light_cuts: true,
         imported: None,
     }
 }
