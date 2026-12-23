@@ -254,6 +254,58 @@ fn flow_follows_the_picked_face_and_nothing_else() {
     assert!(said.contains("pick the faces for Flow to follow"), "{said}");
 }
 
+/// Picked faces in different surface groups are each cut at their own height, the lowest one too:
+/// the boss's top at the operation's stock, and the plate 10 below it in a group that keeps 0.254
+/// (Vera, 2026-12-23). The 4 mm tool is less than the drop between them.
+#[test]
+fn flow_and_blend_cut_a_picked_face_that_a_group_keeps_more_stock_on() {
+    let (mut s, setup) = boss();
+    let mut small = end_mill();
+    for (k, v) in [("id", json!("T2")), ("number", json!(2)), ("diameter", json!(4.0)), ("shaft_diameter", json!(4.0))] {
+        small[k] = v;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    let level = |z: f64| -> String {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let at = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - z).abs() < 1e-9);
+        format_geometry_ref("Part", &names[(0..names.len()).find(at).unwrap()])
+    };
+    let (top, plate) = (level(20.0), level(10.0));
+    // The typed top is the boss's own: a group's stock on it still gets cut.
+    let passes = json!({"top": 20.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
+    let keep = |face: &String| json!([{"faces": [face], "role": {"role": "cut", "radial_stock_to_leave": 0.254, "axial_stock_to_leave": 0.254}}]);
+    for strategy in ["flow3d", "blend3d"] {
+        for (faces, more, at_z) in
+            [([&top, &plate], &plate, [20.0, 10.254]), ([&plate, &top], &plate, [20.0, 10.254]), ([&plate, &top], &top, [20.254, 10.0])]
+        {
+            let kind = json!({"kind": "three_axis", "strategy": strategy, "faces": faces, "tolerance": 0.01, "direction": "both",
+                              "surfaces": keep(more), "passes": passes.clone()});
+            let op = run(
+                &mut s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "T2", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+            )["operation"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+            for z in at_z {
+                let at = |m: &Move| (m.to[2] - z).abs() < 0.021;
+                let cut: f64 = t
+                    .moves
+                    .windows(2)
+                    .filter(|w| w[1].kind == MoveKind::Linear && at(&w[0]) && at(&w[1]))
+                    .map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]))
+                    .sum();
+                assert!(cut > 80.0, "{strategy}, {faces:?}: only {cut} mm cut at {z}; {:?}", t.findings);
+            }
+        }
+    }
+}
+
 /// An operation that cuts nothing always says why (George's go-through rule; Paul's 2-10865
 /// stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed wrong gave no moves
 /// and no finding): heights that miss the picked faces, or the whole part, are named red.
