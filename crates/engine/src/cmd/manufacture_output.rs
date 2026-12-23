@@ -42,20 +42,21 @@ const SHORT_PART: TypedContract<ShortPartParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.simulate", "Simulate", crate::checked!("cam.simulate", simulate))
-        .icon("play")
+        .icon("cam_simulate")
         .contract(&SIMULATE)
         .output(output_schema_for::<SimulateResult>)
         .noundo()
         .read_only()
         .params("setup: id → operations [{operation, name, generated, cutting_distance, rapid_distance, feed_time, rapid_time, min_z, max_z}], totals, cycle_time, checked, issues [{operation, kind, message, at}], warnings"),
     CommandSpec::new("cam.post", "Post", crate::checked!("cam.post", post))
-        .icon("export")
+        .icon("cam_post")
         .contract(&POST)
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
         .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
+        .icon("cam_program")
         .contract(&JOB)
         .output(output_schema_for::<Job>)
         .noundo()
@@ -63,6 +64,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("→ job: {work_order, part_number, revision, op_number, sheet_folder}; title"),
     CommandSpec::new("cam.job.set", "Set Job", crate::checked!("cam.job.set", job_set))
+        .icon("cam_program")
         .contract(&JOB_SET)
         .output(output_schema_for::<Job>)
         .noundo()

@@ -3085,8 +3085,9 @@ impl Session {
             && self.forms_prototype.is_none()
     }
 
-    /// Remember the design as `doc.open` just made it from another kind of file.
-    pub(crate) fn opened_from_import(&mut self) {
+    /// Remember the design as `doc.open` just made it from another kind of file. The shop build's
+    /// window calls it again once it has put that design in inches (ui-egui `fork_options`).
+    pub fn opened_from_import(&mut self) {
         self.opened_import = Some(self.doc.clone());
     }
 
