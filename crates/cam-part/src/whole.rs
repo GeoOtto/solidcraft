@@ -27,7 +27,7 @@
 
 use solidcraft_math::{Vec3, Vec3Geom};
 
-use crate::bound::{Profile, SurfaceBound};
+use crate::bound::{Profile, SurfaceBound, box_gap};
 
 /// Lengths are compared with this much to spare, so rounding never calls a touch a miss.
 const SPARE: f64 = 1e-9;
@@ -290,6 +290,13 @@ struct Seam {
     allow: f64,
 }
 
+/// How far `p` is from the line from `a` to `b`.
+fn off_line(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let (d, w) = (b - a, p - a);
+    let at = if d.len2() > 1e-300 { (w.dot(d) / d.len2()).clamp(0.0, 1.0) } else { 0.0 };
+    (w - d * at).len()
+}
+
 /// The box round `points`; `None` for none.
 fn box_of(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
     let first = *points.first()?;
@@ -336,6 +343,25 @@ impl Seams {
                 crate::bound::ray_to_box(p, dir, e.lo - by, e.hi + by)
             })
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Whether no boundary of a face can be within `r` of `p`.
+    pub(crate) fn none_within(&self, p: Vec3, r: f64) -> bool {
+        self.edges.iter().all(|e| {
+            let far = r + e.allow;
+            if box_gap(p, e.lo, e.hi) > far {
+                return true;
+            }
+            match e.points.as_slice() {
+                [only] => (p - *only).len() > far,
+                points => e.runs.iter().enumerate().all(|(k, &(lo, hi))| {
+                    box_gap(p, lo, hi) > far
+                        || points
+                            .get(k * RUN..(k * RUN + RUN + 1).min(points.len()))
+                            .is_some_and(|run| run.windows(2).all(|w| matches!(w, [a, b] if off_line(p, *a, *b) > far)))
+                }),
+            }
+        })
     }
 
     /// The most any edge's line may be from a boundary of a face on it.

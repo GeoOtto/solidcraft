@@ -337,10 +337,39 @@ impl FacetSolid {
         self.settled(best)
     }
 
+    /// The signed distance at `p` where each body the facets leave open has one plain face there
+    /// ([`Facets::beside_one_face`]): NaN where one has not, or where what is left open may still
+    /// be a gouge or not. A tool a hair under a floor (0.0004 in, George's comparison part 10)
+    /// is all over in the band the facets leave open, and the kernel took minutes over it.
+    fn settled_by_one_face(&self, p: Vec3) -> f64 {
+        let mut best = (f64::INFINITY, f64::INFINITY);
+        for (b, m) in self.bodies.iter().zip(&self.exact.members) {
+            let (low, high) = match b.beside_one_face(m, p) {
+                Some(d) => (d, d),
+                None => b.between(m, p),
+            };
+            best = (best.0.min(low), best.1.min(high));
+        }
+        // One value for the least of the bodies, or well clear of a gouge.
+        if best.0 >= -self.gate || best.1 - best.0 <= 0.0 { best.0 } else { f64::NAN }
+    }
+
+    /// The signed distance at `p`, which the facets leave open.
+    fn left_open(&self, p: Vec3) -> f64 {
+        let d = self.settled_by_the_bare(p);
+        if d.is_nan() { self.settled_by_one_face(p) } else { d }
+    }
+
     /// What the facets say at `p`, and whether they leave it to the exact part: for tests.
     #[cfg(test)]
     pub(crate) fn between(&self, p: Vec3) -> (f64, f64) {
         self.on_facets(p)
+    }
+
+    /// [`Facets::beside_one_face`] of the first body: for tests.
+    #[cfg(test)]
+    pub(crate) fn by_one_face(&self, p: Vec3) -> Option<f64> {
+        self.bodies.first()?.beside_one_face(self.exact.members.first()?, p)
     }
 
     #[cfg(test)]
@@ -723,6 +752,33 @@ impl Facets {
             Some(true) => (-most, -least),
             None => (-most, most),
         }
+    }
+
+    /// The signed distance from `p` to the body `m` where all of its surface near `p` is one
+    /// face's, on a surface in closed form: `None` anywhere else.
+    ///
+    /// The true surface is within the slack of the facets, so some of it is within `near`. No
+    /// other face comes that near and no face ends there, so what is there is the whole of the
+    /// face's own surface near `p`, one sheet of it ([`SurfaceBound::beside`]), and the distance
+    /// to it is the body's. The facet there says which side of it is out.
+    fn beside_one_face(&self, m: &Member, p: Vec3) -> Option<f64> {
+        let (far, _, t) = self.nearest(p);
+        let face = *self.on.get(t)? as usize;
+        let near = far + self.slack;
+        let (d, normal) = m.bounds.get(face)?.surface.beside(p, near)?;
+        if !(d.abs() <= near) {
+            return None;
+        }
+        let turned = normal.dot(*self.face_normal.get(t)?);
+        // A facet lies along its face: one that does not says nothing.
+        if !(turned.abs() > 0.9) {
+            return None;
+        }
+        let others = m.bounds.iter().enumerate().filter(|&(i, b)| i != face && box_gap(p, b.lo, b.hi) <= near);
+        if others.into_iter().any(|(_, b)| !(face_gap(m, b, p, 2.0 * near) > near)) || !m.seams.as_ref()?.none_within(p, near) {
+            return None;
+        }
+        Some(if turned < 0.0 { -d } else { d })
     }
 
     /// No more than how far `p` is from the body `m`'s surface.
@@ -1214,7 +1270,7 @@ impl Obstacle for FacetSolid {
         }
         let mut d = self.settled(self.on_facets(p));
         if d.is_nan() {
-            d = self.settled_by_the_bare(p);
+            d = self.left_open(p);
         }
         if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
     }
@@ -1231,7 +1287,7 @@ impl Obstacle for FacetSolid {
         }
         let mut d = self.settled(at);
         if d.is_nan() {
-            d = self.settled_by_the_bare(p);
+            d = self.left_open(p);
         }
         if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
     }
@@ -1244,7 +1300,7 @@ impl Obstacle for FacetSolid {
             .iter()
             .map(|&p| {
                 let d = self.settled(self.on_facets(p));
-                if d.is_nan() { self.settled_by_the_bare(p) } else { d }
+                if d.is_nan() { self.left_open(p) } else { d }
             })
             .collect();
         let deep: Vec<usize> = out.iter().enumerate().filter(|&(_, d)| d.is_nan()).map(|(i, _)| i).collect();
