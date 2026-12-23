@@ -132,6 +132,11 @@ const OPEN_WINDOWS: &[OpenWindow] = &[
         open: crate::manufacture_inspect::accessibility_on,
         close: crate::manufacture_inspect::accessibility_off,
     },
+    OpenWindow {
+        commands: &[crate::manufacture_print_rows::PRINT_ROWS],
+        open: crate::manufacture_print_rows::open,
+        close: crate::manufacture_print_rows::close,
+    },
 ];
 
 /// The window of [`OPEN_WINDOWS`] that command `id` opened and that is open now.
