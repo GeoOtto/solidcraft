@@ -1342,7 +1342,7 @@ fn probe_geometry_starts_on_the_last_wall_cut_before_it() {
     run(
         &mut app,
         "cam.operation.create",
-        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "drill", "holes": ["part::hole"], "cycle": {"cycle": "drill"}}}),
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "drill", "holes": ["part::hole"], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
     );
     let p = super::program_of(&program(&mut app));
     let doc = &app.session.doc;
