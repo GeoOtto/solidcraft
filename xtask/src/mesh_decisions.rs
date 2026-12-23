@@ -109,6 +109,7 @@ pub const SKIPPED_FUNCTIONS: &[(&str, &str)] = &[
     ("crates/engine/src/cmd/file.rs:mesh_data", "mesh bodies: copies a linked mesh body's data"),
     ("crates/engine/src/cmd/file.rs:saved_preview", "the preview picture saved in a design"),
     ("crates/engine/src/cmd/forms_prototype/blend/surface.rs:bodies", "Blender surface export's triangle meshes of evaluated CAD bodies"),
+    ("crates/engine/src/cmd/manufacture_jaw_versions.rs:jaw_version_picture", "the picture on a jaw version's card in the setup"),
     (
         "crates/engine/src/cmd/package_flatten.rs:mesh_base",
         "mesh bodies: File > Package without history keeps a body the user chose as a mesh, as the mesh exports write it",

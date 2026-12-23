@@ -888,6 +888,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::ProbeEmptyFixture => {
+            ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
             "chamfer_width_unconfirmed",
@@ -900,6 +903,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::HoleNotOpen { stands } => (
             "hole_not_open",
             format!("Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first", length(*stands, units, true)),
+        ),
+        FindingKind::DeeperThanFlutes { cut, flutes } => (
+            "deeper_than_flutes",
+            format!(
+                "Deeper than the flutes: each pass is {} deep and the tool has {} of flute. Type a smaller stepdown",
+                length(*cut, units, true),
+                length(*flutes, units, true)
+            ),
         ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::FixtureBlocked { fixture, length: run } => {

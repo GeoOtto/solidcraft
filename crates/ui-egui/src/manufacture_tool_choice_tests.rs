@@ -85,6 +85,7 @@ fn an_operation_starts_with_no_tools_and_takes_one_from_the_shop() {
         h.step(&json!({"click": [at.center().x, at.center().y]})).unwrap();
         h.frames(5);
     };
+    click(&mut h, "cam:op-type:cam_pocket");
     click(&mut h, "cam:op-tool");
     let width = |target: &str| solidcraft_ui_registry::rect_of(target).map_or(0.0, |r| r.width());
     let line = width("dialog:list:cam_op_tool_shop");

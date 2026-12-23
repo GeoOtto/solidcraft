@@ -512,9 +512,9 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     form.bottom = "12 mm".into();
     let (id, params) = form.command(&app.session.doc).unwrap();
     assert!(params["kind"]["passes"]["ramp_angle"].is_null());
-    assert_eq!(params["kind"]["passes"]["stepdown"], 9.0, "21 mm down to 12 mm in one pass");
+    assert_eq!(params["kind"]["passes"]["stepdown"], 0.0, "left alone: Generate works the passes out");
     form.stepdown = "0".into();
-    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
+    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 0.0);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p2 = program(&mut app);
     let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
@@ -531,6 +531,48 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
     assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
+}
+
+/// George, 2026-12-23: a stepdown never opens deeper than the flutes. A contour left alone shows
+/// the even passes and is saved as 0 for Generate to work out; one typed, or saved past the
+/// flutes, stays as it is.
+#[test]
+fn a_stepdown_left_alone_is_held_to_the_flutes() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(4.0);
+    short["shoulder_length"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    form.bottom = "12 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "3 mm", "9 mm deep on 4 mm of flute: three passes");
+    let saved = |form: &OperationForm, doc: &Document| form.command(doc).unwrap().1["kind"]["passes"]["stepdown"].as_f64().unwrap();
+    assert_eq!(saved(&form, doc), 0.0);
+    form.bottom = "17 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "4 mm", "exactly the flutes: one pass");
+    form.bottom = "12 mm".into();
+    form.stepdown = "9 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(saved(&form, doc), 9.0, "typed past the flutes: kept");
+    let (id, params) = form.command(doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut back = OperationForm::edit(doc, &p, &op).unwrap();
+    back.drive_defaults(doc);
+    assert_eq!((back.stepdown.as_str(), saved(&back, doc)), ("9 mm", 9.0), "saved past the flutes: kept");
+    for strategy in [StrategyChoice::Pocket, StrategyChoice::Adaptive, StrategyChoice::Face, StrategyChoice::Slot] {
+        let form = OperationForm::new(doc, &p, &setup, strategy);
+        assert_eq!(form.stepdown, "4 mm", "{strategy:?}: half the tool is 5 mm");
+    }
 }
 
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
@@ -558,6 +600,16 @@ fn boxes_that_were_blank_show_what_drives_them_until_typed_over() {
     contour.stepdown.clear();
     contour.drive_defaults(doc);
     assert_eq!(contour.stepdown, "9 mm", "cleared, it is driven again");
+    // Top and bottom at one height is told, once there is something to cut.
+    let mut flat = contour.clone();
+    flat.bottom = flat.top.clone();
+    flat.geometry = vec!["Part::edge".into()];
+    assert_eq!(flat.no_depth(doc), Some(tr!("ui.cam_op_no_depth")));
+    flat.geometry.clear();
+    assert_eq!(flat.no_depth(doc), None);
+    contour.geometry = vec!["Part::edge".into()];
+    assert_eq!(contour.no_depth(doc), None);
+    contour.geometry.clear();
 
     let mut bore = OperationForm::new(doc, &p, &setup, StrategyChoice::Bore);
     bore.drive_defaults(doc);
@@ -594,11 +646,34 @@ fn a_new_drilling_picks_every_hole_its_drill_fits() {
     holes_for_tool(&mut app, &mut form);
     assert_eq!(form.geometry.len(), 1, "the 8 mm hole: {:?}", form.geometry);
     assert!(form.auto_holes);
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_holes_for_tool", count = "1", size = "8 mm").as_ref()));
+    assert_eq!(form.auto_holes_said, tr!("ui.cam_op_holes_for_tool", count = "1", size = "8 mm").to_string());
+    assert_eq!(form.note, None, "told in the hover, not on the form");
+    // A real warning still shows on the form (Verify Vera, 2026-12-23): a height pick with nothing
+    // selected, and no hole for the next tool.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let shown = |app: &mut SolveApp, form: &mut OperationForm, words: &str| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                show(app, ui, &p, form, &mut None, &mut None);
+            });
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+        }
+        nodes.iter().any(|(_, n)| n.value() == Some(words) || n.label() == Some(words))
+    };
+    let said = form.auto_holes_said.clone();
+    assert!(!shown(&mut app, &mut form, &said));
+    pick_height(&mut app, &mut form, HeightPick::Top);
+    assert!(form.auto_holes, "the holes are still the form's own pick");
+    assert!(shown(&mut app, &mut form, tr!("ui.cam_op_height_need_pick")));
     // Another drill: no hole its size, so the list follows it to empty; back again, back in.
     form.tool = "dr5".into();
     holes_for_tool(&mut app, &mut form);
     assert!(form.geometry.is_empty());
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_holes_for_tool", count = "0", size = "5 mm").as_ref()));
     form.tool = "dr8".into();
     holes_for_tool(&mut app, &mut form);
     assert_eq!(form.geometry.len(), 1);
@@ -1495,7 +1570,7 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert_eq!(super::offset_name(solidcraft_engine::doc::manufacture::model::WorkOffset::Extended { p: 3 }), "G154 P3");
 
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
-    form.from_stock = true;
+    form.probe_on.choose(1);
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
     assert!(form.stock_alone(), "and the form says so, not that nothing is picked");
     let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
@@ -1505,7 +1580,7 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
     assert!(!form.stock_alone());
     form.probe_kind = kind(ProbeKind::SurfaceZ);
-    form.from_stock = false;
+    form.probe_on.choose(0);
     let st = app.session.world_state().unwrap();
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs;
     form.spindle_rpm = "5000".into();
@@ -2314,7 +2389,7 @@ fn the_tool_orientation_folds_on_a_3_axis_machine_and_stays_on_a_tilting_one() {
 /// More fold notes the shop's value, and the fold opens by itself once. A new one seeded from the
 /// shop defaults notes nothing and stays closed.
 #[test]
-fn a_saved_drilling_with_a_dwell_off_the_shop_default_opens_the_more_fold() {
+fn a_saved_operation_with_a_row_off_the_shop_default_opens_the_more_fold() {
     let shop = solidcraft_cam_library::shop_defaults::ShopDefaults::default();
     let (mut app, setup) = job();
     let p = program(&mut app);
@@ -2336,12 +2411,13 @@ fn a_saved_drilling_with_a_dwell_off_the_shop_default_opens_the_more_fold() {
     chamfer.tip_offset = "1 mm".into();
     assert_eq!(off_shop(doc, &chamfer).first().map(|o| o.0), Some(Rare::TipOffset));
 
-    // Drawn: the fold opens once for the off row, and a new one stays closed.
+    // Drawn: the fold opens once for a row in it that is off, and a new one stays closed. A
+    // drill's dwell is by its speeds, in sight, so it opens nothing.
     let mut h = crate::scenario::Harness::new();
     *h.app = app;
     h.app.home.open = false;
     crate::manufacture_window::open(&mut h.app);
-    for (form, opens) in [(new, false), (saved, true)] {
+    for (form, opens) in [(new, false), (saved, false), (chamfer, true)] {
         h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
         h.frames(2);
         let opened = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
@@ -3075,8 +3151,7 @@ fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
         run(&mut app, "cam.operation.generate", json!({"operation": op}));
         let t = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
         assert!(!t["findings"].to_string().contains("not round"), "{pick} of {named:?}: {}", t["findings"]);
-        let depths: Vec<f64> =
-            t["moves"].as_array().unwrap().iter().filter(|m| m.to_string().contains("\"cycle\"")).map(find_depth).collect();
+        let depths: Vec<f64> = t["moves"].as_array().unwrap().iter().filter(|m| m.to_string().contains("\"cycle\"")).map(find_depth).collect();
         assert_eq!(depths.len(), 1, "{pick}: {}", t["findings"]);
         assert!((depths[0] - 9.0).abs() < 1e-6, "{depths:?}");
     }
@@ -3412,5 +3487,7 @@ fn enter_in_a_box_saves_what_follows_it() {
     form.bottom = "2 mm".into();
     let (_, params) = frame(&mut form, vec![press(egui::Key::Enter, true)]).expect("Enter saves");
     let passes = &params["kind"]["passes"];
-    assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(19.0)), "{params}");
+    // Its stepdown box follows to the full depth, saved as 0: one pass, or as few as the flutes reach.
+    assert_eq!(form.stepdown, "19 mm");
+    assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(0.0)), "{params}");
 }
