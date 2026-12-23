@@ -4311,3 +4311,29 @@ fn a_drills_point_counts_in_how_deep_it_goes() {
     // Within what the point rises over half a cell's diagonal (118 degrees: 0.6 per mm).
     assert!(deep <= 6.5 + 1e-9 && deep > 6.5 - 0.71 * 0.61, "{deep}");
 }
+
+#[test]
+fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
+    // Verify Vera (2026-12-23): facing lowers every column, so a rapid down into stock below it
+    // read as brushing a cut's skin and was only a plain note.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 1.0).unwrap();
+    let erode = crate::sim::Erosion { across: 0.7072, all_round: 0.0 };
+    let mut moves = vec![rapid([-10.0, 0.0, 25.0]), rapid([-10.0, 0.0, 19.0])];
+    for k in 0..=5 {
+        let (y, far) = (8.0 * f64::from(k), if k % 2 == 0 { 110.0 } else { -10.0 });
+        moves.push(line([-far + 100.0, y, 19.0]));
+        moves.push(line([far, y, 19.0]));
+    }
+    moves.push(rapid([-4.4, 20.0, 25.0]));
+    // 0.6 mm into the plate's side, 10 mm down from the faced top: within the erosion.
+    let down = moves.len();
+    moves.push(rapid([-4.4, 20.0, 9.0]));
+    moves.push(rapid([-4.4, 20.0, 25.0]));
+    // Back down onto the faced top is no hit but the skin at most.
+    moves.push(rapid([50.0, 20.0, 19.0]));
+    let mut stock = first.clone();
+    let r = crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first)).unwrap();
+    let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
+    assert!(hit.within_erosion && !hit.in_cut_skin, "{hit:?}");
+    assert!(r.events.iter().filter(|e| e.move_index == down + 2).all(|e| e.in_cut_skin), "{:?}", r.events);
+}
