@@ -5868,7 +5868,7 @@ mod open_chains {
         }
     }
 
-    fn note_texts(findings: &[solidcraft_cam_model::Finding]) -> Vec<String> {
+    pub(super) fn note_texts(findings: &[solidcraft_cam_model::Finding]) -> Vec<String> {
         findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None }).collect()
     }
 
@@ -6130,4 +6130,54 @@ fn the_passes_of_a_contour_run_on_into_each_other_at_one_depth() {
         // The turns between are arcs no tighter than half the tool.
         assert!(!moves.windows(2).any(|w| w[0].to[2] < 0.0 && w[1].kind == MoveKind::Rapid && w[1].to[2] < 0.0), "{name}");
     }
+}
+
+#[test]
+fn a_contour_wall_starts_where_its_start_is_picked() {
+    // Verify Vera, 2026-12-23: with no finish pass the last pass is the wall, and stepping into it
+    // from the pass before moved its start off the point the person picked.
+    let part = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+    let pick = v(30.0, 0.0);
+    let p = Passes { lead_radius: 2.0, ..passes(0.0, -6.0, 3.0, 4.0) };
+    let cutter = Cutter { radius: 5.0, centre_cutting: None };
+    let (moves, _) = contour::contour_passes(&K, &[part], cutter, Side::Outside, &p, 3, 0, 0.0, None, Some(pick), &feeds(), Stop::NEVER).unwrap();
+    for z in [-3.0, -6.0] {
+        // The lead-in's end is where the wall pass starts.
+        let start = moves.windows(2).any(|w| {
+            use solidcraft_cam_model::MoveRole;
+            w[0].role == MoveRole::LeadIn
+                && w[1].role == MoveRole::Cut
+                && v(w[0].to[0], w[0].to[1]).dist(v(30.0, -5.0)) < 1e-6
+                && (w[0].to[2] - z).abs() < 1e-9
+        });
+        assert!(start, "the wall at {z} does not start at the pick");
+    }
+}
+
+#[test]
+fn a_contour_lifts_over_a_pass_that_was_left_out() {
+    // A big room and a small one joined by a 12 wide neck. 8 off the wall only the big room holds
+    // the 10 mm tool, 4 off it both do but not the neck (left out: two loops), and the wall pass
+    // goes round it all: 8 across at full depth, through what the pass left out never cut.
+    let pts = [
+        (0.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 24.0),
+        (80.0, 24.0),
+        (80.0, 19.0),
+        (102.0, 19.0),
+        (102.0, 41.0),
+        (80.0, 41.0),
+        (80.0, 36.0),
+        (60.0, 36.0),
+        (60.0, 60.0),
+        (0.0, 60.0),
+    ];
+    let area = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
+    let p = Passes { lead_radius: 0.0, ..passes(0.0, -3.0, 3.0, 4.0) };
+    let cutter = Cutter { radius: 5.0, centre_cutting: None };
+    let (moves, found) = contour::contour_passes(&K, &[area], cutter, Side::Inside, &p, 3, 0, 0.0, None, None, &feeds(), Stop::NEVER).unwrap();
+    assert!(open_chains::note_texts(&found).iter().any(|t| t.contains("1 contour pass left out")), "{found:?}");
+    let entries = moves.windows(2).filter(|w| w[0].to[2] > -1.0 && (w[1].to[2] + 3.0).abs() < 1e-9).count();
+    assert_eq!(entries, 2);
 }
