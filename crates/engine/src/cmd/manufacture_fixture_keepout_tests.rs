@@ -197,6 +197,9 @@ fn an_operation_ignores_a_fixture_by_name_and_brings_its_avoid_distances() {
     assert!(notes.is_empty());
     let (taken, notes) = k.ignoring(near_avoid, &["Clamp".into(), "vise".into(), "Gone".into()]);
     assert!(taken.boxes.is_empty() && taken.unchecked.is_empty(), "{taken:?}");
+    // Its links still go over or past them.
+    let over = taken.ignored.as_deref().unwrap();
+    assert_eq!((over.boxes.len(), over.unchecked.len(), over.top(), over.avoid), (1, 1, Some(25.0), near_avoid));
     // One note for each fixture there was, the clamp's on its top: a name the setup lacks says nothing.
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(near(notes[0].at, [110.0, 15.0, 25.0]) && near(notes[1].at, [0.0; 3]), "{notes:?}");

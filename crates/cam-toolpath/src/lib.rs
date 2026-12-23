@@ -45,6 +45,7 @@ pub mod floor_left;
 mod geom2;
 mod grow;
 pub mod keep_clear;
+pub(crate) mod landing;
 pub mod link;
 pub mod offset;
 mod open_floor;
@@ -72,8 +73,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy,
-    TabPlacement, Tool, Toolpath,
+    Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Side, Stock,
+    Strategy, TabPlacement, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -167,6 +168,9 @@ pub struct Feeds {
     /// [`feed_plane`]. `None`, or at or above the retract height, feeds down from the retract
     /// height.
     pub feed_plane: Option<f64>,
+    /// The most a light adaptive cut is sped up, as a multiple of the cutting feed:
+    /// [`adaptive::FEED_UP_MAX`], or 1 with the operation's speed-up off.
+    pub light_cuts: f64,
 }
 
 /// The feed height when an operation sets none (mm above the top): 0.2 in.
@@ -184,7 +188,7 @@ pub fn feed_plane(passes: &Passes, material_top: Option<f64>) -> Option<f64> {
 impl Feeds {
     /// The operation's feeds, or the tool preset it names.
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
-        let feeds = match op.preset {
+        let mut feeds = match op.preset {
             None => Feeds {
                 spindle_rpm: op.spindle_rpm,
                 cutting: op.cutting_feed,
@@ -192,6 +196,7 @@ impl Feeds {
                 ramp: op.plunge_feed,
                 coolant: op.coolant,
                 feed_plane: None,
+                light_cuts: 1.0,
             },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
@@ -202,9 +207,13 @@ impl Feeds {
                     ramp: p.ramp_feed,
                     coolant: p.coolant,
                     feed_plane: None,
+                    light_cuts: 1.0,
                 }
             }
         };
+        if op.speed_up_light_cuts {
+            feeds.light_cuts = adaptive::FEED_UP_MAX;
+        }
         for (name, v) in
             [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
         {
@@ -488,7 +497,7 @@ fn made<K: Regions>(
     }
     let mut feeds = Feeds::of(op, tool)?;
     // The feed height: descents rapid to it, then feed (INTERFACES, `Passes.feed_height`).
-    if let Strategy::Face { passes }
+    if let Strategy::Face { passes, .. }
     | Strategy::Contour2d { passes, .. }
     | Strategy::Slot { passes, .. }
     | Strategy::Pocket2d { passes, .. }
@@ -537,7 +546,7 @@ fn made<K: Regions>(
         && face::stock_outline(&setup.stock, work_plane.as_ref()).is_ok();
     let other_parts: &[probe::Obstacle] = if keeps_out && !clears_round_the_part { &geometry.other_parts } else { &[] };
     let stock = match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
@@ -555,7 +564,8 @@ fn made<K: Regions>(
     let fixtures: Option<&dyn fixtures::Fixtures> = if alone { workholding } else { Some(&surroundings) };
     let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
-        Strategy::Face { passes } => {
+        Strategy::Face { passes, ends } => {
+            let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(tool.diameter));
             let area = if !geometry.regions.is_empty() {
                 Some(face::regions_bounds(&geometry.regions)?)
             } else {
@@ -568,7 +578,7 @@ fn made<K: Regions>(
             };
             match (area, fixtures) {
                 (Some(area), Some(fx)) => {
-                    let (moves, found) = face_around(kernel, area, cutter, passes, &feeds, fx, tool, stop)?;
+                    let (moves, found) = face_around(kernel, area, cutter, passes, ends, &feeds, fx, tool, stop)?;
                     findings = found;
                     if workholding.is_none() {
                         findings.extend(face_steps_unchecked(&moves));
@@ -576,7 +586,8 @@ fn made<K: Regions>(
                     moves
                 }
                 (Some(area), None) => {
-                    let moves = face::face(area, cutter, passes, &feeds)?;
+                    let moves = face::face(area, cutter, passes, ends, &feeds)?;
+                    findings.extend(over_stock(area, cutter, passes, ends));
                     findings.extend(face_steps_unchecked(&moves));
                     moves
                 }
@@ -945,10 +956,6 @@ fn made<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
-            // A load past the tool's radius is cut at the radius and said, never refused
-            // (George's go-through rule; P-4142's benchmark, 2026-12-22, as 3D adaptive does).
-            let over = optimal_load.is_finite() && *optimal_load > cutter.radius;
-            let load = if over { cutter.radius } else { *optimal_load };
             // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
             // "choose either").
             // George 2026-12-16 ("cut like Fusion", his card): passes grown from the entry, not
@@ -957,6 +964,12 @@ fn made<K: Regions>(
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
+            // A load past the most the passes can take without leaving stock standing is cut at that
+            // and said, never refused (George's go-through rule; his .600 in on a .75 in tool is it).
+            let most = adaptive::most_load(style) * cutter.radius;
+            let over = optimal_load.is_finite() && *optimal_load > most + geom2::TOL;
+            // (A load typed as exactly the most can come out a rounding past it.)
+            let load = if optimal_load.is_finite() && *optimal_load > most { most } else { *optimal_load };
             // From outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
             // George, 2026-12-09: "2d as well"): the picks are the part, and what is cleared is
             // the stock round it, past its edge by the run-out, entered straight down in the air
@@ -1089,7 +1102,7 @@ fn made<K: Regions>(
             if over {
                 let at =
                     moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
-                findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_RADIUS_NOTE, &[*optimal_load, cutter.radius]) });
+                findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_MOST_NOTE, &[*optimal_load, most]) });
             }
             moves
         }
@@ -1298,7 +1311,7 @@ fn made<K: Regions>(
     // Descents feed only the last bit over floor this operation has cut (SurfCAM row 18).
     let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok();
     let moves = match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
@@ -1374,7 +1387,7 @@ fn in_the_way_of(f: Finding, parts: &[&str]) -> Finding {
 fn face_steps_unchecked(moves: &[Move]) -> Option<Finding> {
     let step = moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Section { .. })).nth(1).map(|(i, _)| i + 1)?;
     Some(Finding {
-        at: moves.get(step)?.to,
+        at: moves.get(step + 1).filter(|m| matches!(m.kind, MoveKind::Arc { .. }) && m.role == MoveRole::LeadIn).or(moves.get(step))?.to,
         kind: FindingKind::FixtureUnchecked {
             fixture: fixtures::NO_WORKHOLDING.to_string(),
             reason: "each facing step comes down past the stock's end, and those step-downs were not checked against a vise or fixture: make sure that side is clear".to_string(),
@@ -1482,6 +1495,19 @@ fn clear_around<K: Regions>(
     Ok((moves, findings))
 }
 
+/// A finding when a facing pass's ends stop less than half the cutter past `area`: the tool comes
+/// down onto each depth with its edge over the metal there.
+fn over_stock(area: face::Rect, cutter: Cutter, passes: &Passes, ends: FaceEnds) -> Option<Finding> {
+    let ([x0, y0], _) = area;
+    (ends.extension < cutter.radius - geom2::TOL).then(|| Finding {
+        at: [x0, y0, passes.top],
+        kind: FindingKind::note(
+            "Passes end {} past the stock, less than half the tool: the tool comes down with its edge over the stock, which a face mill can't do",
+            &[ends.extension],
+        ),
+    })
+}
+
 /// Facing among fixtures: as [`face::face`] where no fixture reaches the face's tool centres
 /// (with the heights raised over the fixtures), otherwise rings round the fixtures over the same
 /// tool centres (the pocket of the area grown by the tool radius), with a note saying so.
@@ -1491,6 +1517,7 @@ fn face_around<K: Regions>(
     area: face::Rect,
     cutter: Cutter,
     passes: &Passes,
+    ends: FaceEnds,
     feeds: &Feeds,
     fx: &dyn fixtures::Fixtures,
     tool: &Tool,
@@ -1510,8 +1537,11 @@ fn face_around<K: Regions>(
     // Every tool centre of the rows, entries and run-outs past the stock included (Verify Vera,
     // #209); one row is a line, so the rectangle is opened by [`SWEPT_OPENING`] to make it a
     // region the kernel takes.
-    let ([sx0, sy0], [sx1, sy1]) = face::swept(area, cutter, passes.stepover)?;
-    let sweep = rect([sx0, sy0 - SWEPT_OPENING], [sx1, sy1 + SWEPT_OPENING]);
+    let sweep_of = |ends: FaceEnds| -> Result<Vec<Region2>, ToolpathError> {
+        let ([sx0, sy0], [sx1, sy1]) = face::swept(area, cutter, passes.stepover, ends)?;
+        Ok(rect([sx0, sy0 - SWEPT_OPENING], [sx1, sy1 + SWEPT_OPENING]))
+    };
+    let sweep = sweep_of(ends)?;
     let levels = depth_levels(&lifted)?;
     if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL {
         // Too thin to face in rings round a fixture: the rows when clear of every fixture, else
@@ -1526,10 +1556,20 @@ fn face_around<K: Regions>(
                 }
             }
         }
-        return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
+        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, cutter, passes, ends).into_iter().collect()));
     }
     if !keep.reaches(kernel, &sweep, &levels)? {
-        return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
+        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, cutter, passes, ends).into_iter().collect()));
+    }
+    // Rows that only just leave the stock may still clear what the longer ones run into.
+    let short = FaceEnds { extension: ends.extension.min(cutter.radius + face::RUN_OUT), arc_radius: 0.0 };
+    if short != ends && !keep.reaches(kernel, &sweep_of(short)?, &levels)? {
+        let note = FindingKind::note(
+            "Passes end {} past the stock with no arc down or up: a fixture or another part body is just outside that",
+            &[short.extension],
+        );
+        let found = [Finding { at: [x0, y0, passes.top], kind: note }].into_iter().chain(over_stock(area, cutter, passes, short)).collect();
+        return Ok((face::face(area, cutter, &lifted, short, feeds)?, found));
     }
     let floor = offset::offset_regions_until(kernel, &centres, cutter.radius + passes.radial_stock_to_leave, stop)?;
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
@@ -1819,9 +1859,9 @@ fn chamfer_levels(g: &Geometry, top: f64) -> Vec<ChamferLevel> {
 /// Two chamfer picks closer in height than this (mm) are cut as one level.
 const LEVEL_TOL: f64 = 1e-6;
 
-/// The note on a 2D adaptive whose optimal load is more than its tool's radius: its lengths are
-/// the load asked for and the radius it was cut at.
-pub const LOAD_OVER_RADIUS_NOTE: &str = "The optimal load {} is more than the tool's radius: cut at the radius, {}";
+/// The note on a 2D adaptive whose optimal load is more than its passes take
+/// ([`adaptive::most_load`]): its lengths are the load asked for and the load it was cut at.
+pub const LOAD_OVER_MOST_NOTE: &str = "The optimal load {} is more than this tool can take without leaving stock standing: cut at {}";
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
 /// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.

@@ -26,6 +26,7 @@ fn threading(name: Option<&str>, per_inch: f64, major: Option<f64>) -> Operation
         edits: Vec::new(),
         feeds_source: Default::default(),
         feeds_filled: Vec::new(),
+        speed_up_light_cuts: true,
         imported: None,
     }
 }
@@ -54,7 +55,11 @@ fn a_threads_name_gives_its_major_diameter() {
     for (name, per_inch, major) in [
         ("6-32 UNC-3B", 32.0, 0.138),
         ("6-32 UNC", 32.0, 0.138),
+        ("#6-32 UNC-3B", 32.0, 0.138),
+        ("10-24 UNC-2B", 24.0, 0.19),
+        ("10-32 UNF-2B", 32.0, 0.19),
         ("1/4-20 UNC-2B", 20.0, 0.25),
+        ("1-8 UNC-2B", 8.0, 1.0),
         ("1/4-28 UNF-2B", 28.0, 0.25),
         ("M8x1.25-6H", 25.4 / 1.25, 8.0 / 25.4),
     ] {

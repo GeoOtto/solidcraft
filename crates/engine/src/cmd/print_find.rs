@@ -32,7 +32,7 @@ const MAX_TEXT: usize = 1024;
 const CUSTOMERS_FOLDER: &str = r"K:\Current Projects";
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Find Approved Print", crate::checked!("print.find", find))
-    .icon("search")
+    .icon("zoom")
     .noundo()
     .read_only()
     .contract(&CONTRACT)

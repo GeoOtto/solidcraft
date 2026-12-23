@@ -1,0 +1,26 @@
+{
+  "en": {
+    "cmd.cam.fixtures.built.numbers": "ProShop Numbers Of Saved Fixtures"
+  },
+  "ar": {
+    "cmd.cam.fixtures.built.numbers": "أرقام ProShop للمثبتات المحفوظة"
+  },
+  "de": {
+    "cmd.cam.fixtures.built.numbers": "ProShop-Nummern gespeicherter Vorrichtungen"
+  },
+  "he": {
+    "cmd.cam.fixtures.built.numbers": "מספרי ProShop של מתקנים שמורים"
+  },
+  "ja": {
+    "cmd.cam.fixtures.built.numbers": "保存した治具の ProShop 番号"
+  },
+  "ko": {
+    "cmd.cam.fixtures.built.numbers": "저장된 고정구의 ProShop 번호"
+  },
+  "vi": {
+    "cmd.cam.fixtures.built.numbers": "Số ProShop của đồ gá đã lưu"
+  },
+  "zh": {
+    "cmd.cam.fixtures.built.numbers": "已保存夹具的 ProShop 编号"
+  }
+}

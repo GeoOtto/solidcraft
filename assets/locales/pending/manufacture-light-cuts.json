@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam_op_light_cuts": "Light cuts speed up",
+    "ui.cam_op_light_cuts_to": "Light cuts speed up, up to {times} x: {feed} {unit}/min",
+    "ui.cam_op_tip_light_cuts": "Where the tool takes less side cut than the optimal load, it runs faster so the chip keeps its thickness. Off: nothing cuts faster than the cutting feed. Heavy bites slow down either way."
+  },
+  "ar": {
+    "ui.cam_op_light_cuts": "تسريع القطع الخفيف",
+    "ui.cam_op_light_cuts_to": "تسريع القطع الخفيف حتى {times} ×: {feed} {unit}/دقيقة",
+    "ui.cam_op_tip_light_cuts": "حيث تأخذ الأداة قطعًا جانبيًا أقل من الحمل الأمثل، تسير أسرع لتحتفظ الرايش بسماكتها. عند الإيقاف: لا شيء يقطع أسرع من تغذية القطع. القطع الثقيل يُبطَّأ في الحالتين."
+  },
+  "de": {
+    "ui.cam_op_light_cuts": "Leichte Schnitte schneller",
+    "ui.cam_op_light_cuts_to": "Leichte Schnitte schneller, bis {times} x: {feed} {unit}/min",
+    "ui.cam_op_tip_light_cuts": "Wo das Werkzeug seitlich weniger als die optimale Belastung abnimmt, fährt es schneller, damit der Span seine Dicke behält. Aus: Nichts schneidet schneller als der Schnittvorschub. Schwere Schnitte werden in jedem Fall langsamer."
+  },
+  "he": {
+    "ui.cam_op_light_cuts": "חיתוכים קלים מואצים",
+    "ui.cam_op_light_cuts_to": "חיתוכים קלים מואצים, עד פי {times}: {feed} {unit}/דקה",
+    "ui.cam_op_tip_light_cuts": "היכן שהכלי לוקח חיתוך צדדי קטן מהעומס המיטבי, הוא נע מהר יותר כדי שהשבב ישמור על עוביו. כבוי: שום דבר אינו חותך מהר יותר מהזנת החיתוך. נגיסות כבדות מואטות בכל מקרה."
+  },
+  "ja": {
+    "ui.cam_op_light_cuts": "軽い切削は速くする",
+    "ui.cam_op_light_cuts_to": "軽い切削は速くする、最大 {times} 倍: {feed} {unit}/分",
+    "ui.cam_op_tip_light_cuts": "横の切込みが最適負荷より小さい所では、切りくずの厚さを保つように速く動きます。オフ: 切削送りより速く削ることはありません。重い切削はどちらでも遅くなります。"
+  },
+  "ko": {
+    "ui.cam_op_light_cuts": "가벼운 절삭은 빠르게",
+    "ui.cam_op_light_cuts_to": "가벼운 절삭은 빠르게, 최대 {times}배: {feed} {unit}/분",
+    "ui.cam_op_tip_light_cuts": "공구가 최적 부하보다 옆으로 적게 깎는 곳에서는 칩 두께를 유지하도록 더 빠르게 움직입니다. 끄면 절삭 이송보다 빠르게 깎지 않습니다. 무거운 절삭은 어느 쪽이든 느려집니다."
+  },
+  "vi": {
+    "ui.cam_op_light_cuts": "Cắt nhẹ chạy nhanh hơn",
+    "ui.cam_op_light_cuts_to": "Cắt nhẹ chạy nhanh hơn, tới {times} lần: {feed} {unit}/phút",
+    "ui.cam_op_tip_light_cuts": "Chỗ dao ăn ngang ít hơn tải tối ưu, dao chạy nhanh hơn để phoi giữ nguyên độ dày. Tắt: không chỗ nào cắt nhanh hơn bước tiến cắt. Chỗ ăn nặng vẫn chậm lại trong cả hai trường hợp."
+  },
+  "zh": {
+    "ui.cam_op_light_cuts": "轻切削加速",
+    "ui.cam_op_light_cuts_to": "轻切削加速，最高 {times} 倍：{feed} {unit}/分钟",
+    "ui.cam_op_tip_light_cuts": "刀具侧面切入小于最佳载荷的地方，进给会加快，使切屑保持厚度。关闭：任何切削都不快于切削进给。重切削在两种情况下都会减速。"
+  }
+}

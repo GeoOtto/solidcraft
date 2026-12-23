@@ -13,12 +13,12 @@
 //! a height above the whole part's bounds, and come down over the next pass's start, the last
 //! stretch at the plunge feed.
 
-use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole};
 
 use crate::path::follow;
 use crate::search::MoveCheck;
 use crate::stack::{Part, Stack};
-use crate::{search::Surface, Stop, SurfaceError};
+use crate::{Stop, SurfaceError, search::Surface};
 
 /// Most passes one operation may make (memory bound).
 pub const MAX_PASSES: usize = 100_000;
@@ -190,7 +190,31 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     // points. So every smoothed point is within T of the drop path in 3D, and the arc proof and
     // the verify keep it from ever going below the part.
     let lift = s.smoothing.map_or(0.0, |t| (LIFT_SAGS * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
-    for (mut f, held) in followed.into_iter().flatten() {
+    // Only where the tool touches a face picked, if some were.
+    let mut followed: Vec<_> = followed.into_iter().flatten().collect();
+    if part.picked().is_some() {
+        let passes = followed.iter_mut().map(|(f, _)| std::mem::take(&mut f.points)).collect();
+        let runs = crate::picked::only_picked(part, stack, passes, s.tolerance, stop)?;
+        // A pass held up off the picked faces the whole way has no stretch left: said all the same.
+        for ((_, held), runs) in followed.iter_mut().zip(&runs) {
+            if runs.is_empty() {
+                out.findings.extend(held.take());
+            }
+        }
+        followed = followed
+            .into_iter()
+            .zip(runs)
+            .flat_map(|((f, held), runs)| {
+                // What was said of the pass is said once, with its first stretch.
+                let mut said = Some((f, held));
+                runs.into_iter().map(move |points| match said.take() {
+                    Some((f, held)) => (crate::path::Followed { points, ..f }, held),
+                    None => (crate::path::Followed { points, ..Default::default() }, None),
+                })
+            })
+            .collect();
+    }
+    for (mut f, held) in followed {
         stop.check()?;
         if lift > 0.0 {
             for p in &mut f.points {
@@ -221,11 +245,12 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
         // Each pass is a run of its own, fitted apart from the others on every core at once.
         let guard = crate::smooth::SharedGuard { part, stack, region: Some(region), proved: &proved, flag };
         let cancelled = || Stop::quiet(flag).check().is_err();
-        let smoothed = solidcraft_cam_smooth::smooth_spread(&out.moves, None, t - lift, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
-            .map_err(|e| match e {
-                solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
-                solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
-            })?;
+        let smoothed =
+            solidcraft_cam_smooth::smooth_spread(&out.moves, None, t - lift, &guard, &|k| pass_starts.binary_search(&k).is_ok(), &cancelled)
+                .map_err(|e| match e {
+                    solidcraft_cam_smooth::SmoothError::Cancelled => SurfaceError::Cancelled,
+                    solidcraft_cam_smooth::SmoothError::Tolerance(v) => SurfaceError::Parameter { name: "smoothing tolerance", value: v },
+                })?;
         out.moves = smoothed.moves;
     }
     crate::verify::verify_rest(part, stack, Some(region), &out.moves, None, s.tolerance, &proved, stop)?;
@@ -283,12 +308,21 @@ fn link(
             out.moves.push(mv(MoveKind::Linear, to, s.feed));
             return Ok(());
         }
-        out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
     }
-    out.moves.push(mv(MoveKind::Rapid, [to[0], to[1], link_z], 0.0));
+    // Just over what lies between where that is clear, else over everything.
+    let low = match last {
+        Some(end) => crate::steep::low_hop(part, stack, end, to, link_z, s.feed, s.tolerance, stop)?,
+        None => None,
+    };
+    let (link_z, role) = low.map_or((link_z, MoveRole::default()), |h| (h, MoveRole::Link));
+    let mut rapid = |to: [f64; 3]| out.moves.push(Move { role, ..mv(MoveKind::Rapid, to, 0.0) });
+    if let Some(end) = last {
+        rapid([end[0], end[1], link_z]);
+    }
+    rapid([to[0], to[1], link_z]);
     let from = to[2] + s.plunge_from;
     if from < link_z {
-        out.moves.push(mv(MoveKind::Rapid, [to[0], to[1], from], 0.0));
+        rapid([to[0], to[1], from]);
     }
     out.moves.push(mv(MoveKind::Linear, to, s.plunge_feed));
     Ok(())
@@ -301,7 +335,11 @@ pub(crate) fn held(part: &dyn Surface, flutes: &Stack, points: &[[f64; 3]], s: &
     for &p in points {
         let d = part.drop(flutes, p[0], p[1], 0.5 * s.tolerance, stop)?;
         let lift = p[2] - d.z.map_or(s.floor, |z| z.max(s.floor));
-        if lift > s.tolerance && worst.is_none_or(|w| lift > w.1) {
+        // With faces picked, only what keeps the flutes off one of them is theirs to name.
+        if lift > s.tolerance
+            && worst.is_none_or(|w| lift > w.1)
+            && crate::picked::on_picked(part, flutes, [p[0], p[1], p[2] - lift], s.tolerance, stop)?
+        {
             worst = Some((p, lift));
         }
     }

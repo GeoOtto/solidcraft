@@ -1305,6 +1305,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         imported: None,
         fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
         fixtures_ignored: r.fixtures_ignored,
+        speed_up_light_cuts: r.speed_up_light_cuts.unwrap_or(true),
     };
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
@@ -1336,7 +1337,10 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         op.name = check_name(CMD, name)?;
     }
     if let Some(t) = &r.tool {
-        s.doc.manufacture.tool(t).ok_or_else(|| bad(CMD, format!("no tool {t:?} in the program")))?;
+        let new = s.doc.manufacture.tool(t).ok_or_else(|| bad(CMD, format!("no tool {t:?} in the program")))?;
+        if let Some(old) = s.doc.manufacture.tool(&op.tool) {
+            op.kind.tool_diameter_changed(old.diameter, new.diameter);
+        }
         op.tool = t.clone();
     }
     if let Some(v) = &r.kind {
@@ -1380,6 +1384,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = r.fixtures_ignored {
         op.fixtures_ignored = v;
+    }
+    if let Some(v) = r.speed_up_light_cuts {
+        op.speed_up_light_cuts = v;
     }
     if !r.clear_import_gaps.is_empty() {
         let imported =
@@ -1538,12 +1545,23 @@ fn add_tools(cmd: &str, s: &mut Session, values: Vec<Value>) -> Result<Value> {
     let added = tools.len() - replaced;
     let m = manufacture(s);
     for t in tools {
-        match m.tools.iter_mut().find(|x| x.id == t.id) {
-            Some(slot) => *slot = t,
-            None => m.tools.push(t),
+        if let Some(t) = replace_tool(m, t) {
+            m.tools.push(t);
         }
     }
     Ok(json!({ "added": added, "replaced": replaced }))
+}
+
+/// Puts `t` in place of the job's tool with its id, and what its operations hold as lengths
+/// worked out from the tool's diameter follows it. Handed back when the job has no such tool.
+pub(super) fn replace_tool(m: &mut Manufacture, t: Tool) -> Option<Tool> {
+    let Some(slot) = m.tools.iter_mut().find(|x| x.id == t.id) else { return Some(t) };
+    let (id, new) = (t.id.clone(), t.diameter);
+    let old = std::mem::replace(slot, t).diameter;
+    for op in m.setups.iter_mut().flat_map(|su| &mut su.operations).filter(|o| o.tool == id) {
+        op.kind.tool_diameter_changed(old, new);
+    }
+    None
 }
 
 fn tool_remove(s: &mut Session, p: &Value) -> Result<Value> {
