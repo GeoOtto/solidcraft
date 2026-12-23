@@ -57,9 +57,9 @@ mod logger;
 mod oracle;
 mod plugin;
 mod preview;
+mod print_callouts;
 mod profiling;
 mod recipe;
-mod print_callouts;
 mod reference_print;
 mod render;
 // The STEP oracle's mesh comparisons, used by it alone.

@@ -2886,6 +2886,7 @@ pub(crate) fn replace_provisional(app: &mut SolveApp, session: Session) -> bool 
 pub(crate) fn replace_provisional_behind(app: &mut SolveApp, tab: u64, mut session: Session) -> bool {
     let Some(index) = app.docs.provisional_behind(tab) else { return false };
     let Some(slot) = app.docs.slots.get_mut(index).and_then(Option::as_mut) else { return false };
+    crate::fork_options::opened(&mut session);
     if session.plugin_state.publish_user_settings().is_err() {
         return false;
     }
@@ -2899,6 +2900,7 @@ pub(crate) fn replace_provisional_behind(app: &mut SolveApp, tab: u64, mut sessi
 /// `session` in place of the active design (`fresh`: a design of its own, framed, in a tab
 /// numbered anew; otherwise the same design, its tab, views and camera kept).
 fn take_in_active(app: &mut SolveApp, mut session: Session, fresh: bool) -> bool {
+    crate::fork_options::opened(&mut session);
     if let Err(error) = session.plugin_state.publish_user_settings() {
         app.set_status(error.to_string(), true);
         return false;
@@ -3012,6 +3014,7 @@ pub(crate) fn run_in_new_tab(app: &mut SolveApp, id: &str, params: Value) -> Res
             crate::prefs::apply_new_design_to_session(&mut slot.session, personal_materials, preferences);
             let mut reply = slot.session.execute(id, &params).map_err(|e| e.to_string())?;
             if id == "doc.open" {
+                crate::fork_options::opened(&mut slot.session);
                 home_when_shown(slot, ui.up_axis);
             }
             if id == "file.new"

@@ -215,12 +215,38 @@ fn a_pocket_starts_at_its_centre_at_the_measuring_height() {
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &walls, &pocketed(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 40.0 });
-    // 26 mm wide is under 2r + 2Q = 26.32: too narrow, left out.
+    // 6 mm wide is under 2r + WALL_MARGIN = 7: too narrow, left out. (The overtravel runs into
+    // the material, so it does not count: 26 mm, under 2r + 2Q, is measured.)
     let narrow =
-        [target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0))];
+        [target("a", side(ProbeAxis::X, 1.0, 37.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 43.0, (10.0, 40.0), -15.0, 0.0))];
+    let (moves, findings) = probe(
+        &K,
+        &settings(ProbeKind::PocketX),
+        &[
+            target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)),
+            target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0)),
+        ],
+        &[],
+        &ball(),
+        SAFE,
+    )
+    .unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 26.0 });
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &narrow, &[], &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("a, b".to_string(), ProbeLeftOut::TooNarrow)]);
+    // 7.5 mm wide: 1.5 mm to spare, under TIGHT_ROOM: probed, with a note to check the first run.
+    let tight = [
+        target("a", side(ProbeAxis::X, 1.0, 36.25, (10.0, 40.0), -15.0, 0.0)),
+        target("b", side(ProbeAxis::X, -1.0, 43.75, (10.0, 40.0), -15.0, 0.0)),
+    ];
+    let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &tight, &[], &ball(), SAFE).unwrap();
+    assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 7.5 });
+    assert!(
+        matches!(&findings[..], [f] if matches!(&f.kind, FindingKind::Note { text, lengths } if text == solidcraft_cam_toolpath::probe::TIGHT_NOTE && (lengths[0] - 1.5).abs() < 1e-9)),
+        "{findings:?}"
+    );
     // 6 mm deep: the tip at -7 would be below the floor at -6, so the wall is too short.
     let shallow =
         [target("a", side(ProbeAxis::X, 1.0, 20.0, (10.0, 40.0), -6.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 60.0, (10.0, 40.0), -6.0, 0.0))];

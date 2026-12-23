@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Simulate</title>
+  <path d="M5 21.32L32 36.91L32 50.27L5 34.68Z" fill="#b8c3cf"/>
+  <path d="M59 21.32L32 36.91L32 50.27L59 34.68Z" fill="#8e9faf"/>
+  <path d="M32 5.73L59 21.32L32 36.91L5 21.32Z" fill="#e2e8ef"/>
+  <path d="M32 5.73L59 21.32L59 34.68L32 50.27L5 34.68L5 21.32Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 21.32L32 36.91L59 21.32" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 36.91L32 50.27" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <defs><clipPath id="ccam_simulate"><path d="M32 10.18L45.5 17.98L32 25.77L18.5 17.98Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#ccam_simulate)">
+  <path d="M32 17.98L45.5 25.77L32 33.57L18.5 25.77Z" fill="#b9ddf8"/>
+  <path d="M32 10.18L18.5 17.98L18.5 25.77L32 17.98Z" fill="#8e9faf"/>
+  <path d="M32 10.18L45.5 17.98L45.5 25.77L32 17.98Z" fill="#b8c3cf"/>
+  <path d="M18.5 25.77L32 17.98L45.5 25.77" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 10.18L32 17.98" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <path d="M32 10.18L45.5 17.98L32 25.77L18.5 17.98Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37 36.34L37 58.34L57 47.34Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37 36.34L37 58.34L57 47.34Z" fill="#236ead" stroke="#236ead" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
