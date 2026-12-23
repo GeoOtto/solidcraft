@@ -444,10 +444,7 @@ fn make_3d(
     // by default by the setup's avoid distances).
     let link_z = match fixtures {
         // Those the operation ignores too: its cuts are not kept off them, its links go over them.
-        Some(f) => {
-            let over = |f, z| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, z);
-            f.ignored().map_or(over(f, link_z), |i| over(i, over(f, link_z)))
-        }
+        Some(f) => solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, link_z),
         None => link_z,
     };
     clock.lap("link height (over stock and fixtures)");
@@ -491,9 +488,10 @@ fn make_3d(
                 .then(|| FindingKind::note(solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE, &[*optimal_load, most]));
             // (A load typed as exactly the most can come out a rounding past it.)
             let ae = if optimal_load.is_finite() && *optimal_load > most && cutter.radius > 0.0 { most } else { *optimal_load };
-            // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`).
-            let over = fixtures.and_then(|f| f.top().filter(|t| t.is_finite()).map(|t| t + f.avoid().axial));
-            let retract_height = over.map_or(passes.retract_height, |o| passes.retract_height.max(o));
+            // Over the fixtures by the axial avoid distance (as 2.5D's `KeepOut::lift`), those the
+            // operation ignores included.
+            let retract_height =
+                fixtures.map_or(passes.retract_height, |f| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, passes.retract_height));
             let clearance_height = passes.clearance_height.max(retract_height);
             let s = Rough3d {
                 top: passes.top,
@@ -1632,13 +1630,29 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             // goes down to over that floor and the rest is fed at the start itself: beside a boss
             // the feed never starts over the boss's top (Bill's run, 2026-12-23).
             let over = start_over(to, floor);
+            let ahead = src.get(i + 1..).unwrap_or(&[]);
+            let column = |p: [f64; 3]| {
+                clear_column(tops, p, over, ahead, radius, clearance).or_else(|| column_beside(tops, p, over, radius, clearance)).map(|c| (p, c))
+            };
+            // A low hop can end too low over a face beside the step to go across to the column:
+            // it goes up over that face first, where that is quicker than feeding all the way
+            // down through air (the engine's test of a finish from the side, 2026-12-23: .52 in
+            // at the plunge feed at every pass).
+            let from_higher = || {
+                let round = coming_down(radius, clearance).beside(BESIDE[BESIDE.len() - 1].min(0.5 * radius));
+                let high = floor_over(tops.near_whole(to[0], to[1], round), clearance) + OVER_FLOOR;
+                let quicker = 2.0 * hop::move_time(high - p[2], hop::LIFT_RAPID) < (p[2] - over[2]) / plunge_feed;
+                if high.is_finite() && high > p[2] && quicker { column([p[0], p[1], high]) } else { None }
+            };
             if over[2] < whole.min(p[2])
                 && from.is_some()
-                && let Some((q, back)) = clear_column(tops, p, over, src.get(i + 1..).unwrap_or(&[]), radius, clearance)
-                    .or_else(|| column_beside(tops, p, over, radius, clearance))
+                && let Some((cross, (q, back))) = column(p).or_else(from_higher)
             {
                 fed.changed += 1;
-                out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
+                if cross[2] > p[2] {
+                    out.push(Move { to: cross, ..m.clone() });
+                }
+                out.push(Move { to: [q[0], q[1], cross[2]], ..m.clone() });
                 out.push(Move { to: [q[0], q[1], over[2]], ..m.clone() });
                 out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed, role: MoveRole::LeadIn, ..m.clone() }));
                 if over[2] > to[2] {
