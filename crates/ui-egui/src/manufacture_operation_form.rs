@@ -1755,7 +1755,6 @@ impl OperationForm {
     /// 2026-12-17): a contour's stepdown is the full depth (one pass) unless the tool gives one, a
     /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
     /// person typed in stays; one still holding the driven value follows its source.
-    #[cfg(test)]
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
     }
