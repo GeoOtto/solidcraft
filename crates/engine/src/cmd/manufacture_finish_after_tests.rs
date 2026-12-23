@@ -179,7 +179,9 @@ fn an_edited_a_tabbed_or_a_suppressed_finish_is_not_counted_on() {
     run(&mut s, "cam.operation.update", json!({"operation": last, "suppressed": true}));
     assert_eq!(offered(&s), 0);
     run(&mut s, "cam.operation.update", json!({"operation": last, "suppressed": false}));
-    let edits = |s: &mut Session, edits: Value| s.doc.manufacture.setups[0].operations[1].edits = serde_json::from_value(edits).unwrap();
+    let edits = |s: &mut Session, edits: Value| {
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[1].edits = serde_json::from_value(edits).unwrap();
+    };
     let trim = |on: bool| json!([{"id": "e1", "on": on, "edit": "trim", "boundary": {"boundary": "geometry", "refs": [floor]}, "keep": "inside"}]);
     edits(&mut s, trim(true));
     assert_eq!(offered(&s), 0);
