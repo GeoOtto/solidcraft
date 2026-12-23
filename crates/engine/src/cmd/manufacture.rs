@@ -12,6 +12,7 @@ use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffs
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -356,7 +357,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
         }
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
-        match solidcraft_kernel::face_surface(&b.body, i) {
+        match true_shape::direction_surface(&b.body, i).map_err(|e| bad(cmd, format!("{field}: face {name:?}: {e}")))? {
             Some(solidcraft_kernel::FaceSurface::Plane { normal, point })
                 if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 =>
             {

@@ -15,6 +15,7 @@ use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
 
+use super::manufacture_true_shape as true_shape;
 use super::manufacture_toolpath::{self, format_geometry_ref};
 
 /// How far exported geometry may be from the design's and still be the same, mm (0.0005 in).
@@ -368,7 +369,7 @@ fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole) -> Option<(Strin
         let Some(b) = st.body(name) else { continue };
         let names = solidcraft_doc::naming::face_names(b);
         for f in 0..b.body.face_count() {
-            let Some(FaceSurface::Cylinder { origin, axis, radius }) = solidcraft_kernel::face_surface(&b.body, f) else { continue };
+            let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, f) else { continue };
             let axis = of(axis.vec());
             if dot(axis, h.axis).abs() < 1.0 - 1e-9 {
                 continue;
