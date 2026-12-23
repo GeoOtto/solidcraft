@@ -315,6 +315,12 @@ pub struct OperationCreateParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer (the path allows for the tool, no G41/G42), wear (G41/G42,
+    /// D holds the difference from the tool's size), inverse_wear, or control (G41/G42 on the
+    /// part's edge, D holds the tool's size). Computer when left out.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     /// What to cut, in the CAM model's form, for example
     /// `{"kind": "three_axis", "strategy": "face", "passes": {...}}`.
     #[schemars(with = "Value")]
@@ -352,6 +358,10 @@ pub struct OperationUpdateParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer, wear, inverse_wear or control. Left out: kept.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub kind: Option<Value>,

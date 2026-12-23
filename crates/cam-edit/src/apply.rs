@@ -151,7 +151,7 @@ fn new_runs(old: &[Move], new: &[Move]) -> Vec<std::ops::Range<usize>> {
             }
             _ => true,
         };
-        if fresh && !matches!(m.kind, MoveKind::Section { .. }) {
+        if fresh && !m.kind.is_marker() {
             match runs.last_mut() {
                 Some(r) if r.end == i => r.end = i + 1,
                 _ => runs.push(i..i + 1),
@@ -744,7 +744,7 @@ fn write(s: &Split, ctx: &Context) -> Vec<Move> {
             }
             for m in &p.link {
                 o.moves.push(m.clone());
-                if !matches!(m.kind, MoveKind::Section { .. }) {
+                if !m.kind.is_marker() {
                     o.pos = Some(m.to);
                 }
             }
@@ -808,7 +808,7 @@ fn link_into(o: &mut Out, s: &Split, k: usize, prev: Option<&Pass>, ctx: &Contex
         }
     }
     // Sections that rode with the old link stay ahead of the pass.
-    for m in p.link.iter().filter(|m| matches!(m.kind, MoveKind::Section { .. })) {
+    for m in p.link.iter().filter(|m| m.kind.is_marker()) {
         o.item(&Item::Section(m.clone()));
     }
     if p.own_entry || matches!(first, Item::Whole { .. }) {
@@ -854,7 +854,7 @@ fn level_cut_along(moves: &[Move], z: f64, path: &[Seg]) -> bool {
                 _ => {}
             }
         }
-        if !matches!(m.kind, MoveKind::Section { .. }) {
+        if !m.kind.is_marker() {
             at = Some(m.to);
         }
     }
