@@ -113,8 +113,7 @@ impl PlaybackJob {
     /// # Errors
     /// As [`PlaybackJob::build`].
     pub fn open(self, stop: &AtomicBool) -> Result<Player, String> {
-        let cancel = || stop.load(Ordering::Relaxed);
-        let (playback, mut notes, tenon) = self.plan(None, &cancel)?;
+        let (playback, mut notes, tenon) = self.plan(None, stop)?;
         let s = &self.session;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
@@ -136,12 +135,13 @@ impl PlaybackJob {
 
     /// The setup's playback on a grid of `cell` (`None`: cam-sim's own pick), not yet cut, with
     /// the notes of reading the setup and its blank's tenon.
-    fn plan(&self, cell: Option<f64>, cancel: &dyn Fn() -> bool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>), String> {
+    fn plan(&self, cell: Option<f64>, stop: &AtomicBool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>), String> {
+        let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
-        let gathered = gather(s, &st, si, None, Toolpaths::Made, &cancel)?;
+        let gathered = gather(s, &st, si, None, Toolpaths::Made(stop), &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
@@ -281,7 +281,7 @@ impl Player {
                     let (nx, ny) = end.dexels.dims();
                     let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
                     let cell = (used * 2.0).max(fits);
-                    let (coarser, _, _) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), &cancel)?;
+                    let (coarser, _, _) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), stop)?;
                     *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(coarser);
                 }
                 Err(e) => return Err(e.to_string()),

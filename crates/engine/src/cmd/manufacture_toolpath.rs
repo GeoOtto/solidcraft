@@ -3352,6 +3352,16 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
     toolpath_with(s, st, op_id, Stop::NEVER)
 }
 
+/// [`toolpath_of`], stopping when `stop` is set.
+pub(crate) fn toolpath_until(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: &AtomicBool,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    toolpath_with(s, st, op_id, Stop::on(stop))
+}
+
 /// How often the kernel is told of a stop ([`kernel_hears`]).
 #[cfg(not(target_arch = "wasm32"))]
 const KERNEL_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
