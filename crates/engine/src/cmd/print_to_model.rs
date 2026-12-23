@@ -43,7 +43,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
 pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
-    let (list, sizes) = feature_list(s, p, CMD)?;
+    let (list, sizes, units_from) = feature_list(s, p, CMD)?;
     let key = PrintKey::of(&list);
 
     // The print's record: the same part, revision and file contents as one put on before. The
@@ -275,7 +275,8 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
-    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units) };
+    let record =
+        PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units), units_from };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
         Some(i) => prints[i] = record,

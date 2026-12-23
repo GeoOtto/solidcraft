@@ -111,6 +111,8 @@ thread_local! {
     /// file, and the worker's answer.
     #[cfg(not(target_arch = "wasm32"))]
     static READING: RefCell<Option<(String, Option<String>, std::sync::mpsc::Receiver<Result<(), String>>)>> = const { RefCell::new(None) };
+    /// The unit a person asked the print being read to be read in (its PDF, `in` or `mm`).
+    static READ_IN: RefCell<Option<(String, &'static str)>> = const { RefCell::new(None) };
     /// A tagged copy being written on a worker: its file, how many tags it has and how many were
     /// left out.
     #[cfg(not(target_arch = "wasm32"))]
@@ -237,6 +239,14 @@ fn start_read(app: &mut SolveApp, path: String, spans: Option<String>) {
         }
     }
     read_print(app, &path, spans.as_deref());
+}
+
+/// Reads a print in the unit a person picked.
+fn read_in(app: &mut SolveApp, path: String, units: &'static str) {
+    if !reading() {
+        READ_IN.with(|r| *r.borrow_mut() = Some((path.clone(), units)));
+        start_read(app, path, None);
+    }
 }
 
 /// Whether a print is being read on the worker.
@@ -488,6 +498,11 @@ enum Ask {
     ZeroMove {
         plane: u64,
     },
+    /// "Read in mm" or "Read in inches": the print again, in that unit.
+    ReadIn {
+        plane: u64,
+        units: &'static str,
+    },
     /// "Tagged copy": the print's PDF (asked for when not known), then where the copy goes.
     TaggedCopy {
         plane: u64,
@@ -608,6 +623,18 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
                     });
                 }
             });
+            return;
+        }
+        Ask::ReadIn { plane, units } => {
+            let document = app.session.document_id.clone();
+            match PDFS.with(|c| c.borrow().get(&(document, plane)).cloned()) {
+                Some(pdf) => read_in(app, pdf, units),
+                None => app.pick_file(tr!("ui.print_rows.read"), &["pdf"], move |app, path| {
+                    if let Some(path) = path {
+                        read_in(app, path, units);
+                    }
+                }),
+            }
             return;
         }
         Ask::TaggedCopy { plane } => {
@@ -829,6 +856,9 @@ fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) {
     let mut params = json!({ "path": path });
     if let Some(spans) = spans {
         params["scan_spans"] = json!(spans);
+    }
+    if let Some((_, units)) = READ_IN.with(|r| r.borrow_mut().take()).filter(|(of, _)| of == path) {
+        params["units"] = json!(units);
     }
     match app.run(READ, params) {
         Err(e) => app.set_status(e, true),
