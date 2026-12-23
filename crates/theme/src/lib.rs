@@ -2275,6 +2275,20 @@ mod tests {
         }
     }
 
+    /// George, 2026-12-23: "i think the light blue is too light for toolpaths".
+    #[test]
+    fn cutting_moves_are_a_deep_blue_in_both_themes() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            let cut = t.toolpath_moves[0];
+            let [r, g, b, _] = cut.to_array();
+            assert!(b >= 200 && r <= 40 && g <= 110, "{cut:?}");
+            // Reads on the view behind the part and apart from a selected body.
+            for (other, least) in [(t.viewport_top, 2.5), (t.viewport_bottom, 2.5), (t.body_selected, 1.8)] {
+                assert!(contrast_ratio(cut, other) >= least, "{cut:?} on {other:?}: {}", contrast_ratio(cut, other));
+            }
+        }
+    }
+
     #[test]
     fn tab_accents_hold_wcag_small_text_contrast_in_both_themes() {
         for (dark, t) in [(false, super::Tokens::light()), (true, super::Tokens::dark())] {
