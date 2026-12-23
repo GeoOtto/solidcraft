@@ -244,23 +244,47 @@ pub(super) fn face_corners(body: &solidcraft_kernel::Body, face: usize) -> Vec<[
     corners
 }
 
+/// The edges round `face`, by number.
+fn edges_of(body: &solidcraft_kernel::Body, face: usize) -> Vec<u32> {
+    let loops = body.topology().face_loops(face).unwrap_or_default().into_iter();
+    loops
+        .flat_map(|l| match l {
+            solidcraft_kernel::topology::TopoLoop::Edges(edges) => edges.iter().map(|(e, _)| *e).collect(),
+            solidcraft_kernel::topology::TopoLoop::Vertex(_) => Vec::new(),
+        })
+        .collect()
+}
+
+/// Whether the round face `face` is one of a hole or stud: with the other faces of its round, it
+/// goes all the way round ([`edit::goes_round`]).
+pub(super) fn is_hole(body: &solidcraft_kernel::Body, face: usize) -> bool {
+    let round = |f: usize| match solidcraft_kernel::face_surface(body, f) {
+        Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => Some((HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius)),
+        _ => None,
+    };
+    let Some((hole, radius)) = round(face) else { return false };
+    let same = |f: usize| round(f).is_some_and(|(h, r)| edit::same_round((&hole, radius), (&h, r)));
+    let mut edges: Vec<u32> = (0..body.face_count()).filter(|f| same(*f)).flat_map(|f| edges_of(body, f)).collect();
+    edges.sort_unstable();
+    // An edge met twice is between two of them, or one face's own seam.
+    let outer = edges.chunk_by(|a, b| a == b).filter(|c| c.len() == 1).flatten();
+    let topo = body.topology();
+    let ends: Option<Vec<[[f64; 3]; 2]>> = outer
+        .map(|e| {
+            let [a, b] = topo.edge_vertices(*e as usize)?;
+            Some([arr(body.vertex_point(a as usize)?), arr(body.vertex_point(b as usize)?)])
+        })
+        .collect();
+    ends.is_some_and(|ends| edit::goes_round(&hole, &ends))
+}
+
 /// The round face the click at `on`, looking along `seen`, went down to reach `face`
 /// ([`edit::went_down_hole`]), of those that share an edge with it.
 pub(super) fn hole_down_to(body: &solidcraft_kernel::Body, face: usize, on: [f64; 3], seen: [f64; 3]) -> Option<usize> {
-    let topo = body.topology();
-    let edges = |f: usize| -> Vec<u32> {
-        let loops = topo.face_loops(f).unwrap_or_default().into_iter();
-        loops
-            .flat_map(|l| match l {
-                solidcraft_kernel::topology::TopoLoop::Edges(edges) => edges.iter().map(|(e, _)| *e).collect(),
-                solidcraft_kernel::topology::TopoLoop::Vertex(_) => Vec::new(),
-            })
-            .collect()
-    };
-    let rim = edges(face);
-    (0..body.face_count()).filter(|f| *f != face && edges(*f).iter().any(|e| rim.contains(e))).find(|f| match solidcraft_kernel::face_surface(body, *f) {
+    let rim = edges_of(body, face);
+    (0..body.face_count()).filter(|f| *f != face && edges_of(body, *f).iter().any(|e| rim.contains(e))).find(|f| match solidcraft_kernel::face_surface(body, *f) {
         Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => {
-            edit::went_down_hole(&HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius, &face_corners(body, *f), on, seen)
+            edit::went_down_hole(&HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius, &face_corners(body, *f), on, seen) && is_hole(body, *f)
         }
         _ => false,
     })

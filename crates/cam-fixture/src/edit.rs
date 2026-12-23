@@ -290,6 +290,30 @@ pub fn went_down_hole(hole: &HoleAxis, radius: f64, ends: &[[f64; 3]], on: [f64;
     from.dist(z * up) < radius && low < high && up < (low + high) / 2.0
 }
 
+/// Whether two round faces are of one round: the same axis and radius.
+#[must_use]
+pub fn same_round(a: (&HoleAxis, f64), b: (&HoleAxis, f64)) -> bool {
+    let (Ok(z), Ok(z2)) = (unit(a.0.axis, "axis"), unit(b.0.axis, "axis")) else { return false };
+    let by = v(b.0.origin) - v(a.0.origin);
+    z.cross(z2).len() < 1e-9 && (a.1 - b.1).abs() < 1e-6 && (by - z * by.dot(z)).len() < 1e-6
+}
+
+/// Whether round faces about one axis go all the way round it, as a hole or stud does and a
+/// rounded corner or a slot's end does not. `edges` are the two ends of each edge they share with
+/// other faces: one running along the axis is where the round stops.
+#[must_use]
+pub fn goes_round(hole: &HoleAxis, edges: &[[[f64; 3]; 2]]) -> bool {
+    let Ok(z) = unit(hole.axis, "axis") else { return false };
+    edges.iter().all(|[a, b]| {
+        let by = v(*b) - v(*a);
+        let along = by.dot(z);
+        !(along.abs() > ALONG_TOL && (by - z * along).len() < ALONG_TOL)
+    })
+}
+
+/// How near an edge's ends must be to one line along the axis to run along it, mm.
+const ALONG_TOL: f64 = 1e-4;
+
 /// `frame` moved `by` along its own X and Y.
 #[must_use]
 pub fn moved_on_face(frame: &Frame, by: [f64; 2]) -> Frame {
