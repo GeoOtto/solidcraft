@@ -1,5 +1,6 @@
 {
   "en": {
+    "cmd.cam.fixtures.new_plate": "New Fixture Plate",
     "ui.cam.fix_kind_new_plate": "New plate",
     "ui.cam.fix_plate_across": "Pull studs across",
     "ui.cam.fix_plate_along": "Pull studs along",
@@ -12,6 +13,7 @@
     "ui.cam.fix_plate_width": "Width"
   },
   "ar": {
+    "cmd.cam.fixtures.new_plate": "لوحة تثبيت جديدة",
     "ui.cam.fix_kind_new_plate": "لوح جديد",
     "ui.cam.fix_plate_across": "مسامير السحب بالعرض",
     "ui.cam.fix_plate_along": "مسامير السحب بالطول",
@@ -24,6 +26,7 @@
     "ui.cam.fix_plate_width": "العرض"
   },
   "de": {
+    "cmd.cam.fixtures.new_plate": "Neue Spannplatte",
     "ui.cam.fix_kind_new_plate": "Neue Platte",
     "ui.cam.fix_plate_across": "Spannbolzen quer",
     "ui.cam.fix_plate_along": "Spannbolzen längs",
@@ -36,6 +39,7 @@
     "ui.cam.fix_plate_width": "Breite"
   },
   "he": {
+    "cmd.cam.fixtures.new_plate": "פלטת קיבוע חדשה",
     "ui.cam.fix_kind_new_plate": "פלטה חדשה",
     "ui.cam.fix_plate_across": "פיני משיכה לרוחב",
     "ui.cam.fix_plate_along": "פיני משיכה לאורך",
@@ -48,6 +52,7 @@
     "ui.cam.fix_plate_width": "רוחב"
   },
   "ja": {
+    "cmd.cam.fixtures.new_plate": "新しい治具プレート",
     "ui.cam.fix_kind_new_plate": "新しいプレート",
     "ui.cam.fix_plate_across": "プルスタッド数（幅方向）",
     "ui.cam.fix_plate_along": "プルスタッド数（長さ方向）",
@@ -60,6 +65,7 @@
     "ui.cam.fix_plate_width": "幅"
   },
   "ko": {
+    "cmd.cam.fixtures.new_plate": "새 고정구 플레이트",
     "ui.cam.fix_kind_new_plate": "새 플레이트",
     "ui.cam.fix_plate_across": "풀 스터드 수(너비 방향)",
     "ui.cam.fix_plate_along": "풀 스터드 수(길이 방향)",
@@ -72,6 +78,7 @@
     "ui.cam.fix_plate_width": "너비"
   },
   "vi": {
+    "cmd.cam.fixtures.new_plate": "Tấm đồ gá mới",
     "ui.cam.fix_kind_new_plate": "Tấm mới",
     "ui.cam.fix_plate_across": "Chốt kéo theo chiều rộng",
     "ui.cam.fix_plate_along": "Chốt kéo theo chiều dài",
@@ -84,6 +91,7 @@
     "ui.cam.fix_plate_width": "Chiều rộng"
   },
   "zh": {
+    "cmd.cam.fixtures.new_plate": "新建夹具板",
     "ui.cam.fix_kind_new_plate": "新建板",
     "ui.cam.fix_plate_across": "拉钉数（宽度方向）",
     "ui.cam.fix_plate_along": "拉钉数（长度方向）",
