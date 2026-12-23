@@ -760,7 +760,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let busy = app.manufacture_actions.running.is_some();
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
-        let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations))
+        let mut simulate_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.simulate"), "cam_simulate", has_operations, false)
             .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
         crate::scenario::publish_target("cam:simulate", simulate_button.rect);
         if let Some(why) = &pick_first {
@@ -771,7 +771,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         {
             simulate(app, ui.ctx(), id);
         }
-        let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
+        let mut post_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.post"), "cam_post", has_operations && !busy, false);
         if let Some(why) = &pick_first {
             post_button = post_button.on_disabled_hover_text(why.to_string());
         }

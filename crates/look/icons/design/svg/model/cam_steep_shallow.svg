@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Steep and shallow</title>
+  <path d="M5 32.47L32 48.05L32 52.21L5 36.62Z" fill="#b8c3cf"/>
+  <path d="M59 32.47L32 48.05L32 52.21L59 36.62Z" fill="#8e9faf"/>
+  <path d="M32 16.88L59 32.47L32 48.05L5 32.47Z" fill="#e2e8ef"/>
+  <path d="M32 16.88L59 32.47L59 36.62L32 52.21L5 36.62L5 32.47Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 32.47L32 48.05L59 32.47" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 48.05L32 52.21" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M16.73 32.47A15.27 20.68 0 0 1 47.27 32.47A15.27 8.82 0 0 1 16.73 32.47Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M42.53 34.39L41.77 34.8L40.96 35.18L40.11 35.52L39.22 35.83L38.29 36.1L37.34 36.34L36.35 36.53L35.35 36.69L34.33 36.8L33.3 36.87L32.26 36.91L31.22 36.9L30.19 36.84L29.16 36.75L28.15 36.61L27.15 36.44L26.18 36.22L25.24 35.97L24.33 35.68L23.46 35.35L22.63 34.99L21.84 34.6L21.11 34.17L20.43 33.72L19.8 33.24L19.24 32.74L18.73 32.21L18.29 31.67L17.92 31.11L17.62 30.53L17.38 29.95L17.22 29.36L17.13 28.76L17.11 28.16L17.17 27.56" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M46.87 27.86L46.89 28.46L46.83 29.06L46.71 29.65L46.51 30.24L46.24 30.82L45.9 31.39L45.5 31.94L45.02 32.48L44.49 32.99L43.89 33.48L43.24 33.95L42.53 34.39" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M41.35 28.51L40.68 28.88L39.96 29.21L39.2 29.52L38.41 29.79L37.59 30.03L36.74 30.24L35.87 30.42L34.98 30.55L34.07 30.66L33.15 30.72L32.23 30.75L31.31 30.74L30.39 30.69L29.48 30.61L28.58 30.49L27.69 30.33L26.83 30.14L25.99 29.92L25.19 29.66L24.41 29.37L23.68 29.05L22.98 28.7L22.33 28.32L21.72 27.92L21.16 27.49L20.66 27.05L20.21 26.58L19.82 26.1L19.49 25.6L19.22 25.09L19.02 24.57L18.87 24.04L18.79 23.51L18.77 22.98L18.82 22.45L18.94 21.92L19.11 21.4" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M44.98 21.66L45.13 22.18L45.21 22.71L45.23 23.25L45.18 23.78L45.06 24.31L44.89 24.83L44.65 25.35L44.35 25.85L43.99 26.34L43.57 26.82L43.09 27.27L42.56 27.71L41.98 28.12L41.35 28.51" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M21.44 18.96A10.56 6.1 0 1 0 42.56 18.96A10.56 6.1 0 1 0 21.44 18.96Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <defs><clipPath id="ccam_steep_shallow"><path d="M21.44 18.96A10.56 6.1 0 1 0 42.56 18.96A10.56 6.1 0 1 0 21.44 18.96Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#ccam_steep_shallow)">
+  <path d="M28.27 12.49L43.2 21.11" fill="none" stroke="#236ead" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M24.53 14.64L39.47 23.27" fill="none" stroke="#236ead" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20.8 16.8L35.73 25.43" fill="none" stroke="#236ead" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <path d="M21.44 18.96A10.56 6.1 0 1 0 42.56 18.96A10.56 6.1 0 1 0 21.44 18.96Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
