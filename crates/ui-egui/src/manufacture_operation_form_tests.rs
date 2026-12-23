@@ -512,9 +512,9 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     form.bottom = "12 mm".into();
     let (id, params) = form.command(&app.session.doc).unwrap();
     assert!(params["kind"]["passes"]["ramp_angle"].is_null());
-    assert_eq!(params["kind"]["passes"]["stepdown"], 9.0, "21 mm down to 12 mm in one pass");
+    assert_eq!(params["kind"]["passes"]["stepdown"], 0.0, "left alone: Generate works the passes out");
     form.stepdown = "0".into();
-    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
+    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 0.0);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p2 = program(&mut app);
     let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
@@ -531,6 +531,48 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
     assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
+}
+
+/// George, 2026-12-23: a stepdown never opens deeper than the flutes. A contour left alone shows
+/// the even passes and is saved as 0 for Generate to work out; one typed, or saved past the
+/// flutes, stays as it is.
+#[test]
+fn a_stepdown_left_alone_is_held_to_the_flutes() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(4.0);
+    short["shoulder_length"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    form.bottom = "12 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "3 mm", "9 mm deep on 4 mm of flute: three passes");
+    let saved = |form: &OperationForm, doc: &Document| form.command(doc).unwrap().1["kind"]["passes"]["stepdown"].as_f64().unwrap();
+    assert_eq!(saved(&form, doc), 0.0);
+    form.bottom = "17 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "4 mm", "exactly the flutes: one pass");
+    form.bottom = "12 mm".into();
+    form.stepdown = "9 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(saved(&form, doc), 9.0, "typed past the flutes: kept");
+    let (id, params) = form.command(doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut back = OperationForm::edit(doc, &p, &op).unwrap();
+    back.drive_defaults(doc);
+    assert_eq!((back.stepdown.as_str(), saved(&back, doc)), ("9 mm", 9.0), "saved past the flutes: kept");
+    for strategy in [StrategyChoice::Pocket, StrategyChoice::Adaptive, StrategyChoice::Face, StrategyChoice::Slot] {
+        let form = OperationForm::new(doc, &p, &setup, strategy);
+        assert_eq!(form.stepdown, "4 mm", "{strategy:?}: half the tool is 5 mm");
+    }
 }
 
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
@@ -699,18 +741,24 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     probe["id"] = json!("lib-probe");
     probe["number"] = json!(40);
     probe["kind"] = json!("probe");
-    form.library = Some(("K".into(), vec![drill, same, probe]));
+    form.library = crate::manufacture_tool_shelf::Shelf::of("K", &[drill, same, probe]);
+    let offered = |app: &SolveApp, form: &OperationForm| -> Vec<Value> {
+        let job = &app.session.doc.manufacture;
+        let shop = crate::manufacture_tool_choice::offered(&form.library.tools, job, None, StrategyChoice::Drill, |_| true);
+        shop.into_iter().map(|(_, t)| crate::manufacture_tool_picker::linked(&t.record, &t.library)).collect()
+    };
     // The job's em10 is not offered again; a probe is not offered to a drilling.
-    let ids: Vec<String> = library_tools(&p, &form, StrategyChoice::Drill).into_iter().map(|t| t.id).collect();
-    assert_eq!(ids, vec!["lib-dr8".to_string()]);
-    let tool = form.library.as_ref().unwrap().1[0].clone();
+    let mut tools = offered(&app, &form);
+    assert_eq!(tools.iter().map(|t| t["id"].clone()).collect::<Vec<_>>(), [json!("lib-dr8")]);
+    let tool = tools.remove(0);
     take_library_tool(&mut app, &p, &mut form, tool);
     let p2 = program(&mut app);
     let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "lib-dr8").cloned().expect("in the job");
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
     assert_eq!((&added["length_offset"], &added["diameter_offset"]), (&json!(4), &json!(4)), "H and D go with the T number");
     assert_eq!(form.tool, "lib-dr8");
-    assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
+    assert_eq!(added["source"]["library"], "K", "linked to its library, as one added in the Tools panel");
+    assert!(offered(&app, &form).is_empty(), "now a job tool");
 }
 
 #[test]
@@ -2994,8 +3042,7 @@ fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
         run(&mut app, "cam.operation.generate", json!({"operation": op}));
         let t = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
         assert!(!t["findings"].to_string().contains("not round"), "{pick} of {named:?}: {}", t["findings"]);
-        let depths: Vec<f64> =
-            t["moves"].as_array().unwrap().iter().filter_map(|m| m.to_string().contains("\"cycle\"").then(|| find_depth(m))).collect();
+        let depths: Vec<f64> = t["moves"].as_array().unwrap().iter().filter(|m| m.to_string().contains("\"cycle\"")).map(find_depth).collect();
         assert_eq!(depths.len(), 1, "{pick}: {}", t["findings"]);
         assert!((depths[0] - 9.0).abs() < 1e-6, "{depths:?}");
     }

@@ -19,6 +19,7 @@
 
 /// How many times the cutting feed an adaptive's light cuts run at the most.
 pub use solidcraft_cam_toolpath::adaptive::FEED_UP_MAX as LIGHT_CUTS_UP_TO;
+pub use solidcraft_cam_toolpath::flute_passes;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -1985,6 +1986,10 @@ fn lowest_of_several(heights: &[f64]) -> Option<f64> {
     span(heights.iter().copied()).filter(|(lo, hi)| hi - lo >= THIN_SLAB).map(|(lo, _)| lo)
 }
 
+/// The most a section may stand over a chamfer's edges (mm) and be taken as the face they bound,
+/// however loose the body: .004 in.
+const CHAMFER_TOUCH_MOST: f64 = 0.1;
+
 /// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
 /// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
 /// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
@@ -2003,7 +2008,16 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
         levels.truncate(1);
     }
     let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Vec<OwnSection>, String> {
-        let sections = standing_over(frame, b, z, corner)?;
+        let mut sections = standing_over(frame, b, z, corner)?;
+        // A sloped face's box is grown by the body's tolerance, so a countersink's reaches over
+        // the flat top it opens in, and a section read there is the whole top face, all round the
+        // very edges a chamfer follows (George's comparison part 4, 2026-12-23: every chamfer on
+        // that face was left out). What a chamfer's edges bound is no wall over them. Vera's rule
+        // keeps contours as they are, and the cap has a looser body block in red as before.
+        if each {
+            let touch = solidcraft_cam_toolpath::fixtures::PART_TOUCH.max(section_clearance(b).min(CHAMFER_TOUCH_MOST));
+            sections.retain(|s| s.top > z + touch);
+        }
         Ok(sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect())
     };
     let ball = tool.kind == solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
@@ -3483,8 +3497,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// The design revision it was last found current at.
-    checked: Option<u64>,
+    /// The design revision, and the fixture library folder, it was last found current at.
+    checked: Option<(u64, Option<String>)>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
@@ -4010,14 +4024,15 @@ fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
     bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| b.body.same_shape(shape)))
 }
 
-/// Whether `e` still matches the design as it is now (and remembers the answer for this revision).
+/// Whether `e` still matches the design as it is now (and remembers the answer for this revision
+/// and fixture library folder).
 fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
-    if e.checked == Some(s.doc_revision()) {
+    if e.checked.as_ref().is_some_and(|(revision, folder)| *revision == s.doc_revision() && *folder == s.cam_fixture_folder) {
         return true;
     }
     let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
-        e.checked = Some(s.doc_revision());
+        e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone()));
         // Current for the design's own operation (OK saved the draft's values): it is that
         // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
         if !is_draft(s) {
@@ -4462,7 +4477,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             edits,
             raw,
             bodies,
-            checked: Some(s.doc_revision()),
+            checked: Some((s.doc_revision(), s.cam_fixture_folder.clone())),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,

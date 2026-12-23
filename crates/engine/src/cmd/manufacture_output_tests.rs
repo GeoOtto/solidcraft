@@ -873,13 +873,15 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
 #[test]
 fn rapids_down_over_cut_floor_are_said_clear_by_simulate_and_post() {
     // SurfCAM row 18 (2026-12-23): a contour in several depths is entered at rapid down to just
-    // over the depth before, which the stock check must find empty.
+    // over the depth before, which the stock check must find empty. Two passes a depth: with
+    // one, the tool goes round and down between depths and never lifts.
     use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
     let (mut s, setup) = plate();
     let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
     let mut p = passes(20.0, 15.0);
-    (p["stepdown"], p["lead_radius"]) = (json!(1.0), json!(2.0));
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+    (p["stepdown"], p["stepover"], p["lead_radius"]) = (json!(1.0), json!(1.0), json!(2.0));
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside", "stepovers": 2});
+    let op = add_op(&mut s, &setup, kind);
     with_machine(&mut s, &setup);
     run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
@@ -1054,15 +1056,17 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     };
     compensation(&mut s, Compensation::Control);
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
-    assert!(says(&r, "alerts", "no operation was posted, so the programs in the folder were left there"), "{r}");
+    // A program of nothing but LEFT OUT comments is not filed as the proven one.
+    assert_eq!(r["programs"], json!([]), "{r}");
+    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
     let there = files_in(&op);
-    assert!(there.contains(&"102936_OP50-1A.nc".to_string()) && there.contains(&"102936_OP50-1BR1.nc".to_string()), "{there:?}");
-    // With no toolpath at all there is no program either.
+    assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
+    // The same with an operation whose toolpath can't be made.
     compensation(&mut s, Compensation::Computer);
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so the programs in the folder were left there"), "{r}");
+    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
     assert_eq!(files_in(&op), there);
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
@@ -1162,6 +1166,14 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     // finds are the test's Face pass at Z-1 across the part's top).
     assert!(lines.iter().any(|w| w.contains("is not fully checked: fixture vise could not be read") && w.contains("no fixture library folder")), "{r}");
     assert!(!lines.iter().any(|w| w.contains("not checked against the part")), "{r}");
+    // A folder chosen since, with no edit to the design: toolpaths made without the fixture are
+    // out of date at once.
+    let stale = crate::cmd::manufacture_toolpath::out_of_date_operations;
+    assert!(stale(&s).is_empty());
+    s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
+    assert!(!stale(&s).is_empty());
+    s.cam_fixture_folder = None;
+    assert!(stale(&s).is_empty(), "the folder they were made with");
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));

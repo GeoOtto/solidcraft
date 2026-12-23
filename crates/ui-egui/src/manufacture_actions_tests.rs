@@ -193,7 +193,7 @@ fn a_written_program_lists_its_warnings_under_the_posted_line() {
     let o = posted("s", &json!({"program": "a.nc", "sheet": "a.sheet.json", "warnings": warnings}));
     assert_eq!(o.tone, Tone::Warning);
     assert!(o.text.contains("a.nc"), "{}", o.text);
-    assert_eq!(o.notes.len(), 5, "every warning kept; the window shows {SHOWN_NOTES} and counts the rest");
+    assert_eq!(o.notes.len(), 5, "every warning kept");
     assert_eq!(o.notes[0], warnings[0]);
 }
 
@@ -681,4 +681,28 @@ fn a_post_takes_nothing_from_a_check_that_was_stopped_or_failed() {
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_some());
     assert_eq!(found_for_post(&h.app, "s"), None);
+}
+
+#[test]
+fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
+    crate::i18n::install();
+    let hit = |mv: usize| json!({"kind": "gouge", "message": format!("Pocket 1, move {mv}: the tool cuts into the part"), "at": [1.0, 2.0, 3.0], "design_at": [mv, 2.0, 3.0]});
+    let hits: Vec<Value> = (1..=30).map(hit).collect();
+    let worst = "Pocket 1, move 1: the tool cuts into the part (the worst of 30 hits in this operation)";
+    let warnings: Vec<String> = (0..20).map(|i| format!("odd thing {i}")).collect();
+    let o = posted(
+        "s",
+        &json!({"program": "a.nc", "sheet": "a", "part_hits": hits, "alerts": [worst, "the zero is not confirmed"], "warnings": warnings}),
+    );
+    let lines = lines_of(&o, "in");
+    assert_eq!((lines.iter().filter(|l| l.red).count(), lines.len()), (31, 51), "30 hits and the zero, each once");
+    assert_eq!((lines[0].text.as_str(), lines[0].at), (worst, Some([1.0, 2.0, 3.0])), "the operation's line shows its worst hit's place");
+    // Nothing of the list is drawn in the panel: only the count.
+    let mut h = crate::scenario::Harness::new();
+    h.app.manufacture_actions.last = Some(o);
+    let found = found_lines(&h.app, "s");
+    assert_eq!(found.len(), 51);
+    assert!(found_lines(&h.app, "other").is_empty());
+    let (words, red) = crate::manufacture_warnings::summary(&found).unwrap();
+    assert!(red && words.contains("31") && words.contains("20"), "{words}");
 }

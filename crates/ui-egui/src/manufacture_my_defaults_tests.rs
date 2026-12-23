@@ -390,7 +390,11 @@ fn pos([x, y]: [f64; 2]) -> egui::Pos2 {
 }
 
 fn at(h: &Harness, text: &str) -> egui::Pos2 {
-    pos(h.widget(text).unwrap_or_else(|| panic!("`{text}` is on screen")))
+    let shown = || -> Vec<String> {
+        let tree = h.output.accesskit_update.as_ref();
+        tree.into_iter().flat_map(|t| &t.nodes).filter_map(|(_, n)| n.label().or(n.value()).map(str::to_string)).collect()
+    };
+    pos(h.widget(text).unwrap_or_else(|| panic!("`{text}` is on screen: {:?}", shown())))
 }
 
 /// Turn the wheel over the form until the row `text` is well inside it, and say where it is.
@@ -531,12 +535,15 @@ fn pictures_of_the_menu_the_mark_and_the_list() {
 
 /// The whole window as it stands, drawn over at twice the size.
 fn picture(h: &mut Harness, to: &std::path::Path) {
+    // Past a menu's fade.
+    h.frames(30);
     crate::icons::clear_texture_cache(&h.ctx);
-    h.ctx.set_pixels_per_point(2.0);
     let mut textures = std::collections::HashMap::new();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
     for last in [false, false, true] {
-        let mut output = h.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), focused: true, ..Default::default() }, |ui| {
+        let mut input = egui::RawInput { screen_rect: Some(screen), focused: true, ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
+        let mut output = h.ctx.run_ui(input, |ui| {
             h.app.logic(ui.ctx());
             h.app.ui(ui);
         });
@@ -547,6 +554,5 @@ fn picture(h: &mut Harness, to: &std::path::Path) {
             ui_kit::test_raster(&h.ctx, output.shapes, output.pixels_per_point, screen, &textures).save(to).expect("the picture");
         }
     }
-    h.ctx.set_pixels_per_point(1.0);
     h.frames(2);
 }

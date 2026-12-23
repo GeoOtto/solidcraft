@@ -334,7 +334,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
 }
 
 /// Semantic ink for a form's explanatory message.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusTone {
     Dim,
     Warning,

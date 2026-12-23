@@ -100,6 +100,20 @@ fn a_save_keeps_values_a_later_build_added() {
     assert_eq!(write_keeping(&d, None).unwrap(), write(&d).unwrap());
 }
 
+/// A file from a build that still had the facing run past the stock and arc (now the cutter's)
+/// reads with nothing to say and every other value as it was, even with a number there that
+/// build would refuse, and a save leaves both where they were (Verify Vera).
+#[test]
+fn a_file_with_the_old_facing_values_reads_and_saves_as_it_was() {
+    let old = br#"{"format": "solidcraft-shop-defaults/1", "clearance_above": 30.0, "drill_feed_above": 5.0,
+        "face_run_out": 3.0, "face_arc_of_diameter": -1}"#;
+    let r = read(old).unwrap();
+    let kept = ShopDefaults { clearance_above: 30.0, drill_feed_above: 5.0, ..ShopDefaults::default() };
+    assert_eq!(r, Read { defaults: kept.clone(), bad: Vec::new(), newer: false });
+    let v: Value = serde_json::from_str(&write_keeping(&kept, Some(old)).unwrap()).unwrap();
+    assert_eq!((&v["face_run_out"], &v["face_arc_of_diameter"]), (&serde_json::json!(3.0), &serde_json::json!(-1)));
+}
+
 /// A record sent without a field a later build added (a script written before it) gives that
 /// field its built-in value, never a refusal (Verify Vera, on #569).
 #[test]

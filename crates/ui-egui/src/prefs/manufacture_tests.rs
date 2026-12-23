@@ -167,6 +167,10 @@ fn my_defaults_are_listed_changed_and_reset() {
     assert!(crate::scenario::rect_of("prefs:cam_mine:later.box").is_none(), "an unknown one is not listed");
     // Drawing changes nothing.
     assert_eq!(h.app.preferences.cam_my_defaults, kept);
+    reveal(&mut h, "prefs:cam_mine_reset:pocket2d.stepover");
+    let page = crate::scenario::rect_of("prefs:page_body").expect("the page");
+    let button = crate::scenario::rect_of("prefs:cam_mine_reset:pocket2d.stepover").expect("Reset");
+    assert!(page.left() <= button.left() && button.right() <= page.right(), "Reset is on the page: {button:?} in {page:?}");
     press(&mut h, "prefs:cam_mine_reset:pocket2d.stepover");
     assert!(!h.app.preferences.cam_my_defaults.contains_key("pocket2d.stepover"));
     assert_eq!(h.app.preferences.cam_my_defaults.len(), 3, "only that one");

@@ -343,8 +343,12 @@ fn mine_row(ui: &mut egui::Ui, app: &mut SolveApp, group: Group, field: my_defau
                     Some((k, text)) if k == key => text.clone(),
                     _ => my_defaults::words(&app.session.doc, field, &amount),
                 };
-                let reserve = (ui.available_width() - width).max(0.0);
-                let (_, response) = ui_kit::text_field_reserving(ui, &mut text, "", reserve);
+                let (_, response) = ui
+                    .scope(|ui| {
+                        ui.set_max_width(width);
+                        ui_kit::text_field_reserving(ui, &mut text, "", 0.0)
+                    })
+                    .inner;
                 if response.has_focus() {
                     page.editing = Some((key.to_string(), text));
                 } else if page.editing.as_ref().is_some_and(|(k, _)| k == key) {
@@ -362,13 +366,19 @@ fn mine_row(ui: &mut egui::Ui, app: &mut SolveApp, group: Group, field: my_defau
             }
         };
         crate::scenario::publish_target(&format!("prefs:cam_mine:{key}"), value.rect);
-        if !shop.is_empty() {
-            ui_kit::text(ui, &tr!("prefs.manufacture.mine_shop", value = &shop), ui_kit::Text::Inline);
-        }
-        let button = ui_kit::icon_label_button(ui, tr!("prefs.manufacture.mine_reset"), "restore", true, false)
-            .backing_on_hover_text(tr!("prefs.manufacture.mine_reset_help"));
-        crate::scenario::publish_target(&format!("prefs:cam_mine_reset:{key}"), button.rect);
-        reset = button.clicked();
+        // Reset keeps its place at the right; a long shop's value is cut short between the two.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = ui_kit::icon_label_button(ui, tr!("prefs.manufacture.mine_reset"), "restore", true, false)
+                .backing_on_hover_text(tr!("prefs.manufacture.mine_reset_help"));
+            crate::scenario::publish_target(&format!("prefs:cam_mine_reset:{key}"), button.rect);
+            reset = button.clicked();
+            if !shop.is_empty() {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    ui_kit::text(ui, &tr!("prefs.manufacture.mine_shop", value = &shop), ui_kit::Text::Inline);
+                });
+            }
+        });
     });
     if let Some((_, why)) = app.prefs_window.cam_defaults.mine.refused.as_ref().filter(|(k, _)| k == key) {
         ui_kit::settings_inline_note(ui, why);

@@ -1,0 +1,159 @@
+//! The operation form's Tool row: one list with the job's tools, then every tool in the shop's
+//! libraries, the setup's machine's first, and a find box over all of them. Nobody imports a tool
+//! or picks a library before a toolpath; a shop tool joins the job when it is picked (George,
+//! 2026-12-23).
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::manufacture::Manufacture;
+use solidcraft_engine::doc::manufacture::model::{Machine, Tool};
+
+use crate::manufacture_operation_form::{OperationForm, StrategyChoice, tool_label, tools_for};
+use crate::manufacture_tool_shelf::{self as shelf, ShopTool};
+use crate::manufacture_tools::list;
+use crate::ui_kit;
+
+/// The most shop tools listed at once: the find box reaches the rest.
+const LISTED: usize = 80;
+
+/// What was picked in the row.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Picked {
+    /// One of the job's tools, by id.
+    Job(String),
+    /// A shop tool that is not in the job, linked to its library.
+    Shop(Value),
+}
+
+/// The row's list, as typed and shown.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ToolRow {
+    pub(crate) find: String,
+    /// Whether the list was open last frame: the find box takes the keyboard as it opens.
+    open: bool,
+}
+
+/// The shop tools `strategy` may use that are not in the job, with their [`shelf::rank`]: the
+/// setup's machine's first, in each the ones suited to the strategy first, then by T number. A
+/// tool copied to a second library is there once.
+pub(crate) fn offered<'a>(
+    shop: &'a [ShopTool],
+    job: &Manufacture,
+    machine: Option<&Machine>,
+    strategy: StrategyChoice,
+    keep: impl Fn(&Value) -> bool,
+) -> Vec<(u8, &'a ShopTool)> {
+    let mut out: Vec<(u8, &ShopTool)> = shop
+        .iter()
+        .filter(|t| strategy.takes_tool(&t.tool) && job.tool(&t.tool.id).is_none() && keep(&t.record))
+        .map(|t| (shelf::rank(&t.library, machine), t))
+        .collect();
+    out.sort_by_key(|(rank, t)| (*rank == shelf::OTHER, !strategy.suits(&t.tool), *rank, t.tool.number));
+    let mut seen = BTreeSet::new();
+    out.retain(|(_, t)| seen.insert(t.tool.id.as_str()));
+    out
+}
+
+/// The Tool row; what was picked in it. With no tool yet, the job's first suited one is taken, so
+/// the form opens filled in; a job with no tools says to pick one.
+pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut OperationForm, strategy: StrategyChoice) -> Option<Picked> {
+    let (suited, others) = tools_for(p, strategy);
+    let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
+    let shown = current.map_or_else(|| tr!("ui.cam_op_tool_none").to_string(), |t| tool_label(doc, t));
+    let machine = p.setup(&form.setup).and_then(|s| s.machine.as_ref()).and_then(|id| p.machines.iter().find(|m| m.id == *id));
+    let (tools, reading) = (form.library.tools.clone(), form.library.reading());
+    let mut state = std::mem::take(&mut form.tool_row);
+    let was_open = std::mem::take(&mut state.open);
+    let mut picked = None;
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam_op_tip_tool"), |ui| {
+        ui_kit::row(ui, tr!("ui.cam_op_tool"), |ui| {
+            let combo = ui_kit::dropdown_menu_with_close_behavior(ui, "cam_op_tool", &shown, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                state.open = true;
+                if !was_open {
+                    state.find.clear();
+                }
+                let find = ui_kit::search_field(ui, egui::Id::unique("cam_op_tool_find"), &mut state.find, tr!("ui.cam_tools_find_hint"));
+                if !was_open {
+                    find.request_focus();
+                }
+                // Enter in the find box takes the first tool found; the form behind doesn't save.
+                let enter = crate::manufacture_operation_form::enter_pressed(ui) && !state.find.trim().is_empty();
+                let mut first = None;
+                let mut group = |ui: &mut egui::Ui, heading: &str, id: &str, rows: Vec<(&Tool, String, Option<String>, Picked)>| {
+                    if rows.is_empty() {
+                        return;
+                    }
+                    ui_kit::text(ui, heading, ui_kit::Text::Note(id));
+                    for (tool, label, hover, what) in rows {
+                        let response = crate::manufacture_operation_form::tool_choice(ui, tool.id == form.tool, tool, label);
+                        let clicked = response.clicked();
+                        if let Some(words) = hover {
+                            list::tip(response, &words);
+                        }
+                        first.get_or_insert_with(|| what.clone());
+                        if clicked {
+                            picked = Some(what);
+                        }
+                    }
+                };
+                let found = |t: &Tool| serde_json::to_value(t).is_ok_and(|v| list::finds(doc, &v, &state.find));
+                for (heading, id, tools) in
+                    [(tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", &suited), (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", &others)]
+                {
+                    let rows = tools.iter().filter(|t| found(t)).map(|t| (*t, tool_label(doc, t), None, Picked::Job(t.id.clone()))).collect();
+                    group(ui, heading, id, rows);
+                }
+                let shop = offered(&tools, p, machine, strategy, |record| list::finds(doc, record, &state.find));
+                let left = shop.len().saturating_sub(LISTED);
+                let (its, rest): (Vec<_>, Vec<_>) = shop.into_iter().take(LISTED).partition(|(rank, _)| *rank != shelf::OTHER);
+                let rows = |tools: Vec<(u8, &'_ ShopTool)>| {
+                    let row = |(_, t): (u8, &ShopTool)| {
+                        let hover = format!("{}\n{}", list::name_of(&t.record), t.shown);
+                        let linked = crate::manufacture_tool_picker::linked(&t.record, &t.library);
+                        (t.tool.clone(), format!("{}  ({})", tool_label(doc, &t.tool), t.shown), hover, linked)
+                    };
+                    tools.into_iter().map(row).collect::<Vec<_>>()
+                };
+                let machines = machine.map(|m| tr!("ui.cam_op_tools_machine", machine = &m.name).to_string()).unwrap_or_default();
+                for (heading, id, tools) in
+                    [(machines.as_str(), "cam_op_tools_machine", rows(its)), (tr!("ui.cam_op_tools_shop"), "cam_op_tools_shop", rows(rest))]
+                {
+                    let rows = tools.iter().map(|(t, label, hover, v)| (t, label.clone(), Some(hover.clone()), Picked::Shop(v.clone()))).collect();
+                    group(ui, heading, id, rows);
+                }
+                if left > 0 {
+                    ui_kit::text(ui, &tr!("ui.cam_op_tools_more", count = &left.to_string()), ui_kit::Text::Note("cam_op_tools_more"));
+                }
+                if first.is_none() {
+                    let words = match (reading, state.find.trim().is_empty()) {
+                        (true, _) => tr!("ui.cam_tools_pick_reading"),
+                        (false, false) => tr!("ui.cam_op_tools_none_found"),
+                        (false, true) if strategy == StrategyChoice::Probe => tr!("ui.cam_op_no_probes"),
+                        (false, true) => tr!("ui.cam_op_tools_none"),
+                    };
+                    ui_kit::text(ui, words, ui_kit::Text::Note("cam_op_tools_none"));
+                }
+                if enter {
+                    picked = picked.take().or(first);
+                }
+                if picked.is_some() {
+                    ui.close();
+                }
+            });
+            solidcraft_ui_registry::publish_target("cam:op-tool", combo.rect);
+            combo
+        })
+    });
+    form.tool_row = state;
+    match picked {
+        Some(Picked::Job(id)) if id == form.tool => None,
+        None if current.is_none() => suited.first().or(others.first()).map(|t| Picked::Job(t.id.clone())),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_tool_choice_tests.rs"]
+mod tests;
