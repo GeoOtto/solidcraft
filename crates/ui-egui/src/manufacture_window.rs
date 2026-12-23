@@ -1524,7 +1524,7 @@ fn program_view(
         _ => setups.iter().rev().find_map(last_live),
     };
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
-    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
+    crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
     // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
     let selected: Vec<String> = match &w.pick {
         Some(Pick::Setup(id)) => setups
