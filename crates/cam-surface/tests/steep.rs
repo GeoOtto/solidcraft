@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, Tool, ToolKind};
+use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, Move, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_cam_surface::band::EdgeBand;
 use solidcraft_cam_surface::steep::{SteepShallow, contours, steep_shallow};
 use solidcraft_cam_surface::verify::verify;
@@ -882,6 +882,229 @@ fn a_strip_narrower_than_the_band_still_has_no_gap() {
     assert!(plate_moves(&plan.moves).iter().any(|(a, _)| a[0].abs() < 1.0), "nothing down the middle");
 }
 
+/// Up a fillet much bigger than the stepover, the level contours take over at the steep slope:
+/// no row of short parallel pieces past it, each with a lift of its own (George's part,
+/// 2026-12-23: "this generation for S&S is not right").
+#[test]
+fn no_short_parallel_pieces_climb_a_big_fillet_past_the_steep_slope() {
+    use solidcraft_kernel::BoolOp;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(30.0, 30.0, 0.0)));
+    let wall = ok(solidcraft_kernel::box_solid(Vec3::new(10.0, -30.0, -1.0), Vec3::new(30.0, 30.0, 20.0)));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &wall, BoolOp::Union)).unwrap();
+    let filleted = ok(solidcraft_kernel::fillet_radii(&both, &[(Vec3::new(10.0, 0.0, 0.0), 12.7)]));
+    let part = Part3d::read(&[filleted.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.35);
+    let region = vec![vec![[-15.0, -5.0], [9.0, -5.0], [9.0, 5.0], [-15.0, 5.0]]];
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 0.508,
+        stepover: 0.508,
+        top: 20.0,
+        shallow_angle: 0.0,
+        edge_band: Some(EdgeBand { width: 0.15 * 6.35, tool_diameter: 6.35 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    // The tip's slope is the slope where the ball touches: 30 degrees is reached at the tip height
+    // (12.7 - 3.175)(1 - cos 30) over the plate.
+    let steep_from = (12.7 - 3.175) * (1.0 - 30f64.to_radians().det_cos());
+    let climbing = parallel_moves(&plan.moves).into_iter().filter(|(a, b)| a[2].min(b[2]) > steep_from + 0.2).count();
+    assert_eq!(climbing, 0, "parallel moves on the steep part of the fillet");
+}
+
+/// A low pad and a higher flat side by side, cut both ways: each is finished before the other, not
+/// a row of each by turns with the whole step climbed and come back down between them, and the
+/// links are never shown as cutting (George's part, 2026-12-23: "S&S is doing some weird stuff in
+/// the air here").
+#[test]
+fn two_flats_at_two_heights_are_finished_one_after_the_other() {
+    use solidcraft_kernel::BoolOp;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -10.0, -5.0), Vec3::new(20.0, 10.0, 12.0)));
+    let above_pad = ok(solidcraft_kernel::box_solid(Vec3::new(-21.0, -11.0, 0.0), Vec3::new(0.0, 11.0, 13.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&block, &above_pad, BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = vec![vec![[-9.0, -3.0], [6.0, -3.0], [6.0, 3.0], [-9.0, 3.0]]];
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 2.0,
+        stepover: 1.0,
+        top: 12.0,
+        link_z: 16.0,
+        shallow_angle: 0.0,
+        direction: CutDirection::Both,
+        edge_band: Some(EdgeBand { width: 0.9, tool_diameter: 6.0 }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+    verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+    assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+    // The height of each stretch of flat cut, in order: how often it changes.
+    let flat: Vec<bool> = parallel_moves(&plan.moves)
+        .into_iter()
+        .filter(|(a, b)| (a[2] - b[2]).abs() < 1e-6 && (b[0] - a[0]).abs() > 0.5 && (a[2] < 0.1 || (a[2] - 12.0).abs() < 0.1))
+        .map(|(a, _)| a[2] > 6.0)
+        .collect();
+    assert!(flat.iter().any(|&high| high) && flat.iter().any(|&high| !high), "both flats are cut");
+    assert_eq!(flat.windows(2).filter(|w| w[0] != w[1]).count(), 1, "jumps between the two flats");
+    // Every crossing in the air above the pad is a rapid or a link.
+    let mut at = [f64::NAN; 3];
+    for m in plan.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        let across = (m.to[0] - at[0]).det_hypot(m.to[1] - at[1]) > 1.0;
+        if across && m.kind == MoveKind::Linear && at[2].min(m.to[2]) > 12.5 {
+            assert_eq!(m.role, MoveRole::Link, "{at:?} to {:?} shows as cutting", m.to);
+        }
+        at = m.to;
+    }
+}
+
+/// On a small inside fillet at the foot of a wall no strip is left bare where the loops of the
+/// shallow side hand over to the steep contours, and cut both ways the loops come back along it
+/// without lifting (George's part, 2026-12-23: the first contour stood 0.0165 in from the last loop
+/// at a 0.010 in stepover).
+#[test]
+fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() {
+    use solidcraft_kernel::BoolOp;
+    let (fillet, r, stepover) = (5.0, 3.175, 0.254);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -5.0), Vec3::new(20.0, 20.0, 0.0)));
+    let wall = ok(solidcraft_kernel::box_solid(Vec3::new(10.0, -20.0, -1.0), Vec3::new(20.0, 20.0, 10.0)));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &wall, BoolOp::Union)).unwrap();
+    let filleted = ok(solidcraft_kernel::fillet_radii(&both, &[(Vec3::new(10.0, 0.0, 0.0), fillet)]));
+    let stack = ball(2.0 * r);
+    let region = vec![vec![[-3.0, -2.5], [6.8, -2.5], [6.8, 2.5], [-3.0, 2.5]]];
+    // A step down beside the plate moves the contours' heights, so the first of them stands
+    // nearer to the 30 degree edge or farther from it.
+    for step in [2.0, 2.08, 2.17] {
+        let beside = ok(solidcraft_kernel::box_solid(Vec3::new(-21.0, -21.0, -step), Vec3::new(1.0, 21.0, 1.0)));
+        let body = ok(solidcraft_kernel::ops::boolean(&filleted, &beside, BoolOp::Cut)).unwrap();
+        let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+        let set = SteepShallow {
+            slope: 30f64.to_radians(),
+            stepdown: stepover,
+            stepover,
+            top: 1.8,
+            floor: -4.0,
+            link_z: 14.0,
+            direction: CutDirection::Both,
+            edge_band: Some(EdgeBand { width: 0.15 * 2.0 * r, tool_diameter: 2.0 * r }),
+            ..settings()
+        };
+        let plan = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
+        assert!(!plan.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "a gap: {:?}", plan.findings);
+        // Where the passes cross the fillet, as angles round it.
+        for y in [-2.1, 0.03, 1.7] {
+            let mut angles = Vec::new();
+            for w in plan.moves.windows(2) {
+                let (a, b) = (w[0].to, w[1].to);
+                if w[1].kind == MoveKind::Rapid || matches!(w[1].kind, MoveKind::Section { .. }) || w[1].role == MoveRole::Link || (a[1] - y) * (b[1] - y) > 0.0 {
+                    continue;
+                }
+                let t = if a[1] == b[1] { 0.0 } else { (y - a[1]) / (b[1] - a[1]) };
+                let (x, z) = (a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2]));
+                if x > 5.0 {
+                    angles.push(((x - 5.0) / (fillet - r)).det_atan2(1.0 - z / (fillet - r)));
+                }
+            }
+            angles.sort_by(f64::total_cmp);
+            let from = angles.partition_point(|a| *a < 10f64.to_radians());
+            let widest = angles[from..].windows(2).map(|w| (w[1] - w[0]) * (fillet - r)).fold(0.0, f64::max);
+            assert!(widest < 1.5 * stepover, "{widest} apart at y {y}, step {step}: {:?}", angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// The loops at the foot of a block go round its outside corner in one pass, though the tool rolls
+/// over the edge where the two fillets meet (George, 2026-12-23: "shouldnt the path follow around
+/// instead of two seperate paths").
+#[test]
+fn loops_go_round_an_outside_corner_where_two_fillets_meet() {
+    use solidcraft_kernel::BoolOp;
+    let (fillet, r, stepover) = (5.0, 3.175, 0.508);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -20.0, -5.0), Vec3::new(20.0, 20.0, 0.0)));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -1.0), Vec3::new(20.0, 20.0, 10.0)));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &block, BoolOp::Union)).unwrap();
+    let body = ok(solidcraft_kernel::fillet_radii(&both, &[(Vec3::new(0.0, 10.0, 0.0), fillet), (Vec3::new(10.0, 0.0, 0.0), fillet)]));
+    let part = facets_of(&body, 0.002);
+    let stack = ball(2.0 * r);
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: stepover,
+        stepover,
+        top: 9.0,
+        floor: -4.0,
+        link_z: 14.0,
+        direction: CutDirection::Both,
+        edge_band: Some(EdgeBand { width: 0.15 * 2.0 * r, tool_diameter: 2.0 * r }),
+        ..settings()
+    };
+    let plan = steep_shallow(&part, &stack, &square(12.0), &set, Stop::NEVER).unwrap();
+    let loops: Vec<&Move> = plan
+        .moves
+        .iter()
+        .skip_while(|m| !matches!(&m.kind, MoveKind::Section { name, .. } if name == "Blend passes"))
+        .skip(1)
+        .take_while(|m| !matches!(m.kind, MoveKind::Section { .. }))
+        .collect();
+    // Where a loop crosses the line out from the corner, and lifts beside it.
+    let near = |p: [f64; 3]| p[0] < 0.0 && p[1] < 0.0;
+    let (mut round, mut lifts) = (0, 0);
+    for w in loops.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        let cut = w[1].kind != MoveKind::Rapid && w[1].role != MoveRole::Link;
+        if cut && near(a) && near(b) && (a[0] - a[1]) * (b[0] - b[1]) <= 0.0 && a[0] - a[1] != b[0] - b[1] {
+            round += 1;
+        }
+        lifts += usize::from(near(a) && b[2] > a[2] + 1.0);
+    }
+    assert!(round >= 2 && lifts == 0, "{round} loops go round the corner, {lifts} lifts beside it");
+    // Each bends one way round the corner, with no wave in it where the ball rolls over the edge.
+    let (mut round_it, mut back) = (0.0f64, 0.0f64);
+    for w in loops.windows(3) {
+        let [a, b, c] = [w[0].to, w[1].to, w[2].to];
+        let cut = w[1..].iter().all(|m| m.kind != MoveKind::Rapid && m.role != MoveRole::Link);
+        let ([ux, uy], [vx, vy]) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        if !cut || !near(b) || ux.det_hypot(uy) < 1e-6 || vx.det_hypot(vy) < 1e-6 {
+            continue;
+        }
+        // The same way round for every loop, whichever way it is cut.
+        let way = (b[0] * vy - b[1] * vx).signum();
+        let turn = way * (ux * vy - uy * vx).det_atan2(ux * vx + uy * vy).to_degrees();
+        if turn > 0.0 { round_it += turn } else { back -= turn }
+    }
+    assert!(round_it > 80.0 * 5.0 && back < 15.0, "the loops bend {round_it} degrees round the corner and {back} back");
+    // Nothing is left standing by it (Verify Vera, 2026-12-23): no more over the part round the
+    // corner than along the two fillets.
+    use solidcraft_cam_surface::search::Surface as _;
+    let cut: Vec<[f64; 3]> = plan
+        .moves
+        .windows(2)
+        .filter(|w| w[1].kind == MoveKind::Linear && !matches!(w[0].kind, MoveKind::Section { .. }))
+        .flat_map(|w| {
+            let (a, b) = (w[0].to, w[1].to);
+            let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / 0.1).ceil().max(1.0) as usize;
+            (0..=n).map(move |k| [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * k as f64 / n as f64))
+        })
+        .collect();
+    let point = ball(0.02);
+    let standing = |x: f64, y: f64| {
+        let part_z = part.drop(&point, x, y, 1e-3, Stop::NEVER).unwrap().z.unwrap();
+        let over = |p: &[f64; 3]| {
+            let d2 = (p[0] - x).powi(2) + (p[1] - y).powi(2);
+            (d2 < r * r).then(|| p[2] + r - (r * r - d2).sqrt())
+        };
+        cut.iter().filter_map(over).fold(f64::INFINITY, f64::min) - part_z
+    };
+    let most = |x: [f64; 2], y: [f64; 2]| {
+        let at = |s: [f64; 2], k: usize| s[0] + (s[1] - s[0]) * k as f64 / 24.0;
+        (0..=24).flat_map(|i| (0..=24).map(move |j| (i, j))).map(|(i, j)| standing(at(x, i), at(y, j))).fold(0.0, f64::max)
+    };
+    let (corner, along) = (most([-4.0, -0.1], [-4.0, -0.1]), most([-4.0, -0.1], [4.0, 8.0]).max(most([4.0, 8.0], [-4.0, -0.1])));
+    assert!(corner <= along + set.tolerance, "{corner} stands round the corner, {along} along the fillets");
+}
+
 /// A mould-style cavity: a pocket with R6 corners and an R4 fillet round its floor.
 fn cavity_body() -> solidcraft_kernel::Body {
     use solidcraft_kernel::BoolOp;
@@ -894,6 +1117,47 @@ fn cavity_body() -> solidcraft_kernel::Body {
     let floor: Vec<(Vec3, f64)> =
         [(0.0, -12.0), (0.0, 12.0), (-18.0, 0.0), (18.0, 0.0)].iter().map(|&(x, y)| (Vec3::new(x, y, -10.0), 4.0)).collect();
     ok(solidcraft_kernel::fillet_radii(&rounded, &floor))
+}
+
+/// With the contours smoothed into arcs, the shallow side sees them where they run, not on the
+/// straight line between an arc's ends: the loops past the steep edge are those of the same part
+/// cut without smoothing (Vera, 2026-12-23).
+#[test]
+fn smoothed_contours_are_seen_as_arcs_where_the_shallow_side_looks_for_a_strip() {
+    let part = facets_of(&cavity_body(), 0.002);
+    let region = vec![vec![[-17.0, -11.0], [17.0, -11.0], [17.0, 11.0], [-17.0, 11.0]]];
+    let blend = |smoothing: Option<f64>| {
+        let set = SteepShallow {
+            slope: 30f64.to_radians(),
+            stepdown: 0.508,
+            stepover: 0.508,
+            top: -1.0,
+            floor: -30.0,
+            link_z: 5.0,
+            direction: CutDirection::Both,
+            edge_band: Some(EdgeBand { width: 0.95, tool_diameter: 6.35 }),
+            smoothing,
+            ..settings()
+        };
+        let plan = steep_shallow(&part, &ball(6.35), &region, &set, Stop::NEVER).unwrap();
+        let arcs = plan.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count();
+        let mut at = [0.0; 3];
+        let (mut inside, mut long) = (false, 0.0);
+        for m in &plan.moves {
+            if let MoveKind::Section { name, .. } = &m.kind {
+                inside = name == "Blend passes";
+                continue;
+            }
+            if inside && m.kind != MoveKind::Rapid && m.role != MoveRole::Link {
+                long += (m.to[0] - at[0]).det_hypot(m.to[1] - at[1]);
+            }
+            at = m.to;
+        }
+        (long, arcs)
+    };
+    let (plain, smooth) = (blend(None), blend(Some(0.5 * TOL)));
+    assert!(plain.0 > 50.0 && smooth.1 > 20, "loops {} mm long, {} arcs", plain.0, smooth.1);
+    assert!((smooth.0 - plain.0).abs() < 0.03 * plain.0, "loops {} mm long, smoothed {}", plain.0, smooth.0);
 }
 
 /// Pictures for George (not a check): the boss part and the cavity at 0, 15, 30 and 50% bands,
@@ -1055,7 +1319,8 @@ fn contours_down_several_holes_finish_one_before_the_next() {
     }
     let part = facets_of(&body, 0.001);
     let stack = ball(6.0);
-    let region = square(25.0);
+    // Short of the block's own sides, which are walls to contour as well.
+    let region = square(22.0);
     let set = SteepShallow { stepdown: 1.5, floor: -10.0, ..settings() };
     let plan = contours(&part, &stack, &region, &set, Stop::NEVER).unwrap();
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();

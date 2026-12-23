@@ -1755,12 +1755,13 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
                 let drop = p[2] - to[2];
                 let feed = if drop > 0.0 { feed.min(plunge_feed * flat.hypot(drop) / drop) } else { feed };
                 fed.changed += 1;
-                out.push(Move { kind: MoveKind::Linear, feed, ..m });
+                // Still the link it was, never drawn as cutting (George, 2026-12-23).
+                out.push(Move { kind: MoveKind::Linear, feed, role: MoveRole::Link, ..m });
             }
             Under::Unknown => {
                 fed.changed += 1;
                 fed.through.get_or_insert(p);
-                out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+                out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, role: MoveRole::Link, ..m });
             }
         }
     }

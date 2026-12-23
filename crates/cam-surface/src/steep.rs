@@ -397,13 +397,14 @@ fn apply(kept: Kept, out: &mut Planned, at: &mut Option<[f64; 3]>) {
 
 /// The section for `pts` (a pass, its first point where it starts): the link from `at`, then
 /// the pass at the feed. With where its cut starts.
-fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShallow, how: Link) -> (Vec<Move>, usize) {
+fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShallow, how: &Link) -> (Vec<Move>, usize) {
     let mut section = Vec::new();
     let Some(&first) = pts.first() else { return (section, 0) };
     match (how, at) {
         (Link::Stay, Some(_)) => section.push(mv(MoveKind::Linear, first, s.feed)),
+        (Link::Along(over), Some(_)) => section.extend(over.iter().chain([&first]).map(|&p| mv(MoveKind::Linear, p, s.feed))),
         // A lift as any other, only lower: whoever knows the stock left lifts it over that.
-        (Link::Low(h), Some(_)) if h < link_z => {
+        (&Link::Low(h), Some(_)) if h < link_z => {
             link(at, first, h, s, &mut section);
             for m in &mut section {
                 m.role = MoveRole::Link;
@@ -419,10 +420,12 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
 }
 
 /// How a pass is reached from where the tool is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Link {
     /// Straight on at the feed (the next pass close by).
     Stay,
+    /// On at the feed over the part through these points (the next pass a little farther off).
+    Along(Vec<[f64; 3]>),
     /// Up to this height, across and down: just over what lies between.
     Low(f64),
     /// Up to the link height, across and down.
@@ -474,11 +477,46 @@ fn may_stay(region: &[Vec<[f64; 2]>], s: &SteepShallow, at: Option<[f64; 3]>, fi
     let (Some(end), Some(to)) = (at, first) else { return false };
     (to[0] - end[0]).det_hypot(to[1] - end[1]) <= 2.0 * s.stepover.max(s.stepdown)
         && (to[2] - end[2]).abs() <= 2.0 * s.stepdown.max(s.stepover)
-        && crate::parallel::inside(region, [end[0], end[1]], [to[0], to[1]])
+        && within(region, end, *to)
+}
+
+/// Whether the way straight from `a` to `b` stays in the region, along its edge too: rows that end
+/// on a part's straight side are joined along it.
+fn within(region: &[Vec<[f64; 2]>], a: [f64; 3], b: [f64; 3]) -> bool {
+    crate::region::holds(region, [a[0], a[1]], [b[0], b[1]], 1e-9 * (1.0 + b[0].abs().max(b[1].abs())))
+}
+
+/// The way over the part from `at` to a shallow pass starting at `first`, up to the tool's radius
+/// away: rows that end along a wall at an angle to them start more than [`may_stay`]'s reach apart,
+/// and the tool hopped up and down at the foot of the wall once a row (George's part, 2026-12-23).
+/// `None` where it isn't both ways, goes out of the region or climbs or drops on the way.
+fn along_part(
+    part: &dyn Surface,
+    stack: &Stack,
+    region: &[Vec<[f64; 2]>],
+    s: &SteepShallow,
+    at: Option<[f64; 3]>,
+    first: Option<&[f64; 3]>,
+    stop: Stop,
+) -> Result<Option<Vec<[f64; 3]>>, SurfaceError> {
+    let (Some(end), Some(&to)) = (at, first) else { return Ok(None) };
+    let reach = stack.pieces.first().map_or(0.0, |p| p.radius);
+    let far = (to[0] - end[0]).det_hypot(to[1] - end[1]);
+    if s.direction != CutDirection::Both || far > reach || far <= s.tolerance || !within(region, end, to) {
+        return Ok(None);
+    }
+    let over = follow(part, stack, [end[0], end[1]], [to[0], to[1]], s.floor, s.tolerance, stop)?;
+    let (low, high) = (end[2].min(to[2]) - s.stepover, end[2].max(to[2]) + s.stepover);
+    if !over.unsettled.is_empty() || over.points.iter().any(|p| p[2] < low || p[2] > high) {
+        return Ok(None);
+    }
+    let apart = |p: &[f64; 3], q: [f64; 3]| (p[0] - q[0]).det_hypot(p[1] - q[1]) > s.tolerance;
+    Ok(Some(over.points.into_iter().filter(|p| apart(p, end) && apart(p, to)).collect()))
 }
 
 /// The pass `pts` from `at`, proved: staying down onto it where [`may_stay`] allows and the
-/// whole section then proves clear, else up across the link height and down.
+/// whole section then proves clear, else up across the link height and down. `shallow`: a pass of
+/// the shallow side, which may also be reached over the part ([`along_part`]).
 #[allow(clippy::too_many_arguments)]
 fn prove_pass(
     part: &dyn Surface,
@@ -489,11 +527,15 @@ fn prove_pass(
     link_z: f64,
     check: &[f64],
     at: Option<[f64; 3]>,
+    shallow: bool,
     stop: Stop,
 ) -> Result<Kept, SurfaceError> {
     let mut tries = Vec::new();
     if may_stay(region, s, at, pts.first()) {
         tries.push(Link::Stay);
+    }
+    if shallow && let Some(over) = along_part(part, stack, region, s, at, pts.first(), stop)? {
+        tries.push(Link::Along(over));
     }
     // Else a hop just over what lies between (George: over a hole "staying low", not to the
     // retract), whichever way the passes run.
@@ -503,13 +545,13 @@ fn prove_pass(
     {
         tries.push(Link::Low(h));
     }
-    for how in tries {
+    for how in &tries {
         let (section, cut_from) = section_of(at, pts, link_z, s, how);
         if let Kept::Moves(m) = prove(part, stack, region, s, section, cut_from, check, at, stop)? {
             return Ok(Kept::Moves(m));
         }
     }
-    let (section, cut_from) = section_of(at, pts, link_z, s, Link::High);
+    let (section, cut_from) = section_of(at, pts, link_z, s, &Link::High);
     prove(part, stack, region, s, section, cut_from, check, at, stop)
 }
 
@@ -520,7 +562,8 @@ fn prove_pass(
 /// Each pass is worked out on the guess that the one before it was kept and ends where its last
 /// point is; where a guess turns out wrong (a pass left out, or ending elsewhere), the passes
 /// from there are worked out again from where the tool really is. With `nearest`, the next pass
-/// of a group is the one starting nearest the tool (as the guess sees it), else they go in order.
+/// of a group is the one starting nearest the tool (as the guess sees it), as the steep side's do;
+/// else they go in order, as the shallow side's do.
 #[allow(clippy::too_many_arguments)]
 /// Passes [`keep_all`] proves at once for each worker thread.
 const KEEP_WINDOW_PER_THREAD: usize = 4;
@@ -583,7 +626,7 @@ fn keep_all(
         let n = order.len().min(window);
         let made = solidcraft_cam_par::try_map(n, |i| {
             let (Some(pts), Some(&g)) = (order.get(i), guesses.get(i)) else { return Ok(Kept::Nothing) };
-            prove_pass(part, stack, region, s, pts, link_z, check, g, Stop::quiet(flag))
+            prove_pass(part, stack, region, s, pts, link_z, check, g, !nearest, Stop::quiet(flag))
         })?;
         let mut redo = None;
         for (i, kept) in made.into_iter().enumerate() {
@@ -621,11 +664,116 @@ fn keep_all(
             if g.is_empty() {
                 left.pop_front();
             }
-            let kept = prove_pass(part, stack, region, s, &piece, link_z, check, *at, stop)?;
+            let kept = prove_pass(part, stack, region, s, &piece, link_z, check, *at, !nearest, stop)?;
             apply(kept, out, at);
         }
     }
     Ok(())
+}
+
+/// How far apart (in stepovers) [`by_area`] reads a pass.
+const AREA_READ: f64 = 4.0;
+
+/// The shallow passes `runs`, one flat after another: passes a stepover apart at about the same
+/// height are one area's and keep their order, and each area is finished before the next, the one
+/// starting nearest the tool. Laid out row by row over the whole part, a row over a low pad and a
+/// higher flat jumped between the two every time, a slope the steep passes cut standing between
+/// them (George, 2026-12-23: "S&S is doing some weird stuff in the air here").
+fn by_area(runs: Vec<Vec<[f64; 3]>>, s: &SteepShallow, from: Option<[f64; 3]>) -> Vec<Vec<Vec<[f64; 3]>>> {
+    let stepover = s.stepover;
+    if runs.len() < 2 {
+        return vec![runs];
+    }
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut up: Vec<usize> = (0..runs.len()).collect();
+    // Two passes a stepover apart have points read on them this close, wherever those fall. The
+    // shallow side's slope is under 45 degrees by default: as much up or down as across.
+    let gap = AREA_READ * stepover;
+    let reach = (1.25 * stepover).det_hypot(0.5 * gap);
+    let mut squares: std::collections::HashMap<(i64, i64), Vec<([f64; 3], usize)>> = std::collections::HashMap::new();
+    for (i, run) in runs.iter().enumerate() {
+        for w in run.windows(2) {
+            let n = ((w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]) / gap).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                let q = [0, 1, 2].map(|c| w[0][c] + t * (w[1][c] - w[0][c]));
+                let at = ((q[0] / reach).floor() as i64, (q[1] / reach).floor() as i64);
+                for x in -1..=1 {
+                    for y in -1..=1 {
+                        for &(p, j) in squares.get(&(at.0.saturating_add(x), at.1.saturating_add(y))).into_iter().flatten() {
+                            if (p[0] - q[0]).det_hypot(p[1] - q[1]) <= reach && (p[2] - q[2]).abs() <= reach {
+                                let (a, b) = (root(&mut up, i), root(&mut up, j));
+                                up[a] = b;
+                            }
+                        }
+                    }
+                }
+                let here = squares.entry(at).or_default();
+                if here.last().is_none_or(|&(p, j)| j != i || (p[0] - q[0]).det_hypot(p[1] - q[1]) > 0.5 * stepover) {
+                    here.push((q, i));
+                }
+            }
+        }
+    }
+    let mut areas: Vec<(usize, Vec<Vec<[f64; 3]>>)> = Vec::new();
+    for (i, run) in runs.into_iter().enumerate() {
+        let r = root(&mut up, i);
+        match areas.iter_mut().find(|(a, _)| *a == r) {
+            Some((_, area)) => area.push(run),
+            None => areas.push((r, vec![run])),
+        }
+    }
+    let mut out = Vec::with_capacity(areas.len());
+    let mut at = from;
+    while !areas.is_empty() {
+        let far = |area: &[Vec<[f64; 3]>]| match (at, area.first().and_then(|r| r.first())) {
+            (Some(p), Some(q)) => (p[0] - q[0]).det_hypot(p[1] - q[1]),
+            _ => 0.0,
+        };
+        let next = (0..areas.len()).min_by(|&a, &b| far(&areas[a].1).total_cmp(&far(&areas[b].1))).unwrap_or(0);
+        let (_, area) = areas.remove(next);
+        let area = if s.direction == CutDirection::Both { one_side_first(area, AREA_READ * stepover) } else { area };
+        at = area.last().and_then(|r| r.last()).copied().or(at);
+        out.push(area);
+    }
+    out
+}
+
+/// How many passes past the one just cut [`one_side_first`] looks at for the next.
+const SIDE_READ: usize = 64;
+
+/// One area's passes `runs`, row after row and cut both ways, put so that where a boss or a hole
+/// splits the rows one side is finished before the other: after each pass comes the one starting
+/// nearest its end, within `near`, of the next ones; else the first row still left. Row by row the
+/// tool jumped over the boss on every one.
+fn one_side_first(runs: Vec<Vec<[f64; 3]>>, near: f64) -> Vec<Vec<[f64; 3]>> {
+    let mut left: Vec<Option<Vec<[f64; 3]>>> = runs.into_iter().map(Some).collect();
+    let mut out: Vec<Vec<[f64; 3]>> = Vec::with_capacity(left.len());
+    let (mut first, mut next) = (0, None);
+    while first < left.len() {
+        let k = next.take().unwrap_or(first);
+        if let Some(run) = left.get_mut(k).and_then(Option::take) {
+            if let Some(&end) = run.last() {
+                let ahead = left.iter().enumerate().skip(k + 1).filter_map(|(i, r)| Some((i, *r.as_ref()?.first()?))).take(SIDE_READ);
+                next = ahead
+                    .map(|(i, p)| (i, (p[0] - end[0]).det_hypot(p[1] - end[1]).det_hypot(p[2] - end[2])))
+                    .filter(|&(_, far)| far <= near)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i);
+            }
+            out.push(run);
+        }
+        while left.get(first).is_some_and(Option::is_none) {
+            first += 1;
+        }
+    }
+    out
 }
 
 /// Up from where the tool is, across at the link height and down over `to`, the last stretch at
@@ -721,6 +869,37 @@ fn push(
 /// question was tried: nearly every point asked is near the wall, so it only added work.)
 fn clear_at(part: &dyn Surface, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: Stop) -> Result<bool, SurfaceError> {
     Ok(part.fits(wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
+}
+
+/// The outline `lp` with points added where it goes in or out of what `kept` asks for, and a cell
+/// further in. A straight wall's outline has points at its two ends only: with both past the
+/// boundary, or on ground the shallow side cuts, the wall between them got no contour at all.
+fn with_ends(lp: &[[f64; 2]], cell: f64, kept: &dyn Fn([f64; 2]) -> bool) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(lp.len());
+    for (&a, &b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
+        out.push(a);
+        let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / (0.5 * cell)).ceil() as usize;
+        let on = |k: usize| {
+            let t = k as f64 / n as f64;
+            [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+        };
+        let mut before = kept(a);
+        let mut last = 0;
+        for k in 1..=n {
+            let now = kept(on(k));
+            if now != before {
+                let places = if now { [k, k + 2] } else { [k.saturating_sub(3), k - 1] };
+                for at in places {
+                    if at > last && at < n {
+                        out.push(on(at));
+                        last = at;
+                    }
+                }
+            }
+            before = now;
+        }
+    }
+    out
 }
 
 /// The outward normal of a loop (the allowed side on its left) at each point.
@@ -822,7 +1001,13 @@ fn steep_passes(
         let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
         clock.lap("waterline levels");
         let unsettled = level.unsettled.first().map(|&p| Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
-        let loops = level.loops.into_iter().filter(|lp| lp.len() >= 3).map(|lp| (normals(&lp), lp)).collect();
+        let loops = level
+            .loops
+            .into_iter()
+            .filter(|lp| lp.len() >= 3)
+            .map(|lp| with_ends(&lp, sp.cell, &|p| sp.steep_at(p) && inside(p)))
+            .map(|lp| (normals(&lp), lp))
+            .collect();
         outlines.push((z, unsettled, loops));
     }
     let points: Vec<(usize, usize, usize)> = outlines
@@ -1405,6 +1590,31 @@ fn held_off(part: &dyn Surface, flutes: &Stack, piece: &[[f64; 3]], s: &SteepSha
     Ok(None)
 }
 
+/// The move `m` from `from`, seen from above, as points no farther than `tolerance` off it: a
+/// smoothed contour's arcs run well off the line between their ends.
+fn seen_from_above(from: [f64; 3], m: &Move, tolerance: f64) -> Vec<[f64; 2]> {
+    let mut out = vec![[from[0], from[1]]];
+    if let MoveKind::Arc { center, normal, ccw } = m.kind {
+        let (u, v) = ([from[0] - center[0], from[1] - center[1]], [m.to[0] - center[0], m.to[1] - center[1]]);
+        let r = u[0].det_hypot(u[1]);
+        let turn = (u[0] * v[1] - u[1] * v[0]).det_atan2(u[0] * v[0] + u[1] * v[1]);
+        let turn = match (ccw == (normal[2] >= 0.0), turn) {
+            (true, t) if t <= 0.0 => t + std::f64::consts::TAU,
+            (false, t) if t >= 0.0 => t - std::f64::consts::TAU,
+            (_, t) => t,
+        };
+        // A chord over `step` stands `r (1 - cos(step / 2))` off its arc.
+        let step = 2.0 * (1.0 - (tolerance / r).min(0.5)).det_acos();
+        let n = (turn.abs() / step).ceil().clamp(1.0, 1000.0) as usize;
+        for k in 1..n {
+            let (sn, cs) = (turn * k as f64 / n as f64).sin_cos();
+            out.push([center[0] + u[0] * cs - u[1] * sn, center[1] + u[0] * sn + u[1] * cs]);
+        }
+    }
+    out.push([m.to[0], m.to[1]]);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shallow_passes(
     part: &dyn Surface,
@@ -1453,18 +1663,102 @@ fn shallow_passes(
     };
     let mut clock = crate::stage_times::Clock::new("shallow passes");
     clock.lap("other");
-    let edge = match &s.edge_band {
-        Some(e) if e.width > 0.0 => match band::plan(region, sp, e, s.stepover, s.tolerance, climb, Some(&steepness), stop)? {
-            band::Planned::Band(b) => Some(b),
-            band::Planned::TooCoarse => {
-                // Never silent: no band was made, so the passes are all parallel.
-                if let Some(k) = sp.shallow.iter().position(|&b| b) {
-                    let c = [sp.origin[0] + ((k / sp.m) as f64 + 0.5) * sp.cell, sp.origin[1] + ((k % sp.m) as f64 + 0.5) * sp.cell];
-                    out.findings.push(Finding { at: [c[0], c[1], s.floor], kind: FindingKind::Other });
-                }
-                None
+    // The steep contours cut so far, to tell how far apart they are beside the shallow side.
+    let widest = BARE * s.stepover.max(s.stepdown);
+    let far = 2.0 * widest;
+    let mut contours = band::SegIndex::new(sp.origin, [sp.origin[0] + sp.n as f64 * sp.cell, sp.origin[1] + sp.m as f64 * sp.cell], far);
+    let mut heights: Vec<f64> = Vec::new();
+    for w in out.moves.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        if w[1].kind != MoveKind::Rapid
+            && w[1].role != MoveRole::Link
+            && !matches!(w[1].kind, MoveKind::Section { .. })
+            && (b[2] - a[2]).abs() <= s.tolerance
+        {
+            contours.add(&seen_from_above(a, &w[1], s.tolerance), heights.len() as u32);
+            heights.push(b[2]);
+        }
+    }
+    let bare = |on: [f64; 2], up: [f64; 2], stop: Stop| -> Result<Vec<f64>, SurfaceError> {
+        let span = 0.125 * s.stepover;
+        // Up the steep side from the loop: how far over the part each contour crossed is.
+        let mut found: Vec<f64> = Vec::new();
+        let (mut before, mut over) = (None, 0.0);
+        // (seen from above, over the part) at each place, and where the last pass was.
+        let mut way: Vec<(f64, f64)> = Vec::new();
+        let mut last = 0.0;
+        for k in 0..=(2.0 * far / span) as usize {
+            let off = k as f64 * span;
+            let p = [on[0] + off * up[0], on[1] + off * up[1]];
+            let Some(z) = part.drop(stack, p[0], p[1], 0.1 * s.tolerance, stop)?.z else { break };
+            // Not up a wall, nor out of the heights cut.
+            if z <= s.floor || z > s.top || before.is_some_and(|b: f64| (z - b).abs() > 4.0 * span) {
+                break;
             }
-        },
+            over += before.map_or(0.0, |b| span.det_hypot(z - b));
+            way.push((off, over));
+            // A contour between the last place and this one.
+            let crossed = before.is_some_and(|b| {
+                contours.around(p, span).any(|(a, c, k)| {
+                    let h = heights.get(k as usize).copied().unwrap_or(f64::NAN);
+                    h > b.min(z) - s.tolerance && h <= b.max(z) + s.tolerance && band::to_segment(p, a, c) <= 1.5 * span
+                })
+            });
+            if crossed && over - last > 0.5 * span {
+                if over - last > widest {
+                    let middle = 0.5 * (last + over);
+                    if let Some(&(off, _)) = way.iter().find(|w| w.1 >= middle) {
+                        found.push(off);
+                    }
+                }
+                last = over;
+                if over > far {
+                    break;
+                }
+            }
+            before = Some(z);
+        }
+        Ok(found)
+    };
+    // The loops go straight past where the ball would only dip in over a sharp outside edge.
+    let corner = Roll::of(stack, s.tolerance);
+    let undipped = |run: Vec<[f64; 2]>, stop: Stop| -> Result<Vec<[f64; 2]>, SurfaceError> {
+        let Some(roll) = corner else { return Ok(run) };
+        let rolls = |p: [f64; 2], stop: Stop| -> Result<bool, SurfaceError> {
+            match part.drop(stack, p[0], p[1], s.tolerance, stop)?.z {
+                Some(z) => roll.rolls(part, stack, [p[0], p[1], z], stop),
+                None => Ok(false),
+            }
+        };
+        let inside = |a: [f64; 2], b: [f64; 2]| within(region, [a[0], a[1], 0.0], [b[0], b[1], 0.0]);
+        without_dips(run, 2.0 * (roll.corner + roll.flat), s.tolerance, DIP_SHIFT * s.stepover, &rolls, &inside, stop)
+    };
+    let mut edge = match &s.edge_band {
+        Some(e) if e.width > 0.0 => {
+            match band::plan(
+                region,
+                sp,
+                e,
+                s.stepover,
+                s.tolerance,
+                climb,
+                s.direction == CutDirection::Both,
+                Some(&steepness),
+                Some(&bare),
+                Some(&undipped),
+                stop,
+            )? {
+                band::Planned::Band(b) => Some(b),
+                band::Planned::TooCoarse => {
+                    // Never silent: no band was made, so the passes are all parallel.
+                    if let Some(k) = sp.shallow.iter().position(|&b| b) {
+                        let c = [sp.origin[0] + ((k / sp.m) as f64 + 0.5) * sp.cell, sp.origin[1] + ((k % sp.m) as f64 + 0.5) * sp.cell];
+                        out.findings.push(Finding { at: [c[0], c[1], s.floor], kind: FindingKind::Other });
+                    }
+                    None
+                }
+            }
+        }
         _ => None,
     };
     clock.lap("Blend band plan");
@@ -1512,7 +1806,7 @@ fn shallow_passes(
             for i in 0..=steps {
                 let x = x0 + (x1 - x0) * i as f64 / steps as f64;
                 let q = back([x, c]);
-                let inn = sp.shallow_at(q) && edge.as_ref().is_none_or(|b| b.parallel_at(q, along, s.stepover));
+                let inn = sp.shallow_at(q) && edge.as_ref().is_none_or(|b| b.parallel_at(region, sp, q, along, s.stepover));
                 match (inn, open) {
                     (true, None) => open = Some(x),
                     (false, Some(a)) => {
@@ -1576,7 +1870,8 @@ fn shallow_passes(
         }
         clock.lap("Blend passes followed over the part");
         let runs = crate::picked::only_picked(part, stack, runs, s.tolerance, stop)?.into_iter().flatten().collect();
-        keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
+        let areas = by_area(runs, s, *at);
+        keep_all(part, stack, region, s, link_z, areas, &[s.tolerance], false, out, at, stop)?;
         clock.lap("link and smooth");
         named(out, from, "Blend passes");
     }
@@ -1614,7 +1909,8 @@ fn shallow_passes(
     }
     clock.lap("parallel passes followed over the part");
     let runs = crate::picked::only_picked(part, stack, runs, s.tolerance, stop)?.into_iter().flatten().collect();
-    keep_all(part, stack, region, s, link_z, vec![runs], &[s.tolerance], false, out, at, stop)?;
+    let areas = by_area(runs, s, *at);
+    keep_all(part, stack, region, s, link_z, areas, &[s.tolerance], false, out, at, stop)?;
     clock.lap("link and smooth");
     named(out, from, "Parallel passes");
     // The safety net: every shallow cell's middle within half a stepover of a pass (a run or a
@@ -1675,6 +1971,10 @@ fn shallow_passes(
 /// with drops within a twentieth of the tolerance, the slope reads within `tol / (20 h)`.
 const EDGE_STEP: f64 = 0.05;
 
+/// How far apart (in stepovers) over the part two passes beside the steep edge may be before another
+/// goes between them: contours a stepdown apart are on a slope of 45 degrees, asked for as they are.
+const BARE: f64 = 1.45;
+
 /// Most gaps the band's coverage check names (each at least two stepovers from the others).
 const MAX_GAP_FINDINGS: usize = 50;
 
@@ -1691,9 +1991,233 @@ fn named(out: &mut Planned, from: usize, name: &str) {
     );
 }
 
-/// A followed pass cut where it touches: the stretches where the tip is above the floor (on the
-/// floor, or with nothing under the tool, it touches nothing), each linked and kept.
-#[allow(clippy::too_many_arguments)]
+/// A loop seen from above, without the dips it makes round an outside corner where two fillets
+/// meet in a sharp edge: the loop comes round the corner, dips in towards it and out again, and in
+/// the dip the ball only rolls over that edge (George, 2026-12-23: "shouldnt the path follow
+/// around"). A dip no wider than the tool is spanned by the straight line that touches the loop on
+/// both sides of it, eased into and out of, so the pass bends one way all the way round. A
+/// place where the ball still cuts is never moved by more than `shift`, a small share of a stepover:
+/// anything farther off the new way is a place the ball `rolls` at. A way that `inside` says leaves
+/// the boundary keeps its dip.
+fn without_dips(
+    mut run: Vec<[f64; 2]>,
+    tool: f64,
+    tolerance: f64,
+    shift: f64,
+    rolls: &dyn Fn([f64; 2], Stop) -> Result<bool, SurfaceError>,
+    inside: &dyn Fn([f64; 2], [f64; 2]) -> bool,
+    stop: Stop,
+) -> Result<Vec<[f64; 2]>, SurfaceError> {
+    let closed = run.len() > 3 && run.first() == run.last();
+    // A closed loop is gone through twice, the second time from its other side: a dip where it
+    // starts is then in its middle.
+    for _ in 0..if closed { 2 } else { 1 } {
+        let mut asked: Vec<Option<bool>> = vec![None; run.len()];
+        let mut one = |k: usize| -> Result<bool, SurfaceError> {
+            let (Some(seen), Some(&p)) = (asked.get_mut(k), run.get(k)) else { return Ok(false) };
+            if let Some(known) = *seen {
+                return Ok(known);
+            }
+            let found = rolls(p, stop)?;
+            *seen = Some(found);
+            Ok(found)
+        };
+        // One place read as cutting between two that roll is the face's very edge, where the touch
+        // is on either side of it.
+        let mut rolling = |k: usize| -> Result<bool, SurfaceError> { Ok(one(k)? || (k > 0 && one(k - 1)? && one(k + 1)?)) };
+        // How far the loop has turned up to each point, whichever way.
+        let mut turned = vec![0.0; run.len()];
+        for k in 1..run.len() {
+            let bend = match run.get(k - 1..k + 2) {
+                Some(&[a, b, c]) => {
+                    let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+                    (u[0] * v[1] - u[1] * v[0]).det_atan2(u[0] * v[0] + u[1] * v[1]).abs()
+                }
+                _ => 0.0,
+            };
+            turned[k] = turned[k - 1] + bend;
+        }
+        let mut out: Vec<[f64; 2]> = Vec::with_capacity(run.len());
+        // Where in `run` each point of `out` is; `None` on a bend or a line made here.
+        let mut from: Vec<Option<usize>> = Vec::with_capacity(run.len());
+        let mut i = 0;
+        while let Some(&p) = run.get(i) {
+            stop.check()?;
+            out.push(p);
+            from.push(Some(i));
+            i += 1;
+            let Some(j) = dip_end(&run, &turned, i - 1, tool, [tolerance, shift], &mut rolling)? else { continue };
+            let q = run[j];
+            if !inside(p, q) {
+                continue;
+            }
+            let to = |a: [f64; 2], b: [f64; 2]| [b[0] - a[0], b[1] - a[1]];
+            let far = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).det_hypot(b[1] - a[1]);
+            let line = to(p, q);
+            let at = |t: f64| [p[0] + t * line[0], p[1] + t * line[1]];
+            // Into the line: from a place back along the loop, nearer until nothing is left by it.
+            let mut ease = 0.4 * far(p, q);
+            for _ in 0..EASE_TRIES {
+                let mut back = out.len() - 1;
+                while back > 1 && far(out[back], p) < ease {
+                    back -= 1;
+                }
+                if let Some(k) = back.checked_sub(1)
+                    && let Some(bend) = eased(out[back], to(out[k], out[back]), at(0.4), line, tolerance)
+                    && from[back..].iter().all(Option::is_some)
+                    && leaves_nothing(out[back], &bend, from[back..].iter().flatten().map(|&k| (k, run[k])), shift, &mut rolling)?
+                    && holds(out[back], &bend, inside)
+                {
+                    out.truncate(back + 1);
+                    from.truncate(back + 1);
+                    from.extend(bend.iter().map(|_| None));
+                    out.extend(bend);
+                    break;
+                }
+                ease *= 0.5;
+            }
+            // And off it the same way.
+            i = j;
+            let mut ease = 0.4 * far(p, q);
+            for _ in 0..EASE_TRIES {
+                let mut on = j;
+                while on + 2 < run.len() && far(run[on], q) < ease {
+                    on += 1;
+                }
+                if let Some(&n) = run.get(on + 1)
+                    && let Some(bend) = eased(at(0.6), line, run[on], to(run[on], n), tolerance)
+                    && leaves_nothing(at(0.6), &bend, (j..=on).map(|k| (k, run[k])), shift, &mut rolling)?
+                    && holds(at(0.6), &bend, inside)
+                {
+                    out.push(at(0.6));
+                    out.extend(bend);
+                    from.resize(out.len(), None);
+                    i = on + 1;
+                    break;
+                }
+                ease *= 0.5;
+            }
+        }
+        run = out;
+        if closed {
+            run.pop();
+            let half = run.len() / 2;
+            run.rotate_left(half);
+            run.extend(run.first().copied());
+        }
+    }
+    Ok(run)
+}
+
+/// The most (in stepovers) [`without_dips`] moves a place where the ball still cuts: were the loop
+/// beside it not moved too, the ridge between the two would stand 1.3 times as high.
+const DIP_SHIFT: f64 = 0.15;
+
+/// How many times the bend beside a spanned dip is tried, each half as long as the last.
+const EASE_TRIES: usize = 4;
+
+/// Whether the way from `start` along `bend` leaves nothing standing that the loop's own `places`
+/// cut: each lies within `shift` of it or is one the ball rolls at.
+fn leaves_nothing(
+    start: [f64; 2],
+    bend: &[[f64; 2]],
+    places: impl Iterator<Item = (usize, [f64; 2])>,
+    shift: f64,
+    rolling: &mut dyn FnMut(usize) -> Result<bool, SurfaceError>,
+) -> Result<bool, SurfaceError> {
+    for (k, p) in places {
+        let ends = std::iter::once(&start).chain(bend).zip(bend);
+        if ends.map(|(&a, &b)| band::to_segment(p, a, b)).fold(f64::INFINITY, f64::min) > shift && !rolling(k)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the way from `start` along `bend` is all `inside`.
+fn holds(start: [f64; 2], bend: &[[f64; 2]], inside: &dyn Fn([f64; 2], [f64; 2]) -> bool) -> bool {
+    std::iter::once(&start).chain(bend).zip(bend).all(|(&a, &b)| inside(a, b))
+}
+
+/// The points after `a` of a smooth bend from `a`, going along `u`, to `b`, going along `v`: a
+/// parabola that touches both lines, its points close enough for `tolerance`. `None` where it would
+/// not run on from the one to the other.
+fn eased(a: [f64; 2], u: [f64; 2], b: [f64; 2], v: [f64; 2], tolerance: f64) -> Option<Vec<[f64; 2]>> {
+    let cross = u[0] * v[1] - u[1] * v[0];
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    // Where the two lines meet: `a + s u`, `b - t v`.
+    let (s, t) = ((ab[0] * v[1] - ab[1] * v[0]) / cross, (u[0] * ab[1] - u[1] * ab[0]) / cross);
+    let reach = ab[0].det_hypot(ab[1]);
+    if !(s > 0.0 && t > 0.0 && s * u[0].det_hypot(u[1]) <= reach && t * v[0].det_hypot(v[1]) <= reach) {
+        return None;
+    }
+    let c = [a[0] + s * u[0], a[1] + s * u[1]];
+    // A chord of a parabola cut in n lies this over n squared off it; a quarter of the tolerance.
+    let off = 0.25 * (a[0] - 2.0 * c[0] + b[0]).det_hypot(a[1] - 2.0 * c[1] + b[1]);
+    let steps = (off / (0.25 * tolerance)).sqrt().ceil().clamp(4.0, 256.0) as usize;
+    let on = |k: usize| {
+        let t = k as f64 / steps as f64;
+        let (x, y, z) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+        [x * a[0] + y * c[0] + z * b[0], x * a[1] + y * c[1] + z * b[1]]
+    };
+    Some((1..=steps).map(on).collect())
+}
+
+/// The dip that starts at point `i` of a loop: the last point no farther than `tool` from it such
+/// that the whole loop between, and the loop just outside both, lies on one side of the straight
+/// line between them, and the ball is `rolling` everywhere between that is farther than `shift`
+/// off that line. `turned`: how far the loop has turned up to each point. `None` where the loop
+/// bends one way, or dips in by no more than `tolerance`.
+fn dip_end(
+    run: &[[f64; 2]],
+    turned: &[f64],
+    i: usize,
+    tool: f64,
+    [tolerance, shift]: [f64; 2],
+    rolling: &mut dyn FnMut(usize) -> Result<bool, SurfaceError>,
+) -> Result<Option<usize>, SurfaceError> {
+    let (Some(&p), Some(&before)) = (run.get(i), i.checked_sub(1).and_then(|k| run.get(k))) else { return Ok(None) };
+    let side = |to: [f64; 2], q: [f64; 2]| (to[0] - p[0]) * (q[1] - p[1]) - (to[1] - p[1]) * (q[0] - p[0]);
+    let (mut way, mut best) = (0.0, None);
+    for j in i + 1..run.len().saturating_sub(1) {
+        let (q, last) = (run[j], run[j - 1]);
+        way += (q[0] - last[0]).det_hypot(q[1] - last[1]);
+        // The loop's length, so a loop that comes back past its start is not looked at whole.
+        if way > 2.0 * tool {
+            break;
+        }
+        let d = (q[0] - p[0]).det_hypot(q[1] - p[1]);
+        // A stretch that has turned this little is nowhere farther than the tolerance off the line
+        // between its ends: a straight run is passed over here.
+        if d > tool || d <= tolerance || 0.5 * way * (turned[j - 1] - turned[i]) <= tolerance {
+            continue;
+        }
+        let (a, b) = (side(q, before), side(q, run[j + 1]));
+        if a * b < 0.0 {
+            continue;
+        }
+        let sign = if a + b < 0.0 { -1.0 } else { 1.0 };
+        let off = |k: usize| sign * side(q, run[k]) / d;
+        // From the end: the last one tells a loop that bends one way at once.
+        if (i + 1..j).rev().any(|k| off(k) < -1e-9) {
+            continue;
+        }
+        let mut dips = false;
+        let mut all = true;
+        for k in (i + 1..j).filter(|&k| off(k) > tolerance) {
+            dips = true;
+            if off(k) > shift && !rolling(k)? {
+                all = false;
+                break;
+            }
+        }
+        if dips && all {
+            best = Some(j);
+        }
+    }
+    Ok(best)
+}
+
 /// The tool's end, for telling a touch on a face from a roll over an edge: the flutes' corner
 /// radius and flat (`None` for a flat end, which does not roll).
 #[derive(Clone, Copy)]
@@ -1819,7 +2343,7 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
 /// contact-point boundary). Left out: stretches steeper than `cut_tan` (a climb up a wall; the
 /// steep contours cut walls), and points where the tool only rolls over a sharp edge (it cuts
 /// nothing there), keeping one rolling point beside each kept stretch so the edge itself is
-/// touched. The pieces left keep the followed points as they were, so every move in them stays
+/// touched; a roll no longer than the tool is wide between two kept stretches stays in. The pieces left keep the followed points as they were, so every move in them stays
 /// proved; they are linked like any two passes.
 #[allow(clippy::too_many_arguments)]
 fn touching_pieces(
@@ -1862,6 +2386,24 @@ fn touching_pieces(
             };
         }
         keep.push(cut);
+    }
+    // A short roll over an outside corner inside a pass stays: the pass goes round the corner in
+    // one, not in two with a lift between them (George, 2026-12-23: "shouldnt the path follow
+    // around instead of two seperate paths").
+    if let Some(r) = roll {
+        let mut from = 0;
+        while from < keep.len() {
+            if keep[from] {
+                from += 1;
+                continue;
+            }
+            let to = (from..keep.len()).find(|&k| keep[k]).unwrap_or(keep.len());
+            let way: f64 = pts[from..=to].windows(2).map(|w| (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]).det_hypot(w[1][2] - w[0][2])).sum();
+            if from > 0 && to < keep.len() && !steep[from..to].iter().any(|s| *s) && way <= 2.0 * (r.corner + r.flat) {
+                keep[from..to].fill(true);
+            }
+            from = to;
+        }
     }
     let mut out = Vec::new();
     let mut run: Vec<[f64; 3]> = Vec::new();
@@ -2005,6 +2547,74 @@ fn without_micro_moves(
 mod tests {
     use super::*;
 
+    /// A dip between two outside bends goes when the ball rolls in it, and stays when it does not;
+    /// an inside corner and a plain outside corner are no dips.
+    #[test]
+    fn only_a_dip_the_ball_rolls_over_is_spanned() {
+        let line = |c: &[[f64; 2]]| -> Vec<[f64; 2]> {
+            let mut out: Vec<[f64; 2]> = c
+                .windows(2)
+                .flat_map(|w| {
+                    (0..10).map(move |k| k as f64 / 10.0).map(move |t| [w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1])])
+                })
+                .collect();
+            out.extend(c.last());
+            out
+        };
+        let run = |c: &[[f64; 2]], rolls: bool| without_dips(line(c), 4.0, 0.01, 0.01, &|_, _| Ok(rolls), &|_, _| true, Stop::NEVER).unwrap();
+        // Round a corner of the first quadrant, in towards it and out again.
+        let dent = [[-1.0, 10.0], [-1.0, 0.0], [-0.2, -0.2], [0.0, -1.0], [10.0, -1.0]];
+        let turns = |p: &[[f64; 2]]| {
+            p.windows(3).fold((0.0f64, 0.0f64), |(l, r), w| {
+                let (u, v) = ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [w[2][0] - w[1][0], w[2][1] - w[1][1]]);
+                let t = (u[0] * v[1] - u[1] * v[0]).det_atan2(u[0] * v[0] + u[1] * v[1]);
+                (l + t.max(0.0), r - t.min(0.0))
+            })
+        };
+        let (left, right) = turns(&run(&dent, true));
+        assert!((left - std::f64::consts::FRAC_PI_2).abs() < 1e-6 && right < 1e-6, "{left} {right}");
+        assert_eq!(run(&dent, false), line(&dent));
+        // Nor when the ball still cuts somewhere on its way in, or the straight way leaves the boundary.
+        let bottom = |p: [f64; 2], _: Stop| Ok((p[0] + p[1]).abs() < 0.9 && p[0] > -0.9);
+        let kept = without_dips(line(&dent), 4.0, 0.01, 0.01, &bottom, &|_, _| true, Stop::NEVER).unwrap();
+        assert!(kept.contains(&[-0.2, -0.2]), "{kept:?}");
+        let notch = |a: [f64; 2], b: [f64; 2]| (0..=20).all(|k| a[0] + a[1] + f64::from(k) / 20.0 * (b[0] + b[1] - a[0] - a[1]) > -0.95);
+        let kept = without_dips(line(&dent), 4.0, 0.01, 0.01, &|_, _| Ok(true), &notch, Stop::NEVER).unwrap();
+        assert!(kept.contains(&[-0.2, -0.2]), "{kept:?}");
+        for plain in [&[[0.0, 5.0], [0.0, 0.0], [5.0, 0.0]][..], &[[0.0, 5.0], [0.0, 0.0], [-5.0, 0.0]], &[[0.0, 0.0], [2.0, 0.5], [5.0, 0.0]]] {
+            assert_eq!(run(plain, true), line(plain));
+        }
+    }
+
+    /// An arc seen from above stays on its circle, turns the way the tool goes and leaves no chord
+    /// farther than the tolerance off it, for short and long arcs either way round; a line keeps
+    /// its two ends.
+    #[test]
+    fn an_arc_is_seen_from_above_where_it_runs() {
+        let (c, r, tol) = ([3.0, -2.0, 1.0], 12.7, 0.01);
+        let at = |a: f64| [c[0] + r * a.det_cos(), c[1] + r * a.det_sin(), 1.0];
+        for (from, turn) in [(0.3, 0.4), (0.3, -0.4), (2.0, 3.0), (2.0, -3.0), (5.0, 5.5), (5.0, -5.5)] {
+            for up in [1.0, -1.0] {
+                let kind = MoveKind::Arc { center: c, normal: [0.0, 0.0, up], ccw: (turn > 0.0) == (up > 0.0) };
+                let mut m = Move::rapid(at(from + turn));
+                m.kind = kind;
+                let seen = seen_from_above(at(from), &m, tol);
+                let mut gone = 0.0;
+                for p in seen.windows(2) {
+                    let angle = |p: [f64; 2]| ((p[0] - c[0]) / r, (p[1] - c[1]) / r);
+                    let ((ax, ay), (bx, by)) = (angle(p[0]), angle(p[1]));
+                    assert!((bx.det_hypot(by) - 1.0).abs() < 1e-9);
+                    let step = (ax * by - ay * bx).det_atan2(ax * bx + ay * by);
+                    assert!(r * (1.0 - (step / 2.0).det_cos()) <= tol * 1.001, "{step}");
+                    gone += step;
+                }
+                assert!((gone - turn).abs() < 1e-9, "{gone} for {turn}");
+                m.kind = MoveKind::Linear;
+                assert_eq!(seen_from_above(at(from), &m, tol).len(), 2);
+            }
+        }
+    }
+
     #[test]
     fn a_pass_that_climbs_a_wall_in_tiny_steps_is_marked_steep_on_the_climb_only() {
         // Flat to x = 5, then up a wall in steps of 0.005 across and 0.06 up (a staircase,
@@ -2042,6 +2652,31 @@ mod window_tests {
 
     /// A ball 6 mm round a sphere of radius 10, in a 30 mm square: passes across above it and,
     /// between them, passes through it (left out, so the next guess is wrong and is redone).
+    #[test]
+    fn rows_a_boss_splits_are_finished_one_side_before_the_other() {
+        // Rows 1 mm apart from x = 0 to 20, split between 8 and 12 from row 2 to 5, cut both ways.
+        let mut rows = Vec::new();
+        for y in 0..8 {
+            let mut row: Vec<[f64; 2]> = if (2..6).contains(&y) { vec![[0.0, 8.0], [12.0, 20.0]] } else { vec![[0.0, 20.0]] };
+            if y % 2 == 1 {
+                row = row.into_iter().rev().map(|[a, b]| [b, a]).collect();
+            }
+            rows.extend(row.into_iter().map(|[a, b]| vec![[a, f64::from(y), 0.0], [b, f64::from(y), 0.0]]));
+        }
+        let jumps = |rows: &[Vec<[f64; 3]>]| {
+            rows.windows(2).filter(|w| w[0].last().zip(w[1].first()).is_some_and(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() > 1.5)).count()
+        };
+        assert_eq!(jumps(&rows), 4);
+        let out = one_side_first(rows.clone(), 4.0);
+        // Up to the other side once; every row still cut once, the same way.
+        assert_eq!(jumps(&out), 1, "{out:?}");
+        let sorted = |mut r: Vec<Vec<[f64; 3]>>| {
+            r.sort_by(|a, b| a[0][1].total_cmp(&b[0][1]).then(a[0][0].total_cmp(&b[0][0])));
+            r
+        };
+        assert_eq!(sorted(out), sorted(rows));
+    }
+
     #[test]
     fn passes_kept_are_the_same_on_1_2_3_and_8_threads_with_passes_left_out() {
         #![allow(clippy::unwrap_used, clippy::expect_used)]
