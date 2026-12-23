@@ -1693,7 +1693,9 @@ fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
 fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
     let folder = tempfile::tempdir().unwrap();
     let print = folder.path().join("2-99994_Rev_A.pdf");
-    std::fs::write(&print, synthetic_print(&[(300.0, 500.0, "1.575 +.005 -.002"), (600.0, 300.0, "2.362")])).unwrap();
+    // The deviations stacked beside the size, as a CAD print writes them.
+    let sizes = [(300.0, 500.0, "1.575"), (327.0, 505.0, "+.005"), (327.0, 495.0, "-.002"), (600.0, 300.0, "2.362")];
+    std::fs::write(&print, synthetic_print(&sizes)).unwrap();
     let path = print.to_string_lossy().into_owned();
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
