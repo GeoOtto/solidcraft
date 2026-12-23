@@ -1553,3 +1553,105 @@ fn time_a_body_stock_on_the_exact_part_and_on_facets() {
     timed("exact", &plate_with_a_boss(), Some(4.0), 20.0);
     timed("exact", &plate_with_a_boss(), None, 20.0);
 }
+
+/// `body` with `loosen` run on its record: a file whose own figures are off.
+fn with_record(body: &solidcraft_kernel::Body, loosen: impl FnOnce(&mut solidcraft_kernel::api::record::brep::Brep)) -> solidcraft_kernel::Body {
+    let mut record = body.record().clone();
+    loosen(&mut record);
+    solidcraft_kernel::Body::from_record(record).unwrap()
+}
+
+/// Holds both readings of `body`'s facets (a stock's and a part check's) against the true signed
+/// distance `truth`, on a grid `step` apart round each of `about`: never above it, but where a
+/// gouge is sure. The check asks the exact part near the gate, which counts a point within a
+/// corner's own tolerance of it as on the part, so the check is held to that. Gives how far above it a slack that knew only the body's
+/// own tolerance would have come.
+fn never_above(body: &solidcraft_kernel::Body, truth: impl Fn(Vec3) -> f64, about: &[Vec3], step: f64) -> f64 {
+    let (chord, gate) = (0.00125, 0.01);
+    let part = || PartSolid::new(vec![body.clone()]).unwrap();
+    let stock = crate::FacetSolid::for_stock(part(), chord).unwrap();
+    let check = crate::FacetSolid::from_part(part(), chord, gate).unwrap();
+    assert!(check.loose_facets() > 0);
+    let exact = part();
+    let tight = 2.0 * (chord + body.tolerance());
+    let mut over = f64::NEG_INFINITY;
+    for &c in about {
+        for i in 0..11 * 11 * 11 {
+            let at = |n: i32| f64::from(i / n % 11 - 5) * step;
+            let p = c + Vec3::new(at(1), at(11), at(121));
+            let want = truth(p);
+            let (got, checked) = (stock.signed_distance(p).unwrap(), check.signed_distance(p).unwrap());
+            assert!(got <= want + 1e-9, "stock at {p:?}: {got} above the true {want}");
+            assert!(got >= want - stock.proud() - 1e-9, "stock at {p:?}: {got} further below {want} than it says");
+            let want_exact = exact.signed_distance(p).unwrap();
+            assert!(checked <= want_exact.max(want) + 1e-9 || checked < -gate, "check at {p:?}: {checked} above the exact {want_exact}");
+            assert!(want_exact >= -gate || checked < -gate + 1e-9, "check at {p:?}: the gouge {want_exact} reads {checked}");
+            over = over.max(check.mesh_distance(p).0 - tight - want);
+            // A round tool that reaches the part is never cleared.
+            let r = 0.5;
+            let base = p + Vec3::new(0.0, 0.0, 0.02);
+            if truth(base) < 0.0 {
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                assert!(!matches!(check.misses_cylinder(base, up, 0.0, 5.0, r), Some(Ok(true))), "cleared at {base:?}");
+            }
+        }
+    }
+    over
+}
+
+#[test]
+fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest_do_not() {
+    // A corner .1 mm loose and .05 in from the true one each way, as a STEP file's corners stand
+    // off the edges that meet there: the facets there are smaller than the part.
+    let (lo, hi) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 20.0));
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = [39.95, 29.95, 19.95];
+        v.tolerance = 0.1;
+    });
+    let to_box = |p: Vec3| {
+        let out = (lo - p).max(p - hi);
+        let past = out.max(Vec3::new(0.0, 0.0, 0.0)).len();
+        if past > 0.0 { past } else { out.x.max(out.y).max(out.z) }
+    };
+    // By the corner, and half way along an edge and a face that run to it.
+    let about = [hi, Vec3::new(20.0, 30.0, 20.0), Vec3::new(20.0, 15.0, 20.0)];
+    let over = never_above(&block, to_box, &about, 0.02);
+    assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+    // The faces that do not run to it are measured as closely as ever.
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block.clone()]).unwrap(), 0.00125, 0.01).unwrap();
+    let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
+    assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
+
+    // A round's rim .1 mm loose and .05 in all round.
+    let round = with_record(&cylinder(Vec3::ZERO, Vec3::Z, 10.0, 20.0).unwrap(), |r| {
+        use solidcraft_kernel::api::record::brep::Curve;
+        let share = 9.95 / 10.0;
+        let mut moved = 0;
+        for e in &mut r.edges {
+            if let Curve::Circle { radius, frame, .. } = &mut e.curve
+                && frame.origin[2] > 19.0
+            {
+                *radius *= share;
+                if let Some(Curve::RationalSpline { homogeneous, .. }) = &mut e.nurbs {
+                    for c in homogeneous {
+                        (c[0], c[1]) = (c[0] * share, c[1] * share);
+                    }
+                }
+                e.tolerance = 0.1;
+                moved += 1;
+            }
+        }
+        for v in r.vertices.iter_mut().filter(|v| v.point[2] > 19.0) {
+            (v.point[0], v.point[1]) = (v.point[0] * share, v.point[1] * share);
+            v.tolerance = 0.1;
+        }
+        assert!(moved > 0);
+    });
+    let to_round = |p: Vec3| {
+        let (across, up) = (Vec3::new(p.x, p.y, 0.0).len() - 10.0, (p.z - 20.0).max(-p.z));
+        if across > 0.0 && up > 0.0 { Vec3::new(across, up, 0.0).len() } else { across.max(up) }
+    };
+    let over = never_above(&round, to_round, &[Vec3::new(10.0, 0.0, 20.0), Vec3::new(-6.0, 8.0, 20.0)], 0.02);
+    assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+}
