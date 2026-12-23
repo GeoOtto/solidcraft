@@ -1203,6 +1203,22 @@ fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() 
     assert_eq!((back.optimal_load.as_str(), back.heavy_bite), ("1.5 mm", 1));
 }
 
+/// The light cuts line is long: a narrow panel wraps it, and a wide one keeps it on one line.
+#[test]
+fn the_light_cuts_line_wraps_in_a_narrow_panel() {
+    let ctx = crate::fonts::test_context();
+    let row = |width: f32| {
+        let mut size = egui::Vec2::ZERO;
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0))), ..Default::default() };
+        let mut output =
+            ctx.run_ui(input, |ui| size = light_cuts_row(ui, "Leichte Schnitte schneller, bis 1.5 x: 120 in/min", &mut true).rect.size());
+        output.textures_delta.clear();
+        size
+    };
+    let (wide, narrow) = (row(600.0), row(180.0));
+    assert!(narrow.x <= 180.0 && narrow.y > wide.y, "{wide:?} {narrow:?}");
+}
+
 #[test]
 fn an_adaptives_light_cuts_speed_up_until_unticked() {
     let (mut app, setup) = job();
