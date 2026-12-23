@@ -1304,6 +1304,67 @@ fn levels_that_could_not_be_cleared_say_how_much_is_left() {
     assert!(whole.findings.iter().all(|f| left(f).is_none()), "{:?}", whole.findings);
 }
 
+/// A block's top, a hair of stock on it, is cut from the air beside it (Bill's part, 2026-12-23:
+/// "up to 0.0795 in left on the flat floor", a 30 x 12 in top never cut). Two faults, on a copy at
+/// 0.4 of the size: beside a step the fronts came back to the same last sliver up to the most
+/// there may be and the level was given up; on a plain top a spot in the middle the tool cut from
+/// both sides was red.
+#[test]
+fn the_top_of_a_wide_part_is_cut_and_nothing_on_it_is_named() {
+    const U: f64 = 0.4 * 25.4;
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|p| Vec2::new(p[0], p[1]));
+        Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: vec![] }
+    };
+    struct Block(Region2);
+    impl Remaining for Block {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(if low >= 3.6 * U { vec![] } else { vec![self.0.clone()] })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(3.6 * U)
+        }
+    }
+    let tool = flat_tool(2.0 * U);
+    let (stack, cutter) = (Stack::of(&tool, 0.02 * U).unwrap(), Cutter::of(&tool).unwrap());
+    // Long, how far the top runs, the stock on the sides.
+    for (long, top, side) in [(30.0, 20.0, 0.0), (8.0, 8.0, 0.1)] {
+        let low = ok(solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(long * U, 12.0 * U, 2.0 * U)));
+        let high = ok(solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(top * U, 12.0 * U, 3.5 * U)));
+        let part = facets_of(&[&low, &high], 0.0125);
+        let stock = Block(rect(-side * U, -side * U, (long + side) * U, (12.0 + side) * U));
+        // The boundary "part": its outline a tool width out, as the engine reads it.
+        let outline = solidcraft_cam_surface::silhouette::outline(&part, 2.02 * U, Stop::NEVER).unwrap().remove(0);
+        let p: Vec<Vec2> = outline.iter().map(|q| Vec2::new(q[0], q[1])).collect();
+        let segs = (0..p.len()).map(|k| Seg2::Line { a: p[k], b: p[(k + 1) % p.len()] }).collect();
+        let area = Region2 { outer: Loop2 { segs }, holes: vec![] };
+        let s = Rough3d {
+            top: 3.6 * U,
+            bottom: 3.1 * U,
+            stepdown: 0.5 * U,
+            ae: 0.2 * U,
+            tolerance: 0.004 * U,
+            ramp_angle: None,
+            retract_height: 3.8 * U,
+            clearance_height: 4.2 * U,
+            style: FrontStyle::Sharp,
+            flats: vec![3.52 * U],
+            floors: vec![[3.5 * U, 3.52 * U]],
+            ..settings()
+        };
+        let outside = Outside { stock: &stock, fixtures: None, past_boundary: true };
+        let got = rough_outside(&K, &part, &stack, cutter, &[area], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+        assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{long}: {:?}", got.findings);
+        let over: Vec<[f64; 3]> = level_points(&got.moves).into_iter().filter(|p| p[2] > 3.5 * U && p[2] < 3.6 * U).collect();
+        for i in 0..=(2.0 * top) as usize {
+            for j in 0..=24 {
+                let q = [0.5 * U * i as f64, 0.5 * U * j as f64];
+                assert!(over.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) <= 1.01 * cutter.radius), "{long}: the top at {q:?} is not cut");
+            }
+        }
+    }
+}
+
 /// The boss's own body and, off its side, a fin `thick` across (x 22..22+thick, y -3..3), up to 16.
 struct Finned {
     thick: f64,
