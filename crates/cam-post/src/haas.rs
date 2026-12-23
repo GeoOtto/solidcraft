@@ -1066,8 +1066,12 @@ impl<'a> Haas<'a> {
             // Some of its holes or loops have G41 and some don't: which ones, by place.
             for f in &tp.findings {
                 if solidcraft_cam_model::comp_left_off(std::slice::from_ref(f)) {
-                    let at = format!("X{} Y{}", self.len(f.at[0]), self.len(f.at[1]));
-                    let text = format!("the one at {at} is cut without G41: changing the wear offset won't change its size");
+                    // On a tilted plane the program's X and Y are turned, so the place isn't given.
+                    let one = match tp.work_plane {
+                        None => format!("the one at X{} Y{}", self.len(f.at[0]), self.len(f.at[1])),
+                        Some(_) => "one of its holes or loops".to_string(),
+                    };
+                    let text = format!("{one} is cut without G41: changing the wear offset won't change its size");
                     self.warnings.push(crate::PostWarning::about(&tp.operation, text));
                 }
             }

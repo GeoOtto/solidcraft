@@ -2011,10 +2011,16 @@ fn an_operation_cut_with_g41_in_some_holes_only_names_the_others() {
     tp.findings.push(solidcraft_cam_model::Finding { at: p(3.0, 1.0, 0.0), kind });
     let mut s = setup(54);
     s.operations = vec![operation("Contour", Compensation::Wear)];
-    let (text, warnings) = run_warned(&vf2(), &s, &tools(), &[tp], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
-    assert!(text.contains("G41"));
-    let said: Vec<&str> = warnings.iter().filter(|w| !w.left_out).map(|w| w.text.as_str()).filter(|t| t.contains("G41")).collect();
-    assert_eq!(said, ["the one at X3. Y1. is cut without G41: changing the wear offset won't change its size"]);
+    let said = |machine: &Machine, tp: &Toolpath| -> Vec<String> {
+        let paths = std::slice::from_ref(tp);
+        let (text, warnings) = run_warned(machine, &s, &tools(), paths, PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("G41"));
+        warnings.into_iter().filter(|w| !w.left_out && w.text.contains("G41")).map(|w| w.text).collect()
+    };
+    assert_eq!(said(&vf2(), &tp), ["the one at X3. Y1. is cut without G41: changing the wear offset won't change its size"]);
+    // On a tilted plane the program's X and Y are not the finding's: no place is given.
+    tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    assert_eq!(said(&umc(), &tp), ["one of its holes or loops is cut without G41: changing the wear offset won't change its size"]);
 }
 
 #[test]
