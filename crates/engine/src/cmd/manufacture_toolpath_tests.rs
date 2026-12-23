@@ -3062,6 +3062,12 @@ fn plate_with_free_form_holes() -> (Session, String) {
         run(&mut s, "sketch.finish", json!({}));
         run(&mut s, "solid.extrude", json!({"distance": depth * i, "direction": "negative", "operation": "cut"}));
     }
+    through_step(&s)
+}
+
+/// The body "Part" of `s` written to a STEP file and opened again in a design of its own, with a
+/// tool and a setup whose zero is the design's.
+fn through_step(s: &Session) -> (Session, String) {
     let text = solidcraft_kernel::step_export(&[&s.world_state().unwrap().body("Part").unwrap().body], "Part").unwrap();
     let folder = tempfile::tempdir().unwrap();
     let step = folder.path().join("Part.step");
@@ -3079,6 +3085,82 @@ fn plate_with_free_form_holes() -> (Session, String) {
         .unwrap()
         .to_string();
     (s, setup)
+}
+
+/// Verify Vera's limits on that reading (2026-12-23), on a 4 x 3 x 1 in plate: a wall bowed
+/// .00005 in is flat to a cut, but gives no direction, plane or zero (one that far off can lean,
+/// and the lean carries on across the part), while a flat wall drawn as a spline does; and 10
+/// degrees of a 1/4 radius are no hole: so short a piece says too little of where its center is.
+#[test]
+fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
+    use crate::cmd::{manufacture_pick as pick, manufacture_true_shape as true_shape, manufacture_zero as zero};
+    let i = 25.4;
+    let mut s = Session::default();
+    let line = |s: &mut Session, a: [f64; 2], b: [f64; 2]| {
+        run(s, "sketch.line", json!({"points": [[a[0] * i, a[1] * i], [b[0] * i, b[1] * i]]}));
+    };
+    let spline = |s: &mut Session, points: [[f64; 2]; 4]| {
+        run(s, "sketch.spline.control_point", json!({"points": points.map(|p| [p[0] * i, p[1] * i])}));
+    };
+    run(&mut s, "sketch.create", json!({"plane": "XY"}));
+    line(&mut s, [0.0, 0.0], [4.0, 0.0]);
+    let bow = 4.0 + 0.00005 * 4.0 / 3.0;
+    spline(&mut s, [[4.0, 0.0], [bow, 1.0], [bow, 2.0], [4.0, 3.0]]);
+    line(&mut s, [4.0, 3.0], [0.0, 3.0]);
+    spline(&mut s, [[0.0, 3.0], [0.0, 2.0], [0.0, 1.0], [0.0, 0.0]]);
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance": i, "direction": "negative", "operation": "new", "body_name": "Part"}));
+    // A slot whose right end is 10 degrees of a 1/4 radius about (2, 1), bowed 4 percent (.00004)
+    // more than a true arc.
+    let (r, half) = (0.25, 5.0_f64.to_radians());
+    let (at, h) = (|a: f64| [2.0 + r * a.cos(), 1.0 + r * a.sin()], 1.04 * r * 4.0 / 3.0 * (half / 2.0).tan());
+    let along = |a: f64, d: f64| [at(a)[0] - a.sin() * d, at(a)[1] + a.cos() * d];
+    run(&mut s, "sketch.create", json!({"plane": "XY"}));
+    spline(&mut s, [at(-half), along(-half, h), along(half, -h), at(half)]);
+    let back = [[1.0, at(half)[1]], [1.0, at(-half)[1]]];
+    line(&mut s, at(half), back[0]);
+    line(&mut s, back[0], back[1]);
+    line(&mut s, back[1], at(-half));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance": i, "direction": "negative", "operation": "cut"}));
+    let (mut s, setup) = through_step(&s);
+
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap().clone();
+    let all = b.body.edge_faces_and_points();
+    // The upright wall and the top edge whose points all lie within .001 in of `x`.
+    let held = |f: usize| solidcraft_kernel::face_surface(&b.body, f);
+    let upright = |f: &u32| !matches!(held(*f as usize), Some(FaceSurface::Plane { normal, .. }) if normal.z.abs() > 0.99);
+    let wall = |x: f64| -> (usize, usize) {
+        let e = (0..all.len()).find(|e| all[*e].1.iter().all(|p| (p.x / i - x).abs() < 0.001 && p.z.abs() < 1e-6)).unwrap();
+        (*all[e].0.iter().find(|f| upright(f)).unwrap() as usize, e)
+    };
+    let ((bowed, bowed_edge), (flat, flat_edge), (strip, strip_edge)) = (wall(4.0), wall(0.0), wall(2.25));
+    let flat_to_a_cut = |f: usize| matches!(true_shape::face_surface(&b.body, f), Some(FaceSurface::Plane { .. }));
+    assert!(!matches!(held(bowed), Some(FaceSurface::Plane { .. })) && held(strip).is_none(), "{:?} {:?}", held(bowed), held(strip));
+    assert!(flat_to_a_cut(bowed) && flat_to_a_cut(flat));
+
+    let near = [0.0; 3];
+    for (face, edge, ok) in [(bowed, bowed_edge, false), (flat, flat_edge, true)] {
+        for clicked in [pick::Clicked::Face { body: "Part", index: face }, pick::Clicked::Edge { body: "Part", index: edge, near }] {
+            let (direction, zero) = (pick::direction(&st, clicked), zero::clicked(&st, clicked));
+            if ok {
+                let d = direction.unwrap();
+                assert!(d[2].abs() < 1e-9 && (d[0].abs() - 1.0).abs().min((d[1].abs() - 1.0).abs()) < 1e-9, "{d:?}");
+                assert!(zero.is_ok(), "{zero:?}");
+            } else {
+                for why in [direction.unwrap_err(), zero.unwrap_err()] {
+                    assert!(why.contains("not quite"), "{why}");
+                }
+            }
+        }
+    }
+    assert_eq!(true_shape::face_surface(&b.body, strip), None);
+    assert!(true_shape::edge_circle(&b.body, strip_edge).is_none());
+    let hole = format_geometry_ref("Part", &solidcraft_doc::naming::face_names(&b)[strip]);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    let found = findings_of(&mut s, &op);
+    assert!(found.iter().any(|(_, w)| w.contains("not a cylindrical hole wall")), "{found:?}");
 }
 
 #[test]

@@ -52,7 +52,9 @@ fn plane(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(face), None, None) => {
             let st = s.world_state()?;
             let (b, index) = locate(&st, &setup.part_bodies, face, RefKind::Face).map_err(|e| bad(CMD, e))?;
-            let Some(FaceSurface::Plane { normal, point }) = true_shape::face_surface(&b.body, index) else {
+            let Some(FaceSurface::Plane { normal, point }) =
+                true_shape::direction_surface(&b.body, index).map_err(|e| bad(CMD, format!("`{face}`: {e}")))?
+            else {
                 return Err(bad(CMD, format!("`{face}` is not a flat face: a saw cut follows a flat face")));
             };
             let n = normal.vec();

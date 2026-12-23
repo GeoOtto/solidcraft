@@ -379,9 +379,8 @@ fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> boo
     let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     // A free-form wall's outline is read as an arc by itself at the floor and above it.
-    let free = (0..b.body.edge_count()).any(|e| {
-        true_shape::is_free_form_edge(&b.body, e) && b.body.edge_faces_and_points().get(e).is_some_and(|(fs, _)| fs.iter().any(|f| *f as usize == face))
-    });
+    let around = b.body.topology().face_edge_loops(face).unwrap_or_default();
+    let free = around.into_iter().flatten().any(|(e, _)| true_shape::is_free_form_edge(&b.body, e as usize));
     let loose = if free { resolve::TRUE_SHAPE } else { resolve::ON_PLANE };
     !points.is_empty()
         && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {

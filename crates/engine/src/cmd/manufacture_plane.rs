@@ -842,7 +842,7 @@ pub fn chamfer_of_edge(
 fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str>, flip: bool) -> std::result::Result<Plane, String> {
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let (b, index) = locate(st, &setup.part_bodies, face, RefKind::Face)?;
-    let Some(FaceSurface::Plane { normal, point }) = true_shape::face_surface(&b.body, index) else {
+    let Some(FaceSurface::Plane { normal, point }) = true_shape::direction_surface(&b.body, index).map_err(|e| format!("`{face}`: {e}"))? else {
         return Err(format!("`{face}` is not a flat face: the tool axis is taken square to a flat face"));
     };
     let n = arr(normal.vec());

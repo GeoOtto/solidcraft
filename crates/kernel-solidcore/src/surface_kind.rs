@@ -30,18 +30,41 @@ pub fn face_surface(b: &Body, face: usize) -> Option<FaceSurface> {
     surface_of(b.record(), face).or_else(|| torus_of_face(b, face))
 }
 
+/// The least a spline face or edge must turn (radians, 80 degrees) to be read as round: a
+/// cylinder, cone, sphere, torus or circle. The shorter the piece, the less its bow says of the
+/// radius and the center: 10 degrees of a .25 in radius bow .001 in, and a stray of .0001 in then
+/// moves the center by hundredths. A quarter turn stays in.
+const LEAST_ROUND_TURN: f64 = 80.0 * std::f64::consts::PI / 180.0;
+
 /// [`face_surface`], and for a face held as a spline the analytic surface it follows within
 /// `tolerance` (mm) everywhere: a hole a STEP file drew as a spline is the cylinder it is meant
-/// to be. The body is not changed. `None` where the spline strays further, for a face of another
-/// kind, and for a `tolerance` that is not positive and finite.
+/// to be. The body is not changed. `None` where the spline strays further, for a round surface
+/// the face turns less than [`LEAST_ROUND_TURN`] of, for a face of another kind, and for a
+/// `tolerance` that is not positive and finite. Read once for each face and tolerance, and kept
+/// with the body.
 pub fn face_surface_within(b: &Body, face: usize, tolerance: f64) -> Option<FaceSurface> {
+    let own = face_surface(b, face);
+    // A spline read as a torus ([`torus_of_face`], held only to 1e-4 of the body's size) may be a
+    // nearly flat wall: one bowed .00005 in reads as a torus miles across. What it follows more
+    // closely comes first.
+    let loose = matches!(own, Some(FaceSurface::Torus { .. })) && face_label(b, face) == FaceLabel::Spline;
+    if b.is_mesh() || (own.is_some() && !loose) {
+        return own;
+    }
+    let key = (face, tolerance.to_bits());
+    if let Some(kept) = b.faces_measured.followed.lock().ok().and_then(|kept| kept.get(&key).copied()) {
+        return kept.or(own);
+    }
+    let found = spline_surface_within(b, face, tolerance);
+    if let Ok(mut kept) = b.faces_measured.followed.lock() {
+        kept.insert(key, found);
+    }
+    found.or(own)
+}
+
+/// The analytic surface the spline face `face` follows ([`face_surface_within`]).
+fn spline_surface_within(b: &Body, face: usize, tolerance: f64) -> Option<FaceSurface> {
     use solidcore_ops::datum::Analytic;
-    if let Some(found) = face_surface(b, face) {
-        return Some(found);
-    }
-    if b.is_mesh() {
-        return None;
-    }
     let exact = b.face_exact(face)?;
     let found = match solidcore_ops::datum::spline_analytic_within(&exact.surface, tolerance) {
         Ok(found) => found?,
@@ -50,12 +73,12 @@ pub fn face_surface_within(b: &Body, face: usize, tolerance: f64) -> Option<Face
             return None;
         }
     };
+    let rim = rim_points(b, face);
     let surface = match found {
         Analytic::Plane { point, normal } => {
             let (point, normal) = (Vec3::from(point), Vec3::from(normal));
             // Out of the material, as an analytic plane's.
-            let on = b.edge_faces_and_points().into_iter().find(|(fs, pts)| !pts.is_empty() && fs.iter().any(|f| *f as usize == face))?.1;
-            let out = b.face_normal_at(face, *on.first()?).ok()??;
+            let out = b.face_normal_at(face, *rim.first()?).ok()??;
             FaceSurface::Plane { normal: (if out.dot(normal) < 0.0 { -normal } else { normal }).unit()?, point }
         }
         Analytic::Cylinder { origin, axis, radius } => FaceSurface::Cylinder { origin: Vec3::from(origin), axis: Vec3::from(axis).unit()?, radius },
@@ -65,7 +88,68 @@ pub fn face_surface_within(b: &Body, face: usize, tolerance: f64) -> Option<Face
             FaceSurface::Torus { center: Vec3::from(centre), axis: Vec3::from(axis).unit()?, major, minor }
         }
     };
-    surface.well_formed().then_some(surface)
+    (surface.well_formed() && turns_enough(&surface, &rim)).then_some(surface)
+}
+
+/// Points along every edge of face `face`.
+fn rim_points(b: &Body, face: usize) -> Vec<Vec3> {
+    const STEPS: usize = 16;
+    let mut out = Vec::new();
+    for (edge, _) in b.topology().face_edge_loops(face).unwrap_or_default().into_iter().flatten() {
+        let Some(c) = b.edge_curve(edge as usize) else { continue };
+        let [t0, t1] = c.interval();
+        out.extend((0..=STEPS).filter_map(|i| c.point(t0 + (t1 - t0) * i as f64 / STEPS as f64)));
+    }
+    out
+}
+
+/// Whether a face with the points `rim` along its edges turns at least [`LEAST_ROUND_TURN`] of
+/// `surface`: round the axis of a cylinder or cone, about the centre of a sphere, and both round
+/// the axis and round the tube of a torus. Always so for a plane.
+fn turns_enough(surface: &FaceSurface, rim: &[Vec3]) -> bool {
+    // How far round `axis` through `at` the points go: a full turn less the widest gap.
+    let round = |at: Vec3, axis: Vec3| -> f64 {
+        let Some(x) =
+            [Vec3::X, Vec3::Y, Vec3::Z].into_iter().map(|e| axis.cross(e)).max_by(|a, b| a.len().total_cmp(&b.len())).and_then(|v| v.normalized())
+        else {
+            return 0.0;
+        };
+        let y = axis.cross(x);
+        turn(rim.iter().map(|p| (*p - at).dot(y).det_atan2((*p - at).dot(x))).collect())
+    };
+    match *surface {
+        FaceSurface::Plane { .. } => true,
+        FaceSurface::Cylinder { origin, axis, .. } => round(origin, axis.vec()) >= LEAST_ROUND_TURN,
+        FaceSurface::Cone { apex, axis, .. } => round(apex, axis.vec()) >= LEAST_ROUND_TURN,
+        FaceSurface::Sphere { center, .. } => {
+            let out: Vec<Vec3> = rim.iter().filter_map(|p| (*p - center).normalized()).collect();
+            let least = LEAST_ROUND_TURN.det_cos();
+            out.iter().enumerate().any(|(i, a)| out.iter().skip(i + 1).any(|b| a.dot(*b) <= least))
+        }
+        FaceSurface::Torus { center, axis, major, .. } => {
+            let axis = axis.vec();
+            let tube = rim
+                .iter()
+                .map(|p| {
+                    let up = (*p - center).dot(axis);
+                    let out = (*p - center - axis * up).len();
+                    up.det_atan2(out - major)
+                })
+                .collect();
+            round(center, axis) >= LEAST_ROUND_TURN && turn(tube) >= LEAST_ROUND_TURN
+        }
+    }
+}
+
+/// How far round the directions `angles` (radians) go: a full turn less the widest gap between
+/// neighbours, 0 for none.
+fn turn(mut angles: Vec<f64>) -> f64 {
+    let full = std::f64::consts::TAU;
+    angles.retain(|a| a.is_finite());
+    angles.sort_by(f64::total_cmp);
+    let (Some(first), Some(last)) = (angles.first(), angles.last()) else { return 0.0 };
+    let across = first + full - last;
+    full - angles.windows(2).map(|w| w[1] - w[0]).fold(across, f64::max)
 }
 
 /// `s` as a held body's kernel gives it ([`HeldSurface`]), for the loopback kernel.
@@ -616,7 +700,8 @@ pub fn edge_circle(b: &Body, edge: usize) -> Option<EdgeCircle> {
 
 /// [`edge_circle`], a curve that is no circle record taken when it stays within `tolerance` (mm)
 /// of one: a hole's rim a STEP file drew as a spline. At least four points a control point are
-/// read along it.
+/// read along it. One that turns less than [`LEAST_ROUND_TURN`] is no circle, also where
+/// [`edge_circle`], which has no such limit, takes it for one.
 pub fn edge_circle_within(b: &Body, edge: usize, tolerance: f64) -> Option<EdgeCircle> {
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return None;
@@ -626,7 +711,10 @@ pub fn edge_circle_within(b: &Body, edge: usize, tolerance: f64) -> Option<EdgeC
         Curve::RationalSpline { homogeneous, .. } => homogeneous.len(),
         _ => 0,
     });
-    edge_circle_read(b, edge, tolerance, controls.saturating_mul(4).clamp(24, 4096))
+    let held = b.edge_curve(edge).is_some_and(|c| matches!(c.kind(), crate::EdgeCurveKind::Circle { .. }));
+    edge_circle(b, edge)
+        .or_else(|| edge_circle_read(b, edge, tolerance, controls.saturating_mul(4).clamp(24, 4096)))
+        .filter(|c| held || c.angle.abs() >= LEAST_ROUND_TURN)
 }
 
 /// [`edge_circle`] with a curve that is no circle record read at `n` steps (a multiple of 4,

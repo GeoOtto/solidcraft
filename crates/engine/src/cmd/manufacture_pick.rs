@@ -61,7 +61,7 @@ pub fn direction(st: &ModelState, clicked: Clicked) -> Result<[f64; 3], String> 
     match clicked {
         Clicked::Face { body, index } => {
             let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
-            match true_shape::face_surface(&b.body, index) {
+            match true_shape::direction_surface(&b.body, index)? {
                 Some(FaceSurface::Plane { normal, .. }) => {
                     let n = normal.vec();
                     unit([n.x, n.y, n.z]).map(tidy).ok_or_else(|| "the face has no normal".to_string())
@@ -73,7 +73,7 @@ pub fn direction(st: &ModelState, clicked: Clicked) -> Result<[f64; 3], String> 
             let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
             // The edge's own exact curve (Verify Vera, on #219): a line's own ends, anything
             // else refused, never points sampled along it.
-            let exact = true_shape::edge_exact(&b.body, index).ok_or_else(|| "the edge could not be read".to_string())?;
+            let exact = true_shape::direction_edge(&b.body, index)?;
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge: an axis is taken along a straight edge".into());
             }

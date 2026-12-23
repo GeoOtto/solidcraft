@@ -65,7 +65,7 @@ pub fn line_or_arc(points: &[Vec2], tol: f64) -> Option<Seg2> {
     let mut sweep = 0.0;
     for w in points.windows(2) {
         let (p, q) = (w[0] - center, w[1] - center);
-        let step = p.cross(q).atan2(p.dot(q));
+        let step = p.cross(q).det_atan2(p.dot(q));
         if step * side < -1e-9 {
             return None;
         }
@@ -80,7 +80,7 @@ pub fn line_or_arc(points: &[Vec2], tol: f64) -> Option<Seg2> {
     } else if sweep.abs() >= full {
         return None;
     }
-    Some(Seg2::Arc { center, radius, start: (a.y - center.y).atan2(a.x - center.x), sweep })
+    Some(Seg2::Arc { center, radius, start: (a.y - center.y).det_atan2(a.x - center.x), sweep })
 }
 
 fn free_form(s: &Seg2) -> bool {

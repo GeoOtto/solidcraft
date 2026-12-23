@@ -29,7 +29,6 @@ use solidcraft_kernel::FaceSurface;
 use solidcraft_math::Vec3;
 
 use super::CommandSpec;
-use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture_inspect::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -166,7 +165,7 @@ pub(crate) fn measure(bodies: &[&ModelBody], axis: Vec3, keep: usize) -> MinRadi
         // kernel takes the body once, not once per point.
         let mut asked: Vec<(usize, Option<FaceSurface>, Vec<Vec3>)> = Vec::new();
         for f in 0..b.body.face_count() {
-            let surface = true_shape::face_surface(&b.body, f);
+            let surface = solidcraft_kernel::face_surface(&b.body, f);
             // How many points a face's shape needs: a cylinder or a sphere is the same everywhere;
             // a cone's curvature runs one way along it, so its edges hold the extremes; a torus
             // and anything else are read inside too.

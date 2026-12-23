@@ -118,7 +118,7 @@ fn wcs_vector(w: &Wcs, v: [f64; 3]) -> [f64; 3] {
 
 fn plane_of(b: &ModelBody, name: &str) -> Result<([f64; 3], [f64; 3]), String> {
     let i = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name).ok_or_else(|| format!("no face {name:?} on body {:?}", b.name))?;
-    match true_shape::face_surface(&b.body, i) {
+    match true_shape::direction_surface(&b.body, i)? {
         Some(FaceSurface::Plane { normal, point }) => Ok((arr(point), arr(normal.vec()))),
         _ => Err("pick a flat face: a curved face does not pin zero".into()),
     }
@@ -141,7 +141,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         ZeroGeometry::Edge { name } => {
             let i = edge(name).ok_or_else(|| format!("no edge {name:?} on body {:?}", b.name))?;
             // The edge's own exact curve, never points sampled along it.
-            let exact = true_shape::edge_exact(&b.body, i).ok_or_else(|| "the edge could not be read".to_string())?;
+            let exact = true_shape::direction_edge(&b.body, i)?;
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge, or pick a round edge as an axis or its centre".into());
             }
@@ -681,7 +681,7 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
     let geometry = match clicked {
         Clicked::Face { index, .. } => {
             let name = solidcraft_doc::naming::face_names(b).get(index).cloned().ok_or("that face has no name to keep the pick by")?;
-            match true_shape::face_surface(&b.body, index) {
+            match true_shape::direction_surface(&b.body, index)? {
                 Some(FaceSurface::Plane { .. }) => ZeroGeometry::Face { name },
                 Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. }) => ZeroGeometry::Axis { name },
                 _ => return Err("pick a flat face, or the wall of a bore or boss for its axis".into()),
@@ -689,7 +689,7 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
         }
         Clicked::Edge { index, .. } => {
             let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the pick by")?;
-            if true_shape::edge_exact(&b.body, index).is_some_and(|e| matches!(e.curve, Curve::Line { .. })) {
+            if matches!(true_shape::direction_edge(&b.body, index)?.curve, Curve::Line { .. }) {
                 ZeroGeometry::Edge { name }
             } else if true_shape::edge_circle(&b.body, index).is_some() {
                 ZeroGeometry::Point { name }
