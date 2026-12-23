@@ -297,3 +297,26 @@ fn jaws_past_a_body_stock_are_said_with_the_setups_warnings() {
     let lines = crate::cmd::manufacture_output::setup_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(lines.iter().any(|l| l.contains("Vise")), "{lines:?}");
 }
+
+/// The jaws' top joined to a point it can't reach with the stock still over the vise's bed: the
+/// height stays with the grip. The bed joined to the stock's bottom holds it, and is kept as clicked.
+#[test]
+fn a_join_that_would_push_the_stock_into_the_bed_keeps_the_grips_height() {
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let mut su = setup(&job()).clone();
+    let Stock::Box { min, max, .. } = &mut su.stock else { panic!("a box") };
+    (min[2], max[2]) = (-90.0, 0.0);
+    let (low, high) = (*min, *max);
+    su.workholding = vec![FixtureUse { id: "v".into(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None }];
+    let corner = |name: &str, at: Point| JointTarget {
+        to: ZeroPick::Stock { geometry: ZeroGeometry::Point { name: name.into() } },
+        at,
+        near: at,
+        keep_grip: false,
+    };
+    let keeps = |floor: bool, to: JointTarget| at_a_height_that_holds(&su, None, "v", JawPoint { end: 0, floor }, to).keep_grip;
+    assert!(keeps(false, corner("+x+y+z", high)), "the stock's top");
+    assert!(keeps(false, corner("-x-y-z", low)), "nothing in the jaws");
+    assert!(!keeps(true, corner("-x-y-z", low)), "the stock on the bed");
+}

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 pub use solidcraft_cam_fixture::along_line;
 use solidcraft_cam_fixture::{StockBox, place};
 use solidcraft_doc::manufacture::model::zero::{ZeroGeometry, ZeroPick, ZeroRule};
-use solidcraft_doc::manufacture::model::{JawPoint, Setup, SetupFinding, Stock, Vec3 as Point};
+use solidcraft_doc::manufacture::model::{JawPoint, JointMiss, Setup, SetupFinding, Stock, StockJoint, Vec3 as Point};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::api::record::Vec3;
 use solidcraft_math::Vec3Geom;
@@ -65,6 +65,21 @@ pub fn joint_where_it_stands(setup: &Setup, use_id: &str) -> Option<JointTarget>
     let near = from_wcs(&setup.wcs, at);
     let to = ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name: "+z".into(), at: near } };
     Some(JointTarget { to, at, near, keep_grip: true })
+}
+
+/// `to`, with the height left to the grip when joining vise `use_id` by `point` there would lift
+/// the stock off its jaws or push it into its bed: a corner of the part's top clicked for the jaws'
+/// top says where along the part, not that the jaws reach all the way up it.
+#[must_use]
+pub fn at_a_height_that_holds(setup: &Setup, stock_box: Option<StockBox>, use_id: &str, point: JawPoint, mut to: JointTarget) -> JointTarget {
+    let mut workholding = setup.workholding.clone();
+    let Some(u) = workholding.iter_mut().find(|u| u.use_id() == use_id) else { return to };
+    u.joined = Some(StockJoint { point, to: to.to.clone(), at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: to.keep_grip });
+    (u.idle, u.at) = (false, None);
+    let found = place(&workholding, &setup.stock, stock_box).map(|p| p.findings).unwrap_or_default();
+    let misses = |f: &SetupFinding| matches!(f, SetupFinding::JointMisses { fixture, miss: JointMiss::Above { .. } | JointMiss::UnderFloor { .. } } if fixture == use_id);
+    to.keep_grip |= found.iter().any(misses);
+    to
 }
 
 /// Where the vises of `setup` are joined, in design coordinates, to mark in the view.

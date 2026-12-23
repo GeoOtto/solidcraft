@@ -4,7 +4,7 @@
 //! and typed distances move it from that point. Several vises can be joined to one long part.
 
 use egui::{Pos2, Stroke};
-use solidcraft_engine::cmd::manufacture_stock_joint::{Click, JointTarget, jaw_points, joined_at, joint_target};
+use solidcraft_engine::cmd::manufacture_stock_joint::{Click, JointTarget, at_a_height_that_holds, jaw_points, joined_at, joint_target};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{JawPoint, JointMiss, SetupFinding, StockJoint, ZeroPick};
@@ -285,7 +285,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             }
             let at = spot.clicked().then(|| spot.interact_pointer_pos()).flatten().filter(|p| !crate::shell::covered(app, *p));
             let Some(p) = at else { return true };
-            match target(app, proj, p) {
+            match target(app, proj, p, (&j.id, point)) {
                 Ok(to) => {
                     if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
                         join(&app.session.doc, &mut f.workholding, &j.id, point, to);
@@ -306,14 +306,15 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     true
 }
 
-/// What a click at `p` on the part or stock joins to, or why it can't.
-fn target(app: &SolveApp, proj: &Proj, p: Pos2) -> Result<JointTarget, String> {
+/// What a click at `p` on the part or stock joins `point` of the jaws of vise `id` to, or why it
+/// can't.
+fn target(app: &SolveApp, proj: &Proj, p: Pos2, (id, point): (&str, JawPoint)) -> Result<JointTarget, String> {
     let made = made(app).ok_or_else(|| tr!("ui.cam.fix_join_wait").to_string())?;
     let (o, d) = proj.ray(p);
     let near = |q: [f64; 3]| proj.to_screen(q.into()).is_some_and(|s| s.distance(p) <= GRAB_RADIUS);
     let click = Click { origin: [o.x, o.y, o.z], direction: [d.x, d.y, d.z], near: &near };
     match joint_target(&app.session, &made.0, &click) {
-        Ok(Some(to)) => Ok(to),
+        Ok(Some(to)) => Ok(at_a_height_that_holds(&made.0, made.1, id, point, to)),
         Ok(None) => Err(tr!("ui.cam.fix_join_missed").to_string()),
         Err(why) => Err(shop_error(&why).to_string()),
     }
