@@ -14,7 +14,7 @@ use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind};
 use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
-use solidcraft_math::Seg2Geom;
+use solidcraft_math::{Loop2Geom, Seg2Geom};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,7 +24,7 @@ use crate::link::TOL_LINK;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::outline::regions_of;
 use crate::remaining::{Remaining, section_of, to_clear};
-use crate::{Cutter, Feeds, Region2, Seg2, Stop, ToolpathError};
+use crate::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, ToolpathError};
 
 /// How far a level's outline stands in from the exact one, in cells: it is traced along the cells
 /// and straightened inside them ([`waterline::level`]), so it steps in and out by up to a cell's
@@ -169,21 +169,25 @@ fn nothing_cut(quiet: &[Quiet], levels: usize) -> String {
 /// lowered as much, so at this height the tool may stand over the whole flat.
 const FLAT_ABOVE: f64 = 2.0;
 
-/// The levels `zs` (top down) with a level added just above each flat in `flats` that lies
-/// inside their span and has no level within a tolerance of it already.
-fn with_flats(mut zs: Vec<f64>, flats: &[f64], s: &Rough3d) -> Vec<f64> {
+/// The heights just above each flat in `flats` that lie inside the span of the levels `zs` (top
+/// down) with no level within a tolerance of them already, highest first. They are cut after the
+/// levels, as the step-up levels are: only where the level below could not reach. (As levels of
+/// their own, each flat inside a part added a whole trip round its outside, cutting walls the
+/// level below cuts anyway: Locator Pin Base, 2026-12-22, three trips where one does.)
+fn flat_levels(zs: &[f64], flats: &[f64], s: &Rough3d) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
     for &h in flats {
         let z = h + FLAT_ABOVE * s.tolerance;
         if !z.is_finite() || z < s.bottom || z > s.top - s.tolerance {
             continue;
         }
-        if zs.iter().any(|m| (m - z).abs() <= s.tolerance) {
+        if zs.iter().chain(&out).any(|m| (m - z).abs() <= s.tolerance) {
             continue;
         }
-        zs.push(z);
+        out.push(z);
     }
-    zs.sort_by(|a, b| b.total_cmp(a));
-    zs
+    out.sort_by(|a, b| b.total_cmp(a));
+    out
 }
 
 /// The step-up heights between a level at `low` and the one above at `high`, from the bottom up:
@@ -197,23 +201,29 @@ fn step_heights(low: f64, high: f64, fine: f64) -> Vec<f64> {
     (1..n).map(|j| low + gap * j as f64 / n as f64).collect()
 }
 
-/// The XY box of the regions (arcs by their whole circle).
+/// The XY box of the regions (each arc by its own box).
 fn extent_of(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
-    let mut add = |x: f64, y: f64, r: f64| {
-        lo = [lo[0].min(x - r), lo[1].min(y - r)];
-        hi = [hi[0].max(x + r), hi[1].max(y + r)];
+    let mut add = |x: f64, y: f64| {
+        lo = [lo[0].min(x), lo[1].min(y)];
+        hi = [hi[0].max(x), hi[1].max(y)];
     };
     for reg in regions {
         for lp in reg.loops() {
             for s in &lp.segs {
                 match s {
                     Seg2::Line { a, b } => {
-                        add(a.x, a.y, 0.0);
-                        add(b.x, b.y, 0.0);
+                        add(a.x, a.y);
+                        add(b.x, b.y);
                     }
-                    Seg2::Arc { center, radius, .. } => add(center.x, center.y, *radius),
+                    // The arc's own box, not its circle's: a nearly straight side can be an arc
+                    // of a very large radius.
+                    Seg2::Arc { .. } => {
+                        let b = s.bounds();
+                        add(b.min.x, b.min.y);
+                        add(b.max.x, b.max.y);
+                    }
                     _ => return None,
                 }
             }
@@ -241,6 +251,8 @@ struct LevelOut {
     area: Option<Vec<Region2>>,
     /// Why the level cut nothing, when it did not and nothing went wrong.
     quiet: Option<Quiet>,
+    /// A step-up level no outline could clear: a point of it, for a flat to be named by.
+    missed: Option<[f64; 3]>,
 }
 
 /// Why a level cut nothing without a finding of its own: said once for the toolpath when no level
@@ -387,8 +399,9 @@ fn rough_with<K: Regions + Sync>(
             return Err(ToolpathError::Parameter { name, value: v }.into());
         }
     }
-    let zs = with_flats(levels(s.top, s.bottom, s.stepdown)?, &s.flats, s);
-    if zs.len() > MAX_LEVELS {
+    let zs = levels(s.top, s.bottom, s.stepdown)?;
+    let flats = flat_levels(&zs, &s.flats, s);
+    if zs.len() + flats.len() > MAX_LEVELS {
         return Err(ToolpathError::TooManyPasses.into());
     }
     let fine = match s.fine_stepdown {
@@ -457,7 +470,7 @@ fn rough_with<K: Regions + Sync>(
     // Why levels cut nothing, for the note when none cut anything.
     let mut quiet: Vec<Quiet> = Vec::new();
     // With step-up levels, the levels take the first half of the bar.
-    let count = if fine.is_some() { 2 * zs.len().max(1) } else { zs.len().max(1) };
+    let count = if fine.is_some() || !flats.is_empty() { 2 * zs.len().max(1) } else { zs.len().max(1) };
     // The share last shown: never shown going back when levels are worked out again.
     let mut shown: f64 = 0.0;
     let keep = |o: LevelOut,
@@ -619,8 +632,8 @@ fn rough_with<K: Regions + Sync>(
         }
     }
     let mut t = Sums::start();
-    if let Some(f) = fine {
-        job.step_up(&zs, &areas, f, &mut out, surface_stop, spread)?;
+    if fine.is_some() || !flats.is_empty() {
+        job.step_up(&zs, &areas, fine.unwrap_or(f64::INFINITY), &flats, &mut out, surface_stop, spread)?;
     }
     sums.lap(&mut t, "step-up levels, whole (wall time)");
     if let Some(b) = began {
@@ -771,6 +784,60 @@ enum RestAt {
     Rest { rest: Vec<Region2>, section: Vec<Region2>, skinned: Option<(f64, Option<Vec<Region2>>)> },
 }
 
+/// A space between two levels, with the step-up levels to cut in it ([`Job::gap`]).
+struct Space<'a> {
+    /// The height the tool comes down from: the nearest cleared level above, or the stock's top.
+    high: f64,
+    /// The area the level at the bottom of the space cleared, if it cleared any.
+    seed: Option<&'a [Region2]>,
+    /// The heights from the bottom up, and whether each stands just above a flat.
+    heights: Vec<(f64, bool)>,
+}
+
+/// The most the corners it is fitted from stand inside its arcs, and the most the fit leaves
+/// out of those, mm.
+const SMOOTH_SAG: f64 = 0.001;
+
+/// Outlines with fewer pieces than this are left as they are.
+const SMOOTH_MIN_PIECES: usize = 48;
+
+/// `regions` (a stock section grown by the tool's radius) with each outline as few lines and
+/// arcs, taking in at most `take_in` and leaving out at most twice
+/// [`SMOOTH_SAG`]. The
+/// simulation's sections are made of squares, so a round or slanted side comes as hundreds of
+/// stair steps, each an arc of its own once grown, though they stray from the true side by less
+/// than a square; every front of the clearing carried them all, and each boolean took seconds (George's 1.0 bar,
+/// 2026-12-22). A region whose fit does not hold together is left as it is.
+fn smoothed(regions: Vec<Region2>, take_in: f64) -> Vec<Region2> {
+    let fit = |lp: &Loop2| -> Loop2 {
+        if lp.segs.len() < SMOOTH_MIN_PIECES {
+            return lp.clone();
+        }
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        for seg in &lp.segs {
+            let n = match seg {
+                Seg2::Arc { radius, sweep, .. } if *radius > SMOOTH_SAG => {
+                    let step = 2.0 * (1.0 - SMOOTH_SAG / radius).acos();
+                    (sweep.abs() / step).ceil().clamp(1.0, 4096.0) as usize
+                }
+                _ => 1,
+            };
+            for k in 0..n {
+                let q = seg.point_at(k as f64 / n as f64);
+                pts.push([q.x, q.y]);
+            }
+        }
+        let fitted = crate::outline::fit_band(&pts, take_in, SMOOTH_SAG);
+        let (was, now) = (lp.signed_area(), fitted.signed_area());
+        let most = take_in * crate::geom2::length(&lp.segs) + 1e-6;
+        if fitted.segs.len() < lp.segs.len() && (now - was).abs() <= most { fitted } else { lp.clone() }
+    };
+    regions.into_iter().map(|g| Region2 { outer: fit(&g.outer), holes: g.holes.iter().map(fit).collect() }).collect()
+}
+
+/// How far the strip between a rest area and the air beside it overlaps both (mm).
+const ENTRY_JOIN: f64 = 0.02;
+
 /// What every level of one roughing shares.
 struct Job<'a, K: Regions + Sync> {
     kernel: &'a K,
@@ -812,7 +879,8 @@ impl<K: Regions + Sync> Job<'_, K> {
             None => Stop::NEVER,
         };
         stop.check()?;
-        let mut out = LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false, area: None, quiet: None };
+        let mut out =
+            LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false, area: None, quiet: None, missed: None };
         // Every move in a level's area stands at least `margin` off the part, so the last check, which
         // resolves to a quarter of the tolerance, can prove it.
         let margin = 0.5 * s.tolerance;
@@ -1004,6 +1072,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         // one up starts from the same cleared area.
         if !out.done && seed.is_some() {
             out.done = true;
+            out.missed = unsafe_at.or(left_at.map(|p| [p[0], p[1], z]));
         } else if !out.done {
             if let Some(p) = unsafe_at {
                 out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
@@ -1067,7 +1136,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         }
         let wall = wall_skin_allowed(wall, spread);
         let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
-        let rest = to_clear(kernel, boundary, &section, reach)?;
+        let rest = smoothed(to_clear(kernel, boundary, &section, reach)?, s.tolerance);
         // A small piece whose material is all thinner than that skin is the stock's skin
         // alone, not material to cut (Sam, 2026-12-10: a 26 mm2 sliver on his plate's top
         // level ran the air step in full and ended "no room for an entry helix", an
@@ -1158,37 +1227,40 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(Some((zone, air, left)))
     }
 
-    /// The step-up levels between the level at `low` (which cleared `seed`) and the one at
-    /// `high`, from the bottom up, each coming down into the area the one below it cleared.
-    /// `start` as for [`Job::level`].
-    #[allow(clippy::too_many_arguments)]
+    /// The step-up levels in `space`, from the bottom up, each coming down into the area the one
+    /// below it cleared. Where the level at the bottom cleared nothing, a flat in the space is cut
+    /// as a level is, and the ones above it go on from there. `start` as for [`Job::level`].
     fn gap(
         &self,
-        low: f64,
-        high: f64,
-        seed: &[Region2],
-        fine: f64,
+        space: &Space<'_>,
         start: Option<Option<[f64; 3]>>,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
         progress: &(dyn Fn(f64) + Sync),
     ) -> Result<LevelOut, Rough3dError> {
-        let heights = step_heights(low, high, fine);
-        let n = heights.len().max(1) as f64;
-        let mut seed = seed.to_vec();
+        let high = space.high;
+        let n = space.heights.len().max(1) as f64;
+        let mut seed = space.seed.map(<[Region2]>::to_vec);
         let mut at = start;
-        let mut out = LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: true, nothing: false, area: None, quiet: None };
-        for (j, &z) in heights.iter().enumerate() {
-            let o = self.level(z, high, Some(high), at, surface_stop, &|f| progress((j as f64 + f) / n), Some(&seed))?;
+        let mut out = LevelOut { done: true, ..LevelOut::default() };
+        for (j, &(z, flat)) in space.heights.iter().enumerate() {
+            if seed.is_none() && !flat {
+                continue;
+            }
+            let o = self.level(z, high, Some(high), at, surface_stop, &|f| progress((j as f64 + f) / n), seed.as_deref())?;
             if o.cut {
                 at = Some(o.moves.last().map(|m| m.to));
             }
             if o.done
                 && let Some(a) = o.area
             {
-                seed = a;
+                seed = Some(a);
             }
             out.moves.extend(o.moves);
             out.findings.extend(o.findings);
+            // A fine step that can't be made leaves less than a stepdown; a flat is named.
+            if flat && let Some(p) = o.missed {
+                out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
+            }
             out.cut |= o.cut;
         }
         Ok(out)
@@ -1204,24 +1276,34 @@ impl<K: Regions + Sync> Job<'_, K> {
         zs: &[f64],
         areas: &[(f64, Vec<Region2>)],
         fine: f64,
+        flats: &[f64],
         out: &mut Roughed,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
         spread: Option<Spread<'_>>,
     ) -> Result<(), Rough3dError> {
         let area_at = |z: f64| areas.iter().find(|(a, _)| *a == z).map(|(_, r)| r.as_slice());
-        let mut gaps: Vec<(f64, f64, &[Region2])> = Vec::new();
+        let mut gaps: Vec<Space<'_>> = Vec::new();
         for (k, &z) in zs.iter().enumerate().rev() {
-            let Some(seed) = area_at(z) else { continue };
-            // The space above: up to the level above if that was cleared (the tool comes down
-            // to it in air), or the stock's top above the first.
-            let high = match k.checked_sub(1) {
-                None => self.s.top,
-                Some(j) if area_at(zs[j]).is_some() => zs[j],
-                Some(_) => continue,
-            };
-            if !step_heights(z, high, fine).is_empty() {
-                gaps.push((z, high, seed));
+            let seed = area_at(z);
+            // The space above: up to the level above, or the stock's top above the first.
+            let above = k.checked_sub(1).and_then(|j| zs.get(j)).copied();
+            let mut heights: Vec<(f64, bool)> = flats.iter().filter(|&&f| f > z && f < above.unwrap_or(self.s.top)).map(|&f| (f, true)).collect();
+            // The fine steps where the level above was cleared (the tool comes down to it in air).
+            if seed.is_some() && above.is_none_or(|a| area_at(a).is_some()) {
+                heights.extend(
+                    step_heights(z, above.unwrap_or(self.s.top), fine)
+                        .into_iter()
+                        .filter(|h| !flats.iter().any(|f| (f - h).abs() <= self.s.tolerance))
+                        .map(|h| (h, false)),
+                );
             }
+            if heights.is_empty() {
+                continue;
+            }
+            heights.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // The tool comes down from the nearest cleared level above.
+            let high = zs.iter().take(k).rev().copied().find(|&a| area_at(a).is_some()).unwrap_or(self.s.top);
+            gaps.push(Space { high, seed, heights });
         }
         if gaps.is_empty() {
             return Ok(());
@@ -1238,11 +1320,11 @@ impl<K: Regions + Sync> Job<'_, K> {
             out.findings.extend(o.findings);
         };
         let Some(spread) = spread else {
-            for (i, &(low, high, seed)) in gaps.iter().enumerate() {
+            for (i, space) in gaps.iter().enumerate() {
                 stop.check()?;
                 surface_stop.report(0.5 + 0.5 * i as f64 / n);
                 let start = out.moves.last().map(|m| m.to);
-                let o = self.gap(low, high, seed, fine, Some(start), surface_stop, &|_| {})?;
+                let o = self.gap(space, Some(start), surface_stop, &|_| {})?;
                 keep(o, out);
             }
             return Ok(());
@@ -1267,7 +1349,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         g.fetch_max(f.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
                     }
                 };
-                let Some(&(low, high, seed)) = gaps.get(i) else {
+                let Some(space) = gaps.get(i) else {
                     return LevelDone(Ok(LevelOut {
                         moves: Vec::new(),
                         findings: Vec::new(),
@@ -1276,9 +1358,10 @@ impl<K: Regions + Sync> Job<'_, K> {
                         nothing: false,
                         area: None,
                         quiet: None,
+                        missed: None,
                     }));
                 };
-                let o = self.gap(low, high, seed, fine, None, quiet, &reached);
+                let o = self.gap(space, None, quiet, &reached);
                 reached(1.0);
                 LevelDone(o)
             },
@@ -1286,17 +1369,17 @@ impl<K: Regions + Sync> Job<'_, K> {
         );
         for (i, got) in made.into_iter().enumerate() {
             stop.check()?;
-            let Some(&(low, high, seed)) = gaps.get(i) else { break };
+            let Some(space) = gaps.get(i) else { break };
             let start = out.moves.last().map(|m| m.to);
             let mut o = match got {
                 Some(LevelDone(o)) => o?,
-                None => self.gap(low, high, seed, fine, Some(start), surface_stop, &|_| {})?,
+                None => self.gap(space, Some(start), surface_stop, &|_| {})?,
             };
             let first = o.moves.iter().position(|m| !matches!(m.kind, solidcraft_cam_model::MoveKind::Section { .. }));
             if let (true, Some(at), Some(first)) = (o.cut, start, first) {
                 match verify(self.part, self.stack, None, &o.moves[..=first], Some(at), self.s.tolerance, surface_stop) {
                     Ok(()) => {}
-                    Err(SurfaceError::Unsafe { .. }) => o = self.gap(low, high, seed, fine, Some(start), surface_stop, &|_| {})?,
+                    Err(SurfaceError::Unsafe { .. }) => o = self.gap(space, Some(start), surface_stop, &|_| {})?,
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -1332,10 +1415,17 @@ impl<K: Regions + Sync> Job<'_, K> {
         // The tool cuts in from the air through the band between it and the area (the stock's
         // edge, where the tool centre stands outside the boundary but the tool is in the stock),
         // so the whole reach joins the area, less any fixture. Rest roughing keeps to the air
-        // that meets its area: the band was cut by the earlier roughing, and the conservative
+        // beside its area: elsewhere the band was cut by the earlier roughing, and the conservative
         // stock's skin there (a superset) would only be cut over again.
-        let open = if self.remaining.is_some() {
-            air.clone()
+        let open = if let Some(r) = self.remaining {
+            // The rest area ends the wall skin short of the stock's reach, the air starts a link's
+            // tolerance outside it: the strip between them, along the area alone, joins the two.
+            // Without it no rest level was ever entered from the side, and a thin ring of stock
+            // was cleared from a helix, end on (George's 1.0 bar, 2026-12-22: it never finished).
+            let gap = wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance)) + TOL_LINK + self.s.tolerance + ENTRY_JOIN;
+            let strip = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap)?, &near)?;
+            let strip = if fixture_cover.is_empty() { strip } else { crate::remaining::combine(kernel, &strip, fixture_cover, BoolOp::Cut)? };
+            crate::remaining::combine(kernel, &air, &strip, BoolOp::Union)?
         } else if fixture_cover.is_empty() {
             near
         } else {
@@ -1398,7 +1488,9 @@ impl<K: Regions + Sync> Job<'_, K> {
             let low = z + p.lift;
             if low < top {
                 let sec = section_of(o.stock, low, top, tol)?;
-                add(crate::remaining::grown(kernel, &sec, p.radius + TOL_LINK)?, &mut cover)?;
+                // (Its outline's stair steps are fitted, a hair of growth more than making up for it.)
+                let grown = crate::remaining::grown(kernel, &sec, p.radius + TOL_LINK + 2.0 * SMOOTH_SAG)?;
+                add(smoothed(grown, tol), &mut cover)?;
             }
         }
         let checked = match o.fixtures {

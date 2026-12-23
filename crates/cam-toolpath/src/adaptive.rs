@@ -1209,6 +1209,13 @@ const RING_WRAP: f64 = 0.6;
 /// rings round the island.
 const RING_WALLED: f64 = 0.1;
 
+/// The least share of the band the rings would cut (the island grown out to the stock's farthest
+/// point) that must be stock for rings round the island. Less, and the stock stands far off the
+/// island in places only (a bar's corners round an oval part): the rings would run through the
+/// air between them (a 2.9 x 1 in part in a 3.25 x 1.25 in bar: 131 of 205 in a level,
+/// 2026-12-22), so the fronts go on following the stock in, as Fusion's do.
+const RING_FILL: f64 = 0.75;
+
 /// The rings round an island once the stock left in `piece` (outside `prev`) is one area that
 /// wraps most of the island ([`RING_WRAP`] of its outline) and stands nowhere more than
 /// [`RING_DIAMETERS`] off it: each ring the island's outline grown by a distance a stepover less
@@ -1222,7 +1229,7 @@ fn island_rings<K: Regions>(
     r: f64,
     ae: f64,
     stop: Stop,
-) -> Result<Option<Vec<(Vec<Region2>, Chain)>>, ToolpathError> {
+) -> Result<Option<Vec<(Vec<Region2>, Vec<Chain>)>>, ToolpathError> {
     let left = cut(kernel, std::slice::from_ref(piece), prev)?;
     let [stock] = left.as_slice() else { return Ok(None) };
     let edge: Vec<Seg2> = stock.loops().flat_map(|lp| lp.segs.iter().copied()).collect();
@@ -1265,6 +1272,12 @@ fn island_rings<K: Regions>(
     }
     let island = vec![Region2 { outer: if hole.is_ccw() { hole.clone() } else { hole.reversed() }, holes: Vec::new() }];
     let one = std::slice::from_ref(piece);
+    // The band the rings cover, and how much of it is stock.
+    let whole = offset_regions_until(kernel, &island, reach, stop)?;
+    let band = whole.iter().map(area_of).sum::<f64>() - island.iter().map(area_of).sum::<f64>();
+    if area_of(stock) < RING_FILL * band {
+        return Ok(None);
+    }
     let mut rings = Vec::new();
     let mut d = reach - ae;
     let mut cleared = prev.to_vec();
@@ -1289,7 +1302,12 @@ fn island_rings<K: Regions>(
         };
         let region = kernel.region_boolean(&beyond, prev, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
         cleared = region.clone();
-        rings.push((region, Chain { segs, closed: true }));
+        // Only where it cuts: a stretch on floor already cut (or in the air beside the stock)
+        // is left out.
+        let chains = out_of_air(kernel, vec![Chain { segs, closed: true }], prev)?;
+        if !chains.is_empty() {
+            rings.push((region, chains));
+        }
         d -= ae;
     }
     Ok((!rings.is_empty()).then_some(rings))
@@ -1741,8 +1759,8 @@ fn piece_plan_rounding<K: Regions>(
         if style == FrontStyle::Sharp && !piece.holes.is_empty() {
             match island_rings(kernel, &piece, &prev, r, ae, stop) {
                 Ok(Some(rings)) => {
-                    for (region, chain) in rings {
-                        push(&mut fronts, &mut pos, region, vec![chain], ae, 0.0);
+                    for (region, chains) in rings {
+                        push(&mut fronts, &mut pos, region, chains, ae, 0.0);
                     }
                     // What the rings leave by the island is under a stepover: the finish ring
                     // takes it.
