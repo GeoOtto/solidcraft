@@ -1096,7 +1096,8 @@ const SIDE_OPEN: f64 = 0.8;
 /// those have air on the same side: a slot whose one wall ends part way, or whose mouth is open
 /// left and right, is still a slot (Verify Vera, 2026-12-23).
 fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
-    let outside = |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
+    let outside =
+        |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
     let side = Vec2::new(-axis.u.y, axis.u.x) * (0.9 * axis.across);
     let (mut looked, mut open) = (0usize, [0usize; 2]);
     for k in 1..=SIDE_STATIONS {
