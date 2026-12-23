@@ -7,6 +7,8 @@ use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{Coolant, Finding, FindingKind, Move, MoveKind, Toolpath};
 use solidcraft_kernel::FaceSurface;
 
+use std::sync::atomic::AtomicBool;
+
 use super::*;
 use crate::Session;
 
@@ -881,7 +883,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
 }
 
 #[test]
-fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow() {
+fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow() {
     let (mut s, setup) = plate();
     run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
     let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
@@ -904,7 +906,8 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     assert_eq!(moves[0].kind, MoveKind::Rapid);
     let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).expect("a cycle");
     assert!((cycle.to[0] - 68.08).abs() < 1e-9 && (cycle.to[1] - 20.0).abs() < 1e-9 && (cycle.to[2] - 13.0).abs() < 1e-9, "{cycle:?}");
-    // The 20 mm pocket in X is under 6 + 2 x 10.16 = 26.32: left out, named on the toolpath.
+    // The 20 mm pocket in X has room for the 6 mm ball, but its walls stand only 4 (Z16 to Z20)
+    // and the tip goes 3 + 1 + 3 = 7 under their top: left out, named on the toolpath.
     let walls = vec![
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
@@ -915,7 +918,7 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_narrow()
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::TooNarrow, .. }, .. }]
+            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
         ),
         "{findings:?}"
     );
@@ -1203,6 +1206,196 @@ fn a_drill_takes_a_holes_round_top_edge_and_a_chamfering_drill_reads_a_modelled_
     assert!(drilled(&s, &[taper_top], true).unwrap_err().contains("not the hole's top edge"));
 }
 
+#[test]
+fn one_operations_stop_stops_it_alone() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let a = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    let stops = [AtomicBool::new(true), AtomicBool::new(false)];
+    let done = begin_generate_operations(&s, &[a.clone(), b.clone()]).unwrap().run_each(&stops, &|_, _| {});
+    assert_eq!(done.stopped, vec![a.clone()]);
+    let made = done.answer.unwrap();
+    assert_eq!(made["generated"][0]["operation"], json!(b), "{made}");
+    assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
+}
+
+#[test]
+fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let made = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": made}));
+    assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    // Live updates also make what was never generated: a design opened from a file has none.
+    assert_eq!(operations_without_toolpath(&s), vec![never.clone()]);
+    run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
+    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok() && done.stopped.is_empty());
+    assert!(out_of_date_operations(&s).is_empty());
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
+    assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
+    let _ = never;
+}
+
+#[test]
+fn an_out_of_date_toolpath_stays_drawn_until_its_new_one_is_made_but_never_a_drafts() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    assert!(out_of_date_toolpaths(&s).is_empty(), "never generated: nothing to draw");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let old = shown_toolpaths(&s);
+    assert!(out_of_date_toolpaths(&s).is_empty(), "current: drawn as usual");
+    // An open form's draft with other values is made, then the saved operation goes out of date:
+    // the last saved toolpath is the one drawn, faded, never the draft's.
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1100.0;
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    assert!(shown_toolpaths(&s).is_empty());
+    let stale = out_of_date_toolpaths(&s);
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].operation == op && Arc::ptr_eq(&stale[0].paths, &old[0].paths), "the saved toolpath, not the draft's");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(out_of_date_toolpaths(&s).is_empty(), "made again: drawn as usual");
+}
+
+#[test]
+fn a_draft_that_ok_saved_is_the_toolpath_drawn_once_out_of_date() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1100.0;
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    let drafted = shown_draft(&s, &setup, &draft).unwrap();
+    // OK saves the form's values: the draft's toolpath is the operation's.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1100.0}));
+    assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && Arc::ptr_eq(&t.paths, &drafted.paths)));
+    // Out of date again: the OK'd toolpath is the one drawn faded, not the one before it.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    let stale = out_of_date_toolpaths(&s);
+    assert_eq!(stale.len(), 1);
+    assert!(Arc::ptr_eq(&stale[0].paths, &drafted.paths), "the OK'd draft's toolpath");
+}
+
+#[test]
+fn an_open_forms_draft_is_made_without_touching_the_design_and_ok_reuses_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    // The form changes the feed: nothing made for it yet.
+    let mut draft = saved.clone();
+    draft.cutting_feed = 1200.0;
+    assert!(shown_draft(&s, &setup, &draft).is_none());
+    let revision = s.doc_revision();
+    let done = begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    // Shown for the form; the design and the saved operation's toolpath are untouched.
+    assert!(shown_draft(&s, &setup, &draft).is_some_and(|t| t.operation == op && !t.paths.is_empty()));
+    assert_eq!(s.doc_revision(), revision);
+    assert!(shown_toolpaths(&s).is_empty(), "the saved operation is not made by its draft");
+    assert!(shown_draft(&s, &setup, &saved).is_none());
+    // OK saves the same values: the draft's toolpath is the operation's, not made again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": op}))["generated"][0]["reused"], json!(true));
+    // A new operation's draft (id "draft") is made the same way, and the design has no such operation.
+    let mut new = draft.clone();
+    new.id = "draft".into();
+    new.name = String::new();
+    let done = begin_generate_draft(&s, &setup, &new).unwrap().run(&AtomicBool::new(false), &|_, _| {});
+    assert!(done.answer.is_ok(), "{:?}", done.answer.err());
+    assert!(shown_draft(&s, &setup, &new).is_some());
+    assert!(s.doc.manufacture.find_operation("draft").is_none());
+    // A stopped draft keeps nothing.
+    new.cutting_feed = 900.0;
+    let done = begin_generate_draft(&s, &setup, &new).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(done.stopped, vec!["draft".to_string()]);
+    assert!(shown_draft(&s, &setup, &new).is_none());
+}
+
+/// Two pockets on the plate, at different depths.
+fn two_pockets(s: &mut Session, setup: &str) -> (String, String) {
+    let floor = floor_face(s);
+    let a = add_op(s, setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let b = add_op(s, setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    (a, b)
+}
+
+#[test]
+fn a_setup_made_side_by_side_is_the_same_as_its_operations_made_one_at_a_time() {
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    let made = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let order: Vec<&str> = made["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
+    assert_eq!(order, [a.as_str(), b.as_str()], "listed in program order: {made}");
+    let together = [moves_of(&mut s, &a), moves_of(&mut s, &b)];
+    // The same design again, each operation made alone.
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    for op in [&a, &b] {
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    }
+    assert_eq!(together, [moves_of(&mut s, &a), moves_of(&mut s, &b)]);
+}
+
+#[test]
+fn a_generate_job_off_the_window_thread_makes_what_the_command_makes_and_says_when_each_is_done() {
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    let job = begin_generate(&s, &json!({"setup": setup})).unwrap();
+    assert_eq!(job.operations(), [a, b]);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let stop = AtomicBool::new(false);
+    let done = std::thread::scope(|scope| scope.spawn(|| job.run(&stop, &|i, f| seen.lock().unwrap().push((i, f)))).join().unwrap());
+    assert!(done.stopped.is_empty());
+    let answer = done.answer.unwrap();
+    assert_eq!(answer["generated"].as_array().unwrap().len(), 2, "{answer}");
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort_by_key(|(i, _)| *i);
+    assert_eq!(seen, [(0, 1.0), (1, 1.0)]);
+    // What the worker made is the session's own: the command now takes it unchanged.
+    let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    assert!(again["generated"].as_array().unwrap().iter().all(|g| g["reused"] == true), "{again}");
+}
+
+#[test]
+fn a_stopped_generate_makes_nothing_more_and_keeps_no_failure() {
+    let (mut s, setup) = plate();
+    let (a, b) = two_pockets(&mut s, &setup);
+    let done = begin_generate(&s, &json!({"setup": setup})).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(done.stopped, [a.clone(), b]);
+    let answer = done.answer.unwrap();
+    assert!(answer["generated"].as_array().unwrap().is_empty() && answer["failed"].as_array().unwrap().is_empty(), "{answer}");
+    // Nothing was kept, so the next generate makes it.
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": a}))["generated"][0]["reused"], false);
+    // A refused ask is refused before any thread starts.
+    assert!(begin_generate(&s, &json!({"operation": "nope"})).is_err());
+}
+
+#[test]
+fn a_change_made_while_a_generate_runs_is_never_shown_the_old_toolpath() {
+    let (mut s, setup) = plate();
+    let (a, _) = two_pockets(&mut s, &setup);
+    let job = begin_generate(&s, &json!({"operation": a})).unwrap();
+    // The operation changes in the window's session while the worker still has the old one.
+    run(&mut s, "cam.operation.update", json!({"operation": a, "cutting_feed": 1200.0}));
+    let done = job.run(&AtomicBool::new(false), &|_, _| {});
+    assert_eq!(done.answer.unwrap()["generated"][0]["operation"], a.as_str());
+    // The worker's toolpath is of the old operation: the session does not take it.
+    assert!(refused(&mut s, "cam.toolpath", json!({"operation": a})).contains("generate it first"));
+    assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": a}))["generated"][0]["reused"], false);
+}
+
 /// George (2026-12-07): a hole chamfered by a Drill op picked by its top edge. The wall's
 /// diameter reaches the strategy, so a chamfer width is measured from it: a 0.5 chamfer on the
 /// Ø6 hole is 7 across, 3.5 deep for a sharp 90° chamfer mill, from the top at 20.
@@ -1468,4 +1661,34 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     let found = blocked(&mut s);
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
+}
+
+#[test]
+fn each_drawn_move_says_what_it_does_for_its_colour() {
+    use solidcraft_doc::manufacture::model::MoveRole;
+    let m = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: MoveRole::Auto };
+    let line = |to: [f64; 3]| m(MoveKind::Linear, to);
+    // Untagged: straight down the tool axis a plunge, straight up a retract, any other feed line a cut.
+    assert_eq!(piece_role(&line([1.0, 2.0, 0.0]), false, [1.0, 2.0, 5.0]), ShownRole::Plunge);
+    assert_eq!(piece_role(&line([1.0, 2.0, 5.0]), false, [1.0, 2.0, 0.0]), ShownRole::Retract);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 5.0]), ShownRole::Cut);
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]), false, [0.0, 0.0, 0.0]), ShownRole::Cut);
+    // A tilted tool's axis is its own: down it is a plunge.
+    let tilted = Move { axis: [0.0, 1.0, 0.0], ..line([0.0, 1.0, 0.0]) };
+    assert_eq!(piece_role(&tilted, false, [0.0, 4.0, 0.0]), ShownRole::Plunge);
+    // What the strategy tagged wins (George: links, leads, ramps each their own colour).
+    let tagged = |role| piece_role(&line([3.0, 0.0, 0.0]).with_role(role), false, [0.0; 3]);
+    assert_eq!(tagged(MoveRole::Link), ShownRole::Link);
+    assert_eq!(tagged(MoveRole::LeadIn), ShownRole::LeadIn);
+    assert_eq!(tagged(MoveRole::LeadOut), ShownRole::LeadOut);
+    assert_eq!(tagged(MoveRole::Ramp), ShownRole::Ramp);
+    assert_eq!(tagged(MoveRole::Cut), ShownRole::Cut);
+    assert_eq!(piece_role(&m(MoveKind::Rapid, [0.0, 0.0, 9.0]), true, [0.0; 3]), ShownRole::Rapid);
+    // A piece the drawing makes a rapid is one, whatever its tag.
+    assert_eq!(piece_role(&line([3.0, 0.0, 0.0]).with_role(MoveRole::Link), true, [0.0; 3]), ShownRole::Rapid);
+    assert_eq!(piece_role(&m(MoveKind::ProbeMove, [1.0, 0.0, 0.0]), false, [0.0; 3]), ShownRole::Probe);
+    // Every role has its place in the key, once.
+    for (i, r) in ShownRole::ALL.iter().enumerate() {
+        assert_eq!(r.index(), i);
+    }
 }

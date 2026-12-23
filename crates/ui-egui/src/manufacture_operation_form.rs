@@ -511,6 +511,9 @@ pub struct OperationForm {
     /// An angle probing's settings (P9843), kept as the operation has them until the form shows
     /// them, so an edit never drops them.
     pub probe_angle: AngleSettings,
+    /// Whether each measuring cycle prints its result (the manual's W), kept as the operation has
+    /// it; the form has no row for it yet.
+    pub probe_print: solidcraft_engine::doc::manufacture::model::ProbePrint,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
@@ -782,6 +785,7 @@ impl OperationForm {
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             from_stock: false,
             probe_angle: AngleSettings::default(),
+            probe_print: Default::default(),
             saved_passes: None,
             drag_grab: None,
             ask_again: None,
@@ -1042,6 +1046,7 @@ impl OperationForm {
                 self.probe_feed = mm_per_min(doc, probe.feed);
                 self.probe_clearance = len(probe.clearance);
                 self.from_stock = probe.from_stock;
+                self.probe_print = probe.print;
                 match &probe.update {
                     ProbeUpdate::WorkOffset => self.probe_update = 0,
                     ProbeUpdate::ToolOffset { tool, null_band } => {
@@ -1515,6 +1520,7 @@ impl OperationForm {
             from_stock: self.from_stock,
             update,
             angle: self.probe_angle,
+            print: self.probe_print,
         })
     }
 
@@ -1705,7 +1711,6 @@ impl OperationForm {
     /// the operation open"). `None` while a value doesn't read or no tool is picked. An operation
     /// being edited starts from its saved self (id, edits, preset), so OK keeps the same toolpath
     /// key; a new one is `draft`. Nothing is written to the design.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
     pub(crate) fn draft(&self, doc: &Document, program: &Value) -> Option<(String, Operation)> {
         let mut form = self.clone();
         // A depth or size warning that asks again on Save doesn't stop the preview.
@@ -3202,7 +3207,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                             ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
-                            if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
+                            if ui_kit::list_picker(ui, &format!("cam_op_tool:{}", t.id), &tool_label(doc, t), t.id == form.tool).clicked() {
                                 picked = Some(t.id.clone());
                             }
                         }
@@ -3210,7 +3215,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     if !lib_all.is_empty() {
                         ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
                         for t in &lib_all {
-                            if ui.selectable_label(false, tool_label(doc, t)).clicked() {
+                            if ui_kit::list_picker(ui, &format!("cam_op_library_tool:{}", t.id), &tool_label(doc, t), false).clicked() {
                                 from_library = serde_json::to_value(t).ok();
                             }
                         }

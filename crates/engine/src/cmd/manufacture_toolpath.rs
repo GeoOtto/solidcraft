@@ -21,6 +21,7 @@ use cad_geom::det::DetMath;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -48,18 +49,21 @@ const MEASURE: TypedContract<MeasureParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.generate", "Generate Toolpath", crate::checked!("cam.operation.generate", generate))
+        .icon("cam_generate")
         .contract(&GENERATE)
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
         .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
+        .icon("cam_generate")
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
         .noundo()
         .read_only()
         .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max}, toolpath (refused until generated, or once what it was made from changed)"),
     CommandSpec::new("cam.geometry.measure", "Measure Machining Geometry", crate::checked!("cam.geometry.measure", measure))
+        .icon("measure")
         .contract(&MEASURE)
         .output(output_schema_for::<MeasureResult>)
         .noundo()
@@ -732,14 +736,10 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
-                                Err(why)
-                            }
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
-                            Err(other) => {
-                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
-                            }
+                            Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
                         Err(why) => Err(why),
                     }
@@ -1179,12 +1179,104 @@ fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> st
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// What its moves do, for their colour: a path holds moves of one role.
+    pub role: ShownRole,
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
     /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
     /// there (the first point: the first piece's), so a click on a piece names its move.
     pub moves: Vec<usize>,
+}
+
+/// What a drawn move does, each drawn in its own colour (George, 2026-12-11: "everything should
+/// have its own color", only cutting blue).
+///
+/// Read from each move's `shown_role` (cam-model, Theo): what the strategy tagged it, else worked
+/// out from the move (straight down the tool axis a plunge, up a retract, else a cut). The
+/// view's colour key lists them in [`ShownRole::ALL`] order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShownRole {
+    Cut,
+    Rapid,
+    Link,
+    LeadIn,
+    LeadOut,
+    Ramp,
+    Plunge,
+    Retract,
+    Cycle,
+    Probe,
+}
+
+impl ShownRole {
+    /// Every role, in the order the colour key lists them.
+    pub const ALL: [ShownRole; 10] = [
+        ShownRole::Cut,
+        ShownRole::Rapid,
+        ShownRole::Link,
+        ShownRole::LeadIn,
+        ShownRole::LeadOut,
+        ShownRole::Ramp,
+        ShownRole::Plunge,
+        ShownRole::Retract,
+        ShownRole::Cycle,
+        ShownRole::Probe,
+    ];
+
+    /// Its place in [`ShownRole::ALL`].
+    pub fn index(self) -> usize {
+        ShownRole::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+/// The role of the drawn piece of move `m` that starts at `a` (toolpath coordinates), from the
+/// move's own [`Move::shown_role`](solidcraft_doc::manufacture::model::Move::shown_role) (what the
+/// strategy tagged, else worked out from the move); `rapid` when the drawing made it a rapid (a
+/// cycle's moves to and from its R plane are, and stay the cycle's colour).
+fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3]) -> ShownRole {
+    use solidcraft_doc::manufacture::model::ShownMove;
+    match m.shown_role(a) {
+        ShownMove::Drill => ShownRole::Cycle,
+        ShownMove::Probe => ShownRole::Probe,
+        _ if rapid => ShownRole::Rapid,
+        ShownMove::Rapid => ShownRole::Rapid,
+        ShownMove::Link => ShownRole::Link,
+        ShownMove::LeadIn => ShownRole::LeadIn,
+        ShownMove::LeadOut => ShownRole::LeadOut,
+        ShownMove::Ramp => ShownRole::Ramp,
+        ShownMove::Plunge => ShownRole::Plunge,
+        ShownMove::Retract => ShownRole::Retract,
+        ShownMove::Cut | ShownMove::None => ShownRole::Cut,
+    }
+}
+
+/// `p` cut where the role of its pieces changes: each part holds one role, sharing its end point
+/// with the next.
+fn split_by_role(t: &Toolpath, p: solidcraft_cam_toolpath::figures::Polyline) -> Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> {
+    let role_of = |k: usize| {
+        let i = p.moves.get(k).copied().unwrap_or(0);
+        match (t.moves.get(i), p.points.get(k.wrapping_sub(1))) {
+            (Some(m), Some(a)) => piece_role(m, p.rapid, *a),
+            _ => if p.rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        }
+    };
+    let mut out: Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> = Vec::new();
+    for k in 1..p.points.len() {
+        let role = role_of(k);
+        match out.last_mut() {
+            Some((r, pts, moves)) if *r == role => {
+                pts.push(p.points[k]);
+                moves.push(p.moves.get(k).copied().unwrap_or(0));
+            }
+            _ => out.push((
+                role,
+                vec![p.points[k - 1], p.points[k]],
+                vec![p.moves.get(k - 1).copied().unwrap_or(0), p.moves.get(k).copied().unwrap_or(0)],
+            )),
+        }
+    }
+    out
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -1231,6 +1323,14 @@ struct Entry {
     paths: Arc<Vec<DisplayPath>>,
     axis: Option<(Vec3, Vec3)>,
     findings: Arc<Vec<ShownFinding>>,
+    /// Made for an open form's unsaved values (a draft), not for the saved operation.
+    draft: bool,
+}
+
+/// Whether `s` is a draft's scratch session: its revision counted down from `u64::MAX` by
+/// [`begin_generate_draft`] ([`DRAFT_REVISION`]), far above any design's.
+fn is_draft(s: &Session) -> bool {
+    s.doc_revision() > u64::MAX / 2
 }
 
 /// Toolpaths kept, for every open design together; the oldest go first.
@@ -1247,7 +1347,11 @@ fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
 fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
-    let mfg = &s.doc.manufacture;
+    key_in(s, &s.doc.manufacture, op_id)
+}
+
+/// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
+fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -1316,6 +1420,11 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some(s.doc_revision());
+        // Current for the design's own operation (OK saved the draft's values): it is that
+        // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
+        if !is_draft(s) {
+            e.draft = false;
+        }
     }
     ok
 }
@@ -1393,7 +1502,25 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// The toolpath of operation `op_id`, made now or taken from the session's toolpaths when nothing
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
-    let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
+    toolpath_with(s, st, op_id, None)
+}
+
+/// A generate's error when its stop was set: the operation is simply not made yet (never kept,
+/// never a finding).
+const STOPPED: &str = "stopped";
+
+fn stopped(stop: Option<&AtomicBool>) -> bool {
+    stop.is_some_and(|f| f.load(Ordering::Relaxed))
+}
+
+/// [`toolpath_of`], stopping ([`STOPPED`]) once `stop` is set.
+fn toolpath_with(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
     Ok((with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath))), stats, reused))
 }
 
@@ -1472,11 +1599,19 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 /// [`toolpath_of`] before the setup's zero is looked at. Every operation gives a toolpath
 /// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
 /// is an empty toolpath carrying a [`FindingKind::NotMade`] that says why, kept like any
-/// other until what it depends on changes. Only an operation that isn't in the program is an
-/// error.
-fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+/// other until what it depends on changes. Only an operation that isn't in the program, or a
+/// stop, is an error.
+fn made_toolpath(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         return Ok((t, stats, true));
+    }
+    if stopped(stop) {
+        return Err(STOPPED.into());
     }
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
@@ -1492,9 +1627,13 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let frame = Frame::of_operation(&setup.wcs, op);
     let made = match (tool, &frame) {
         (None, _) if !manual => Err(format!("its tool {:?} is not in the program", op.tool)),
-        (_, Ok(frame)) => strategy_toolpath(s, st, setup, op, tool, frame),
+        (_, Ok(frame)) => strategy_toolpath(s, st, setup, op, tool, frame, stop),
         (_, Err(why)) => Err(why.clone()),
     };
+    // A stop is never kept, nor turned into a finding.
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     let (raw, mut used, bodies_read) = match made {
         Ok(made) => made,
         Err(why) => (Arc::new(not_generated(op, why)), Vec::new(), None),
@@ -1543,6 +1682,14 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
+        let draft = is_draft(s);
+        // Full: drafts of operations the design doesn't have (a new operation's form cancelled)
+        // go before any toolpath of the design's. A draft's own session holds its draft, so only
+        // the design's tells.
+        if kept.len() >= MAX_KEPT && !draft {
+            let mfg = &s.doc.manufacture;
+            kept.retain(|e| !(e.session == s.uid && e.draft && mfg.find_operation(&e.operation).is_none()));
+        }
         if kept.len() >= MAX_KEPT {
             let extra = kept.len() + 1 - MAX_KEPT;
             kept.drain(..extra);
@@ -1562,6 +1709,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
             paths,
             axis,
             findings,
+            draft,
         });
     }
     Ok((toolpath, stats, false))
@@ -1577,6 +1725,7 @@ fn strategy_toolpath(
     op: &Operation,
     tool: Option<&Tool>,
     frame: &Frame,
+    stop: Option<&AtomicBool>,
 ) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
     // An adaptive level's separate pockets (2D adaptive, and each level of 3D adaptive) are
     // planned on the kernel's threads at once. Told once; later calls do nothing.
@@ -1629,18 +1778,22 @@ fn strategy_toolpath(
                 },
                 // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                 // operation's avoid distances; a fixture it ignores is a note instead.
-                _ => match fixtures_of(s, st, setup, op) {
-                    Some((fixtures, notes, bodies)) => {
-                        used.extend(bodies);
-                        let stop = solidcraft_cam_toolpath::Stop::NEVER;
-                        let mut t =
-                            solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
-                                .map_err(|e| e.to_string())?;
-                        t.findings.extend(notes);
-                        t
+                _ => {
+                    let stop = stop.map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
+                    match fixtures_of(s, st, setup, op) {
+                        Some((fixtures, notes, bodies)) => {
+                            used.extend(bodies);
+                            let mut t =
+                                solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
+                                    .map_err(|e| e.to_string())?;
+                            t.findings.extend(notes);
+                            t
+                        }
+                        None => {
+                            solidcraft_cam_toolpath::generate_until(&Solidcore, setup, op, need_tool()?, &geometry, stop).map_err(|e| e.to_string())?
+                        }
                     }
-                    None => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
-                },
+                }
             };
             raw.findings.extend(left);
             Ok((Arc::new(raw), used, None))
@@ -1770,12 +1923,16 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
     let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
         .into_iter()
-        .map(|p| DisplayPath {
-            rapid: p.rapid,
-            feed: p.feed,
-            moves: p.moves,
-            points: p
-                .points
+        .flat_map(|p| {
+            let (rapid, feed) = (p.rapid, p.feed);
+            split_by_role(t, p).into_iter().map(move |(role, points, moves)| (rapid, feed, role, points, moves))
+        })
+        .map(|(rapid, feed, role, points, moves)| DisplayPath {
+            rapid,
+            role,
+            feed,
+            moves,
+            points: points
                 .into_iter()
                 .map(|q| {
                     let d = frame.point_out(q);
@@ -1817,36 +1974,315 @@ fn edits_on(s: &Session, op_id: &str) -> usize {
     s.doc.manufacture.find_operation(op_id).map_or(0, |(si, oi)| s.doc.manufacture.setups[si].operations[oi].edits.iter().filter(|e| e.on).count())
 }
 
-fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+/// What one generate made, and the operations a stop left unmade.
+struct Made {
+    generated: Vec<Generated>,
+    failed: Vec<GenerateFailure>,
+    stopped: Vec<String>,
+}
+
+/// How one operation of a generate came out.
+enum Outcome {
+    Made(Generated),
+    Failed(GenerateFailure),
+    Stopped,
+}
+
+/// What stops the operations of a generate: nothing, one flag for them all, or one each.
+#[derive(Clone, Copy)]
+enum Flags<'a> {
+    None,
+    All(&'a AtomicBool),
+    Each(&'a [AtomicBool]),
+}
+
+impl<'a> Flags<'a> {
+    fn of(self, i: usize) -> Option<&'a AtomicBool> {
+        match self {
+            Flags::None => None,
+            Flags::All(f) => Some(f),
+            Flags::Each(fs) => fs.get(i),
+        }
+    }
+}
+
+/// Makes `ops` (taking those still current from the session's toolpaths) side by side on the
+/// machine's cores, leaving one for the window, each stopping once its flag in `flags` is set,
+/// and tells `progress` when each is done (its index in `ops`, and 1.0), made or not. An inside
+/// bore reads the earlier drilling toolpaths it starts from ([`bore_starts`]), and makes or takes
+/// them itself through [`toolpath_of`] (never whatever happens to be made at that moment), and its
+/// key covers them ([`reads_earlier`]); no other strategy here reads another operation's toolpath.
+/// So each toolpath is the one made alone, and the answer lists them in `ops` order: it is the
+/// same on any number of cores.
+fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
+    let one = |i: &usize| -> Outcome {
+        let i = *i;
+        let Some(op) = ops.get(i) else { return Outcome::Stopped };
+        let stop = flags.of(i);
+        if stopped(stop) {
+            return Outcome::Stopped;
+        }
+        let out = match toolpath_with(s, st, op, stop) {
+            Ok((t, stats, reused)) => {
+                Outcome::Made(Generated { operation: op.clone(), edits: edits_on(s, op), reused, stats, findings: t.findings.clone() })
+            }
+            Err(_) if stopped(stop) => return Outcome::Stopped,
+            Err(error) => Outcome::Failed(GenerateFailure { operation: op.clone(), error }),
+        };
+        progress(i, 1.0);
+        out
+    };
+    let all: Vec<usize> = (0..ops.len()).collect();
+    // One core is left for the window, so the view keeps drawing while toolpaths are made.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let lanes = cores.saturating_sub(1).clamp(1, all.len().max(1));
+    let done = solidcraft_kernel::map_on_threads(&all, lanes, one);
+    let mut made = Made { generated: Vec::new(), failed: Vec::new(), stopped: Vec::new() };
+    for (op, out) in ops.iter().zip(done) {
+        match out {
+            Some(Outcome::Made(g)) => made.generated.push(g),
+            Some(Outcome::Failed(f)) => made.failed.push(f),
+            Some(Outcome::Stopped) => made.stopped.push(op.clone()),
+            None => made.failed.push(GenerateFailure { operation: op.clone(), error: "the toolpath could not be made".into() }),
+        }
+    }
+    made
+}
+
+/// The operations a generate asks for: one, or every operation of a setup that is not suppressed.
+fn operations_asked(s: &Session, r: &GenerateParams) -> Result<Vec<String>> {
     const CMD: &str = "cam.operation.generate";
-    let r: GenerateParams = crate::schema::read(CMD, p)?;
-    let st = s.world_state()?;
-    match (r.operation, r.setup) {
+    match (&r.operation, &r.setup) {
         (Some(op), None) => {
-            let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
-            let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
-            let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(
-                json!({ "generated": [Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }),
-            )
+            if s.doc.manufacture.find_operation(op).is_none() {
+                return Err(bad(CMD, format!("no operation {op:?}")));
+            }
+            Ok(vec![op.clone()])
         }
         (None, Some(setup)) => {
-            let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
-            let ops: Vec<String> = su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect();
-            let mut generated = Vec::new();
-            let mut failed = Vec::new();
-            for op in ops {
-                match toolpath_of(s, &st, &op) {
-                    Ok((t, stats, reused)) => {
-                        generated.push(Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() })
-                    }
-                    Err(error) => failed.push(GenerateFailure { operation: op, error }),
-                }
-            }
-            Ok(json!({ "generated": generated, "failed": failed }))
+            let su = s.doc.manufacture.setup(setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
+            Ok(su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect())
         }
         _ => Err(bad(CMD, "give exactly one of `operation` and `setup`")),
     }
+}
+
+/// The command's answer from what was made: a single operation that failed fails it.
+fn answer(s: &Session, r: &GenerateParams, made: Made) -> Result<Value> {
+    const CMD: &str = "cam.operation.generate";
+    if let Some(op) = &r.operation
+        && let Some(f) = made.failed.iter().find(|f| f.operation == *op)
+    {
+        let name = s.doc.manufacture.find_operation(op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()).unwrap_or_default();
+        return Err(bad(CMD, format!("operation {name:?}: {}", f.error)));
+    }
+    Ok(json!({ "generated": made.generated, "failed": made.failed }))
+}
+
+fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.generate";
+    let r: GenerateParams = crate::schema::read(CMD, p)?;
+    let ops = operations_asked(s, &r)?;
+    let st = s.world_state()?;
+    let made = make_all(s, &st, &ops, Flags::None, &|_, _| {});
+    answer(s, &r, made)
+}
+
+/// `cam.operation.generate` made off the window's thread, from a copy of the session: the
+/// toolpaths it makes join the session's own (the copy shares its design and revision), so the
+/// window shows them once [`GenerateJob::run`] returns.
+pub struct GenerateJob {
+    session: Session,
+    state: Arc<ModelState>,
+    params: GenerateParams,
+    operations: Vec<String>,
+}
+
+/// What a [`GenerateJob`] made.
+pub struct GenerateDone {
+    /// The command's answer (or its refusal), as `cam.operation.generate` gives it.
+    pub answer: Result<Value>,
+    /// The operations a stop left unmade (none failed: they are simply not made yet).
+    pub stopped: Vec<String>,
+}
+
+/// Starts `cam.operation.generate` with `params` for a worker thread: refused at once, like the
+/// command, when it asks for no operation.
+pub fn begin_generate(s: &Session, params: &Value) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let r: GenerateParams = crate::schema::read(CMD, params)?;
+    let operations = operations_asked(s, &r)?;
+    let state = s.world_state()?;
+    Ok(GenerateJob { session: s.scratch(), state, params: r, operations })
+}
+
+impl GenerateJob {
+    /// The operations it makes, in the order it lists them.
+    pub fn operations(&self) -> &[String] {
+        &self.operations
+    }
+
+    /// Makes them, on any thread, side by side; stops (between pieces of work) once `stop` is
+    /// set, and tells `progress` when each operation is done (its index in
+    /// [`Self::operations`], and 1.0). `progress` is called from several threads at once.
+    pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let made = make_all(&self.session, &self.state, &self.operations, Flags::All(stop), progress);
+        let stopped = made.stopped.clone();
+        GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
+    }
+
+    /// [`Self::run`] with a stop for each operation (index as in [`Self::operations`]): one
+    /// deleted or changed while it is being made is stopped alone, the others go on. An index
+    /// past `stops` is never stopped.
+    pub fn run_each(self, stops: &[AtomicBool], progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let made = make_all(&self.session, &self.state, &self.operations, Flags::Each(stops), progress);
+        let stopped = made.stopped.clone();
+        GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
+    }
+}
+
+/// The operations whose toolpath was generated in this session but is out of date now (something
+/// it depends on changed), not suppressed, in program order: what live toolpath updates make
+/// again after an edit. An operation never generated is left for Generate.
+pub fn out_of_date_operations(s: &Session) -> Vec<String> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let mut made_once = false;
+        let mut now = false;
+        for e in kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id) {
+            made_once = true;
+            if current(s, st.as_deref(), e) {
+                now = true;
+                break;
+            }
+        }
+        if made_once && !now {
+            out.push(op.id.clone());
+        }
+    }
+    out
+}
+
+/// The last toolpath made for each operation that has one but none current now (something it
+/// depends on changed), not suppressed, in program order: drawn faded, as out of date, while its
+/// new one is made (George, 2026-12-08: the old path marked out of date). A draft made for an
+/// open form's unsaved values is never one: it was not the saved operation's.
+pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let mut last: Option<(usize, u64)> = None;
+        let mut now = false;
+        for i in 0..kept.len() {
+            let Some(e) = kept.get_mut(i) else { continue };
+            if e.session != s.uid || e.operation != op.id {
+                continue;
+            }
+            if current(s, st.as_deref(), e) {
+                now = true;
+                break;
+            }
+            if !e.draft && last.is_none_or(|(_, made)| made < e.made) {
+                last = Some((i, e.made));
+            }
+        }
+        if now {
+            continue;
+        }
+        if let Some(e) = last.and_then(|(l, _)| kept.get(l)) {
+            out.push(ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// The operations live toolpath updates make: every live operation whose toolpath is not
+/// current, those never generated in this session included. A design opened from a file keeps no
+/// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
+/// toolpaths (George, 2026-12-10: the 102936 job opened with none drawn and its Simulate waited
+/// on making them).
+pub fn operations_without_toolpath(s: &Session) -> Vec<String> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let now = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).any(|e| current(s, st.as_deref(), e));
+        if !now {
+            out.push(op.id.clone());
+        }
+    }
+    out
+}
+
+/// [`begin_generate`] for the operations `ops` (ids, in program order), as live toolpath updates
+/// make them: an operation no longer in the program is left out. Refused when none is left.
+pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let operations: Vec<String> = ops.iter().filter(|o| s.doc.manufacture.find_operation(o).is_some()).cloned().collect();
+    if operations.is_empty() {
+        return Err(bad(CMD, "no operation to generate"));
+    }
+    let state = s.world_state()?;
+    let params = GenerateParams { operation: None, setup: None };
+    Ok(GenerateJob { session: s.scratch(), state, params, operations })
+}
+
+/// The program with an open form's unsaved operation in it: in place of the saved operation of
+/// that id in `setup`, or added at the end of `setup` when it is new. `None` when the setup is gone.
+fn with_draft(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &str, draft: &Operation) -> Option<solidcraft_doc::manufacture::Manufacture> {
+    let mut mfg = mfg.clone();
+    let su = mfg.setups.iter_mut().find(|su| su.id == setup)?;
+    match su.operations.iter_mut().find(|o| o.id == draft.id) {
+        Some(o) => *o = draft.clone(),
+        None => su.operations.push(draft.clone()),
+    }
+    Some(mfg)
+}
+
+/// Generation numbers for drafts' session copies, counted down from the top so they never match
+/// a design's revision: a draft's toolpath is never taken as current for the saved operation by
+/// the revision alone, only by its key.
+static DRAFT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Generate for an open operation form, before it is saved (George, 2026-12-09: "it should
+/// generate while you have the operation open. Not when saved."): the toolpath of `draft` (the
+/// form's operation as it stands, in `setup`) made off the window's thread like
+/// [`begin_generate`]. The design is never touched; the toolpath joins the session's toolpaths
+/// under the draft's key, so it shows through [`shown_draft`], and once OK saves the same values
+/// it is the operation's current toolpath without being made again.
+pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let mfg = with_draft(&s.doc.manufacture, setup, draft).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
+    let state = s.world_state()?;
+    let mut session = s.scratch();
+    Arc::make_mut(&mut session.doc).manufacture = Arc::new(mfg);
+    // Counted down from the top: [`is_draft`] tells a draft's session by it.
+    session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
+    let params = GenerateParams { operation: Some(draft.id.clone()), setup: None };
+    Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })
+}
+
+/// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
+/// the design: what the view draws for that operation while its form is open.
+pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownToolpath> {
+    let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
+    let (key, setup_id) = key_in(s, &mfg, &draft.id)?;
+    let st = s.world_state().ok()?;
+    let kept = store();
+    let e = kept
+        .iter()
+        .rev()
+        .find(|e| e.session == s.uid && e.operation == draft.id && e.key == key && e.setup == setup_id && bodies_unchanged(&st, &e.bodies))?;
+    Some(ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() })
 }
 
 fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
