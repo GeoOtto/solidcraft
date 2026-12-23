@@ -5022,14 +5022,14 @@ fn rapids_in_stock_and_fed_down(moves: &[Move]) -> (f64, f64) {
             }
             MoveKind::Arc { center, ccw, .. } => {
                 let c = v(center[0], center[1]);
-                let (s, e) = ((a - c).y.atan2((a - c).x), (b - c).y.atan2((b - c).x));
+                let (s, e) = ((a - c).y.det_atan2((a - c).x), (b - c).y.det_atan2((b - c).x));
                 let turn = if ccw { (e - s).rem_euclid(TAU) } else { -(s - e).rem_euclid(TAU) };
                 let turn = if turn.abs() < 1e-9 { if ccw { TAU } else { -TAU } } else { turn };
                 let radius = a.dist(c);
                 let n = (radius * turn.abs() / 0.25).ceil().max(1.0) as usize;
                 (0..=n)
                     .map(|k| k as f64 / n as f64)
-                    .map(|t| (c + v((s + turn * t).cos(), (s + turn * t).sin()) * radius, from[2] + (m.to[2] - from[2]) * t))
+                    .map(|t| (c + v((s + turn * t).det_cos(), (s + turn * t).det_sin()) * radius, from[2] + (m.to[2] - from[2]) * t))
                     .collect()
             }
             _ => continue,
@@ -5174,9 +5174,9 @@ fn a_contour_helix_that_goes_all_the_way_round_cuts_at_the_cutting_feed() {
         // goes down on the way (mm/min).
         tp.moves.windows(2).filter(|w| w[1].feed > 0.0).fold((0.0f64, 0.0f64), |(slow, down), w| {
             let (a, b) = (w[0].to, w[1].to);
-            let along = (a[0] - b[0]).hypot(a[1] - b[1]);
+            let along = (a[0] - b[0]).det_hypot(a[1] - b[1]);
             let fall = (a[2] - b[2]).max(0.0);
-            let down = if along > 1.0 { down.max(w[1].feed * fall / along.hypot(fall)) } else { down };
+            let down = if along > 1.0 { down.max(w[1].feed * fall / along.det_hypot(fall)) } else { down };
             (slow + if along > 1.0 && w[1].feed < 999.0 { along } else { 0.0 }, down)
         })
     };
