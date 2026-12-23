@@ -3,8 +3,8 @@
 //! size stock: "they should fill from proshop". Millmold only reads it: nothing goes back to
 //! ProShop, and with no file, or a damaged one, a setup works as it does without.
 //!
-//! The file is found by folder, never by matching part numbers: the part at
-//! `K:\Current Projects\<customer>\<part>` has `K:\Millmold Part Stock\<customer>\<part>.json`.
+//! The file is found by folder, never by matching part numbers: with the shop's customers folder
+//! `K:\Jobs`, the part at `K:\Jobs\<customer>\<part>` has `K:\<app> Part Stock\<customer>\<part>.json`.
 //! Reading a network drive can take seconds, so call [`read`] off the window thread.
 
 use std::io::Read;
@@ -18,10 +18,6 @@ use crate::JobContext;
 pub const PART_STOCK_FORMAT: &str = "millmold-part-stock";
 /// The newest `version` this reader knows.
 pub const PART_STOCK_VERSION: u64 = 1;
-/// The folder of part stock files, beside `Current Projects`.
-pub const PART_STOCK_FOLDER: &str = "Millmold Part Stock";
-/// The folder the shop's customers and parts are in.
-const PARTS_FOLDER: &str = "Current Projects";
 /// The largest file read, in bytes.
 const MAX_BYTES: u64 = 1024 * 1024;
 /// The most stock rows kept from each list.
@@ -103,48 +99,66 @@ impl StockRow {
 }
 
 impl PartStock {
-    /// The rows that count for a design opened for `job`: its Work Order's own when the file has
-    /// them, else the Part's. None when the job names another part than the file: the file is
-    /// named after the part's folder, which alone doesn't prove the part. A design opened by hand
-    /// has no job to check, so show [`PartStock::part`] and [`PartStock::read_at`] with the rows.
-    pub fn rows_for(&self, job: &JobContext) -> &[StockRow] {
+    /// The rows that count for a design opened for `job`, and where they are from: its Work
+    /// Order's own when the file has them, else the Part's. None when the job names another part
+    /// than the file, or the file names none: it is named after the part's folder, which alone
+    /// doesn't prove the part. A design opened by hand has no job to check, so show
+    /// [`PartStock::part`] and [`PartStock::read_at`] with the rows.
+    pub fn rows_for(&self, job: &JobContext) -> (RowsFrom, &[StockRow]) {
         let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-        if job.part_number.as_deref().is_some_and(|p| !same(p, &self.part)) {
-            return &[];
+        if self.part.is_empty() || job.part_number.as_deref().is_some_and(|p| !same(p, &self.part)) {
+            return (RowsFrom::Part, &[]);
         }
         match (&self.work_order, job.work_order.as_deref()) {
-            (Some((number, rows)), Some(asked)) if !rows.is_empty() && same(number, asked) => rows,
-            _ => &self.part_rows,
+            (Some((number, rows)), Some(asked)) if !rows.is_empty() && same(number, asked) => (RowsFrom::WorkOrder, rows),
+            _ => (RowsFrom::Part, &self.part_rows),
         }
     }
 }
 
-/// Where the part's stock file would be: from the job's sheet folder when the design was opened
-/// from ProShop, else from `design`, the path of the design or model that is open. `None` when
-/// neither is in a part's folder. Whether the file is there is [`read`]'s question.
-pub fn find(job: &JobContext, design: Option<&str>) -> Option<PathBuf> {
-    job.sheet_folder.as_deref().and_then(file_for).or_else(|| design.and_then(file_for)).map(PathBuf::from)
+/// Which record's rows [`PartStock::rows_for`] gave. A Work Order's row is the one that gets
+/// ordered, so a design opened for a Work Order that got the Part's should say so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowsFrom {
+    WorkOrder,
+    Part,
 }
 
-/// The stock file of the part whose folder `path` is inside. Split at `\` or `/`, whatever system
-/// reads it, and written with the separator `path` uses.
-fn file_for(path: &str) -> Option<String> {
-    let separators: Vec<usize> = path.match_indices(['\\', '/']).map(|(i, _)| i).collect();
-    // Each folder's name, with where it starts.
-    let starts = std::iter::once(0).chain(separators.iter().map(|i| i + 1));
-    let ends = separators.iter().copied().chain(std::iter::once(path.len()));
-    let names: Vec<(usize, &str)> = starts.zip(ends).filter_map(|(a, b)| path.get(a..b).map(|n| (a, n))).collect();
-    let at = names.iter().position(|(_, n)| n.eq_ignore_ascii_case(PARTS_FOLDER))?;
+/// Where the part's stock file would be: from the job's sheet folder when the design was opened
+/// from ProShop, else from `design`, the path of the design or model that is open. `customers` is
+/// the shop's folder of customers (Preferences), whose folders hold a folder per part; the stock
+/// files are in `<app> Part Stock` beside it, laid out the same way (`app` is the same for a preview of it). `None` when no customers
+/// folder is set or neither path is in a part's folder there. Whether the file is there is
+/// [`read`]'s question.
+pub fn find(job: &JobContext, design: Option<&str>, customers: &str, app: &str) -> Option<PathBuf> {
+    let file = |path| file_for(path, customers, app);
+    job.sheet_folder.as_deref().and_then(file).or_else(|| design.and_then(file)).map(PathBuf::from)
+}
+
+const SEPARATORS: [char; 2] = ['\\', '/'];
+
+/// The stock file of the part whose folder `path` is inside, with `path`'s own way of writing the
+/// customers folder. Folders are compared one by one, whatever their capitals, split at `\` or `/`
+/// whatever system reads them.
+fn file_for(path: &str, customers: &str, app: &str) -> Option<String> {
+    let customers = customers.trim().trim_end_matches(SEPARATORS);
+    let wanted = customers.split(SEPARATORS).count();
+    let mut names = path.split(SEPARATORS);
+    // The customers folder must be the start of the path: a copy of it elsewhere is not it.
+    if customers.is_empty() || !customers.split(SEPARATORS).all(|w| names.next().is_some_and(|n| n.eq_ignore_ascii_case(w))) {
+        return None;
+    }
     // Something must follow the part's name, or it is a file lying in the customer's folder.
-    let [(_, customer), (_, part), _, ..] = names.get(at + 1..)? else { return None };
+    let (customer, part, _) = (names.next()?, names.next()?, names.next()?);
     let plain = |n: &str| !n.trim().is_empty() && n != "." && n != "..";
     if !plain(customer) || !plain(part) {
         return None;
     }
-    let (start, _) = names.get(at)?;
-    let root = path.get(..*start)?;
-    let sep = path.get(separators.get(at).copied()?..)?.chars().next()?;
-    Some(format!("{root}{PART_STOCK_FOLDER}{sep}{customer}{sep}{part}.json"))
+    // Beside the customers folder: its path up to the separator before its last name, which it
+    // must have (a whole drive has nothing beside it).
+    let (at, sep) = path.match_indices(SEPARATORS).nth(wanted.checked_sub(2)?)?;
+    let root = path.get(..at)?;
+    Some(format!("{root}{sep}{app} Part Stock{sep}{customer}{sep}{part}.json"))
 }
 
 /// Reads a part stock file. `Ok(None)` when there is no such file, the usual case for a part never
