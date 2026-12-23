@@ -3227,12 +3227,6 @@ static STORE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 /// The next [`Entry::made`].
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// How many toolpaths have been made: it moves whenever one lands, which the design's revision
-/// does not.
-pub fn toolpaths_made() -> u64 {
-    MADE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
