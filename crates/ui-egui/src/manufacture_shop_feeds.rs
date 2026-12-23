@@ -289,6 +289,76 @@ impl Held {
     }
 }
 
+/// Whether the shop's folder can be reached, asked beside the window while a form that will use it
+/// on OK is open, so a drive that hangs never holds the window.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Reach {
+    folder: String,
+    /// The last answer.
+    there: Option<bool>,
+    asked: Option<web_time::Instant>,
+    waiting: Option<Arc<OnceLock<bool>>>,
+}
+
+impl Reach {
+    /// Whether `folder` is out of reach, as far as is known now: asked again every [`TRY_AGAIN`].
+    /// Not answered yet, or not for [`GIVE_UP`], counts as out of reach. Without `ctx` (and in the
+    /// browser) it is looked at here.
+    pub(crate) fn away(&mut self, ctx: Option<&egui::Context>, folder: &str) -> bool {
+        if self.folder != folder {
+            *self = Reach { folder: folder.to_owned(), ..Reach::default() };
+        }
+        if let Some(there) = self.waiting.as_ref().and_then(|w| w.get().copied()) {
+            (self.there, self.waiting) = (Some(there), None);
+        }
+        let since = self.asked.map(|t| t.elapsed());
+        if self.waiting.is_some() {
+            if since.is_some_and(|t| t > GIVE_UP) {
+                self.there = None;
+            }
+        } else if since.is_none_or(|t| t > TRY_AGAIN) {
+            self.asked = Some(web_time::Instant::now());
+            let path = std::path::PathBuf::from(folder);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(ctx) = ctx.cloned() {
+                self.waiting = beside(&ctx, move || path.is_dir());
+                if self.waiting.is_none() {
+                    self.there = None;
+                }
+                return self.there != Some(true);
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = ctx;
+            self.there = Some(path.is_dir());
+        }
+        self.there != Some(true)
+    }
+}
+
+/// Runs `ask` on a thread of its own and wakes the form with its answer; `None` when
+/// [`MOST_WAITING`] are still out, or no thread starts. A panic answers `T::default()`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn beside<T: Default + Send + Sync + 'static>(ctx: &egui::Context, ask: impl FnOnce() -> T + Send + 'static) -> Option<Arc<OnceLock<T>>> {
+    use std::sync::atomic::Ordering;
+    if WAITING.fetch_add(1, Ordering::SeqCst) >= MOST_WAITING {
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    let slot = Arc::new(OnceLock::new());
+    let (put, ctx) = (Arc::clone(&slot), ctx.clone());
+    let started = std::thread::Builder::new().name("shop speeds and feeds".into()).spawn(move || {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or_default();
+        let _ = put.set(answer);
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+        ctx.request_repaint();
+    });
+    if started.is_err() {
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    Some(slot)
+}
+
 /// `tool` without what the table doesn't look at, so typing a name or number in the tool form
 /// asks nothing.
 fn sized(tool: &Tool) -> Tool {
@@ -362,38 +432,22 @@ pub(crate) fn read_once(
     let copy = program.clone();
     let ask = move || suggested(copy, &question, &question.folder);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(ctx) = ctx.filter(|_| on_disk).cloned() {
-        use std::sync::atomic::Ordering;
-        if WAITING.fetch_add(1, Ordering::SeqCst) >= MOST_WAITING {
-            WAITING.fetch_sub(1, Ordering::SeqCst);
+    if let Some(ctx) = ctx.filter(|_| on_disk) {
+        let new = held.asked.as_ref() != Some(&asked);
+        let Some(slot) = beside(ctx, ask) else {
             ctx.request_repaint_after(TRY_AGAIN);
-            let new = held.asked.as_ref() != Some(&asked);
             if new {
                 held.without_the_folder(program, asked);
             }
             return new;
+        };
+        // The last answer was for something else: nothing is marked as the shop's until this one is
+        // in. The same question asked again keeps what is shown.
+        if new {
+            held.answer = None;
         }
-        let slot = Arc::new(OnceLock::new());
-        let put = Arc::clone(&slot);
-        let started = std::thread::Builder::new().name("shop speeds and feeds".into()).spawn(move || {
-            // A panic leaves no answer rather than a form that waits for ever.
-            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or(None);
-            let _ = put.set(answer);
-            WAITING.fetch_sub(1, Ordering::SeqCst);
-            ctx.request_repaint();
-        });
-        if started.is_ok() {
-            // The last answer was for something else: nothing is marked as the shop's until this
-            // one is in. The same question asked again keeps what is shown.
-            if held.asked.as_ref() != Some(&asked) {
-                held.answer = None;
-            }
-            held.waiting = Some(Waiting { asked, slot, since: web_time::Instant::now() });
-            return false;
-        }
-        WAITING.fetch_sub(1, Ordering::SeqCst);
-        held.without_the_folder(program, asked);
-        return true;
+        held.waiting = Some(Waiting { asked, slot, since: web_time::Instant::now() });
+        return false;
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (ctx, on_disk);
