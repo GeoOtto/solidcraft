@@ -342,11 +342,7 @@ impl DexelStock {
                 // over the cell, so material is taken only where the whole cell is beyond it.
                 let a = n.x * (cx - point.x) + n.y * (cy - point.y) - (n.x.abs() + n.y.abs()) * h - n.z * point.z;
                 let mut cut = if n.z.abs() < 1e-12 {
-                    if a > -1e-9 {
-                        vec![(f64::MIN, f64::MAX)]
-                    } else {
-                        continue;
-                    }
+                    if a > -1e-9 { vec![(f64::MIN, f64::MAX)] } else { continue }
                 } else if n.z > 0.0 {
                     vec![(-a / n.z, f64::MAX)]
                 } else {
@@ -1356,11 +1352,7 @@ impl DexelStock {
         let column = |i: usize, j: usize, t0: f64, t1: f64, out: &mut Vec<(f64, f64)>, push: &mut dyn FnMut(f64, f64, &mut Vec<(f64, f64)>)| {
             for &(a, b) in self.column(i, j) {
                 let (lo, hi) = if d.z.abs() < 1e-300 {
-                    if a <= o.z && o.z <= b {
-                        (t0, t1)
-                    } else {
-                        continue;
-                    }
+                    if a <= o.z && o.z <= b { (t0, t1) } else { continue }
                 } else {
                     let (u, v) = ((a - o.z) / d.z, (b - o.z) / d.z);
                     (u.min(v).max(t0), u.max(v).min(t1))
