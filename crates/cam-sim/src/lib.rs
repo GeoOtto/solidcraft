@@ -47,7 +47,7 @@ mod tests;
 pub use cutter::{Cutter, Piece, ToolPart};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{MoveLeftOut, Pose, poses, spans_through};
-pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, Less, Obstacle, ObstacleError, Prism, Union};
+pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, Less, Obstacle, ObstacleError, Prism, RunTool, Union};
 pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use process::{
     ConservativeSkin, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd, SetupNotRun,
