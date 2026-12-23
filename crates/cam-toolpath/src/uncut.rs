@@ -57,32 +57,12 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
     let all = left.len();
     let mut from = moves.first()?.to;
     for m in moves {
-        let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
-        let low = from[2].max(m.to[2]) <= z + AT_DEPTH;
+        let (at, low) = (from, from[2].max(m.to[2]) <= z + AT_DEPTH);
         from = m.to;
-        let cut = match &m.kind {
-            MoveKind::Linear if low && a.dist(b) > 0.0 => Seg2::Line { a, b },
-            MoveKind::Linear if low => {
-                left.retain(|(p, _)| p.dist(b) > radius);
-                continue;
-            }
-            MoveKind::Arc { center, normal, ccw } if low => {
-                let c = Vec2::new(center[0], center[1]);
-                let (from, to) = (a - c, b - c);
-                let turn = std::f64::consts::TAU;
-                let round = (to.y.atan2(to.x) - from.y.atan2(from.x)).rem_euclid(turn);
-                let round = if round < 1e-9 { turn } else { round };
-                let sweep = if *ccw == (normal[2] >= 0.0) {
-                    round
-                } else if turn - round < 1e-9 {
-                    -turn
-                } else {
-                    round - turn
-                };
-                Seg2::Arc { center: c, radius: from.length(), start: from.y.atan2(from.x), sweep }
-            }
-            _ => continue,
-        };
+        if !low {
+            continue;
+        }
+        let Some(cut) = from_above(at, m) else { continue };
         left.retain(|(p, _)| cut.distance_to(*p) > radius);
         if left.is_empty() {
             return None;
@@ -94,4 +74,29 @@ pub fn uncut<K: Regions>(kernel: &K, floor: &Region2, moves: &[Move], radius: f6
     }
     left.retain(|(_, d)| *d >= radius);
     (left.len() as f64 > LEFT_SHARE * all as f64).then(|| deepest(&left)).flatten().map(|at| Uncut { at, most: false })
+}
+
+/// A move at the feed from `from` seen from above: a line (of no length for a plunge) or an arc;
+/// None for a rapid.
+pub(crate) fn from_above(from: [f64; 3], m: &Move) -> Option<Seg2> {
+    let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
+    match &m.kind {
+        MoveKind::Linear => Some(Seg2::Line { a, b }),
+        MoveKind::Arc { center, normal, ccw } => {
+            let c = Vec2::new(center[0], center[1]);
+            let (from, to) = (a - c, b - c);
+            let turn = std::f64::consts::TAU;
+            let round = (to.y.atan2(to.x) - from.y.atan2(from.x)).rem_euclid(turn);
+            let round = if round < 1e-9 { turn } else { round };
+            let sweep = if *ccw == (normal[2] >= 0.0) {
+                round
+            } else if turn - round < 1e-9 {
+                -turn
+            } else {
+                round - turn
+            };
+            Some(Seg2::Arc { center: c, radius: from.length(), start: from.y.atan2(from.x), sweep })
+        }
+        _ => None,
+    }
 }

@@ -172,7 +172,7 @@ fn nothing_cut(quiet: &[Quiet], levels: usize) -> String {
 /// How far above a flat (its stock to leave included) its level stands, in tolerances: a level's
 /// area is worked out for the tool widened by half a tolerance and the fit's slack (one more),
 /// lowered as much, so at this height the tool may stand over the whole flat.
-const FLAT_ABOVE: f64 = 2.0;
+pub(crate) const FLAT_ABOVE: f64 = 2.0;
 
 /// The heights just above each flat in `flats` that lie inside the span of the levels `zs` (top
 /// down) with no level within a tolerance of them already, highest first. They are cut after the
@@ -248,7 +248,7 @@ fn step_heights(low: f64, high: f64, fine: f64) -> Vec<f64> {
 }
 
 /// The XY box of the regions (each arc by its own box).
-fn extent_of(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
+pub(crate) fn extent_of(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     let mut add = |x: f64, y: f64| {

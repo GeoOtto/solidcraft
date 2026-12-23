@@ -24,6 +24,7 @@ use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
+use solidcraft_cam_toolpath::floor_left::floor_left;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
@@ -392,6 +393,7 @@ fn make_3d(
                     Some([h, h + left.max(0.0)])
                 })
                 .collect();
+            let every_flat = *flats && surfaces.iter().all(|g| matches!(g.role, SurfaceRole::Cut { .. }));
             let flats = if *flats { floors.iter().map(|f| f[1]).collect() } else { Vec::new() };
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
@@ -462,6 +464,17 @@ fn make_3d(
             )
             .map_err(|e| e.to_string())?;
             let mut found = got.findings;
+            // A floor left high is red whatever the reason, read from the moves and the part itself.
+            // A fixture in the way is named already.
+            let standing = stock.or(prism.as_ref().map(|p| p as &dyn Remaining));
+            if let Some(standing) = standing
+                && !found.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
+                && let Some(floor) =
+                    floor_left(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, every_flat, &got.moves, stop).map_err(|e| e.to_string())?
+            {
+                let why = "stock is left standing on a flat floor here: no roughing pass goes over it at the depth asked".to_string();
+                found.insert(0, Finding { at: floor.at, kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+            }
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
