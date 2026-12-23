@@ -666,9 +666,26 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     f.stock.tenon_width.clear();
     fill_stock_blanks(&h.app, &mut f);
     assert_eq!(f.stock.tenon_width, inch(0.8));
-    // A tube: its outside around the part, its bore half of that.
-    f.stock.kind = index_of(StockType::FixedTube);
+    // The tenon is under the part, so a dovetail blank's height has it too: 0.5 + 0.08.
+    f.stock.size[2].clear();
     fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size[2], inch(0.58));
+    // Extra on top around the part stays on top, and the bottom's stays at the bottom.
+    assert_eq!(f.stock.fixed_top, inch(0.0));
+    (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
+    f.stock.size[2].clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.125"));
+    // One typed stays.
+    f.stock.size[2].clear();
+    f.stock.fixed_top = "0.05".into();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.05"));
+    // A tube: its outside around the part, its bore half of that; its top as the box's.
+    f.stock.kind = index_of(StockType::FixedTube);
+    f.stock.fixed_top = inch(0.0);
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.fixed_top, "0.125");
     assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
     let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
     assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
