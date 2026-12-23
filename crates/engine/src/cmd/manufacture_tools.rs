@@ -25,14 +25,14 @@ const LIBRARY: TypedContract<ToolLibraryParams> = TypedContract::new();
 const CHECK: TypedContract<ToolsCheckParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("cam.tools.library", "Machine Tool Library", crate::checked!("cam.tools.library", library_cmd))
+    CommandSpec::new("cam.tools.library", "Tools", crate::checked!("cam.tools.library", library_cmd))
         .icon("cam_tool")
         .contract(&LIBRARY)
         .output(output_schema_for::<ToolLibraryListing>)
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder: the shared tool library folder; name?: a library (a machine's tool_library) → libraries: [name], library?: {name, source, tools, problems, newer, age_seconds}"),
+        .params("folder: the shared tool library folder; name?: a library (a machine's tool_library) → libraries: [name], library?: {name, source, tools, problems, left_out: [why, one per tool not listed], newer, age_seconds}"),
     CommandSpec::new("cam.tools.check", "Check Tools Against Machine", crate::checked!("cam.tools.check", check_cmd))
         .icon("cam_tool")
         .contract(&CHECK)
@@ -51,20 +51,18 @@ pub(super) fn folder_path(cmd: &str, folder: &str) -> Result<PathBuf> {
     Ok(dir.to_path_buf())
 }
 
-/// The shop's other files kept beside its tool libraries, never listed as one: its speeds and
-/// feeds, its starting values, its materials and the exporter's own list.
-const NOT_LIBRARIES: &[&str] = &["shop-feeds", "shop-defaults", "materials", "manifest"];
+/// The shop's other files kept beside the libraries, never libraries themselves: the export's
+/// record, and the shop's materials, starting values, and speeds and feeds.
+const NOT_LIBRARIES: [&str; 4] = ["manifest", "materials", "shop-defaults", "shop-feeds"];
 
-/// The library names in a folder: each `*.json` whose name passes the library name check, but
-/// for the shop's other files ([`NOT_LIBRARIES`]).
+/// The library names in a folder: each `*.json` whose name passes the library name check.
 fn list(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string))
-        .filter(|n| !NOT_LIBRARIES.iter().any(|other| n.eq_ignore_ascii_case(other)))
-        .filter(|n| mfg::library_file_name(n).is_ok())
+        .filter(|n| mfg::library_file_name(n).is_ok() && !NOT_LIBRARIES.iter().any(|other| n.eq_ignore_ascii_case(other)))
         .take(MAX_LISTED)
         .collect();
     names.sort();
@@ -107,7 +105,15 @@ fn library_cmd(_s: &mut Session, p: &Value) -> Result<Value> {
                 .iter()
                 .map(|p| json!({"error": p.severity == library::Severity::Error, "tool": p.tool.as_ref().map(|t| t.to_string()), "field": p.field, "message": p.message}))
                 .collect();
-            json!({"name": name, "source": l.imported.library.source, "tools": tools, "problems": problems, "newer": l.imported.newer.is_some(), "age_seconds": l.age_seconds})
+            // One line a tool, however many things are wrong with it; a warning leaves none out.
+            let mut left_out: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+            for p in l.imported.left_out() {
+                if let Some(t) = &p.tool {
+                    left_out.entry(t.index).or_insert_with(|| p.to_string());
+                }
+            }
+            let left_out: Vec<String> = left_out.into_values().collect();
+            json!({"name": name, "source": l.imported.library.source, "tools": tools, "problems": problems, "left_out": left_out, "newer": l.imported.newer.is_some(), "age_seconds": l.age_seconds})
         }
     };
     Ok(json!({"libraries": libraries, "library": library}))

@@ -1137,7 +1137,7 @@ pub struct SolveApp {
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
     /// The Manufacture window's last Simulate or Post answer.
     pub(crate) manufacture_actions: manufacture_actions::State,
-    /// The CAM Tools window, when open.
+    /// The docked Tools panel's state, once opened.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
@@ -4141,7 +4141,7 @@ impl SolveApp {
         }
         if matches!(
             id,
-            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.fixtures.library"
+            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.tools.library" | "cam.fixtures.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
@@ -6705,7 +6705,6 @@ impl SolveApp {
         manufacture_window::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
-        manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());

@@ -604,6 +604,8 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     let mut drill = end_mill();
     drill["id"] = json!("lib-dr8");
     drill["number"] = json!(3);
+    drill["length_offset"] = json!(3);
+    drill["diameter_offset"] = json!(3);
     drill["kind"] = json!("drill");
     drill["diameter"] = json!(8.0);
     drill["tip_angle"] = json!(118f64.to_radians());
@@ -622,6 +624,7 @@ fn a_library_tool_is_offered_after_the_jobs_and_joins_the_job_when_picked() {
     let p2 = program(&mut app);
     let added = p2["tools"].as_array().unwrap().iter().find(|t| t["id"] == "lib-dr8").cloned().expect("in the job");
     assert_eq!(added["number"], 4, "T3 is the job's end mill, so the next free number");
+    assert_eq!((&added["length_offset"], &added["diameter_offset"]), (&json!(4), &json!(4)), "H and D go with the T number");
     assert_eq!(form.tool, "lib-dr8");
     assert!(library_tools(&p2, &form, StrategyChoice::Drill).is_empty(), "now a job tool");
 }
@@ -2319,9 +2322,19 @@ fn a_library_tool_put_at_another_t_number_posts_its_own_h() {
     // Add from library: T3 typed as T9.
     let p = program(&mut app);
     let tools = [library("listed", 3, 3), library("own-h", 33, 3)];
-    let ticked = tools.iter().map(|t| t["id"].as_str().unwrap().to_string()).collect();
-    let pockets = [("listed".to_string(), "9".to_string()), ("own-h".to_string(), "10".to_string())].into();
-    let added = crate::manufacture_tool_picker::additions(p["tools"].as_array().unwrap(), &tools, &ticked, &pockets).unwrap();
+    let mut picker = crate::manufacture_tool_picker::LibraryPicker {
+        libraries: vec!["VF-2SS".into()],
+        tools: tools.to_vec(),
+        tool_library: vec![0, 0],
+        ..Default::default()
+    };
+    let job_tools = p["tools"].as_array().unwrap();
+    for (i, t) in ["9", "10"].into_iter().enumerate() {
+        picker.tick(job_tools, i, true);
+        let key = picker.key(i);
+        picker.pockets.insert(key, t.into());
+    }
+    let added = picker.additions(job_tools).unwrap();
     run(&mut app, "cam.tools.add", json!({"tools": added}));
     // Picked in an operation: T3 is taken, so the next free number, T4.
     let p = program(&mut app);

@@ -220,6 +220,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             }
         }
         "cam.tools.import" => import_tools(app),
+        "cam.tools.library" => crate::manufacture_tools::open(app),
         "cam.fixtures.library" => {
             if let Some(w) = &mut app.manufacture {
                 w.form = Some(Form::Fixtures(Box::default()));
@@ -952,9 +953,14 @@ pub(crate) fn shop_error(error: &str) -> &str {
 
 /// Room left and right of a Manufacture panel's content, so labels and boxes don't run to the
 /// panel's edges (George, 2026-12-07: "a bit more space on the left and right").
-fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let side = solidcraft_theme::Tokens::get().space_8 as i8;
+pub(crate) fn side_room(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let side = side_space() as i8;
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(side, 0)).show(ui, add);
+}
+
+/// The room [`side_room`] leaves on each side of a Manufacture panel's content.
+fn side_space() -> f32 {
+    solidcraft_theme::Tokens::get().space_8
 }
 
 fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1585,7 +1591,7 @@ fn program_view(
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
-                // A double-click opens the tool's form, as Edit does in the Tools window (George,
+                // A double-click opens the tool's form, as Edit does in the Tools panel (George,
                 // 2026-12-17: "you should be able to edit the tools from here").
                 let row = ui
                     .horizontal(|ui| {
@@ -2165,7 +2171,17 @@ pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&
     });
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), footer.top() - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
-    egui::ScrollArea::vertical().id_salt(salt).max_height((strip.top() - full.top()).max(0.0)).auto_shrink([false, false]).show(ui, add);
+    // The scroll bar runs down the panel's own edge, in the side room right of the fields, so it
+    // never lies over a box (George, 2026-12-10: "just move the scroll bar"). The fields stay
+    // where they were: the area reaches into the side room and its content stops short of it.
+    let side = side_space();
+    let fields = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), strip.top().max(full.top())));
+    let area = fields.with_max_x(fields.right() + side);
+    let mut scroll = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(*ui.layout()));
+    egui::ScrollArea::vertical().id_salt(salt).max_height(area.height()).auto_shrink([false, false]).show(&mut scroll, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin { right: side as i8, ..egui::Margin::ZERO }).show(ui, add);
+    });
+    ui.allocate_rect(fields, egui::Sense::hover());
     ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
     ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
     if let Some(e) = error {
