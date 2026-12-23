@@ -3,7 +3,7 @@
 
 use solidcraft_derive::json;
 use solidcraft_math::prelude::*;
-use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, Setup, SetupFinding, SoftJawNote, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, Frame, JawCut, Setup, SetupFinding, SoftJawNote, Stock};
 
 use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
 use super::*;
@@ -155,11 +155,44 @@ fn a_part_changed_since_the_jaws_were_set_is_said() {
     let mut now = Session::default();
     now.execute("solid.box", &block(29)).unwrap();
     assert!(cut_with_notes(dir.path(), &now, &setup).1.contains(&said(SoftJawNote::PartChanged)));
+    // Post and the setup sheet say it too, in red.
+    let posted = with_findings(setup.clone(), &now);
+    let changed = said(SoftJawNote::PartChanged);
+    assert!(posted.findings.contains(&changed) && changed.is_red());
+    assert!(!with_findings(setup.clone(), &s).findings.contains(&changed));
     // A form that sends the fixtures again keeps it until the setup is saved.
     let mut sent = setup.workholding.clone();
     sent[0].config.cut.as_mut().unwrap().to = None;
     keep_set_to(&mut sent, &setup.workholding);
     assert_eq!(sent, setup.workholding);
+}
+
+#[test]
+fn moving_the_zero_does_not_change_the_part_the_jaws_were_cut_to() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (s, mut setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    remember(&mut setup, &s);
+    // The zero 12.7 along X: the stock, the vise and the part all shift together in the WCS.
+    setup.wcs.origin[0] += 12.7;
+    setup.stock = Stock::Box { min: [-12.7, 0.0, -30.0], max: [47.3, 50.0, 0.0], tenon: None };
+    let (solids, notes) = cut_with_notes(dir.path(), &s, &setup);
+    assert!(!notes.contains(&said(SoftJawNote::PartChanged)), "{notes:?}");
+    for v in lost(&solids) {
+        assert!((v - 3000.0).abs() < 1e-3, "{v}");
+    }
+}
+
+#[test]
+fn soft_jaws_that_hold_nothing_here_say_they_are_not_cut() {
+    let dir = solids_tests::folder();
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (s, mut setup) = held(dir.path(), "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    setup.workholding[0].at = Some(Frame { origin: [400.0, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    let (solids, notes) = cut_with_notes(dir.path(), &s, &setup);
+    assert_eq!(notes, vec![said(SoftJawNote::HoldsNothing)]);
+    assert!(lost(&solids).iter().all(|v| v.abs() < 1e-6));
+    assert!(with_findings(setup, &s).findings.contains(&said(SoftJawNote::HoldsNothing)));
 }
 
 #[test]

@@ -57,22 +57,16 @@ fn in_wcs(setup: &Setup, held: &Held) -> Result<Vec<Body>, String> {
 
 /// The numbers a held shape is known again by; `None` when the kernel can't measure it.
 fn shape_of(bodies: &[Body]) -> Option<HeldShape> {
-    let mut out: Option<HeldShape> = None;
+    let mut all: Option<Aabb3> = None;
+    let (mut volume, mut faces) = (0.0, 0_u32);
     for b in bodies {
-        let (bounds, volume) = (b.exact_bounds().ok()?, b.volume_at(0.0)?);
-        let faces = u32::try_from(b.face_count()).ok()?;
-        let (min, max) = ([bounds.min.x, bounds.min.y, bounds.min.z], [bounds.max.x, bounds.max.y, bounds.max.z]);
-        out = Some(match out {
-            None => HeldShape { volume, min, max, faces },
-            Some(o) => HeldShape {
-                volume: o.volume + volume,
-                min: std::array::from_fn(|k| o.min[k].min(min[k])),
-                max: std::array::from_fn(|k| o.max[k].max(max[k])),
-                faces: o.faces.saturating_add(faces),
-            },
-        });
+        let bounds = b.exact_bounds().ok()?;
+        all = Some(all.map_or(bounds, |a| a.union(&bounds)));
+        volume += b.volume_at(0.0)?;
+        faces = faces.saturating_add(u32::try_from(b.face_count()).ok()?);
     }
-    out
+    let size = all.map(|a| a.max - a.min)?;
+    Some(HeldShape { volume, size: [size.x, size.y, size.z], faces })
 }
 
 /// Notes in the setup what its soft jaws were set to, for [`SoftJawNote::PartChanged`]. A model that
@@ -85,6 +79,36 @@ pub(crate) fn remember(setup: &mut Setup, s: &Session) {
     for cut in setup.workholding.iter_mut().filter_map(|u| u.config.cut.as_mut()) {
         cut.to = now;
     }
+}
+
+/// What is so of the setup's soft jaws whether or not they can be cut now: the part changed since
+/// they were set, or the fixture holds nothing here. `bodies`: what is held, in the WCS.
+fn standing_notes(setup: &Setup, bodies: Option<&[Body]>) -> Vec<SetupFinding> {
+    let now = bodies.and_then(shape_of);
+    let of = |u: &FixtureUse| {
+        let cut = u.config.cut?;
+        let what = if u.idle || u.at.is_some() {
+            SoftJawNote::HoldsNothing
+        } else if cut.to.zip(now).is_some_and(|(was, now)| !now.same(&was)) {
+            SoftJawNote::PartChanged
+        } else {
+            return None;
+        };
+        Some(SetupFinding::SoftJaws { fixture: u.use_id().to_string(), what })
+    };
+    setup.workholding.iter().filter_map(of).collect()
+}
+
+/// `setup` with what is so of its soft jaws now ([`standing_notes`]) among its findings, for Post,
+/// Simulate and the setup sheet: the jaws on the shelf were cut to the part as it was. Read-only
+/// copy, never stored.
+pub(crate) fn with_findings(mut setup: Setup, s: &Session) -> Setup {
+    if wanted(&setup.workholding) {
+        let bodies = s.world_state().ok().and_then(|st| in_wcs(&setup, &held(&setup, &st)).ok());
+        let notes = standing_notes(&setup, bodies.as_deref());
+        setup.findings.extend(notes);
+    }
+    setup
 }
 
 /// Carries what the soft jaws of `before` were set to into the same fixtures in `now`, which come
@@ -147,6 +171,7 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
         return out;
     }
     let bodies = in_wcs(setup, held);
+    out.findings = standing_notes(setup, bodies.as_deref().ok());
     for u in &setup.workholding {
         let Some(cut) = u.config.cut else { continue };
         let id = u.use_id();
@@ -169,9 +194,6 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
         let mut notes = Vec::new();
         if held.finished {
             notes.push(SoftJawNote::FinishedPart);
-        }
-        if cut.to.is_some_and(|was| shape_of(bodies).is_some_and(|now| !now.same(&was))) {
-            notes.push(SoftJawNote::PartChanged);
         }
         match cut_jaws(solids, id, &jaws, bodies, cut, &mut notes, cancel) {
             Ok(cut) => {

@@ -306,25 +306,23 @@ pub struct JawCut {
     pub to: Option<HeldShape>,
 }
 
-/// Enough of a held shape to tell it has changed: volume (mm³), corner points (mm, in the WCS) and
-/// how many faces it has.
+/// Enough of a held shape to tell it has changed: volume (mm³), size along the WCS's axes (mm) and
+/// how many faces it has. Not where it is: moving the zero moves the part and the jaws together.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeldShape {
     pub volume: f64,
-    pub min: [f64; 3],
-    pub max: [f64; 3],
+    pub size: [f64; 3],
     pub faces: u32,
 }
 
 impl HeldShape {
-    /// Whether `other` is the same shape, as far as these numbers tell: corners within 0.001 mm,
+    /// Whether `other` is the same shape, as far as these numbers tell: sizes within 0.001 mm,
     /// volumes within a millionth, the same number of faces.
     #[must_use]
     pub fn same(&self, other: &HeldShape) -> bool {
         let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-3);
         self.faces == other.faces
-            && near(self.min, other.min)
-            && near(self.max, other.max)
+            && near(self.size, other.size)
             && (self.volume - other.volume).abs() <= 1e-6 * self.volume.abs().max(1.0)
     }
 }
@@ -341,6 +339,8 @@ pub enum SoftJawNote {
     NotStraightDown { why: String },
     /// The part is not the one these jaws were saved with.
     PartChanged,
+    /// The fixture holds no stock in this setup, so its jaws are left as they are drawn.
+    HoldsNothing,
     /// Only `left` of `jaw` is behind the pocket.
     ThinBehind { jaw: String, left: f64 },
     /// The part goes `into` each jaw, half of its `width` or more: the jaws meet.
@@ -628,7 +628,7 @@ impl SetupFinding {
         match self {
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
-                matches!(what, SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
+                matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
