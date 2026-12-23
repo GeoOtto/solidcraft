@@ -5595,7 +5595,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 press = Press::DiameterRange;
             }
         }
-        for (line, tone) in tool_fit_lines(doc, form) {
+        for (line, tone) in tool_fit_lines(&app.session.doc, form) {
             ui_kit::status_line(ui, &line, tone);
         }
         if let Some(note) = &form.note {
