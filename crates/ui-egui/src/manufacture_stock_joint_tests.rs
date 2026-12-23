@@ -14,7 +14,7 @@ fn inches() -> Document {
 }
 
 fn corner(name: &str) -> JointTarget {
-    JointTarget { to: ZeroPick::Stock { geometry: ZeroGeometry::Point { name: name.into() } }, at: [0.0; 3], keep_grip: false }
+    JointTarget { to: ZeroPick::Stock { geometry: ZeroGeometry::Point { name: name.into() } }, at: [0.0; 3], near: [0.0; 3], keep_grip: false }
 }
 
 fn sent(doc: &Document, f: &WorkholdingFields) -> Vec<FixtureUse> {
@@ -177,4 +177,34 @@ fn a_click_on_the_vise_and_one_on_the_part_join_it() {
         let drawn = crate::manufacture_fixture_view::shown_setup(&h.app).unwrap().0;
         assert!(drawn.workholding[0].joined.is_some());
     }
+}
+
+/// A drag on the handle of a vise placed by itself joins it where it stood and slides it; a second
+/// drag goes on from there, and a press that goes nowhere leaves it placed by itself.
+#[test]
+fn a_drag_slides_the_vise_along_the_part() {
+    fn along(h: &crate::scenario::Harness) -> Option<f64> {
+        let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { panic!("the setup form") };
+        let j = f.workholding.uses[0].joined.as_ref()?;
+        Some(length_input::eval(&h.app.session.doc, &j.along, Kind::Length).unwrap())
+    }
+    let drag = |h: &mut crate::scenario::Harness, by: [f32; 2]| {
+        let from = crate::scenario::handle_at("cam-slide-vise").expect("the vise's handle");
+        h.step(&json!({"drag": [[from.x, from.y], [from.x + by[0], from.y + by[1]]]})).unwrap();
+        h.frames(3);
+    };
+    let mut h = setup_open(false);
+    typed(&mut h, |doc, f| {
+        add(doc, &mut f.workholding, &vise());
+    });
+    h.frames(3);
+    h.step(&json!({"click": {"handle": "cam-slide-vise"}})).unwrap();
+    h.frames(2);
+    assert_eq!(along(&h), None, "still placed by itself");
+    drag(&mut h, [80.0, 0.0]);
+    let first = along(&h).expect("joined by the drag");
+    assert!(first.abs() > 1.0, "{first}");
+    drag(&mut h, [80.0, 0.0]);
+    let second = along(&h).unwrap();
+    assert!((second - 2.0 * first).abs() < 0.5 * first.abs(), "goes on from where it was: {first} then {second}");
 }

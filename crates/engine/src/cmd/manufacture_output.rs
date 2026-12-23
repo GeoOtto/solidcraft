@@ -656,6 +656,7 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     let m = &s.doc.manufacture;
     m.setup(id)
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
+        .map(|x| super::manufacture_stock_joint::with_misses(s, x))
         .ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 

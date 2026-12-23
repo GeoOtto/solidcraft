@@ -474,6 +474,10 @@ pub struct StockJoint {
     pub to: crate::ZeroPick,
     /// Where `to` was when it was last read, in the setup's WCS, mm: used while it can't be read.
     pub at: [f64; 3],
+    /// Where the click was, in design coordinates: how high on a hole's middle line it is joined. It
+    /// holds whatever zero the setup has, as `at` doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<[f64; 3]>,
     /// From `to` to `point`, mm: along the jaws (the seat's X) and up.
     #[serde(default)]
     pub offset: [f64; 2],

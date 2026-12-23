@@ -176,7 +176,7 @@ pub(crate) fn in_shop_unit<R>(app: &mut SolveApp, f: impl FnOnce(&mut SolveApp) 
 pub(crate) fn dragging_in_view(app: &SolveApp) -> bool {
     let of_form = match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
         Some(Form::Operation(f)) => f.drag_grab.is_some(),
-        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some(),
+        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some() || f.workholding.build.sliding.is_some(),
         _ => false,
     };
     of_form || crate::manufacture_height_view::dragging()

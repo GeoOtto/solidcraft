@@ -27,6 +27,7 @@ pub struct Joined {
     pub point: JawPoint,
     pub to: ZeroPick,
     pub at: [f64; 3],
+    pub near: Option<[f64; 3]>,
     pub along: String,
     pub up: String,
     pub keep_grip: bool,
@@ -35,7 +36,7 @@ pub struct Joined {
 impl Joined {
     pub(crate) fn of(doc: &Document, j: StockJoint) -> Self {
         let [along, up] = j.offset.map(|mm| length_input::shown(doc, mm));
-        Self { point: j.point, to: j.to, at: j.at, along, up, keep_grip: j.keep_grip }
+        Self { point: j.point, to: j.to, at: j.at, near: j.near, along, up, keep_grip: j.keep_grip }
     }
 
     /// The joint the rows make.
@@ -45,7 +46,7 @@ impl Joined {
     pub(crate) fn read(&self, doc: &Document) -> Result<StockJoint, String> {
         let mm = |text: &str, label: &str| length_input::eval(doc, text, Kind::Length).map_err(|e| format!("{label}: {e}"));
         let offset = [mm(&self.along, tr!("ui.cam.fix_join_along"))?, mm(&self.up, tr!("ui.cam.fix_join_up"))?];
-        Ok(StockJoint { point: self.point, to: self.to.clone(), at: self.at, offset, keep_grip: self.keep_grip })
+        Ok(StockJoint { point: self.point, to: self.to.clone(), at: self.at, near: self.near, offset, keep_grip: self.keep_grip })
     }
 }
 
@@ -113,7 +114,7 @@ pub(crate) fn join(doc: &Document, f: &mut WorkholdingFields, id: &str, point: J
     let before = holder_of(f).map(|(id, _)| id);
     let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == id) else { return };
     let zero = length_input::shown(doc, 0.0);
-    u.joined = Some(Joined { point, to: to.to, at: to.at, along: zero.clone(), up: zero, keep_grip: to.keep_grip });
+    u.joined = Some(Joined { point, to: to.to, at: to.at, near: Some(to.near), along: zero.clone(), up: zero, keep_grip: to.keep_grip });
     // Where it stood on the table stays typed, for when it is taken off the part again.
     (u.idle, u.table, u.place_beside, u.at) = (false, false, None, None);
     f.build.joining = None;
@@ -203,7 +204,7 @@ pub(crate) fn escape(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 /// The setup as the open form last made it.
-fn made(app: &SolveApp) -> Option<Made> {
+pub(crate) fn made(app: &SolveApp) -> Option<Made> {
     match app.manufacture.as_ref()?.form.as_ref()? {
         Form::Setup(f) => f.preview.as_ref()?.1.as_ref()?.made.clone(),
         _ => None,
@@ -211,7 +212,8 @@ fn made(app: &SolveApp) -> Option<Made> {
 }
 
 /// A setup and its stock's box, as the preview keeps them.
-type Made = std::sync::Arc<(solidcraft_engine::doc::manufacture::model::Setup, Option<solidcraft_engine::cmd::manufacture_fixture_solids::StockBox>)>;
+pub(crate) type Made =
+    std::sync::Arc<(solidcraft_engine::doc::manufacture::model::Setup, Option<solidcraft_engine::cmd::manufacture_fixture_solids::StockBox>)>;
 
 /// The points of the jaws to click, on the screen.
 fn dots(app: &SolveApp, proj: &Proj) -> Vec<(JawPoint, Pos2)> {
