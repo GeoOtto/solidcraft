@@ -2319,6 +2319,8 @@ fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
     };
     std::fs::write(dir.join("shop-feeds.json"), table(1000).to_string()).unwrap();
     let (mut app, setup) = job();
+    // The table is no tool library.
+    assert_eq!(run(&mut app, "cam.tools.library", json!({"folder": dir.to_string_lossy()}))["libraries"], json!([]));
     run(&mut app, "cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"}));
     app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
     let p = program(&mut app);
@@ -2423,4 +2425,56 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     assert!(old.command(&app.session.doc).unwrap().1["kind"].get("feed_height").is_none());
     old.drill_feed_height = ".1".into();
     assert_eq!(old.command(&app.session.doc).unwrap().1["kind"]["feed_height"], 2.54);
+}
+
+/// A blind hole with a drill point, picked by its wall, is drilled with nothing said about the
+/// pick; its cone says it is not a hole's wall.
+#[test]
+fn a_cone_bottom_hole_picked_by_its_wall_is_drilled_with_no_note() {
+    let (mut app, setup) = job();
+    run(
+        &mut app,
+        "solid.hole",
+        json!({"position": [8, 8, 20], "diameter": 5, "depth": 9, "type": "drilled", "tip_angle": "118 deg", "name": "Blind"}),
+    );
+    let mut drill = end_mill();
+    drill["id"] = json!("dr5");
+    drill["number"] = json!(6);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(5.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let named: Vec<(String, Option<FaceSurface>)> = {
+        let st = app.session.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        solidcraft_engine::doc::naming::face_names(b).into_iter().enumerate().map(|(i, n)| (n, solidcraft_kernel::face_surface(&b.body, i))).collect()
+    };
+    let wall = named.iter().find(|(_, f)| matches!(f, Some(FaceSurface::Cylinder { radius, .. }) if (radius - 2.5).abs() < 1e-9)).unwrap().0.clone();
+    // As the form writes it, and as a script may, with no body.
+    for pick in [format!("Part::{wall}"), wall] {
+        let p = program(&mut app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+        form.tool = "dr5".into();
+        form.auto_holes = false;
+        form.geometry = vec![pick.clone()];
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        run(&mut app, "cam.operation.generate", json!({"operation": op}));
+        let t = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
+        assert!(!t["findings"].to_string().contains("not round"), "{pick} of {named:?}: {}", t["findings"]);
+        let depths: Vec<f64> =
+            t["moves"].as_array().unwrap().iter().filter_map(|m| m.to_string().contains("\"cycle\"").then(|| find_depth(m))).collect();
+        assert_eq!(depths.len(), 1, "{pick}: {}", t["findings"]);
+        assert!((depths[0] - 9.0).abs() < 1e-6, "{depths:?}");
+    }
+}
+
+/// The first `depth` anywhere in a saved move.
+fn find_depth(v: &Value) -> f64 {
+    match v {
+        Value::Object(m) => {
+            m.get("depth").and_then(Value::as_f64).unwrap_or_else(|| m.values().map(find_depth).find(|d| d.is_finite()).unwrap_or(f64::NAN))
+        }
+        _ => f64::NAN,
+    }
 }
