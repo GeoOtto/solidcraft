@@ -770,7 +770,10 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     }
     f.material.params(&mut p);
     if f.offset_place.trim() != f.offset_place_was.trim() {
+        // Typed as machine coordinates, it wins over the fixture's place.
         p.insert("offset_place".into(), json!({ "at": offset_place_at(doc, &f.offset_place)? }));
+    } else if let Some(place) = crate::manufacture_on_machine::param(doc, &f.workholding)? {
+        p.insert("offset_place".into(), place);
     }
     Ok(Value::Object(p))
 }
@@ -2360,8 +2363,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     }
     f.workholding.stock_height = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_height);
     let summary = fixture_summary(&f.workholding);
+    crate::manufacture_on_machine::refresh(app, &mut f.workholding, f.machine.as_deref().filter(|m| !m.is_empty()));
     setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, |ui| {
         crate::manufacture_workholding::show(app, ui, &mut f.workholding);
+        crate::manufacture_on_machine::show_rows(ui, &app.session.doc, &mut f.workholding);
         crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     });
     let summary = orientation_summary(&f.place);

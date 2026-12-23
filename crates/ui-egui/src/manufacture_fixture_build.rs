@@ -46,6 +46,8 @@ pub struct Build {
     pub target: Option<At>,
     /// A new joint point being made.
     pub joint: Option<crate::manufacture_joint_make::Making>,
+    /// Where the bottom piece stands on the machine's table.
+    pub on_machine: crate::manufacture_on_machine::OnMachine,
     /// The piece the next joint point clicked is for (a use id).
     pub moving: Option<String>,
     /// The library's saved fixtures.
@@ -56,6 +58,8 @@ pub struct Build {
     pub not_drawn: Option<String>,
     /// The name to save the pieces as one fixture under.
     pub name: String,
+    /// The ProShop number the save asks for, and what came back.
+    pub number: crate::manufacture_fixture_number::Number,
     /// Save was pressed: done once the setup the form makes is worked out.
     pub save: bool,
     /// The New plate form, once opened.
@@ -584,7 +588,9 @@ pub(crate) fn show_save(ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         f.build.name.clone_from(&g.name);
     }
     ui_kit::text_row(ui, tr!("ui.cam.fix_save_all_name"), &mut f.build.name, tr!("ui.cam.fix_save_all_hint"));
-    let over = named(&f.build).is_some();
+    let old = named(&f.build).map(|s| s.id.clone());
+    crate::manufacture_fixture_number::show(ui, &mut f.build.number, &f.folder, old.as_deref());
+    let over = old.is_some();
     let label = if over { tr!("ui.cam.fix_save_all_over") } else { tr!("ui.cam.fix_save_all_new") };
     if ui_kit::icon_label_button(ui, label, "save", !f.build.name.trim().is_empty(), false).clicked() {
         f.build.save = true;
@@ -617,11 +623,17 @@ pub(crate) fn settle_save(app: &mut SolveApp, f: &mut WorkholdingFields, params:
         p["id"] = json!(old.id);
         p["was"] = json!(old.hash);
     }
+    if let Some(number) = f.build.number.param() {
+        p["number"] = number;
+    }
     match app.session.execute("cam.fixtures.built.save", &p) {
-        Ok(_) => {
+        Ok(answer) => {
             let folder = f.folder.clone();
             f.build.read(app, &folder);
-            f.build.said = Some(Ok(name));
+            f.build.number.saved();
+            // The fixture is saved either way; only the ask for its number did not go.
+            f.build.said =
+                Some(answer["ask_problem"].as_str().map_or(Ok(name), |why| Err(tr!("ui.cam.fix_number_not_asked", why = why).to_string())));
         }
         Err(e) => f.build.said = Some(Err(e.to_string())),
     }
@@ -667,6 +679,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     // A click for a new joint point is not one on a joint point that is there.
     let making = crate::manufacture_joint_make::waiting(app);
     crate::manufacture_window::in_shop_unit(app, |app| crate::manufacture_joint_make::show(app, ui, painter, proj));
+    crate::manufacture_on_machine::show(app, painter, proj);
     let Some((f, joints)) = form(app) else { return };
     if joints.is_empty() {
         return;
@@ -715,4 +728,4 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
 
 #[cfg(test)]
 #[path = "manufacture_fixture_build_tests.rs"]
-mod tests;
+pub(crate) mod tests;
