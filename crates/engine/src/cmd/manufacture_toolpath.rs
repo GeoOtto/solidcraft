@@ -79,7 +79,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MeasureResult>)
         .noundo()
         .read_only()
-        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS)"),
+        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS); clear?: bool (also what its clearance and retract must stand over; before?: operation id, fixtures_ignored?: [name]) → clear {clearance, retract: {top, by: part|stock|fixture, fixture?}, stock: left|raw|raw_for_now|unread, ignored?, unread: [{name, why}]}"),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -3668,8 +3668,6 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if !rest && !finish {
         return None;
     }
-    let mut chain = vec![si];
-    let mut k = si;
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
@@ -3677,6 +3675,14 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
         return None;
     }
+    Some(stock_chain(mfg, si))
+}
+
+/// The setups whose operations make setup `si`'s stock, first to run first: itself, and before it
+/// each setup whose leftover stock that one starts from.
+fn stock_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize) -> Vec<usize> {
+    let mut chain = vec![si];
+    let mut k = si;
     while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
         // Only a setup that runs earlier, each once: a loop of setups is a broken design.
         match mfg.setups.iter().position(|su| su.id == *earlier) {
@@ -3688,7 +3694,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
         }
     }
     chain.reverse();
-    Some(chain)
+    chain
 }
 
 /// The setup whose own stock the setups of `chain` (first to run first) cut, or `None` when a face
@@ -3818,6 +3824,21 @@ fn stock_before(
         }
         made.push((k, runs));
     }
+    stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped))
+}
+
+/// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`
+/// ([`kept_process`]).
+fn stock_of(
+    s: &Session,
+    st: &ModelState,
+    chain: &[usize],
+    asked: &str,
+    made: &[(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)],
+    skipped: &[(String, String)],
+    stop: Stop<'_>,
+) -> std::result::Result<Arc<ProcessEnds>, String> {
+    let mfg = &s.doc.manufacture;
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for &k in chain {
@@ -3831,14 +3852,57 @@ fn stock_before(
     }
     let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
         solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
-    let stock = kept_process(s, &asked, &made, &skipped, &shapes, &bodies, &|| stopped(stop))?;
+    let stock = kept_process(s, asked, made, skipped, &shapes, &bodies, &|| stopped(stop))?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }
-    if stock.after_setup(&asked).is_none() {
+    if stock.after_setup(asked).is_none() {
         return Err("the simulation did not reach this setup".into());
     }
-    Ok((stock, skipped))
+    Ok(stock)
+}
+
+/// The highest point of the stock the operations before `oi` of setup `si` left, along the Z of
+/// `work_plane` (or the WCS). Makes no toolpath: `Ok(None)` while one of them has no current one,
+/// to be asked again when [`toolpaths_made`] moves. Else the stock's top and how much of it can be
+/// the conservative copy's own skin over a floor that was cut; `None` inside when nothing is left.
+///
+/// # Errors
+/// The simulation's refusal, or that it was stopped.
+pub(crate) fn stock_left_top(
+    s: &Session,
+    st: &ModelState,
+    si: usize,
+    oi: usize,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> std::result::Result<Option<Option<(f64, f64)>>, String> {
+    let mfg = &s.doc.manufacture;
+    let setup = mfg.setups.get(si).ok_or("the setup is not in the program")?;
+    let chain = stock_chain(mfg, si);
+    let mut skipped = Vec::new();
+    let mut made = Vec::new();
+    for &k in &chain {
+        let Some(su) = mfg.setups.get(k) else { continue };
+        let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
+        let mut runs = Vec::new();
+        for o in ops.iter().filter(|o| !o.suppressed && !matches!(strategy_of(o), Some(Strategy::ManualNc(_)))) {
+            let Some(tool) = mfg.tool(&o.tool) else {
+                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                continue;
+            };
+            let Some(t) = current_toolpath_in(s, st, &o.id) else { return Ok(None) };
+            match t.findings.iter().find_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why.clone()) } else { None }) {
+                Some(why) => skipped.push((o.name.clone(), why)),
+                None => runs.push((t, tool, o.id.as_str())),
+            }
+        }
+        made.push((k, runs));
+    }
+    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, stop.map_or(Stop::NEVER, Stop::on))?;
+    let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
+    let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
+    Ok(Some(Remaining::top(&left).map(|top| (top, left.floor_skin()))))
 }
 
 /// The conservative in-process stock (each setup's end and every operation's report) of the
@@ -5150,7 +5214,7 @@ const LIBRARY_HITS: usize = 200;
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
-fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+pub(crate) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
     match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
@@ -6126,7 +6190,12 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
-    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
+    let clear = r.clear.then(|| {
+        let plane = r.work_plane.map(|w| (w.origin, w.x_axis, w.z_axis));
+        super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, None)
+    });
+    let clear = clear.transpose().map_err(|e| bad(CMD, e))?;
+    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom, clear }))
 }
 
 /// Runs `job(0..n)` on the kernel's own threads, one for each core CAM work may take (adaptive clearing's separate
