@@ -238,7 +238,7 @@ pub(crate) fn setup_open(saved: bool) -> crate::scenario::Harness {
     }
     window::open(&mut h.app);
     let program = window::program(&mut h.app);
-    let form = if saved { window::edit_setup_form(&h.app, &program, &program["setups"][0]) } else { window::new_setup_form(&h.app, &program, 0) };
+    let form = if saved { window::edit_setup_form(&h.app, &program, &program["setups"][0]) } else { window::new_setup_form(&h.app, &program) };
     if let Some(w) = h.app.manufacture.as_mut() {
         w.form = Some(Form::Setup(Box::new(form)));
     }
