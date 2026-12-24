@@ -61,9 +61,9 @@ pub enum EngraveError {
     SerialDigits(u8),
     #[error("{name} must be {rule} (it is {value})")]
     Parameter { name: &'static str, rule: &'static str, value: f64 },
-    #[error("operation `{0}` is not an engraving")]
+    #[error("toolpath `{0}` is not an engraving")]
     NotEngraving(String),
-    #[error("operation `{0}` engraves while the tool tilts; engrave in a 3-axis or 3+2 operation")]
+    #[error("toolpath `{0}` engraves while the tool tilts; engrave in a 3-axis or 3+2 toolpath")]
     MultiAxis(String),
 }
 
