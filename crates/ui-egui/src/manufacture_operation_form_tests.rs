@@ -2094,6 +2094,258 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     assert_eq!(form.lead_radius, "5 mm");
 }
 
+/// The shop's table (George, 2026-12-22): a new operation starts at its values, a typed box
+/// stays and can go back, the app's own stepover never replaces the tool's, a contour keeps
+/// its one full-depth pass, and a saved operation is never moved.
+#[test]
+fn a_new_operation_starts_at_the_shops_speeds_and_a_typed_one_can_go_back() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, ShopField, read_once};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let value = |field: &str, v: f64, from: &str| json!({"field": field, "value": v, "from": {"kind": from}, "why": {"parts": 38}});
+    let answer = json!({"values": [
+        value("spindle_rpm", 7640.0, "shop_row"),
+        value("cutting_feed", 1500.0, "nearest_diameter"),
+        value("plunge_feed", 123.0, "built_in"),
+        value("stepdown", 4.0, "shop_row"),
+        value("stepover", 3.0, "shop_row"),
+    ]});
+    let mut held = Held::default();
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    assert!(!tool.presets.is_empty(), "the test's end mill has its own feeds");
+    assert!(read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool));
+    assert!(!read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool), "asked once, not every frame");
+    held.set_answer(ShopFeeds::read(&answer));
+    let doc = &app.session.doc;
+
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    form.cutting_feed = "900".into();
+    form.shop_feeds.clone_from(&held);
+    form.take_shop(doc);
+    assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str(), form.stepover.as_str()), ("7640", "4 mm", "3 mm"));
+    assert_eq!(form.cutting_feed, "900", "a typed feed stays");
+    assert_eq!(form.plunge_feed, "123", "the speeds and feeds come as one set, never one from another material's");
+    form.use_shop(doc, ShopField::CuttingFeed);
+    assert_eq!(form.cutting_feed, "1500");
+
+    let mut adaptive = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    adaptive.switch_strategy(doc, Some(&tool), StrategyChoice::Adaptive);
+    adaptive.shop_feeds.clone_from(&held);
+    adaptive.take_shop(doc);
+    assert_eq!(adaptive.optimal_load, "3 mm", "an adaptive's stepover is its optimal load");
+
+    let mut contour = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    let one_pass = contour.stepdown.clone();
+    contour.shop_feeds.clone_from(&held);
+    contour.take_shop(doc);
+    assert_eq!(contour.stepdown, one_pass);
+    assert_eq!(contour.spindle_rpm, "7640");
+
+    // The app's own stepover never replaces one the tool gives.
+    let mut own = end_mill();
+    own["presets"][0]["stepover"] = json!(1.5);
+    run(&mut app, "cam.tools.add", json!({"tools": [own]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    let mut guess = Held::default();
+    guess.set_answer(ShopFeeds::read(&json!({"values": [value("stepover", 1.0, "built_in"), value("spindle_rpm", 5000.0, "built_in")]})));
+    pocket.shop_feeds = guess;
+    pocket.take_shop(doc);
+    assert_eq!((pocket.stepover.as_str(), pocket.spindle_rpm.as_str()), ("1.5 mm", "5000"));
+
+    let (id, params) = OperationForm::new(doc, &p, &setup, StrategyChoice::Face).command(doc).unwrap();
+    let made = run(&mut app, id, params);
+    let named = json!({"feeds_kept": [made["operation"]]});
+    let told = crate::manufacture_window::kept_feeds(&app.session.doc, &named).unwrap();
+    assert!(told.contains(&app.session.doc.manufacture.setup(&setup).unwrap().operations[0].name), "{told}");
+    assert_eq!(crate::manufacture_window::kept_feeds(&app.session.doc, &json!({"setup": setup})), None);
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut saved = OperationForm::edit(doc, &p, made["operation"].as_str().unwrap()).unwrap();
+    let before = (saved.spindle_rpm.clone(), saved.stepdown.clone());
+    saved.shop_feeds = held;
+    saved.take_shop(doc);
+    assert_eq!((saved.spindle_rpm.clone(), saved.stepdown.clone()), before, "a saved operation keeps its own");
+}
+
+/// A spindle speed typed on the form moves the feeds the form filled, so the chip stays the same
+/// (half the speed at the full feed is twice the chip), says so, and goes back with the speed. A
+/// feed the person typed stays.
+#[test]
+fn a_typed_speed_moves_the_feeds_nobody_typed() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, ShopField, read_once, why_text};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    let mut held = Held::default();
+    read_once(&app, None, &mut held, &setup, Some("pocket2d"), &tool);
+    let value = |field: &str, v: f64| json!({"field": field, "value": v, "from": {"kind": "shop_row"}});
+    held.set_answer(ShopFeeds::read(&json!({"values": [value("spindle_rpm", 8000.0), value("cutting_feed", 1500.0), value("plunge_feed", 600.0)]})));
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
+    form.shop_feeds = held;
+    form.take_shop(doc);
+    form.follow_speed(doc);
+    // Typed a digit at a time, the feeds never drift.
+    for typed in ["3", "33", "333", "3333", "", "4000"] {
+        form.spindle_rpm = typed.into();
+        form.follow_speed(doc);
+    }
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("750", "300"));
+    let (moved, shown) = form.shop_value(doc, ShopField::CuttingFeed).unwrap();
+    assert!(form.holds_shop(doc, ShopField::CuttingFeed, &shown), "still the shop's, for this speed: {shown}");
+    assert!(why_text(doc, &moved).contains(&tr!("ui.cam_shop_feeds_moved", rpm = "4000").to_string()));
+    form.plunge_feed = "123".into();
+    form.spindle_rpm = "8000".into();
+    form.follow_speed(doc);
+    assert_eq!((form.cutting_feed.as_str(), form.plunge_feed.as_str()), ("1500", "123"));
+    let (own, _) = form.shop_value(doc, ShopField::CuttingFeed).unwrap();
+    assert!(!why_text(doc, &own).contains("8000"));
+}
+
+/// A tap's program feeds one pitch a turn: another feed typed is said not to be used, and a tap
+/// with no pitch asks for one.
+#[test]
+fn a_tap_says_when_its_feed_is_not_its_pitch() {
+    crate::i18n::install();
+    let (mut app, setup) = job();
+    let tap = |id: &str, number: u32, pitch: Option<f64>| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["thread_pitch"]) = (json!(id), json!(number), json!("tap"), json!(pitch));
+        t
+    };
+    run(&mut app, "cam.tools.add", json!({"tools": [tap("tap", 7, Some(1.25)), tap("bare", 8, None)]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Drill);
+    form.cycle = CYCLES.iter().position(|c| *c == "tap").unwrap();
+    form.tool = "tap".into();
+    (form.spindle_rpm, form.plunge_feed) = ("400".into(), "500".into());
+    assert_eq!(form.tap_feed_note(doc), None);
+    form.plunge_feed = "900".into();
+    let said = form.tap_feed_note(doc).unwrap();
+    assert!(said.contains("500"), "{said}");
+    form.tool = "bare".into();
+    assert_eq!(form.tap_feed_note(doc).as_deref(), Some(tr!("ui.cam_op_tap_no_pitch")));
+}
+
+/// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
+/// value back; a box holding the shop's value has the mark instead, which does nothing.
+#[test]
+fn the_button_beside_a_typed_speed_puts_the_shops_back() {
+    use crate::manufacture_shop_feeds::{Held, ShopFeeds, read_once};
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let tool = app.session.doc.manufacture.tools[0].clone();
+    let mut held = Held::default();
+    read_once(&app, None, &mut held, &setup, Some("face"), &tool);
+    held.set_answer(ShopFeeds::read(&json!({"values": [{"field": "spindle_rpm", "value": 7640.0, "from": {"kind": "shop_row"}}]})));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.shop_feeds = held;
+    form.spindle_rpm = "900".into();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.frames(3);
+    let mark = format!("dialog:mark:{}", tr!("ui.cam_op_spindle"));
+    let press = |h: &mut crate::scenario::Harness| {
+        let pos = solidcraft_ui_registry::rect_of(&mark).expect("the mark is drawn").center();
+        for pressed in [None, Some(true), Some(false)] {
+            h.app.synthetic.push(match pressed {
+                None => egui::Event::PointerMoved(pos),
+                Some(pressed) => egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            });
+            h.frames(1);
+        }
+        h.frames(1);
+        match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => f.spindle_rpm.clone(),
+            _ => panic!("the form is open"),
+        }
+    };
+    assert_eq!(press(&mut h), "7640");
+    assert_eq!(press(&mut h), "7640", "the mark is not a button");
+}
+
+/// The whole way, with a made-up table in the library folder: a new operation starts at the
+/// table's numbers, the saved one remembers which are the table's, a typed one stays typed, and
+/// opening it later moves nothing until its tool changes.
+#[test]
+fn a_saved_operation_remembers_which_numbers_the_shops_table_gave() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-op-form-shop-feeds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = |sfm: u32| {
+        json!({"format": "solidcraft-shop-feeds", "version": 1, "rows": [
+            {"group": "Aluminum", "band": "as supplied", "tool": "end mill", "cut": "adaptive", "size_in": 0.39370079, "sfm": sfm,
+                "chip": 0.004, "chip_is": "ipt", "woc_x_dia": 0.2, "doc_x_dia": 1.0, "parts": 12},
+        ]})
+    };
+    std::fs::write(dir.join("shop-feeds.json"), table(1000).to_string()).unwrap();
+    let (mut app, setup) = job();
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"}));
+    app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    form.top = "20 mm".into();
+    form.bottom = "10 mm".into();
+    // Asked beside the window: nothing yet, then the same answer as asked at once.
+    let ctx = egui::Context::default();
+    let mut beside = form.clone();
+    let until = web_time::Instant::now() + std::time::Duration::from_secs(60);
+    while beside.shop_feeds.answer().is_none() && web_time::Instant::now() < until {
+        read_shop_feeds(&app, Some(&ctx), &mut beside);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    read_shop_feeds(&app, None, &mut form);
+    assert!(form.shop_feeds.answer().is_some());
+    assert_eq!(beside.shop_feeds.answer(), form.shop_feeds.answer());
+    assert_eq!(beside.spindle_rpm, form.spindle_rpm);
+    let rpm = form.spindle_rpm.clone();
+    assert_ne!(rpm, "9000", "the table's speed goes before the tool's own");
+    assert_eq!(form.optimal_load, "2 mm", "0.2 of the diameter");
+    form.stepdown = "7 mm".into();
+
+    let (id, params) = form.save_command(&app.session.doc).unwrap();
+    assert_eq!(params["fill"], json!(["spindle_rpm", "cutting_feed", "plunge_feed", "stepover"]), "{params}");
+    let shown = [params["spindle_rpm"].clone(), params["cutting_feed"].clone(), params["plunge_feed"].clone()];
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let saved = |app: &SolveApp| app.session.doc.manufacture.setups[0].operations[0].clone();
+    let o = saved(&app);
+    for (got, shown) in [o.spindle_rpm, o.cutting_feed, o.plunge_feed].into_iter().zip(shown) {
+        let shown = shown.as_f64().unwrap();
+        assert!((got - shown).abs() <= 1e-6 * shown, "saved {got}, shown {shown}");
+    }
+    assert_eq!(o.feeds_filled.len(), 4, "{:?}", o.feeds_filled);
+
+    // The table changes; the saved operation opens as it was saved, and says what it is now.
+    std::fs::write(dir.join("shop-feeds.json"), table(500).to_string() + " ").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let p = program(&mut app);
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    read_shop_feeds(&app, None, &mut form);
+    assert_eq!((form.spindle_rpm.as_str(), form.stepdown.as_str()), (rpm.as_str(), "7 mm"));
+    let (_, now) = form.shop_value(&app.session.doc, ShopField::Rpm).unwrap();
+    assert_ne!(now, rpm);
+    let (_, params) = form.save_command(&app.session.doc).unwrap();
+    assert!(!params["fill"].as_array().is_some_and(|f| f.contains(&json!("spindle_rpm"))), "an old number is not the table's now: {params}");
+
+    // A speed typed over: its feeds are saved as shown, not scaled to it.
+    form.use_shop(&app.session.doc, ShopField::Rpm);
+    form.use_shop(&app.session.doc, ShopField::CuttingFeed);
+    form.spindle_rpm = "3000".into();
+    let (id, params) = form.save_command(&app.session.doc).unwrap();
+    let feed = params["cutting_feed"].as_f64().unwrap();
+    run(&mut app, id, params);
+    let o = saved(&app);
+    assert_eq!((o.spindle_rpm, o.cutting_feed), (3000.0, feed));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// One wall gives the whole loop (George, 2026-12-19): a contour takes the floor-side loop of a
 /// clicked wall, a floor is left out and says so, each wall adds its own loop and a second click
 /// takes it out; a 2D chamfer takes the wall's top loop; hovering lights what a click would add.

@@ -211,11 +211,11 @@ fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_shee
 fn a_setups_named_ending_is_kept() {
     let (mut s, setup, _) = session_with_setup("OP50-2B finish");
     with_machine(&mut s, &setup);
-    let gcode = scratch("ending").join("7501-201.a").join("G-Code");
+    let gcode = scratch("ending").join("1234-501.a").join("G-Code");
     std::fs::create_dir_all(&gcode).unwrap();
     run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
-    let program = gcode.join("OP50").join("7501-201.a_OP50-2B.nc");
+    let program = gcode.join("OP50").join("1234-501.a_OP50-2B.nc");
     assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
     assert!(std::fs::read_to_string(&program).unwrap().contains("O05002"));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
