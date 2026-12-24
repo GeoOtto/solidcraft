@@ -41,11 +41,14 @@ pub mod entry;
 mod error;
 pub mod face;
 pub mod figures;
+pub mod finish_feed;
 pub mod fixtures;
 mod geom2;
 mod grow;
+pub mod keep_clear;
 pub mod link;
 pub mod offset;
+pub mod outline;
 mod open_floor;
 mod place;
 pub mod pocket;
@@ -53,6 +56,7 @@ pub mod probe;
 pub mod remaining;
 pub mod resolve;
 pub mod rest;
+pub mod rough3d;
 pub mod slot;
 mod tabs;
 pub mod thread;
@@ -269,6 +273,12 @@ impl<'a> Stop<'a> {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether the setup models anything under or around the stock (design fixture bodies or
+/// library workholding).
+fn has_workholding(setup: &Setup) -> bool {
+    !setup.fixture_bodies.is_empty() || !setup.workholding.is_empty()
 }
 
 /// The Z of the stock's top in the toolpath's frame: from the stock's own shape, or, for stock
@@ -780,7 +790,8 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Drill { cycle, chamfer, .. } => {
+        // Not built yet (cam-plan MD995101S gap 5): refused when set, never ignored.
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, .. } => {
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
             let geometry_holes: &[drill::Hole] = match chamfer {
@@ -803,17 +814,30 @@ fn made<K: Regions>(
             let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
             // The model carries no drill heights yet: rapids between holes run above the stock.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            let clearance = top + drill::DEFAULT_CLEARANCE_ABOVE;
-            let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, drill::DEFAULT_RETRACT_ABOVE, feeds.plunge);
+            // Material standing over a hole lifts its R plane; the rapids between stay over it.
+            let above = drill::DEFAULT_RETRACT_ABOVE;
+            let clearance =
+                geometry_holes.iter().filter(|h| h.standing.is_some()).map(|h| h.r_plane(above)).fold(top + drill::DEFAULT_CLEARANCE_ABOVE, f64::max);
+            findings.extend(drill::standing_findings(geometry_holes));
+            // A chamfer's depth is the chamfer's own: going through the part is for drilling.
+            let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
+            let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            findings.extend(drill::through_findings(
+                geometry_holes,
+                extra,
+                face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2],
+                has_workholding(setup),
+            ));
+            let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let kept = holes_clear_of(kernel, geometry_holes, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
-                    if kept.is_empty() && (all_left_out || !geometry_holes.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
+                    let kept = holes_clear_of(kernel, &deep, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
+                    if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
                 None if all_left_out => Vec::new(),
-                None => drill(geometry_holes, clearance)?,
+                None => drill(&deep, clearance)?,
             }
         }
         Strategy::Slot { passes, .. } => match fixtures {
@@ -1146,7 +1170,7 @@ fn made<K: Regions>(
                 moves
             }
         }
-        Strategy::Bore { internal, passes, pitch, finishing_passes, spring_pass, direction, .. } => {
+        Strategy::Bore { internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction, .. } => {
             let climb = match direction {
                 CutDirection::Climb => true,
                 CutDirection::Conventional => false,
@@ -1156,6 +1180,7 @@ fn made<K: Regions>(
             let spec = bore::BoreSpec {
                 internal: *internal,
                 pitch: *pitch,
+                radial_passes: *radial_passes,
                 finishing_passes: *finishing_passes,
                 spring_pass: *spring_pass,
                 climb,
@@ -1182,6 +1207,20 @@ fn made<K: Regions>(
                 findings.extend(found);
                 moves
             };
+            if radial_passes.is_some()
+                && let Some(first) = geometry
+                    .wall_loops
+                    .first()
+                    .and_then(|w| w.outer.segs.first())
+                    .or_else(|| geometry.open_slots.first().and_then(|s| s.walls.first()))
+            {
+                use solidcraft_math::prelude::*;
+                let at = first.start();
+                findings.push(Finding {
+                    at: [at.x, at.y, passes.top],
+                    kind: FindingKind::note("The number of passes is for round holes: the slots and pockets are cleared whole", &[]),
+                });
+            }
             // Loops of walls (a slot, a pocket's outline), and slots open to the stock's edge
             // carried out past it, each kept only clear of the fixtures.
             let r = tool.diameter / 2.0;
