@@ -3085,6 +3085,8 @@ impl OperationForm {
             .filter(|f| match f {
                 ShopField::CuttingFeed => rpm && cutting,
                 ShopField::PlungeFeed => rpm && cutting && ours(*f),
+                // A bore drops by its pitch and shows no stepdown: nothing was cut with the table's.
+                ShopField::Stepdown => self.strategy != StrategyChoice::Bore && ours(*f),
                 f => ours(*f),
             })
             .map(ShopField::key)
