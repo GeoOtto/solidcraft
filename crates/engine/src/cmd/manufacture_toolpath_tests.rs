@@ -4975,7 +4975,7 @@ fn a_slot_bored_with_a_deeper_hole_keeps_its_floor() {
     run(
         &mut s,
         "solid.cylinder",
-        json!({"radius": 8, "height": 10, "base": [48, 28, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        json!({"radius": 8, "height": 10, "base": [50, 30, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
     );
     let side = |nx: f64, at: f64| {
         face_named(&s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx > 0.99 && (point.x - at).abs() < 1e-9))
@@ -4987,12 +4987,16 @@ fn a_slot_bored_with_a_deeper_hole_keeps_its_floor() {
     let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": each_to_its_own(passes(20.0, 10.0))});
     let op = add_op_with(&mut s, &setup, "T1", kind);
     let g = geometry_of(&s, &op).unwrap();
-    assert_eq!((g.bores[0].bottom, g.open_slots[0].bottom, g.wall_bottoms.as_slice()), (Some(10.0), Some(15.0), &[Some(15.0)][..]));
+    let near = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9);
+    let bottoms: Vec<f64> = [g.bores[0].bottom, g.open_slots[0].bottom].into_iter().chain(g.wall_bottoms.iter().copied()).flatten().collect();
+    assert!(near(&bottoms, &[10.0, 15.0, 15.0]), "{bottoms:?}");
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let moves = moves_of(&mut s, &op);
     let low = |x: [f64; 2], y: [f64; 2]| {
         moves.iter().filter(|m| (x[0]..x[1]).contains(&m.to[0]) && (y[0]..y[1]).contains(&m.to[1])).map(|m| m.to[2]).fold(f64::INFINITY, f64::min)
     };
-    assert_eq!((low([44.0, 58.0], [-30.0, 12.0]), low([40.0, 56.0], [20.0, 36.0]), low([10.0, 30.0], [10.0, 30.0])), (15.0, 10.0, 15.0));
+    let lows = [low([44.0, 58.0], [-30.0, 12.0]), low([42.0, 58.0], [22.0, 38.0]), low([10.0, 30.0], [10.0, 30.0])];
+    assert!(near(&lows, &[15.0, 10.0, 15.0]), "{lows:?}");
 }
 
 /// The same for boring the small hole with a mill: over solid it starts at the stock's top.

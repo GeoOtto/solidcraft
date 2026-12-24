@@ -214,18 +214,26 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
 }
 
 /// Every piece of the wall face `face` of `b` is on, itself first: [`whole_round_faces`], and for a
-/// hole or boss a STEP file drew free-form, the pieces that share an edge with it and are the same
-/// cylinder within [`true_shape`]'s .0001 in, over the same length of it. For counting and
-/// lighting picks: the engine works the same hole out from any one of them.
+/// hole or boss a STEP file drew free-form, the pieces round it, each the same cylinder as the
+/// piece it shares an edge with within [`true_shape`]'s .0001 in, over the same length of it. (Two
+/// opposite quarters, each up to .0001 in off round its own way, can read further apart than that.)
+/// For counting and lighting picks: the engine works the same hole out from any one of them.
 #[must_use]
 pub fn whole_wall(b: &ModelBody, face: usize) -> Vec<usize> {
     let mut out = whole_round_faces(b, &[face]);
     if solidcraft_kernel::face_surface(&b.body, face).is_some() {
         return out;
     }
-    let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, face) else { return out };
-    let (at, z) = (arr(origin), arr(axis.vec()));
     let edges = b.body.edge_faces_and_points();
+    // A free-form round piece: a point on its axis, the axis, the radius.
+    let round = |f: usize| {
+        if solidcraft_kernel::face_surface(&b.body, f).is_some() {
+            return None;
+        }
+        let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, f) else { return None };
+        Some((arr(origin), arr(axis.vec()), radius))
+    };
+    let Some((at, z, radius)) = round(face) else { return out };
     // Where a face starts and ends along the axis.
     let ends = |f: usize| -> Option<(f64, f64)> {
         let on = edges.iter().filter(|(fs, _)| fs.iter().any(|x| *x as usize == f));
@@ -234,33 +242,35 @@ pub fn whole_wall(b: &ModelBody, face: usize) -> Vec<usize> {
     };
     let near = |a: f64, b: f64| (a - b).abs() <= solidcraft_cam_toolpath::resolve::TRUE_SHAPE;
     let Some((lo, hi)) = ends(face) else { return out };
-    let same = |f: usize| -> bool {
-        if solidcraft_kernel::face_surface(&b.body, f).is_some() {
-            return false;
-        }
-        let Some(FaceSurface::Cylinder { origin: o, axis: a, radius: r }) = true_shape::face_surface(&b.body, f) else { return false };
-        // Both ends of its axis, over this wall's length, on this wall's.
-        let (o, a) = (arr(o), arr(a.vec()));
+    // A piece's radius, and its axis where the wall starts and ends.
+    type Piece = (f64, [[f64; 3]; 2]);
+    let piece = |(o, a, r): ([f64; 3], [f64; 3], f64)| -> Option<Piece> {
         let up = dot(a, z);
-        if !near(r, radius) || up.abs() < 0.5 {
-            return false;
-        }
-        let on_axis = |h: f64| {
-            let p = add(o, scale(a, (h - dot(sub(o, at), z)) / up));
-            let off = sub(sub(p, at), scale(z, h));
-            near(dot(off, off).max(0.0).sqrt(), 0.0)
-        };
-        on_axis(lo) && on_axis(hi) && ends(f).is_some_and(|(l, h)| near(l, lo) && near(h, hi))
+        (up.abs() >= 0.5).then(|| (r, [lo, hi].map(|h| add(o, scale(a, (h - dot(sub(o, at), z)) / up)))))
     };
+    let apart = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)).max(0.0).sqrt();
+    let same = |(r, [a, b]): &Piece, (s, [c, d]): &Piece| near(*r, *s) && near(apart(*a, *c), 0.0) && near(apart(*b, *d), 0.0);
+    let Some(first) = piece((at, z, radius)) else { return out };
+    let mut from = vec![(face, first)];
     let mut k = 0;
-    while let Some(&f) = out.get(k) {
+    while let Some((f, own)) = from.get(k).copied() {
         k += 1;
         for (fs, _) in edges.iter().filter(|(fs, _)| fs.iter().any(|x| *x as usize == f)) {
             for g in fs.iter().map(|g| *g as usize) {
-                if !out.contains(&g) && same(g) {
-                    out.push(g);
+                if from.iter().any(|(on, _)| *on == g) || !ends(g).is_some_and(|(l, h)| near(l, lo) && near(h, hi)) {
+                    continue;
+                }
+                if let Some(p) = round(g).and_then(piece)
+                    && same(&own, &p)
+                {
+                    from.push((g, p));
                 }
             }
+        }
+    }
+    for (f, _) in from {
+        if !out.contains(&f) {
+            out.push(f);
         }
     }
     out
