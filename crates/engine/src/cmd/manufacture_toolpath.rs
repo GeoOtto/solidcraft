@@ -2099,12 +2099,40 @@ fn section_clearance(b: &ModelBody) -> f64 {
 /// the kernel takes a flat face that near the plane for the section, so a floor would be read as
 /// part standing over it.
 fn section_joins(frame: &Frame, b: &ModelBody, z: f64) -> impl Iterator<Item = f64> {
-    let flat = (0..b.body.face_count()).filter_map(|f| match solidcraft_kernel::face_surface(&b.body, f) {
-        Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-6 => Some((frame.height(point) - z).abs()),
-        _ => None,
-    });
-    let most = (flat.fold(f64::INFINITY, f64::min) / 2.0).min(b.body.tolerance().max(1e-4));
+    let near = flat_heights(frame, b).map(|h| (h - z).abs()).fold(f64::INFINITY, f64::min);
+    let most = (near / 2.0).min(b.body.tolerance().max(1e-4));
     [1e-4, 1e-3, 1e-2].into_iter().filter(move |join| *join <= most)
+}
+
+/// The height up `frame` of each of `b`'s flat faces square to the tool axis.
+fn flat_heights(frame: &Frame, b: &ModelBody) -> impl Iterator<Item = f64> {
+    (0..b.body.face_count()).filter_map(|f| match solidcraft_kernel::face_surface(&b.body, f) {
+        Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-6 => Some(frame.height(point)),
+        _ => None,
+    })
+}
+
+/// Where `b` is read for the height `z`: there, or clear of a flat face within the body's
+/// tolerance of it, on the same side of that face. So near one the kernel gives the face's own
+/// edges with the section's. It mostly refuses that, but some of it closes, and then an open
+/// counterbore or the floor inside a ledge reads as solid (Fusion comparison part 9, 2026-12-24).
+/// `None` between two flat faces too close together to stand clear of both. On a face (within
+/// [`resolve::ON_PLANE`]) the height stays: that read is the face itself.
+fn clear_of_flats(frame: &Frame, b: &ModelBody, z: f64) -> Option<f64> {
+    let near = b.body.tolerance();
+    if near.is_nan() || near <= resolve::ON_PLANE {
+        return Some(z);
+    }
+    let (mut below, mut above) = (f64::NEG_INFINITY, f64::INFINITY);
+    for h in flat_heights(frame, b) {
+        if h <= z { below = below.max(h) } else { above = above.min(h) }
+    }
+    let to_face = (z - below).min(above - z);
+    if to_face > near || to_face <= resolve::ON_PLANE {
+        return Some(z);
+    }
+    let clear = section_clearance(b).min((above - below) / 2.0);
+    (clear > near).then(|| z.max(below + clear).min(above - clear))
 }
 
 /// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
@@ -2112,7 +2140,9 @@ fn section_joins(frame: &Frame, b: &ModelBody, z: f64) -> impl Iterator<Item = f
 fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
     let mut first = None;
     for &z in heights {
-        let read = frame.plane_at(z).map_err(|e| e.to_string()).and_then(|plane| {
+        let clear = clear_of_flats(frame, b, z).ok_or_else(|| "between two flat faces too close to read apart".to_string());
+        let read = clear.and_then(|z| {
+            let plane = frame.plane_at(z).map_err(|e| e.to_string())?;
             resolve::section_regions(&Solidcore, &b.body, &plane).or_else(|e| {
                 let joined = |join| resolve::section_regions_joined(&Solidcore, &b.body, &plane, join).ok();
                 section_joins(frame, b, z).find_map(joined).ok_or_else(|| e.to_string())
@@ -2406,9 +2436,24 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
             frame.point_in(corner)[2]
         });
         if let Some((lo, hi)) = span(heights) {
-            levels.extend([lo, hi]);
             sloped.push((lo, hi));
         }
+    }
+    // A sloped face's box is grown by the body's tolerance, so one that opens in a flat face
+    // reaches that far past it, where there is nothing of the body or only what goes on. A section
+    // that near a flat face is the face itself or worse: over a STEP part's top, whose stated
+    // uncertainty is .01 mm, a counterbore's closed rim read as solid and the chamfer in it was
+    // left out (Fusion comparison part 9, 2026-12-24). A box ending there ends at the flat face,
+    // however loose the body no more than .004 in away.
+    let clear = section_clearance(b);
+    let flat = levels.clone();
+    let settled = |z: f64| {
+        let near = flat.iter().copied().filter(|f| (f - z).abs() <= clear.min(CHAMFER_TOUCH_MOST));
+        near.reduce(|a, b| if (b - z).abs() < (a - z).abs() { b } else { a }).unwrap_or(z)
+    };
+    for s in &mut sloped {
+        *s = (settled(s.0), settled(s.1));
+        levels.extend([s.0, s.1]);
     }
     let top = edges.map_or(level, |(_, hi)| hi);
     let top = sloped.iter().map(|(_, hi)| *hi).fold(top, f64::max);
@@ -2416,13 +2461,20 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     levels.push(level);
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
-    let clear = section_clearance(b);
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
         let height = top - bottom;
         if !sloped.iter().any(|(lo, hi)| *lo < top - THIN_SLAB && *hi > bottom + THIN_SLAB) {
-            let regions = section_clear(frame, b, &[bottom + height * 0.5, bottom + height * 0.25, bottom + height * 0.75])?;
+            let regions = match section_clear(frame, b, &[bottom + height * 0.5, bottom + height * 0.25, bottom + height * 0.75]) {
+                Ok(regions) => regions,
+                // Two flat faces too close to read between: the rest of the body is still kept off.
+                Err(_) if height <= 2.0 * clear => {
+                    unread.extend((height > UNREAD_SAID).then_some((bottom, top)));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if !regions.is_empty() {
                 out.push(OwnSection { name: b.name.clone(), regions, bottom, top, over: None });
             }

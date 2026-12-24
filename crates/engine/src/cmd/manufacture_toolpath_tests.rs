@@ -610,6 +610,28 @@ fn a_floor_is_cut_into_only_where_the_bottom_is_set_from_it() {
     assert_eq!(moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), -5.0);
 }
 
+/// From outside needs the stock's size. In stock left by another setup, or a body, the picks
+/// themselves are cleared instead, so there a picked floor holds the cut as from inside: it went
+/// on down into the part (Fern, 2026-12-24).
+#[test]
+fn from_outside_stock_of_no_known_size_a_picked_floor_still_holds_the_cut() {
+    let (mut s, first) = plate();
+    let floor = floor_face(&s);
+    run(&mut s, "solid.box", json!({"length": 64, "width": 44, "height": 21, "corner": [-2, -2, 0], "operation": "new", "body_name": "Blank"}));
+    for stock in [json!({"kind": "from_setup", "setup": first}), json!({"kind": "body", "body": "Blank"})] {
+        let setup =
+            run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+        let mut cut = |outside: bool| -> (f64, usize) {
+            let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "passes": passes(20.0, 5.0), "optimal_load": 1.0, "from_outside": outside});
+            let op = add_op(&mut s, &setup, kind);
+            let held = findings_of(&mut s, &op).iter().filter(|(kind, _)| kind == "left_uncut").count();
+            (moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), held)
+        };
+        assert_eq!(cut(true), (15.0, 1), "{stock}");
+        assert_eq!(cut(true), cut(false), "{stock}");
+    }
+}
+
 #[test]
 fn from_outside_each_picked_floor_is_judged_by_its_own_height() {
     // A step on the part's side at the bottom, and the middle pocket's floor over it: the step is
@@ -3684,17 +3706,59 @@ fn step_stating(b: &Body, uncertainty: f64) -> String {
     text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]))
 }
 
+/// A slice nearer a flat face than a STEP's stated uncertainty is read clear of it: the kernel gives
+/// that face's edges with the slice's, and a floor inside a ledge .005 up came back solid with the
+/// ledge open (Fusion comparison part 9's counterbore, 2026-12-24).
+#[test]
+fn a_slice_just_under_a_ledge_reads_the_floor_inside_it_open() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
+    // The floor, the ledge round it, and a shelf at each side of the part.
+    let cuts = [
+        ([10.0, 10.0, 10.0], [30.0, 30.0]),
+        ([9.0, 9.0, 10.05], [31.0, 31.0]),
+        ([-1.0, -1.0, 10.1], [3.0, 41.0]),
+        ([37.0, -1.0, 10.112], [41.0, 41.0]),
+    ];
+    for (lo, hi) in cuts {
+        let hole = solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], 25.0)).unwrap();
+        b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    }
+    let part = through_step(&b, 0.01);
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let solid = |z: f64, x: f64| {
+        let dot = [(x, 20.0), (x + 0.1, 20.0), (x + 0.1, 20.1), (x, 20.1)].map(|(x, y)| Vec2::new(x, y));
+        let dot = Region2 { outer: Loop2::polygon(&dot), holes: vec![] };
+        section_clear(&frame, &part, &[z]).unwrap().iter().any(|r| Solidcore.regions_overlap(&dot, r, 1e-9) == Some(true))
+    };
+    // Just over the floor and just under and over the first ledge: the floor open, the wall solid.
+    for (z, ledge) in [(10.004, true), (10.045, true), (10.054, false)] {
+        assert_eq!((solid(z, 20.0), solid(z, 9.5), solid(z, 5.0)), (false, ledge, true), "at {z}");
+    }
+    // Between the two shelves, .012 apart, no height is clear of both.
+    assert!(section_clear(&frame, &part, &[10.103, 10.106, 10.109]).unwrap_err().contains("could not be read"));
+}
+
 /// A contour whose open sides can't be read is still made, and says so (Fusion comparison parts 7
-/// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10, with ledges round it
-/// .00015 above each of the three heights the read is tried at, in a part whose STEP states .01:
-/// too near a flat face for the ends to be joined either (`section_joins`). The kernel reads the
-/// topmost ledge at any height, so one more stands over them.
+/// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10.
+/// Two shelves .012 apart about each of the three heights the read is tried at, in a part whose STEP
+/// states .01: no height there is clear of both (`clear_of_flats`).
 #[test]
 fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
     use solidcraft_kernel_api::{BoolOp, Vec3};
     let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
-    for (out, from) in [(0.0, 10.0), (1.0, 10.02015), (2.0, 10.06015), (3.0, 10.20015), (4.0, 12.0)] {
-        let hole = solidcraft_kernel::box_solid(Vec3::new(10.0 - out, 10.0 - out, from), Vec3::new(30.0 + out, 30.0 + out, 25.0)).unwrap();
+    let shelf = |x: f64, y: f64, z: f64| ([x, y, z], [x + 4.0, y + 6.0]);
+    let cuts = [
+        ([10.0, 10.0, 10.0], [30.0, 30.0]),
+        shelf(-1.0, 2.0, 10.014),
+        shelf(37.0, 2.0, 10.026),
+        shelf(-1.0, 17.0, 10.054),
+        shelf(37.0, 17.0, 10.066),
+        shelf(-1.0, 32.0, 10.194),
+        shelf(37.0, 32.0, 10.206),
+    ];
+    for (lo, hi) in cuts {
+        let hole = solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], 25.0)).unwrap();
         b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
     }
     let path = std::env::temp_dir().join(format!("solidcraft-open-sides-{}.step", std::process::id()));
@@ -3756,7 +3820,7 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let part = plate_from_step(0.01);
     assert!((part.body.tolerance() - 0.01).abs() < 1e-12, "{}", part.body.tolerance());
     // The cause, as the kernel stands: refused 0.001 up, read 0.02 up. `section_clear` reads the
-    // lower one too, its curves' ends joined a little further apart.
+    // lower one too, clear of the face.
     let refused = resolve::section_regions(&Solidcore, &part.body, &frame.plane_at(0.001).unwrap());
     assert!(refused.unwrap_err().to_string().contains("does not close"));
     assert!(section_clear(&frame, &part, &[0.001]).is_ok());
@@ -5402,6 +5466,11 @@ fn a_chamfer_of_one_picked_edge_cuts_only_that_edge() {
 /// opening in the top face, and with `pad` a pad standing that far from the front edge and that high (in).
 /// Read back from a STEP that states `uncertainty` mm.
 fn countersunk_block(uncertainty: f64, pad: Option<(f64, f64)>) -> (Session, String) {
+    countersunk_block_with(uncertainty, pad, &[])
+}
+
+/// [`countersunk_block`] with holes of (radius, depth) (in) down its middle too.
+fn countersunk_block_with(uncertainty: f64, pad: Option<(f64, f64)>, middle: &[(f64, f64)]) -> (Session, String) {
     let mut s = Session::default();
     let new = |l: f64, w: f64, h: f64, at: [f64; 3]| json!({"length": l * INCH, "width": w * INCH, "height": h * INCH, "corner": at.map(|v| v * INCH)});
     let mut block = new(3.25, 1.0, 0.5, [0.0; 3]);
@@ -5421,6 +5490,11 @@ fn countersunk_block(uncertainty: f64, pad: Option<(f64, f64)>) -> (Session, Str
         let mouth = json!({"radius": 0.3 * INCH, "top_radius": 0.2 * INCH, "height": 0.1 * INCH, "base": [x * INCH, 0.5 * INCH, 0.5 * INCH],
             "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]});
         run(&mut s, "solid.cone", mouth);
+    }
+    for (radius, deep) in middle {
+        let hole = json!({"radius": radius * INCH, "height": deep * INCH, "base": [1.625 * INCH, 0.5 * INCH, 0.5 * INCH], "axis": [0, 0, -1],
+            "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cylinder", hole);
     }
     let text = {
         let st = s.world_state().unwrap();
@@ -5467,6 +5541,26 @@ fn a_chamfer_round_a_top_face_with_countersunk_holes_is_cut() {
             let side = cuts.iter().filter(|p| (p[axis] - at * INCH).abs() < 1e-6).count();
             assert!(side >= 2, "stated {uncertainty}: the side at {at}: {cuts:?}");
         }
+    }
+}
+
+/// Fusion comparison part 9 (2026-12-24): a .005 chamfer where a .2165 hole meets the floor of a
+/// .3937 counterbore, its tip .050 past, was left out whole, though the .250 mill stands .014 off
+/// the counterbore's wall. A sloped face on the part opens in the same top face, and the slice
+/// just over that face took the counterbore for solid.
+#[test]
+fn a_chamfer_at_the_foot_of_a_counterbore_is_cut_beside_a_sloped_face() {
+    for uncertainty in [0.001, 0.01, 0.02] {
+        let (hole, bore, deep) = (0.2165 / 2.0, 0.3937 / 2.0, 0.1969);
+        let more = [(hole, 0.6), (bore, deep)];
+        let (mut s, setup) = countersunk_block_with(uncertainty, None, &more);
+        let floor = (0.5 - deep) * INCH;
+        let rim = edge_where(&s, |p| (p.z - floor).abs() < 1e-6 && (p.x - 1.625 * INCH).det_hypot(p.y - 0.5 * INCH) < (hole + 0.01) * INCH);
+        let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim], "width": 0.005 * INCH, "tip_offset": 0.05 * INCH});
+        let op = add_op_with(&mut s, &setup, "CM1", kind);
+        let notes = findings_of(&mut s, &op);
+        assert!(!notes.iter().any(|(k, _)| k == "part_blocked" || k == "part_not_kept"), "stated {uncertainty}: {notes:?}");
+        assert!(!cuts_at(&mut s, &op, floor - 0.055 * INCH).is_empty(), "stated {uncertainty}: the hole's edge is cut");
     }
 }
 
