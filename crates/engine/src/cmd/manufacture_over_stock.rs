@@ -7,6 +7,7 @@
 //! operation of the same tool crosses at it. Fern's form shows the same numbers through
 //! [`retract_over`] and [`clearance_over`].
 
+use cad_geom::det::DetMath;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, Move, MoveKind, OperationKind, Passes, Stock, Strategy};
 
@@ -127,7 +128,7 @@ impl Standing<'_> {
         // Points half a radius apart, each read a quarter radius wider: no gap between two.
         let step = (0.5 * self.radius).max(LEAST_OVER);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let n = (dx.hypot(dy) / step).ceil().clamp(1.0, 1e6) as usize;
+        let n = (dx.det_hypot(dy) / step).ceil().clamp(1.0, 1e6) as usize;
         let mut best: Option<(f64, [f64; 3])> = None;
         for k in 0..=n {
             let t = k as f64 / n as f64;
@@ -186,7 +187,7 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
     let before = n.and_then(|n| moves[..n].iter().rfind(|m| !m.kind.is_marker())).map(|m| m.to);
     if let (Some(n), Some(before)) = (n, before)
         && is_link(&moves[n])
-        && (moves[n].to[0] - before[0]).hypot(moves[n].to[1] - before[1]) <= SAME
+        && (moves[n].to[0] - before[0]).det_hypot(moves[n].to[1] - before[1]) <= SAME
         && moves[n].to[2] >= before[2]
     {
         raise(&mut moves[n].to[2]);
@@ -194,7 +195,7 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
     let mut last: Option<[f64; 3]> = None;
     let mut highest: Option<(f64, [f64; 3])> = None;
     let mut low = false;
-    let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) <= SAME;
+    let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).det_hypot(a[1] - b[1]) <= SAME;
     // A way straight down stops at the operation's own feed height, which may be typed closer
     // than a move across may run: there it only has to be clear of the stock.
     let clear_down = |from: [f64; 3], to: [f64; 3], top: f64| flat(from, to) && to[2] < from[2] && to[2] >= top + LEAST_OVER;
