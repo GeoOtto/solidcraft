@@ -115,6 +115,27 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for StopAtFixtures {
     }
 }
 
+/// George, 2026-12-24: "this stock box is shrink wrapped to the part, and it's still going all the way
+/// around even though there's zero stock to cut there." A block the size of its stock with one corner
+/// to cut away: the first toolpath, rest on, stays by that corner.
+#[test]
+fn a_first_adaptive_in_a_box_close_to_the_part_cuts_only_where_stock_is() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 68, "width": 60, "height": 10, "corner": [0, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 12, "width": 48, "height": 10, "corner": [68, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let mut kind = adaptive(json!([]));
+    (kind["rest"], kind["passes"]["top"]) = (json!(true), json!(20.0));
+    let id = add_op(&mut s, &setup, kind);
+    let (path, _) = made(&s, &id).unwrap().unwrap();
+    let low: Vec<_> = path.moves.iter().filter(|m| m.to[2] < 19.9).map(|m| m.to).collect();
+    assert!(low.iter().any(|p| p[2] < 11.1 && p[0] > 68.0 && p[1] > 48.0), "the corner is not cut: {:?}", path.findings);
+    assert!(low.iter().all(|p| p[0] > 40.0 && p[1] > 20.0), "the tool goes round where nothing is left: {low:?}");
+}
+
 /// A stop is never answered with a toolpath, a finished one or an empty one saying why, also where
 /// nothing looks at it after it is set (2.5D did, 2026-12-23: a boolean stopped halfway came back as
 /// "No toolpath made").
