@@ -9,11 +9,11 @@ use serde_json::Value;
 use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintFace, PrintRow};
 
 use super::CommandSpec;
-use super::print_accept::{is_confirmed, standing, word};
+use super::print_accept::{is_confirmed, makes_dimension, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
     PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintNoteFaceParams, PrintNoteFaced,
-    PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
+    PrintPlaceListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -109,6 +109,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
     };
     let size = row.size.as_ref();
     let found = super::print_list::op_for(s, row);
+    let model = s.world_state().ok();
     let check_op = match &row.check_op {
         None | Some(solidcraft_doc::manufacture_print::CheckOp::Unknown) => None,
         Some(solidcraft_doc::manufacture_print::CheckOp::FinalInspection) => Some("final".to_owned()),
@@ -120,11 +121,31 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         read_in: row.listed_units,
         state: state.to_owned(),
         why,
-        kind: size.map(|z| z.kind.clone()),
+        kind: size.map(|z| z.kind.clone()).or_else(|| {
+            let kind = serde_json::to_value(row.listed.as_ref()?.kind).ok()?;
+            kind.as_str().map(str::to_owned)
+        }),
         status: size.map(|z| z.status.clone()),
         print_mm: size.and_then(|z| z.nominal),
         upper_mm: size.and_then(|z| z.upper),
         lower_mm: size.and_then(|z| z.lower),
+        looked: looked(row).map(str::to_owned),
+        no_sign: no_sign(row),
+        makes_dimension: size.is_some_and(|z| z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))),
+        count: row.count_said.or_else(|| row.listed.as_ref().map(|f| f.count.max(1))).or_else(|| size.map(|z| z.count)),
+        places: size.and_then(places),
+        asks_count: row.asks_count(),
+        places_listed: row
+            .places
+            .iter()
+            .map(|p| PrintPlaceListed {
+                label: row.place_label(p.sub),
+                sub: p.sub,
+                at: p.at,
+                out: p.out,
+                faces: p.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+            })
+            .collect(),
         tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),
         sizes: size
             .map(|z| {
@@ -133,6 +154,8 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
                     .map(|c| PrintSizeListed {
                         what: c.what.clone(),
                         model_mm: c.size,
+                        how: model.as_ref().and_then(|st| super::print_measure::how(st, c)).map(str::to_owned),
+                        also: model.as_ref().and_then(|st| super::print_measure::also_fits(st, c, z)),
                         faces: c.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
                     })
                     .collect()
@@ -150,6 +173,44 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
         pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }
+}
+
+/// A diameter the print shows no sign for: it may be a distance. For a row read before that was
+/// kept, its words tell.
+fn no_sign(row: &PrintRow) -> bool {
+    use solidcraft_cam_sheet::features::FeatureKind;
+    let said = || {
+        let text = row.text.to_uppercase();
+        text.contains(['\u{00D8}', '\u{2300}', '\u{2205}']) || ["DIA", "THRU", "DRILL", "DEEP", "REAM"].iter().any(|w| text.contains(w))
+    };
+    row.listed.as_ref().is_some_and(|f| f.kind == FeatureKind::Diameter) && !row.diameter_sign.unwrap_or_else(said)
+}
+
+/// Whether the model was searched for the row, and what came of it (`PrintRowListed::looked`).
+fn looked(row: &PrintRow) -> Option<&'static str> {
+    use solidcraft_cam_sheet::features::FeatureKind;
+    if row.size.is_some() {
+        return Some("found");
+    }
+    if row.never_looked_for() {
+        return Some("not_looked_for");
+    }
+    let kind = row.listed.as_ref()?.kind;
+    let old = row.why.as_deref() == Some(super::print_to_model::NOTHING_MATCHED);
+    Some(if old && kind == FeatureKind::Chamfer { "read_again" } else { "not_found" })
+}
+
+/// How many places have the row's first size: told when the print calls out several,
+/// else one point is kept for each hole or chamfer. None for
+/// other sizes, and past the most points kept.
+fn places(size: &solidcraft_doc::manufacture_print::PrintSize) -> Option<u32> {
+    let first = size.candidates.first()?;
+    if !first.places.is_empty() {
+        return u32::try_from(first.places.len()).ok();
+    }
+    let first = Some(first).filter(|c| matches!(c.what.as_str(), "hole" | "chamfer"))?;
+    let kept = first.at.len();
+    (1..solidcraft_doc::manufacture_print::MAX_CANDIDATE_PARTS).contains(&kept).then(|| u32::try_from(kept).ok()).flatten()
 }
 
 fn leave_off(s: &mut Session, p: &Value) -> Result<Value> {

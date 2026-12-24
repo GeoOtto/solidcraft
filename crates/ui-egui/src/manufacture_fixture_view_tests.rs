@@ -125,16 +125,46 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
 #[test]
 fn what_is_not_drawn_is_said_in_words() {
     use solidcraft_engine::cmd::manufacture_fixture_solids::Unchecked;
-    assert!(notes(&ShownFixtures::default(), &Document::default()).is_empty(), "all drawn: nothing to say");
+    assert!(missing(&ShownFixtures::default()).is_empty(), "all drawn: nothing to say");
     let shown = ShownFixtures {
         unchecked: vec![Unchecked { fixture: "kurt-dx6".into(), reason: "its model is missing".into() }],
         cut_short: true,
         ..ShownFixtures::default()
     };
-    let said = notes(&shown, &Document::default());
+    let said = missing(&shown);
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("kurt-dx6") && said[0].contains("its model is missing"), "{said:?}");
     assert_eq!(said[1], tr!("ui.cam.fix_view_part").to_string(), "{said:?}");
+}
+
+/// The words over the view stop at the panel beside them and at the window's edge, and never run
+/// past either on a small screen (Bill, 2026-12-24, at 1366 by 768).
+#[test]
+fn the_words_over_the_view_keep_to_their_room() {
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+    let (view, row) = (r(0.0, 0.0, 1366.0, 700.0), r(1008.0, 660.0, 1336.0, 688.0));
+    assert!(row.left() + notes_width(view, &[], row) < view.right());
+    let panel = r(1200.0, 80.0, 1366.0, 640.0);
+    let left = r(640.0, 660.0, 968.0, 688.0);
+    assert_eq!(notes_width(view, &[], left), NOTES_WIDEST);
+    assert!(left.left() + notes_width(r(0.0, 0.0, 1366.0, 700.0), &[panel], left) < panel.left());
+    let near = r(1000.0, 80.0, 1366.0, 640.0);
+    assert!(left.left() + notes_width(view, &[near], left) < near.left());
+    // What lies under the words, or left of them, takes no room.
+    assert_eq!(notes_width(view, &[r(700.0, 670.0, 900.0, 700.0), r(0.0, 0.0, 600.0, 700.0)], left), NOTES_WIDEST);
+}
+
+/// What to know of the soft jaws is behind the mark, red only where the person must act; what is
+/// not drawn is not in it.
+#[test]
+fn soft_jaw_notes_are_lines_for_the_list() {
+    use solidcraft_engine::doc::manufacture::model::{SetupFinding, SoftJawNote};
+    let say = |what| SetupFinding::SoftJaws { fixture: "Vise".into(), what };
+    let shown = ShownFixtures { soft_jaws: vec![say(SoftJawNote::FinishedPart), say(SoftJawNote::PartChanged)], ..ShownFixtures::default() };
+    assert!(missing(&shown).is_empty());
+    let lines = jaw_lines(&shown, &Document::default());
+    assert_eq!(lines.iter().map(|l| l.red).collect::<Vec<_>>(), [false, true], "{lines:?}");
+    assert!(lines[0].text.contains("finished part"), "{lines:?}");
 }
 
 #[test]

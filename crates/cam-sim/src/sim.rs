@@ -422,6 +422,11 @@ pub(crate) fn simulate_asked(
                 // The poses still to look at, the next ones last: a stretch of them is passed
                 // over whole where nothing stands under the tool all along it, else it is halved.
                 stretches.clear();
+                // A second look is mostly at moves back along the tool's own cut, close to the
+                // material all the way: the whole span at once, not pose by pose.
+                if asked.is_some() && upright && n >= STRETCH && strip.clear_swept(&cutter, span.from, span.to, |q| q == part) {
+                    continue;
+                }
                 if first <= n {
                     stretches.push((first, n));
                 }

@@ -27,6 +27,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::gpu::GpuScene;
+use crate::manufacture_warnings::Line;
 use crate::manufacture_window::{Form, Pick};
 
 /// The fixtures' opacity at the start, in percent: the part still reads through them, but the
@@ -499,7 +500,8 @@ fn row_spot(area: egui::Rect, covers: &[egui::Rect], size: egui::Vec2) -> egui::
 }
 
 /// Keep the shown setup's fixtures worked out (on a thread), and draw in the view's corner the eye
-/// that shows or hides them and, in words, what of them is not drawn: a fixture whose model
+/// that shows or hides them, a mark for what to know of their soft jaws and, in words, what of them
+/// is not drawn: a fixture whose model
 /// couldn't be read, a part drawing, or a placement that failed. An empty view never reads as
 /// "no vise".
 pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter) {
@@ -517,7 +519,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     // not drawn is said here, so it must be where it can be read.
     let mut covers = crate::shell::covered_rects(app);
     covers.extend(app.viewport.layout.as_ref().map(|l| l.navigation));
-    let row = row_spot(painter.clip_rect(), &covers, egui::vec2(296.0, tokens.control_height));
+    let row = row_spot(painter.clip_rect(), &covers, egui::vec2(328.0, tokens.control_height));
     let eye = egui::Rect::from_center_size(row.left_center() + egui::vec2(12.0, 0.0), egui::vec2(24.0, 24.0));
     let label = if hidden { tr!("ui.cam.fix_view_show") } else { tr!("ui.cam.fix_view_hide") };
     let ink = hidden.then_some(tokens.text_dim);
@@ -556,27 +558,70 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             ui.ctx().request_repaint();
         }
     }
-    let notes = match shown.as_deref() {
-        _ if hidden => Vec::new(),
-        Some(Ok(shown)) => notes(shown, &app.session.doc),
-        Some(Err(e)) => vec![format!("{} {e}", tr!("ui.cam.fix_view_failed"))],
-        None => Vec::new(),
+    let (missing, jaws) = match shown.as_deref() {
+        _ if hidden => Default::default(),
+        Some(Ok(shown)) => (missing(shown), jaw_lines(shown, &app.session.doc)),
+        Some(Err(e)) => (vec![format!("{} {e}", tr!("ui.cam.fix_view_failed"))], Vec::new()),
+        None => Default::default(),
     };
-    if notes.is_empty() {
+    // What to know of the soft jaws is behind a mark at the row's end, as the panel's warnings are
+    // (George, 2026-12-23: "a pop up you click to see"): its words on hover, the list on a click.
+    if !jaws.is_empty() {
+        let mark = egui::Rect::from_center_size(egui::pos2(row.right() - 12.0, eye.center().y), eye.size());
+        let icon = if jaws.iter().any(|l| l.red) { "warning" } else { "help" };
+        let words = jaws.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        crate::scenario::publish_target("cam:fixture-notes", mark);
+        if crate::ui_kit::icon_button_colored(ui, mark, icon, &words, None).clicked() {
+            crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Fixtures);
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(notes_id(), std::sync::Arc::new(jaws)));
+    if missing.is_empty() {
         return;
     }
-    let font = egui::TextStyle::Small.resolve(&painter.ctx().global_style());
-    painter.text(row.left_top() - egui::vec2(0.0, 4.0), egui::Align2::LEFT_BOTTOM, notes.join("\n"), font, tokens.text_dim);
+    // What is not drawn stays in sight, wrapped to the room there is and over a backing of the
+    // panel's color: small gray words over the part ran to the window's edge and were missed
+    // (Bill, 2026-12-24, at 1366 by 768).
+    let font = egui::FontId::proportional(tokens.font_body);
+    let galley = painter.layout(missing.join("\n"), font, tokens.text, notes_width(painter.clip_rect(), &covers, row));
+    let words = egui::Align2::LEFT_BOTTOM.anchor_size(row.left_top() + egui::vec2(6.0, -6.0), galley.size());
+    painter.rect_filled(words.expand2(egui::vec2(6.0, 3.0)), tokens.radius_sm, tokens.panel.gamma_multiply(0.9));
+    crate::scenario::publish_target("cam:fixture-missing", words);
+    painter.galley(words.min, galley, tokens.text);
+}
+
+/// The widest the words over `row` get, in points: a longer line is hard to read.
+const NOTES_WIDEST: f32 = 460.0;
+
+/// How wide the words that stand over `row` may be: up to the nearest of `covers` beside them or the
+/// view's edge, and never so narrow that they can't be read.
+fn notes_width(area: egui::Rect, covers: &[egui::Rect], row: egui::Rect) -> f32 {
+    let over = row.top() - 100.0..row.top();
+    let beside = covers.iter().filter(|c| c.left() > row.left() && c.top() < over.end && c.bottom() > over.start).map(|c| c.left());
+    (beside.fold(area.right(), f32::min) - row.left() - 20.0).clamp(160.0, NOTES_WIDEST)
+}
+
+fn notes_id() -> egui::Id {
+    egui::Id::unique("sc_cam_fixture_notes")
+}
+
+/// What there is to know of the shown setup's soft jaws, as the mark beside the eye has it.
+pub(crate) fn noted(ctx: &egui::Context) -> Vec<Line> {
+    ctx.data(|d| d.get_temp::<std::sync::Arc<Vec<Line>>>(notes_id())).map(|l| l.to_vec()).unwrap_or_default()
 }
 
 /// The lines that say what of `shown` is missing from the drawing, in words.
-fn notes(shown: &ShownFixtures, doc: &Document) -> Vec<String> {
+fn missing(shown: &ShownFixtures) -> Vec<String> {
     let mut out: Vec<String> = shown.unchecked.iter().map(|u| format!("{} {}: {}", tr!("ui.cam.fix_view_not_drawn"), u.fixture, u.reason)).collect();
-    out.extend(manufacture_soft_jaws::lines(&shown.soft_jaws, doc));
     if shown.cut_short {
         out.push(tr!("ui.cam.fix_view_part").to_string());
     }
     out
+}
+
+/// What `shown`'s soft jaws have to say; red is what the person must act on.
+fn jaw_lines(shown: &ShownFixtures, doc: &Document) -> Vec<Line> {
+    manufacture_soft_jaws::lines(&shown.soft_jaws, doc).iter().zip(&shown.soft_jaws).map(|(words, f)| Line::words(words, f.is_red())).collect()
 }
 
 #[cfg(test)]

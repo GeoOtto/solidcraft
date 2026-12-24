@@ -2447,6 +2447,78 @@ fn a_stock_touching_itself_along_an_edge_stays_closed_and_says_so() {
     assert!(near(m.volume(), 2.0, 1e-12));
 }
 
+/// A lumpy surface with rounded edges, as a casting's, from both sides and rough cut: columns
+/// that meet only at a corner all over it.
+fn lumpy(cell: f64) -> DexelStock {
+    let mut s = DexelStock::boxed([0.0; 3], [40.0, 30.0, 16.0], cell).unwrap();
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 40.0, 6.0)).unwrap();
+    for k in 0..60 {
+        let (x, y) = (f64::from(k * 17 % 41), f64::from(k * 23 % 31));
+        s.cut_pose(&ball, Vec3::new(x, y, 9.0 + f64::from(k * 7 % 11) * 0.5), Vec3::Z);
+        s.cut_pose(&ball, Vec3::new(y, x, 4.0 - f64::from(k * 5 % 7) * 0.5), Vec3::new(0.0, 0.0, -1.0));
+        s.cut_pose(&ball, Vec3::new(x, -2.0, f64::from(k % 16)), Vec3::new(0.0, -1.0, 0.0));
+    }
+    s
+}
+
+#[test]
+fn a_stock_is_joined_where_it_only_touched_itself() {
+    // The four columns above, one diagonal left: one of the two gone is filled in.
+    let mut s = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    let pin = tool(ToolKind::FlatEndMill, 0.5, 0.0, 20.0, 30.0, 0.5);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(0.5, 1.5, -1.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(1.5, 0.5, -1.0), Vec3::Z);
+    let m = s.joined_where_it_touches().solid_mesh(1000).unwrap();
+    assert!(!m.self_touching);
+    assert_closed(&m);
+    assert!(near(m.volume(), 3.0, 1e-12), "{}", m.volume());
+
+    for cell in [0.5, 0.8, 1.27] {
+        let s = lumpy(cell);
+        assert!(s.solid_mesh(1_000_000).unwrap().self_touching, "cell {cell}: the test's stock touches itself");
+        let joined = s.joined_where_it_touches();
+        let m = joined.solid_mesh(1_000_000).unwrap();
+        assert!(!m.self_touching, "cell {cell}");
+        assert_closed(&m);
+        // Nothing is taken away, and little is added.
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            for &(a, b) in s.column(i, j) {
+                assert!(joined.column(i, j).iter().any(|&(lo, hi)| lo <= a + 1e-6 * cell && hi >= b - 1e-6 * cell), "cell {cell}: column {i}, {j}");
+            }
+        }
+        // Rounding the heights adds at most a quarter of a cell at each end of a column's piece; the
+        // joins are few beside that.
+        let pieces: usize = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| s.column(i, j).len()).sum();
+        let added = joined.volume() - s.volume();
+        assert!(added > 0.0 && added < pieces as f64 * cell * cell * cell / 2.0, "cell {cell}: {added}");
+        let ((lo, hi), (was_lo, was_hi)) = (joined.bounds().unwrap(), s.bounds().unwrap());
+        assert!((lo.x, lo.y, hi.x, hi.y) == (was_lo.x, was_lo.y, was_hi.x, was_hi.y), "cell {cell}: {lo:?} {hi:?}");
+        assert!(lo.z >= was_lo.z - cell / 4.0 && hi.z <= was_hi.z + cell / 4.0, "cell {cell}: {lo:?} {hi:?}");
+        assert_eq!(joined.joined_where_it_touches(), joined, "nothing left to join");
+    }
+    // A real corner of a casting (tops under two lumps, 0.8 mm cell): joining it closed a hollow
+    // two columns wide under the filled ones, and a solid can't be made of two skins.
+    let tops = [
+        [10.13, 10.13, 10.49, 11.08, 11.51],
+        [11.0, 10.27, 10.51, 11.09, 11.52],
+        [11.92, 11.32, 10.51, 11.0, 11.43],
+        [12.62, 12.09, 11.39, 10.79, 11.24],
+        [13.17, 12.68, 12.05, 11.22, 10.94],
+    ];
+    let mut s = DexelStock::boxed([0.0; 3], [4.0, 4.0, 1.0], 0.8).unwrap();
+    for (j, row) in tops.iter().enumerate() {
+        for (i, &top) in row.iter().enumerate() {
+            s.fill(i, j, (0.0, top));
+        }
+    }
+    let joined = s.joined_where_it_touches();
+    assert!((0..5).all(|j| (0..5).all(|i| joined.column(i, j).len() == 1)), "{joined:?}");
+    // A stock that doesn't touch itself is left as it is.
+    let plain = block();
+    assert_eq!(plain.joined_where_it_touches(), plain);
+}
+
 #[test]
 fn a_grown_stock_holds_the_real_material_with_room_for_the_fit() {
     // A 60 × 40 × 20 block with a flat 10 slot along X at Y20, floor at Z15: the real air is
@@ -4958,6 +5030,77 @@ fn a_hit_in_a_faced_plate_is_sure_and_one_in_stock_an_operation_took_is_not() {
     let moves: Vec<usize> = sure[0].1.iter().map(|e| e.move_index).collect();
     assert_eq!(moves, vec![1, 2], "{sure:?}");
     assert!(near(sure[0].1[0].depth, 0.775, 1e-6), "{sure:?}");
+}
+
+/// A slot along Y in the plate at X `x` with a 10 flat, then back along it `rub` into its wall.
+fn slot_and_back(x: f64, rub: f64) -> Toolpath {
+    named(
+        "slot",
+        vec![
+            rapid([x, -10.0, 5.0]),
+            rapid([x, -10.0, -5.0]),
+            line([x, 50.0, -5.0]),
+            rapid([x, 50.0, 5.0]),
+            rapid([x + rub, 50.0, 5.0]),
+            rapid([x + rub, 50.0, -5.0]),
+            rapid([x + rub, -10.0, -5.0]),
+        ],
+    )
+}
+
+/// As [`sure_in_a_plate`], with [`crate::sure_hits_closer`].
+fn closer_in(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<(String, Vec<SimEvent>)> {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
+    let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
+    crate::sure_hits_closer(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+}
+
+#[test]
+fn a_rub_between_two_rows_of_cells_is_sure_looked_at_closer() {
+    // Verify Vera (2026-12-24): a real .030 in rub must be red whatever the check's cells are.
+    let tool = flat(10.0);
+    let round = || SetupStockKind::Cylinder { center: [50.0, 20.0, 0.0], radius: 45.0, z_min: -10.0, z_max: 0.0 };
+    let (mut missed, tries) = (0, 12);
+    for k in 0..tries {
+        let x = 40.0 + 0.17 * f64::from(k);
+        for stock in [plate(), round()] {
+            let ops = [(slot_and_back(x, 0.762), tool.clone())];
+            missed += usize::from(sure_in_a_plate(stock.clone(), 2.0, &ops).is_empty());
+            let seen = closer_in(stock.clone(), 2.0, &ops);
+            let e = seen.first().and_then(|(_, events)| events.iter().find(|e| e.move_index == 6)).unwrap_or_else(|| panic!("slot at {x}: {seen:?}"));
+            assert!(matches!(e.kind, EventKind::RapidIntoStock { part: ToolPart::Flutes }) && near(e.depth, 4.975, 1e-6), "{e:?}");
+            // Without the rub, or .02 mm of one, nothing is.
+            for rub in [0.0, 0.02] {
+                let clear = closer_in(stock.clone(), 2.0, &[(slot_and_back(x, rub), tool.clone())]);
+                // The way down at the start is in the round stock.
+                assert!(clear.iter().all(|(_, events)| events.iter().all(|e| e.move_index == 1)), "slot at {x}, {rub}: {clear:?}");
+            }
+        }
+    }
+    assert!(missed > 0, "the wide cells never missed it: this shows nothing");
+}
+
+#[test]
+fn a_closer_look_keeps_to_where_the_moves_pass() {
+    // A plate 40 in square with small moves at two far corners: still the finest cells, and what
+    // the first operation took in one of them is known to the second.
+    let big = SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [1016.0, 1016.0, 0.0], tenon: None };
+    let tool = flat(10.0);
+    let into = |x: f64, y: f64, z: f64, kind: fn([f64; 3]) -> Move| vec![rapid([x, y, 5.0]), kind([x, y, z]), rapid([x, y, 5.0])];
+    let cut = named("cut", into(20.0, 20.0, -5.0, line));
+    let mut moves = into(20.0, 20.0, -5.0, rapid);
+    moves.extend(into(1000.0, 1000.0, -5.0, rapid));
+    let again = named("again", moves);
+    let found = closer_in(big.clone(), 2.0, &[(cut, tool.clone()), (again, tool.clone())]);
+    assert!(found.len() == 1 && found[0].0 == "again", "{found:?}");
+    let hit: Vec<usize> = found[0].1.iter().map(|e| e.move_index).collect();
+    assert_eq!(hit, vec![4, 5], "{found:?}");
+    // Every corner of the plate at once is too much for the finest cells, and still looked at.
+    let around = named("around", vec![rapid([5.0, 5.0, -1.0]), rapid([1011.0, 1011.0, -1.0]), rapid([5.0, 1011.0, -1.0])]);
+    assert!(!closer_in(big, 2.0, &[(around, tool)]).is_empty());
+    // A cell already as small is not looked at again.
+    assert!(closer_in(plate(), 0.18, &[(slot_and_back(40.0, 0.762), flat(10.0))]).is_empty());
 }
 
 #[test]

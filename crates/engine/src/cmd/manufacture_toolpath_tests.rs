@@ -1970,6 +1970,147 @@ fn a_3d_strategy_is_made_by_the_3d_entry_and_rest_roughing_starts_from_the_stock
     assert!(rest_chain(&s.doc.manufacture, si, fi).is_none());
 }
 
+/// A 60 x 60 x 20 block with a 30 mm bore through its middle, roughed from a 64 x 64 x 21
+/// block of the design (body "Blank") after the commands `blank`, or with none from box stock of
+/// that size.
+fn bored_from(blank: Option<&[(&str, Value)]>) -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 15, "height": 20, "base": [30, 30, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}));
+    let mut setup = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    if let Some(cuts) = blank {
+        run(&mut s, "solid.box", json!({"length": 64, "width": 64, "height": 21, "corner": [-2, -2, 0], "operation": "new", "body_name": "Blank"}));
+        for (command, params) in cuts {
+            run(&mut s, command, params.clone());
+        }
+        setup = json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}});
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(&mut s, "cam.setup.create", setup)["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+/// 3D Adaptive over [`bored_from`]'s part, ramping in.
+fn bored_rough(rest: bool) -> Value {
+    json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 2.0, "tolerance": 0.1, "rest": rest,
+           "passes": {"top": 21.0, "bottom": 0.5, "stepdown": 7.0, "stepover": 4.0, "radial_stock_to_leave": 0.5,
+                      "axial_stock_to_leave": 0.2, "clearance_height": 35.0, "retract_height": 26.0, "ramp_angle": 3f64.to_radians(), "lead_radius": 0.0}})
+}
+
+/// The toolpath `op` generates, and what it comes to: mm cut, lifts to the clearance or retract
+/// height, and minutes of feeding.
+fn roughed(s: &mut Session, setup: &str, rest: bool) -> (Toolpath, f64, usize, f64) {
+    let op = add_op(s, setup, bored_rough(rest));
+    run(s, "cam.operation.generate", json!({"operation": op}));
+    let made = run(s, "cam.toolpath", json!({"operation": op}));
+    let t: Toolpath = serde_json::from_value(made["toolpath"].clone()).unwrap();
+    let (mut lifts, mut minutes, mut last) = (0, 0.0, t.moves[0].to);
+    for m in &t.moves {
+        lifts += usize::from(last[2] < 26.0 - 1e-6 && m.to[2] >= 26.0 - 1e-6);
+        if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.feed > 0.0 {
+            minutes += (0..3).map(|k| (m.to[k] - last[k]).powi(2)).sum::<f64>().sqrt() / m.feed;
+        }
+        last = m.to;
+    }
+    let mm = cut_length(&t.moves);
+    (t, mm, lifts, minutes)
+}
+
+fn straight_into_stock(t: &Toolpath) -> bool {
+    t.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. }))
+}
+
+fn same_moves(a: &Toolpath, b: &Toolpath) -> bool {
+    a.moves.len() == b.moves.len() && a.moves.iter().zip(&b.moves).all(|(a, b)| a.to == b.to && a.kind == b.kind && a.feed == b.feed)
+}
+
+/// Bill's plate (2026-12-24): the stock body was drilled already, and the first 3D Adaptive of the
+/// setup helixed down through the hole as if it were solid.
+#[test]
+fn a_first_3d_adaptive_from_a_predrilled_stock_body_leaves_its_hole_alone() {
+    let drilled = [("solid.cylinder", json!({"radius": 11, "height": 21, "base": [30, 30, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Blank"]}))];
+    let (mut s, setup) = bored_from(Some(&drilled));
+    let (rest, rest_mm, rest_lifts, _) = roughed(&mut s, &setup, true);
+    // Rest off roughs the whole block as before: the same path as from the box round the part.
+    let (off, off_mm, off_lifts, _) = roughed(&mut s, &setup, false);
+    let (mut boxed, boxed_setup) = bored_from(None);
+    let (block, ..) = roughed(&mut boxed, &boxed_setup, false);
+    assert!(!straight_into_stock(&rest), "{:?}", rest.findings);
+    // Nothing is cut with the whole tool (radius 5) inside the hole (radius 11).
+    let in_the_hole = |t: &Toolpath| {
+        let mut last = t.moves[0].to;
+        let mut mm = 0.0;
+        for m in &t.moves {
+            let r = |p: [f64; 3]| (p[0] - 30.0).hypot(p[1] - 30.0);
+            if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && r(last) < 5.0 && r(m.to) < 5.0 {
+                mm += (m.to[0] - last[0]).hypot(m.to[1] - last[1]);
+            }
+            last = m.to;
+        }
+        mm
+    };
+    assert!(!straight_into_stock(&off), "{:?}", off.findings);
+    assert!(same_moves(&off, &block), "rest off goes another way than from box stock");
+    assert!(in_the_hole(&off) > 20.0, "the whole block is helixed into: {}", in_the_hole(&off));
+    assert!(in_the_hole(&rest) < 1.0, "cut in the air of the hole: {}", in_the_hole(&rest));
+    assert!(rest_mm < off_mm && rest_lifts <= off_lifts, "{rest_mm} mm, {rest_lifts} lifts against {off_mm} mm, {off_lifts} lifts");
+}
+
+/// A casting: its corners rounded, its bore cored halfway down from the top.
+#[test]
+fn a_first_3d_adaptive_from_a_cored_casting_reads_its_real_outline() {
+    let cast = [
+        ("solid.cylinder", json!({"radius": 43, "height": 21, "base": [30, 30, 0], "axis": [0, 0, 1], "operation": "intersect", "targets": ["Blank"]})),
+        ("solid.cylinder", json!({"radius": 11, "height": 12, "base": [30, 30, 9], "axis": [0, 0, 1], "operation": "cut", "targets": ["Blank"]})),
+    ];
+    let (mut s, setup) = bored_from(Some(&cast));
+    let (rest, rest_mm, _, rest_min) = roughed(&mut s, &setup, true);
+    let (off, off_mm, _, off_min) = roughed(&mut s, &setup, false);
+    assert!(!straight_into_stock(&rest), "{:?}", rest.findings);
+    assert!(!straight_into_stock(&off), "{:?}", off.findings);
+    assert!(rest_min < off_min, "{rest_min} min, {rest_mm} mm against {off_min} min, {off_mm} mm");
+    // The core's bottom is solid under z 9: the levels below it are still cut out to the bore.
+    let deepest = rest.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!(deepest < 1.0, "{deepest}");
+}
+
+/// A stock body that can't be read (a mesh with a triangle of its top missing) is roughed as the box
+/// around it, rest on or off, and a note says so where its shape was asked for.
+#[test]
+fn a_first_3d_adaptive_from_a_stock_body_that_can_t_be_read_roughs_its_box() {
+    let (lo, hi) = ([-2.0, -2.0, 0.0], [62.0, 62.0, 21.0]);
+    let at = |x: usize, y: usize, z: usize| Vec3::new([lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]);
+    let corners: Vec<_> = (0..8).map(|k| at(k & 1, k >> 1 & 1, k >> 2)).collect();
+    let closed = [[0, 2, 1], [1, 2, 3], [0, 1, 4], [1, 5, 4], [1, 3, 5], [3, 7, 5], [3, 2, 7], [2, 6, 7], [2, 0, 6], [0, 4, 6], [4, 5, 6], [5, 7, 6]];
+    let open = solidcraft_kernel::mesh_body(&corners, &closed[..11]).unwrap();
+    let (mut s, setup) = bored_from(Some(&[]));
+    let last = s.model.results.last_mut().unwrap();
+    let mut state = (*last.state).clone();
+    let blank = state.bodies.iter_mut().find(|b| b.name == "Blank").unwrap();
+    *blank = solidcraft_doc::ModelBody::new("Blank".into(), open, last.id);
+    last.state = Arc::new(state);
+    let (mut boxed, boxed_setup) = bored_from(None);
+    for rest in [true, false] {
+        let (got, ..) = roughed(&mut s, &setup, rest);
+        let (plain, ..) = roughed(&mut boxed, &boxed_setup, rest);
+        assert!(same_moves(&got, &plain), "rest {rest}: {} moves against {}", got.moves.len(), plain.moves.len());
+        let said = got.findings.iter().any(|f| format!("{:?}", f.kind).contains("The box around the stock body was roughed"));
+        assert_eq!(said, rest, "rest {rest}: {:?}", got.findings);
+    }
+}
+
+/// A stock body that is a plain box is roughed as that box, rest on or off, move for move.
+#[test]
+fn a_first_3d_adaptive_from_a_plain_box_body_is_the_one_from_box_stock() {
+    for rest in [true, false] {
+        let (mut body, body_setup) = bored_from(Some(&[]));
+        let (mut boxed, boxed_setup) = bored_from(None);
+        let (a, ..) = roughed(&mut body, &body_setup, rest);
+        let (b, ..) = roughed(&mut boxed, &boxed_setup, rest);
+        assert!(same_moves(&a, &b), "rest {rest}: {} moves against {}", a.moves.len(), b.moves.len());
+    }
+}
+
 #[test]
 fn a_rest_toolpath_is_made_again_when_an_operation_before_it_changes() {
     let (mut s, setup) = boss();
@@ -2791,6 +2932,57 @@ fn a_toolpath_goes_stale_when_its_operation_moves_to_another_setup() {
     assert!(!shown_toolpaths(&s).iter().any(|t| t.operation == op), "the old toolpath is not shown for the moved operation");
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.setup == lower), "made again, it is shown in its new setup");
+}
+
+/// A STEP file's part is checked beside the window and may be repaired after it is shown: other
+/// bodies in a document that did not change. A toolpath made on the part as read, looked at
+/// before, is not current afterwards (2026-12-24: the first opening of a die block checked its
+/// toolpaths on another part than every later one).
+#[test]
+fn a_toolpath_goes_stale_when_an_imported_part_is_repaired_after_it() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-repaired-after-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let step = dir.join("block.step");
+    let mut made = Session::default();
+    run(&mut made, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new"}));
+    run(&mut made, "file.export", json!({"path": step}));
+    let mut s = Session::default();
+    let import = run(&mut s, "file.insert_step", json!({"path": step, "link": false}))["feature"].as_u64().unwrap();
+    let part = s.world_state().unwrap().bodies.first().unwrap().name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [part], "stock_around": around}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let shown = |s: &Session| shown_toolpaths(s).iter().any(|t| t.operation == op);
+    assert!(shown(&s));
+    let (revision, doc, key) = (s.doc_revision(), s.doc.clone(), setup_toolpaths_key(&s, &setup));
+    assert!(key.is_some());
+
+    // The check ends with the part repaired: here half as wide, to tell the two apart.
+    let repaired = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(60.0, 20.0, 20.0)).unwrap();
+    let faces = repaired.face_count();
+    let body = solidcraft_kernel::HealedBody { index: 0, body: repaired, face_origin: vec![0; faces], face_source: (0..faces).collect() };
+    let checks = solidcraft_kernel::ImportChecks::ended_for_tests(Vec::new(), vec![body]);
+    let r = s.model.results.iter_mut().find(|r| r.id == import).unwrap();
+    r.import_report =
+        Some(Arc::new(solidcraft_kernel::ImportReport { parts: 1, solids: 1, issues: Vec::new(), single_root: true, split_edges: 0, checks }));
+    assert!(s.settle_import_checks(), "the repair is taken");
+    assert!(Arc::ptr_eq(&doc, &s.doc), "the document stood still");
+    assert!(!shown(&s), "made on the part as read");
+    assert_eq!(setup_toolpaths_key(&s, &setup), None);
+    assert_ne!(s.doc_revision(), revision, "what the window keeps for the design is worked out again");
+
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(shown(&s), "made again on the repaired part");
+    let settled = s.doc_revision();
+    assert!(!s.settle_import_checks());
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(s.doc_revision(), settled, "taken once");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Operation `op`'s geometry as generate reads it, bore starts filled.
@@ -5071,6 +5263,74 @@ fn a_counterbore_bored_with_its_through_hole_keeps_its_floor_until_a_bottom_is_t
     }
 }
 
+/// The lines a bore says of a typed bottom that takes a pick into the part, with how deep.
+fn goes_deeper(s: &Session, op: &str) -> Vec<f64> {
+    let setup = s.doc.manufacture.setups.iter().find(|x| x.operations.iter().any(|o| o.id == op)).unwrap().clone();
+    let o = setup.operations.iter().find(|o| o.id == op).unwrap();
+    let tool = s.doc.manufacture.tool(&o.tool).unwrap().clone();
+    let st = s.world_state().unwrap();
+    let frame = Frame::of_wcs(&setup.wcs).unwrap();
+    let (_, _, findings) = geometry(&st, &setup, &frame, strategy_of(o).unwrap(), &tool).unwrap();
+    let deep = findings.into_iter().filter_map(|f| match f.kind {
+        FindingKind::Note { text, lengths } if text.contains("deeper than this pick's own bottom") => lengths.first().copied(),
+        _ => None,
+    });
+    deep.map(|mm| (mm * 1e6).round() / 1e6).collect()
+}
+
+/// A bottom typed for the deep holes takes a counterbore picked with them through its floor (.75
+/// too deep on the shop PC, 2026-12-24): the toolpath says so when it is made, in the open form
+/// too. Through holes run past their foot in air, and picks left to their own bottoms, say nothing.
+#[test]
+fn a_typed_bottom_past_a_counterbores_floor_is_said_when_the_toolpath_is_made() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let mut says = |holes: Value, bottom: f64, left: f64, own: bool| {
+        let mut p = passes(IN, bottom * IN);
+        p["axial_stock_to_leave"] = json!(left * IN);
+        let p = if own { each_to_its_own(p) } else { p };
+        let op = add_op_with(&mut s, &setup, "mill", json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "passes": p}));
+        let deep = goes_deeper(&s, &op);
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        deep.into_iter().map(|mm| (mm / IN * 1e4).round() / 1e4).collect::<Vec<_>>()
+    };
+    let both = json!([bore, hole]);
+    assert_eq!(says(both.clone(), 0.0, 0.0, false), [0.704]);
+    assert_eq!(says(both.clone(), -0.05, 0.01, false), [0.744], "the stock left on the floor counts, the hole runs out in air");
+    assert_eq!(says(both, 0.0, 0.0, true), [0.0; 0]);
+    assert_eq!(says(json!([hole]), -0.05, 0.0, false), [0.0; 0]);
+    assert_eq!(says(json!([bore]), 0.704, 0.0, false), [0.0; 0]);
+    assert_eq!(says(json!([bore]), 0.7037, 0.0, false), [0.0; 0], "rounded");
+}
+
+/// The same for the walls of an open slot, a pocket and round a boss.
+#[test]
+fn a_typed_bottom_past_a_slots_pockets_or_bosses_floor_is_said_too() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 14, "width": 13, "height": 6, "corner": [44, -1, 15], "operation": "cut", "targets": ["Part"]}));
+    let side = |s: &Session, nx: f64, at: f64| {
+        face_named(s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx > 0.99 && (point.x - at).abs() < 1e-9))
+    };
+    let (slot, pocket) = ([side(&s, 1.0, 44.0), side(&s, -1.0, 58.0)], side(&s, 1.0, 10.0));
+    let says = |s: &mut Session, holes: Value, internal: bool, [top, bottom]: [f64; 2]| {
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "internal": internal, "passes": passes(top, bottom)});
+        let op = add_op_with(s, &setup, "T1", kind);
+        goes_deeper(s, &op)
+    };
+    assert_eq!(says(&mut s, json!(slot), true, [20.0, 12.0]), [3.0], "one slot, two of its walls picked");
+    assert_eq!(says(&mut s, json!([pocket]), true, [20.0, 12.0]), [3.0]);
+    assert_eq!(says(&mut s, json!([slot[0], pocket]), true, [20.0, 15.0]), [0.0; 0]);
+    // A boss 6 high standing on the plate's top at 20.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 5, "height": 6, "base": [50, 30, 20], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]}),
+    );
+    let boss = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 5.0).abs() < 1e-6));
+    assert_eq!(says(&mut s, json!([boss]), false, [26.0, 18.0]), [2.0]);
+    assert_eq!(says(&mut s, json!([boss]), false, [26.0, 20.0]), [0.0; 0]);
+}
+
 /// An open slot 5 deep picked with a hole 10 deep: the slot keeps its floor.
 #[test]
 fn a_slot_bored_with_a_deeper_hole_keeps_its_floor() {
@@ -5866,8 +6126,8 @@ fn a_countersink_in_two_half_faces_is_bored_once_and_apart_from_its_hole() {
     let read = |s: &Session, named: &[String]| {
         let st = s.world_state().unwrap();
         let su = &s.doc.manufacture.setups[0];
-        let strategy: Strategy =
-            serde_json::from_value(json!({"strategy": "bore", "holes": named, "internal": true, "passes": passes(IN, 0.0)})).unwrap();
+        let own = each_to_its_own(passes(IN, 0.0));
+        let strategy: Strategy = serde_json::from_value(json!({"strategy": "bore", "holes": named, "internal": true, "passes": own})).unwrap();
         let (g, _, left) = geometry(&st, su, &Frame::of_wcs(&su.wcs).unwrap(), &strategy, &tool).unwrap();
         assert!(left.is_empty() && g.wall_loops.is_empty(), "{named:?}: {left:?}");
         assert!(g.bores.iter().all(|b| b.full), "{named:?}: {:?}", g.bores);
@@ -6437,7 +6697,7 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
 /// under a .625 x .375 deep counterbore, each wall four cubic quarter arcs, up to .0000852 out of
 /// round; at (2, 1) a 1/4 hole in two halves of one cubic spline each, .0000408 out; at (3, 1)
 /// the same halves at 3/4, .000122 out, past the .0001 a hole may stray.
-fn plate_with_free_form_holes() -> (Session, String) {
+pub(crate) fn plate_with_free_form_holes() -> (Session, String) {
     let i = 25.4;
     let mut s = Session::default();
     run(

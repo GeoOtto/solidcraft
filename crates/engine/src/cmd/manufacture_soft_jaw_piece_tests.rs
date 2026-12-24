@@ -311,8 +311,9 @@ fn hole_after(moves: &[(&str, bool)]) -> (f64, f64) {
 
 #[test]
 fn a_person_s_hole_stays_in_the_design_however_the_jaws_are_moved() {
-    let on_screen = hole_after(&[("occurrence.move", false), ("component.capture_position", false)]);
-    let by_command = hole_after(&[("occurrence.move", true)]);
-    println!("HOLE on screen {on_screen:?}, by command {by_command:?}");
-    assert!((on_screen.0 - on_screen.1).abs() < 1e-3, "{on_screen:?}");
+    // On screen the move and its History step are two commands; a script does both in one.
+    for moves in [&[("occurrence.move", false), ("component.capture_position", false)][..], &[("occurrence.move", true)]] {
+        let (hole, left) = hole_after(moves);
+        assert!((hole - left).abs() < 1e-3, "{moves:?}: {hole} became {left}");
+    }
 }

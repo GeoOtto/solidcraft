@@ -952,7 +952,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
-            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy, f.nothing_picked());
             w.live.wait = f.wait_for_heights();
             Some(f.draft(&app.session.doc, &program))
         }
@@ -999,7 +999,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // Live updates off, a form open: another type picked in it still takes the saved
             // toolpath off the screen.
             if let Some(Form::Operation(f)) = &w.form {
-                w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+                w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy, f.nothing_picked());
             }
         }
     }
@@ -1579,6 +1579,12 @@ impl Marks {
             // The list holds only what is found now: a faded count has nothing to open yet.
             let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
             let mut mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense);
+            // What of it its own making left undone or not checked.
+            if self.own.red > 0
+                && let Some((words, _)) = crate::manufacture_warnings::summary(self.own)
+            {
+                mark = mark.on_hover_text(words);
+            }
             // "Checked and clear" has no place on a red number.
             if let Some((_, _, words)) = state.as_ref().filter(|_| self.check != Some(OpCheck::Clear)) {
                 mark = mark.on_hover_text(words);
@@ -1886,7 +1892,9 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
         let mut lines = Vec::new();
         match zero {
             ZeroCheck::Holds => {}
-            ZeroCheck::Moved { by } => lines.push(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true)),
+            ZeroCheck::Moved { by } => {
+                lines.push(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true))
+            }
             ZeroCheck::Unresolved(why) => lines.push(Line::words(&tr!("ui.cam.zero_unread", why = &why), true)),
         }
         match stock {
@@ -2920,6 +2928,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         [one] => Some(one.clone()),
         _ => None,
     };
+    f.workholding.build.one_waits(&mut f.place.pick);
     take_setup_click(app, f, error);
     // A body newly picked as the stock is not part of the part to machine (it would cut itself),
     // unless the stock holds every body of the part.

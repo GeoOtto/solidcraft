@@ -1488,8 +1488,17 @@ fn adaptive_closed_form_engagement_matches_the_boolean_measure() {
     for (floor, ae, spacing) in parts {
         let floor = [floor];
         let plan = adaptive::plan(&K, &floor, Cutter { radius: 5.0, centre_cutting: None, corner: 0.0 }, 0.0, ae, None, Stop::NEVER).unwrap();
-        let piece = &plan.pieces[0];
-        assert!(!piece.ring.is_empty());
+        let mut piece = plan.pieces[0].clone();
+        // The round pocket's last pass is its whole wall, so no ring is left to run after it: the
+        // wall is put back here, for a ring to be measured.
+        if piece.ring.is_empty() {
+            let last = piece.fronts.iter().flat_map(|f| &f.chains).next_back().unwrap();
+            let round = |s: &Seg2| matches!(s, Seg2::Arc { center, radius, .. } if center.len() < 1e-6 && (radius - 15.0).abs() < 1e-6);
+            let length: f64 = last.segs.iter().map(|s| s.length()).sum();
+            assert!(last.segs.iter().all(round) && (length - 30.0 * std::f64::consts::PI).abs() < 1e-6, "{last:?}");
+            piece.ring = vec![last.clone()];
+        }
+        let piece = &piece;
         let fast = adaptive::measure(&K, &floor, piece, 5.0, spacing, Stop::NEVER).unwrap();
         let slow = adaptive::measure_by_booleans(&K, &floor, piece, 5.0, spacing, Stop::NEVER).unwrap();
         assert_eq!(fast.len(), slow.len());
@@ -7817,6 +7826,77 @@ fn an_adaptive_load_wider_than_the_flat_of_the_tool_says_its_ridges() {
     assert!(ridge(0.12, 0.5, 0.0).is_empty() && ridge(0.0, 0.6, 0.0).is_empty());
     // A finish takes .010 in left on the floor, and the ridges with it.
     assert!(ridge(0.12, 0.6, 0.01).is_empty());
+}
+
+/// A ball coming down on a ring leaves a peak in the ring's middle (`.67` mm on a 10 mm ball on a
+/// 5 mm ring): nothing on the floor may stand higher than the ridges between passes.
+#[test]
+fn a_ball_leaves_no_peak_in_the_middle_of_its_way_down() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let (r, load, floor) = (5.0, 1.0, -4.0);
+    let highest = |ramp: Option<f64>, corner: f64| {
+        let t = Tool { kind: if corner == r { ToolKind::BallEndMill } else { ToolKind::BullNoseEndMill }, corner_radius: corner, ..tool() };
+        let s = Strategy::Adaptive2d {
+            faces: vec![],
+            passes: Passes { ramp_angle: ramp, ..passes(0.0, floor, 2.0, 0.0) },
+            optimal_load: load,
+            from_outside: false,
+            heavy_bite: Default::default(),
+            rest: false,
+        };
+        let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+        let at = cut_points_at(&tp.moves, floor, 0.1);
+        let mut most = 0.0f64;
+        for (x, y) in (12..=96).flat_map(|i| (12..=56).map(move |j| (0.5 * f64::from(i) + 3.0, 0.5 * f64::from(j) + 3.0))) {
+            let near = at.iter().map(|p| p.dist(v(x, y))).fold(f64::INFINITY, f64::min);
+            let past = (near - (r - corner)).clamp(0.0, corner);
+            most = most.max(corner - (corner * corner - past * past).sqrt());
+        }
+        most
+    };
+    for (ramp, corner) in [(Some(3f64.to_radians()), 5.0), (None, 5.0), (Some(3f64.to_radians()), 4.5)] {
+        let most = highest(ramp, corner);
+        assert!(most <= 0.06, "{most} mm stands, ramp {ramp:?}, corner {corner}");
+    }
+}
+
+/// Taking off that peak the tool only ever steps inwards: a ramp ends anywhere on its ring, and from
+/// the far side a line to the next ring would go straight across the peak at the full feed.
+#[test]
+fn a_ball_steps_inwards_to_its_peak_from_wherever_the_ramp_ends() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let t = Tool { kind: ToolKind::BallEndMill, corner_radius: 5.0, ..tool() };
+    let (mut far, mut steps) = (0, 0);
+    for helix_diameter in [None, Some(19.5)] {
+        for ramp in [2.0f64, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0] {
+            let s = Strategy::Adaptive2d {
+                faces: vec![],
+                passes: Passes { ramp_angle: Some(ramp.to_radians()), helix_diameter, ..passes(0.0, -2.0, 2.0, 0.0) },
+                optimal_load: 1.0,
+                from_outside: false,
+                heavy_bite: Default::default(),
+                rest: false,
+            };
+            let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+            let first = tp.moves.iter().position(|m| matches!(m.kind, MoveKind::Arc { .. })).unwrap();
+            let MoveKind::Arc { center, .. } = tp.moves[first].kind else { unreachable!() };
+            let c = v(center[0], center[1]);
+            let from = |p: [f64; 3]| v(p[0], p[1]).dist(c);
+            let ring = from(tp.moves[first].to);
+            let down = tp.moves.iter().position(|m| m.to[2] <= -2.0 + 1e-9).unwrap();
+            far += usize::from(tp.moves[down].to[0] < c.x - 0.5 * ring);
+            for w in tp.moves[down..].windows(2) {
+                let (a, b) = (w[0].to, w[1].to);
+                if w[1].kind != MoveKind::Linear || from(b) > ring - 0.5 {
+                    continue;
+                }
+                steps += 1;
+                let near = (0..=100).map(|i| from([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * f64::from(i) / 100.0))).fold(f64::INFINITY, f64::min);
+                assert!(near > from(b) - 1e-6, "ramp {ramp}, helix {helix_diameter:?}: {a:?} to {b:?} passes {near} from the middle");
+            }
+        }
+    }
+    assert!(far > 0 && steps > 16, "{far} ramps ended on the far side, {steps} steps in");
 }
 
 /// Another part body of the setup as one box prism, `a..b`.

@@ -638,3 +638,31 @@ fn a_jaw_version_from_its_own_file_is_checked_and_its_file_recorded() {
     def.jaw_sets[0].model = Some(ModelRef { path: "gone.step".into(), sha256: String::new() });
     assert!(refused(&mut s, "cam.fixtures.save", save_params(&dir, &def, None)).contains("Soft jaws"));
 }
+
+/// A fixture plate whose file drew its holes free-form: each is a hole to bolt on, by the axis of
+/// the round it is within .0001 in, whichever piece of its wall is picked.
+#[test]
+fn a_hole_a_step_file_drew_free_form_is_a_hole_of_the_fixture() {
+    use crate::cmd::manufacture_toolpath::tests::plate_with_free_form_holes;
+    let (s, _) = plate_with_free_form_holes();
+    let state = s.world_state().unwrap();
+    let body = &state.bodies.first().unwrap().body;
+    let free: Vec<usize> = (0..body.face_count()).filter(|f| solidcraft_kernel::face_surface(body, *f).is_none()).collect();
+    let round: Vec<(HoleAxis, f64, bool)> = free
+        .iter()
+        .filter_map(|f| match true_shape::face_surface(body, *f) {
+            Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => {
+                Some((HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius / 25.4, is_hole(body, *f)))
+            }
+            _ => None,
+        })
+        .collect();
+    // Four quarters each of the counterbore and the hole under it, two halves of the 1/4 hole. The
+    // 3/4 one strays too far to be round.
+    assert_eq!((free.len(), round.len()), (12, 10), "{round:?}");
+    for (hole, radius, whole) in &round {
+        assert!(*whole, "{radius}");
+        let at = hole.origin.map(|v| v / 25.4);
+        assert!((at[0] - at[0].round()).abs() < 1e-4 && (at[1] - 1.0).abs() < 1e-4, "{at:?}");
+    }
+}

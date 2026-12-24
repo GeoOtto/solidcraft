@@ -23,7 +23,7 @@ use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use solidcraft_cam_toolpath::resolve::{frame_plane, section_regions};
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, FixtureUse, Operation, PartRole, Setup, SetupFinding};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, FixtureUse, Operation, PartRole, STOCK_STANDS_IN, Setup, SetupFinding};
 use solidcraft_kernel::{Body, Solidcore};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
@@ -40,7 +40,7 @@ pub(crate) const PLACE_GUESSED: &str = "nothing on it holds the stock yet, so wh
 /// Why a fixture kept clear of is still named: the stock stands in its body `body`, so where one of
 /// them stands is wrong.
 fn stock_in(body: &str) -> String {
-    format!("the stock stands inside its {body}, so where it is drawn is wrong: check its place in the setup and its numbers in the fixture library")
+    format!("{}{body}, so where it is drawn is wrong: check its place in the setup and its numbers in the fixture library", STOCK_STANDS_IN)
 }
 
 /// One fixture body's box in the operation's frame.
@@ -312,6 +312,9 @@ fn keepout_of(
             }
         }
     }
+    // What is not kept off has its own reason, and no place to doubt.
+    let unread = &out.unchecked;
+    out.doubted.retain(|(name, _)| !unread.iter().any(|(n, _)| n == name));
     let design_to_frame = then(&design_to_wcs(&setup.wcs), wcs_to_frame);
     for name in &setup.fixture_bodies {
         let found = design.iter().find(|(n, _)| n == name);

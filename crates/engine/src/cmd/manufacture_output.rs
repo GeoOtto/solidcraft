@@ -771,6 +771,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 }
                 // The setup's own line says it once, for every operation.
                 FindingKind::FixtureUnchecked { reason, .. } if reason == super::manufacture_fixture_keepout::PLACE_GUESSED => continue,
+                FindingKind::FixtureUnchecked { fixture, reason } if model::kept_off_as_drawn(reason) => {
+                    format!("{op} keeps off {} where it is drawn, but {reason}", fixture_of(fixture))
+                }
                 FindingKind::FixtureUnchecked { fixture, reason } => {
                     format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
                 }
@@ -858,7 +861,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     length_in(*flutes, units)
                 ),
                 FindingKind::StockNotRoughed { depth, length } => {
-                    format!("{op}: cuts stock no roughing operation took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
+                    format!("{op}: cuts stock no roughing took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
                 }
                 FindingKind::StraightIntoStock { depth } => {
                     format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))

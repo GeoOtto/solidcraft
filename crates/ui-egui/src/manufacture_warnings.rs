@@ -25,6 +25,8 @@ pub(crate) enum Of {
     Output(String),
     /// What is off with a setup's own stock, zero or heights.
     Setup(String),
+    /// What there is to know of the shown setup's fixtures.
+    Fixtures,
     /// The warnings of the operation being typed in a form, as [`offer_draft`] gives them.
     Draft,
 }
@@ -319,6 +321,7 @@ pub(crate) fn summary_words(app: &SolveApp, ui: &mut egui::Ui, of: Of, words: &s
             Of::Operation(op) => format!("cam:warnings:{op}"),
             Of::Output(setup) => format!("cam:found:{setup}"),
             Of::Setup(setup) => format!("cam:setup-warnings:{setup}"),
+            Of::Fixtures => "cam:fixture-warnings".to_string(),
             Of::Draft => "cam:warnings-draft".to_string(),
         },
         rect,
@@ -356,6 +359,10 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
             let name = &app.session.doc.manufacture.setups[at].name;
             let lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
             Some((tr!("ui.cam.warnings.title", name = name).to_string(), lines))
+        }
+        Of::Fixtures => {
+            let (setup, _) = crate::manufacture_fixture_view::shown_setup(app).filter(|(s, _)| !s.workholding.is_empty())?;
+            Some((tr!("ui.cam.warnings.title", name = &setup.name).to_string(), crate::manufacture_fixture_view::noted(ctx)))
         }
         Of::Draft => {
             let draft = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|d| ctx.cumulative_pass_nr().saturating_sub(d.pass) <= 2)?;

@@ -1851,16 +1851,7 @@ const OPEN_RADIUS: f64 = 0.95;
 /// Levels under the body's own box are air without asking: a through hole ends there after its
 /// first, and reading a hundred levels of each hole of a plate of 200 took minutes.
 fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f64) -> f64 {
-    let lowest = b.body.exact_bounds().map_or(f64::NEG_INFINITY, |b| {
-        let corner = |i: u32| {
-            Vec3::new(
-                if i & 1 == 0 { b.min.x } else { b.max.x },
-                if i & 2 == 0 { b.min.y } else { b.max.y },
-                if i & 4 == 0 { b.min.z } else { b.max.z },
-            )
-        };
-        (0..8).map(|i| frame.height(corner(i))).fold(f64::INFINITY, f64::min)
-    });
+    let lowest = lowest_of(frame, b);
     let under = lowest - 0.5 * OPEN_STEP;
     let mut open = 0.0;
     for k in 1..=OPEN_STEPS {
@@ -1871,6 +1862,21 @@ fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f6
         open = d;
     }
     open
+}
+
+/// The lowest `b` can reach along the tool axis: its box's corners. Below any number when the box
+/// can't be read.
+fn lowest_of(frame: &Frame, b: &ModelBody) -> f64 {
+    b.body.exact_bounds().map_or(f64::NEG_INFINITY, |b| {
+        let corner = |i: u32| {
+            Vec3::new(
+                if i & 1 == 0 { b.min.x } else { b.max.x },
+                if i & 2 == 0 { b.min.y } else { b.max.y },
+                if i & 4 == 0 { b.min.z } else { b.max.z },
+            )
+        };
+        (0..8).map(|i| frame.height(corner(i))).fold(f64::INFINITY, f64::min)
+    })
 }
 
 /// Whether the four points round the axis at 0.95 of the radius are all outside `b` at height `z`.
@@ -3049,8 +3055,12 @@ fn geometry(
             // Walls on the part's outside, by the outline they are on: an open slot's.
             let mut outside: Vec<(Loop2, String, Vec<OutsidePick>)> = Vec::new();
             for reference in holes {
+                let mut past = None;
                 let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
                     let ends = foot(b, i);
+                    if !own {
+                        past = bored_into_the_part(frame, b, i, passes.bottom + passes.axial_stock_to_leave, tool);
+                    }
                     let bottom = ends.unwrap_or(passes.bottom) + passes.axial_stock_to_leave;
                     // A whole round hole is bored as before; inside, any other wall (a slot's
                     // side or round end, a pocket's) is bored round the loop of walls it is on.
@@ -3090,7 +3100,11 @@ fn geometry(
                                     }
                                     o.bottom = lower(o.bottom, h.bottom);
                                 }
-                                None => g.bores.push(h),
+                                None => {
+                                    // A cone is cut to its own foot whatever the bottom says.
+                                    read_notes.extend(past.take().filter(|_| h.cone.is_none()));
+                                    g.bores.push(h);
+                                }
                             }
                         }
                         match w {
@@ -3102,6 +3116,7 @@ fn geometry(
                                     }
                                 }
                                 None => {
+                                    read_notes.extend(past);
                                     g.wall_loops.push(w);
                                     g.wall_bottoms.push(ends);
                                 }
@@ -3110,7 +3125,10 @@ fn geometry(
                                 let at = outside.iter().position(|(o, b, _)| *b == body && same_outline(o, &outline));
                                 match at {
                                     Some(k) => outside[k].2.push((reference.clone(), on, ends)),
-                                    None => outside.push((outline, body.clone(), vec![(reference.clone(), on, ends)])),
+                                    None => {
+                                        read_notes.extend(past);
+                                        outside.push((outline, body.clone(), vec![(reference.clone(), on, ends)]));
+                                    }
                                 }
                             }
                             None => {}
@@ -3422,6 +3440,71 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
         && (bottom > foot + UNDER_FLOOR
             || matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside)));
     Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone, bottom: None })
+}
+
+/// How far a bore may go past its wall's foot without a word (mm, about .002 in): a typed depth is
+/// rounded, and points nearer the foot than [`OFF_THE_WALL`] are not read.
+const PAST_FOOT: f64 = 0.06;
+
+/// Points of a wall's edges this near its foot (mm) are on its lowest edge.
+const LEVEL_FOOT: f64 = 1e-3;
+
+/// How far off what it stands beside a point is read by [`bored_into_the_part`] (mm).
+const OFF_THE_WALL: f64 = 0.05;
+
+/// What to say of a wall bored down to `bottom` (absolute Z, the axial stock on it), one typed for
+/// every pick, where that is under the wall's own foot and into the part's metal: a counterbore
+/// picked with deeper holes loses its floor. `None` where the wall ends in air down to there, so
+/// running past a through hole's foot says nothing, and where the part can't be read there (the
+/// part check still looks).
+///
+/// Read exactly against the body beside the wall's lowest points, level by level down: just off the
+/// wall and on in to the end of the tool's corner, each only where the tool goes. A floor's fillet the
+/// tool's own corner fits is not cut into.
+fn bored_into_the_part(frame: &Frame, b: &ModelBody, face: usize, bottom: f64, tool: &Tool) -> Option<Finding> {
+    let wall: Vec<(usize, Vec3)> = super::manufacture_plane::whole_round_faces(b, &[face])
+        .into_iter()
+        .flat_map(|f| face_edge_points(b, f).into_iter().map(move |p| (f, p)))
+        .collect();
+    let (foot, _) = span(wall.iter().map(|(_, p)| frame.height(*p)))?;
+    let deeper = foot - bottom;
+    if !(deeper.is_finite() && deeper > PAST_FOOT) {
+        return None;
+    }
+    let lowest: Vec<(usize, [f64; 3])> =
+        wall.iter().map(|(f, p)| (*f, arr(*p))).filter(|(_, p)| frame.height(Vec3::new(p[0], p[1], p[2])) < foot + LEVEL_FOOT).collect();
+    let first = lowest.first()?;
+    // Four places spread along it: a round wall's edge has points all round, a flat one's only its
+    // ends, which stand on the walls beside it.
+    let places: Vec<(usize, [f64; 3])> = if matches!(true_shape::face_surface(&b.body, face), Some(FaceSurface::Plane { .. })) {
+        let apart = |p: &[f64; 3]| len(sub(*p, first.1));
+        let end = lowest.iter().map(|(_, p)| *p).max_by(|p, q| apart(p).total_cmp(&apart(q)))?;
+        [0.125, 0.375, 0.625, 0.875].map(|t| (first.0, [0, 1, 2].map(|i| first.1[i] + t * (end[i] - first.1[i])))).to_vec()
+    } else {
+        (0..4).filter_map(|k| lowest.get(k * lowest.len() / 4)).copied().collect()
+    };
+    let corner = tool.corner_radius.clamp(0.0, 0.5 * tool.diameter.max(0.0));
+    // How far in from the wall, and how high over its bottom the tool still is there.
+    let mut beside = [0.0, 0.25, 0.5, 1.0].map(|part| (part * corner).max(OFF_THE_WALL)).to_vec();
+    beside.dedup();
+    let up = |x: f64| corner - (corner * corner - (corner - x).max(0.0).powi(2)).max(0.0).sqrt();
+    // Under the body it is air without asking: most through holes end there at once.
+    let deepest = foot - lowest_of(frame, b);
+    let steps = (deeper / OPEN_STEP).ceil().clamp(1.0, f64::from(OPEN_STEPS)) as u32;
+    let into = |(f, p): &(usize, [f64; 3])| -> bool {
+        let Ok(Some(n)) = b.body.face_normal_at(*f, Vec3::new(p[0], p[1], p[2])) else { return false };
+        let n = arr(n);
+        beside.iter().any(|x| {
+            let reach = deeper - up(*x) - OFF_THE_WALL;
+            (1..=steps).map(|k| f64::from(k) * reach / f64::from(steps)).filter(|d| *d > 0.0 && *d < deepest).any(|d| {
+                let q = [0, 1, 2].map(|i| p[i] + n[i] * x - frame.z[i] * d);
+                matches!(b.body.classify_point(Vec3 { x: q[0], y: q[1], z: q[2] }), Ok(solidcraft_kernel::PointClass::Inside))
+            })
+        })
+    };
+    let at = frame.point_in(places.iter().find(|p| into(p))?.1);
+    let text = "Goes {} deeper than this pick's own bottom, into the part: the Bottom typed is for every pick. Clear the Bottom box and each stops at its own.";
+    Some(Finding { at: [at[0], at[1], foot], kind: FindingKind::note(text, &[deeper]) })
 }
 
 /// Whether the round wall `face` about `at` is a hole's (its metal outside it), and whether it
@@ -4452,11 +4535,35 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
-    // Adaptive). Any other reads the setup's own stock.
-    if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
+    // Adaptive). Any other reads the setup's own stock, and so does one whose stock is a body: a
+    // predrilled block or a cored casting has holes in it already (one that is a plain box is
+    // roughed as a box, see [`box_body`]).
+    if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. } | Stock::Body { .. })) {
         return None;
     }
     Some(stock_chain(mfg, si))
+}
+
+/// Whether the setup's stock is one body that is a plain box square to the setup's axes: every
+/// face of it is flat and lies on a side of the box around it. Judged on the exact faces; a mesh,
+/// or a body that can't be measured, is not one.
+fn box_body(st: &ModelState, setup: &Setup) -> bool {
+    if !matches!(setup.stock, Stock::Body { .. }) {
+        return false;
+    }
+    let bodies = setup.stock.bodies();
+    let [name] = bodies.as_slice() else { return false };
+    let (Some(b), Ok(frame)) = (st.body(name), Frame::of_wcs(&setup.wcs)) else { return false };
+    let Ok((lo, hi)) = super::manufacture::body_box_in_wcs(&b.body, &setup.wcs) else { return false };
+    let axes = [frame.x, frame.y, frame.z];
+    let near = b.body.tolerance().max(1e-6);
+    let on_a_side = |face: usize| {
+        let Some(FaceSurface::Plane { normal, point }) = true_shape::face_surface(&b.body, face) else { return false };
+        let (n, p) = (arr(normal.vec()), frame.point_in(arr(point)));
+        (0..3).any(|k| dot(n, axes[k]).abs() > 1.0 - 1e-9 && ((p[k] - lo[k]).abs() <= near || (p[k] - hi[k]).abs() <= near))
+    };
+    let faces = b.body.face_count();
+    !b.body.is_mesh() && faces > 0 && (0..faces).all(on_a_side)
 }
 
 /// The setups whose operations make setup `si`'s stock, first to run first: itself, and before it
@@ -4935,11 +5042,15 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry, files: &Files) -
     let at = |(revision, folder, stamps): &(u64, Option<String>, Option<Arc<Stamps>>)| {
         *revision == s.doc_revision() && *folder == s.cam_fixture_folder && same_files(stamps, &files.stamps)
     };
+    // Asked each time, never remembered: the bodies can change while the document stands still (an
+    // imported part repaired after it was shown).
+    if !st.is_some_and(|st| bodies_unchanged(st, &e.bodies)) {
+        return false;
+    }
     if e.checked.as_ref().is_some_and(at) {
         return true;
     }
     let ok = matches_key(&key_kept(s, &e.operation, files), e)
-        && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
         && edits_of(s, &e.operation) == Some(e.edits);
     if ok && files.read {
         e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone(), files.stamps.clone()));
@@ -5585,7 +5696,11 @@ fn strategy_toolpath(
     let tool = need_tool()?;
     // Rest roughing reads what the operations before it leave: their toolpaths run through the
     // simulation's conservative stock (never less than is there).
-    let chain = rest_chain(mfg, si, oi);
+    // The first one in a setup whose stock is a body reads that body's own shape; a body that is
+    // a plain box is roughed as any box stock is.
+    let roughs = matches!(strategy, Strategy::Adaptive3d { .. });
+    let first_from_body = roughs && oi == 0 && matches!(setup.stock, Stock::Body { .. });
+    let chain = rest_chain(mfg, si, oi).filter(|_| !(first_from_body && box_body(st, setup)));
     let stock_clock = std::time::Instant::now();
     let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
     // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
@@ -5594,7 +5709,8 @@ fn strategy_toolpath(
     let trims = trims_to_stock(strategy);
     let over_stock = starts_over_stock(strategy);
     let lifts = super::manufacture_over_stock::links(strategy).is_some();
-    let goes_on = finishing || trims || over_stock || lifts;
+    // A stock body that can't be read is roughed as the box around it, said in a note.
+    let goes_on = finishing || trims || over_stock || lifts || first_from_body;
     let mut unread: Option<String> = None;
     let before = match &chain {
         Some(chain) => {
@@ -5641,6 +5757,20 @@ fn strategy_toolpath(
     // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
     // from above it afterwards.
     let rest_stock = if finishing { None } else { left.as_ref().map(|l| l as &dyn Remaining) };
+    // Rest off: the whole block is roughed, but going straight down into it is judged on the stock
+    // body's own shape, as it is with rest on. As the body stands before any toolpath, never less
+    // than is there.
+    let as_it_came = if roughs && chain.is_none() && matches!(setup.stock, Stock::Body { .. }) && !box_body(st, setup) {
+        match stock_before(s, st, &[si], si, 0, only_flag(stop)) {
+            Ok((ends, _)) => Some(ends),
+            Err(why) if stopped(stop) => return Err(why),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let body_stock =
+        as_it_came.as_ref().and_then(|p| p.after_setup(&setup.id)).and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
     // Stock given as a body or as an earlier setup's in-process stock: the strategies read
     // heights and face areas from the box around it, said so (go-through rule).
     let boxed = match strategy {
@@ -5707,6 +5837,7 @@ fn strategy_toolpath(
             op,
             tool,
             rest_stock,
+            body_stock.as_ref().map(|l| l as &dyn Remaining),
             fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)),
             left.is_some().then_some(&filled as super::manufacture_surface::Filled<'_>),
             inner,
@@ -5723,6 +5854,11 @@ fn strategy_toolpath(
     let (mut raw, mut used) =
         match made_3d {
             Some(mut made) => {
+                if first_from_body && let Some(why) = unread.take() {
+                    let at = made.0.moves.first().map_or([0.0; 3], |m| m.to);
+                    let text = format!("The box around the stock body was roughed: its own shape could not be read ({why})");
+                    made.0.findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                }
                 if finishing {
                     // Made without the stock it should have read, or asked too much of it: not kept.
                     if unfed.is_none()

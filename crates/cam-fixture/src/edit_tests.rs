@@ -214,9 +214,13 @@ fn a_rounded_corner_does_not_go_all_the_way_round_and_a_hole_does() {
     assert!(!goes_round(&HoleAxis { axis: [0.0; 3], ..axis }, &rims));
 
     let up = HoleAxis { origin: [10.0, 0.0, 7.0], axis: [0.0, 0.0, 1.0] };
-    assert!(same_round((&axis, 8.0), (&up, 8.0)));
-    assert!(!same_round((&axis, 8.0), (&up, 5.0)));
-    assert!(!same_round((&axis, 8.0), (&HoleAxis { origin: [11.0, 0.0, 7.0], ..up }, 8.0)));
+    assert!(same_round((&axis, 8.0), (&up, 8.0), SAME_ROUND));
+    assert!(!same_round((&axis, 8.0), (&up, 5.0), SAME_ROUND));
+    assert!(!same_round((&axis, 8.0), (&HoleAxis { origin: [11.0, 0.0, 7.0], ..up }, 8.0), SAME_ROUND));
+    // Two halves of one hole drawn free-form, each fitted by itself.
+    let half = HoleAxis { origin: [10.001, 0.0, 7.0], ..up };
+    assert!(!same_round((&axis, 8.0), (&half, 8.001), SAME_ROUND));
+    assert!(same_round((&axis, 8.0), (&half, 8.001), 0.00254));
 }
 
 /// The shop's V562M as its model is drawn: jaw faces at z 74.5929 and 145.4589.

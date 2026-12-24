@@ -90,7 +90,7 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     assert!(missed.is_empty(), "{} real-stock points outside the body, first {:?}", missed.len(), missed.first());
     // And at most `oversize` bigger: out past that is air.
     let oversize = r["oversize"].as_f64().unwrap();
-    assert!((oversize - (grow + fit + std::f64::consts::SQRT_2 * CELL / 2.0)).abs() < 1e-12, "{r}");
+    assert!((oversize - (grow + fit + (std::f64::consts::SQRT_2 / 2.0 + 1.25) * CELL)).abs() < 1e-12, "{r}");
     let slack = oversize + 0.01;
     for p in
         [[20.0, 20.0, 15.0 + slack], [10.0 + slack, 20.0, 18.0], [30.0 - slack, 20.0, 18.0], [-2.0 - slack, 20.0, 10.0], [30.0, 20.0, 21.0 + slack]]
@@ -168,6 +168,44 @@ fn a_sawn_stock_on_a_flipped_setup_lands_where_the_design_has_it() {
     let kept: Vec<_> = on_the_real_stock().into_iter().filter(|p| p[1] <= 20.0 - 1e-3).collect();
     assert!(kept.iter().all(|p| inside(&solid, *p)), "{:?}", kept.iter().find(|p| !inside(&solid, **p)));
     assert!(!inside(&solid, [30.0, 20.0 + slack, 10.0]));
+}
+
+/// A casting's rounded sides leave columns that touch only at a corner, and cuts to one height that
+/// differ in a last digit: "mesh repair could not close the mesh" at nearly any cell (Bill,
+/// 2026-12-24).
+#[test]
+fn a_rounded_casting_is_a_solid_body_that_holds_the_real_stock_and_little_more() {
+    let (mut s, _) = plate();
+    run(&mut s, "solid.box", json!({"length": 26, "width": 16, "height": 8, "corner": [0, 0, 0], "operation": "new", "body_name": "Casting"}));
+    let lumps = [([8.0, 7.0, 6.0], 7.0), ([18.0, 0.0, 5.0], 5.0)];
+    for (center, radius) in lumps {
+        run(&mut s, "solid.sphere", json!({"center": center, "radius": radius, "operation": "join", "targets": ["Casting"]}));
+    }
+    let stock = json!({"kind": "body", "body": "Casting"});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    // The coarser cell grows the stock past the 5 mm a body is measured exactly within.
+    for cell in [1.5, 2.0] {
+        let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "cell": cell}));
+        let (solid, lo, hi) = body(&s, r["body"].as_str().unwrap());
+        let slack = r["oversize"].as_f64().unwrap() + 0.01;
+        for (c, radius) in lumps {
+            for k in 0..75 {
+                // Upper half: directions through a grid of points.
+                let n = [f64::from(k % 5) - 2.0, f64::from(k / 5 % 5) - 2.0, f64::from(k / 25) + 0.5];
+                let r = (radius - 1e-3) / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                let p = [c[0] + n[0] * r, c[1] + n[1] * r, c[2] + n[2] * r];
+                assert!(inside(&solid, p), "cell {cell}: {p:?} on the casting is off the solid");
+            }
+        }
+        let (min, max) = ([0.0, -5.0, -1.0], [26.0, 16.0, 13.0]);
+        for k in 0..3 {
+            assert!(lo[k] <= min[k] && lo[k] >= min[k] - slack && hi[k] >= max[k] && hi[k] <= max[k] + slack, "cell {cell}: {lo:?} {hi:?}");
+        }
+        // Clear of the lumps, off the top and under the bottom.
+        for z in [8.0 + slack, -1.0 - slack] {
+            assert!(!inside(&solid, [25.0, 15.0, z]), "cell {cell}: material at z {z}");
+        }
+    }
 }
 
 #[test]
