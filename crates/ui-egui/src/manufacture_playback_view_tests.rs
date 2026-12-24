@@ -192,15 +192,19 @@ fn the_tail_follows_the_tool_in_place_of_the_whole_toolpath_and_is_remembered() 
         let last = *lines.last().unwrap().points.last().unwrap();
         assert!((last - tip).len() < 1e-9, "{k}: it ends at the tool");
     }
+    // The key still names the tail's colours, of every toolpath played: it doesn't come and go.
+    assert_eq!(tail_of(&h.app, &h.ctx).as_ref(), Some(&ids));
     // Its toolpath's eye off hides it, as it hides the toolpath.
     let ops: Vec<&str> = ids.iter().map(String::as_str).collect();
     crate::manufacture_toolpath_view::set_ops_shown(&h.ctx, &ops, false);
+    assert_eq!(tail_of(&h.app, &h.ctx), Some(Vec::new()));
     assert!(tail(&h, end / 2.0).0.is_empty());
     crate::manufacture_toolpath_view::set_ops_shown(&h.ctx, &ops, true);
     assert!(!tail(&h, end / 2.0).0.is_empty());
 
     h.app.preferences.cam_play_lines = 2;
     assert_eq!((drawn(&h), tail(&h, end / 2.0).0.len()), (0, 0));
+    assert_eq!(tail_of(&h.app, &h.ctx), None, "no lines, so no key");
     // Closed, the toolpaths are back; opened again, the choice still holds.
     exit(&h.ctx);
     assert_eq!(drawn(&h), 2);
