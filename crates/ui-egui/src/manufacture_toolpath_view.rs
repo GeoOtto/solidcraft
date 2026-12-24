@@ -409,7 +409,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
         // The strategy's own sentence for an operation that cut nothing.
-        FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, length),
+        FindingKind::NotMade { why, lengths } | FindingKind::LeftUncut { why, lengths } => {
+            solidcraft_engine::doc::manufacture::model::note_text(why, lengths, length)
+        }
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &length(*width), modelled = &length(*modelled)).to_string()
