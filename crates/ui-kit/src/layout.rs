@@ -15,6 +15,34 @@ pub(super) const FIXED_LABEL: &str = "sc_fixed_label_width";
 pub(super) const GROW_LABEL: &str = "sc_grow_label_column";
 const LABEL_TOOLTIP: &str = "sc_row_label_tooltip";
 
+/// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
+const STEADY_ROWS: &str = "sc_steady_rows";
+
+/// Within `add`, a row's controls are known by the row's label and not by how many widgets were
+/// drawn before them, so a line that comes and goes above a box (a progress line, a note, a
+/// warning) does not take the cursor out of it. For forms whose rows change while someone types.
+/// Two rows with one label are told apart by their order. Tokens: none.
+pub fn with_steady_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let seen = ui.scope_id().with(STEADY_ROWS);
+    ui.data_mut(|data| data.insert_temp(seen, RowsSeen::new()));
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(STEADY_ROWS, seen)), add).inner
+}
+
+/// How many rows of each label have been drawn inside a [`with_steady_rows`] this pass.
+type RowsSeen = std::collections::HashMap<egui::Id, usize>;
+
+/// The id of the controls of the row labelled `text`, inside [`with_steady_rows`].
+fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
+    let seen = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(STEADY_ROWS).copied())?;
+    let row = ui.scope_id().with((STEADY_ROWS, text));
+    let before = ui.data_mut(|data| {
+        let count = data.get_temp_mut_or_default::<RowsSeen>(seen).entry(row).or_default();
+        *count += 1;
+        *count - 1
+    });
+    Some(row.with(before))
+}
+
 /// A form whose card widens so its widest label fits (#10620). Each pass the form publishes,
 /// under `key`, the width its label column needs beyond the design's 1.6x cap; the card's
 /// owner reads that before opening the card, so the card settles one frame later.
@@ -513,10 +541,13 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     let drag = (scrub && scrub_width > 0.0).then(|| ui.interact(scrub_rect, ui.scope_id().with(("sc_row_scrub", text)), egui::Sense::DRAG));
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
     let control_rect = egui::Rect::from_min_max(egui::pos2((label_rect.right() + gutter).min(rect.right()), rect.top()), rect.max);
+    let known_by = match steady_row_id(ui, text) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(text),
+    };
     let result = ui
         .scope_builder(
-            egui::UiBuilder::new()
-                .id_salt(text)
+            known_by
                 .max_rect(control_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center))
                 .ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, text.to_string())),
@@ -1174,8 +1205,12 @@ pub fn divider(ui: &mut Ui, key: &str) {
 /// Give a compound row's subfield its accessible name without allocating layout space.
 /// Name a subfield without allocating another row. Tokens: `none`.
 pub fn named_control<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().id_salt(label).ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add)
-        .inner
+    // As a row's control: a line that comes and goes above it leaves the cursor in it.
+    let known_by = match steady_row_id(ui, label) {
+        Some(id) => egui::UiBuilder::new().scope_id(id),
+        None => egui::UiBuilder::new().id_salt(label),
+    };
+    ui.scope_builder(known_by.ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL, label.to_owned())), add).inner
 }
 
 /// Publish geometry without replacing native accessibility. Tokens: `none`.

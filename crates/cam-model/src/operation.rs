@@ -354,6 +354,15 @@ pub enum Strategy {
         tip_through: bool,
         #[serde(default)]
         break_through: f64,
+        /// A hole that runs through the part is drilled on to the bottom of the stock (then the
+        /// point and `break_through` past it), so the stock left under the part is cut too. A
+        /// blind hole keeps its own depth. Left out of the file when off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        to_stock_bottom: bool,
+        /// Feed height (mm above each hole's top): the cycle's R plane, where it starts feeding.
+        /// `None` (older files) is [`DEFAULT_DRILL_FEED_HEIGHT`]. Above 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed_height: Option<f64>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -1187,6 +1196,9 @@ impl EdgeProfile {
         *self == EdgeProfile::Chamfer
     }
 }
+
+/// A drilling cycle's R plane above each hole's top when the operation names none, mm.
+pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
