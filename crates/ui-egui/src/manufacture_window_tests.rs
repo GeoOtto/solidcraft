@@ -2098,3 +2098,29 @@ fn a_setup_saved_as_it_was_leaves_no_pop_up() {
     assert!(w.form.is_none() && w.error.is_none());
     assert!(h.app.status.is_none(), "{:?}", h.app.status);
 }
+
+/// ProShop's size reaches the boxes of the form itself, once the drive answers.
+#[test]
+fn proshops_size_reaches_the_forms_boxes() {
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 7.75, "width": 5.5, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let mut f = *f;
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    f.stock.kind = index_of(StockType::FixedBox);
+    pick_again(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(7.75), inch(5.5), inch(0.5)], "the part's until ProShop's is read");
+    let row = json!({"shape": "box", "unit": "in", "height": 0.75, "width": 5.625, "length": 8.0, "sure": true, "typed": ".75 x 5.625 x 8"});
+    let file = json!({"format": "millmold-part-stock", "version": 1, "read_at": "2026-12-23T09:40:00-05:00", "part": "TEST-1", "part_stock": [row]});
+    let read = solidcraft_engine::cmd::manufacture_output::part_stock::parse(file.to_string().as_bytes());
+    f.stock.proshop = crate::manufacture_part_stock::PartStockFields::as_read(read.map(Some));
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(8.0), inch(5.625), inch(0.75)]);
+}
