@@ -380,6 +380,8 @@ fn machine() -> Machine {
         proshop_resources: Vec::new(),
         tool_library: None,
         table: None,
+        tool_setter: None,
+        timing: Default::default(),
     }
 }
 
@@ -437,6 +439,7 @@ fn a_setup_sheet_from_a_document() {
     let sheet = build(&SheetInput {
         generator: "SolidCraft test",
         display_units: DisplayUnits::Inches,
+        dual_units: false,
         job: &job,
         design: Some("part.sc"),
         program: Some(&program),
@@ -470,6 +473,10 @@ fn a_setup_sheet_from_a_document() {
     // Each toolpath's first move only places the tool, so no rapid is counted: 0 s.
     assert_eq!(s.rapid_time, Some(0.0));
     assert_eq!(s.cycle_time, Some(22.5));
+    // Worked out from the toolpaths alone, so the sheet says what that leaves out.
+    assert!(s.program_time.is_none());
+    assert!(s.cycle_time_leaves_out.iter().any(|w| w == "speeding up and slowing down"));
+    assert!(s.cycle_time_leaves_out.iter().any(|w| w.contains("tool changes")));
     assert_eq!(s.tool_changes, 1, "T1 then T2, the contour stays on T2");
     let numbers: Vec<u32> = s.tools.iter().map(|t| t.number).collect();
     assert_eq!(numbers, [1, 2]);
@@ -513,6 +520,7 @@ fn an_engraving_is_named_on_the_sheet() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -537,6 +545,7 @@ fn a_manual_nc_entry_is_no_missing_tool_and_no_tool_change() {
         build(&SheetInput {
             generator: "t",
             display_units: DisplayUnits::Millimetres,
+            dual_units: false,
             job: &JobContext::default(),
             design: None,
             program: None,
@@ -571,6 +580,7 @@ fn suppressed_operations_and_unknown_machines() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -605,6 +615,7 @@ fn setup_findings_reach_the_sheet() {
         build(&SheetInput {
             generator: "t",
             display_units: DisplayUnits::Inches,
+            dual_units: false,
             job: &job,
             design: None,
             program: None,
@@ -650,6 +661,7 @@ fn stock_boxes_for_every_kind() {
         build(&SheetInput {
             generator: "t",
             display_units: DisplayUnits::Millimetres,
+            dual_units: false,
             job: &JobContext::default(),
             design: None,
             program: None,
@@ -708,6 +720,7 @@ fn caller_extras_are_checked() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -745,6 +758,7 @@ fn non_finite_tool_sizes_are_left_out() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -802,6 +816,7 @@ fn file_names_are_safe_on_windows() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -822,6 +837,7 @@ fn file_names_are_safe_on_windows() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -931,6 +947,7 @@ fn findings_are_listed_in_shop_words() {
         build(&SheetInput {
             generator: "t",
             display_units: units,
+            dual_units: false,
             job: &JobContext::default(),
             design: None,
             program: None,
@@ -957,8 +974,8 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
             "Heavier bite at 4 short spots, feed slowed there (longest 3.000 mm, 9.000 mm in all; worst at X1.000 Y2.000 Z-3.000, 115°, limit 34°)",
-            "A core 1.476 mm (0.0581\") across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000: it can come loose",
-            "A core 25.400 mm (1.0000\") across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000",
+            "A core 1.476 mm [0.0581\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000: it can come loose",
+            "A core 25.400 mm [1.0000\"] across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);
@@ -974,6 +991,7 @@ fn findings_are_listed_in_shop_words() {
     let sheet_skewed = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -1007,6 +1025,7 @@ fn a_probe_cycle_left_out_gets_its_own_line() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,
+        dual_units: false,
         job: &JobContext::default(),
         design: None,
         program: None,
@@ -1054,6 +1073,7 @@ fn saw_cuts_print_as_steps_before_loading() {
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Inches,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -1076,6 +1096,7 @@ fn saw_cuts_print_as_steps_before_loading() {
     let alone = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Inches,
+        dual_units: false,
         job: &job,
         design: None,
         program: None,
@@ -1092,6 +1113,101 @@ fn saw_cuts_print_as_steps_before_loading() {
 }
 
 #[test]
+fn a_posted_programs_time_is_the_cycle_time_and_says_what_it_leaves_out() {
+    use solidcraft_cam_model::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
+    let parts = NcTimeParts { feed_s: 60.0, rapid_s: 5.0, rotary_s: 0.0, tool_change_s: 2.8, dwell_s: 1.0 };
+    let program_time = NcTime {
+        total: parts,
+        sections: vec![NcTimeSection { name: Some("FACE".into()), operation: Some("face-1".into()), parts }],
+        tool_changes: 1,
+        not_timed: vec![NotTimed { kind: NotTimedKind::Acceleration, count: 0 }, NotTimed { kind: NotTimedKind::SpindleStart, count: 2 }],
+    };
+    let setups = [setup("OP50", vec![])];
+    let extras = BTreeMap::from([("s1".to_string(), SetupExtras { program_time: Some(program_time.clone()), ..SetupExtras::default() })]);
+    let sheet = build(&SheetInput {
+        generator: "SolidCraft test",
+        display_units: DisplayUnits::Inches,
+        dual_units: false,
+        job: &JobContext::default(),
+        design: None,
+        program: None,
+        setups: &setups,
+        tools: &[],
+        toolpaths: &[],
+        machines: &[],
+        created: None,
+        setup_order: &[],
+        extras: &extras,
+        tool_pictures: &BTreeMap::new(),
+    });
+    let s = &sheet.setups[0];
+    assert!((s.cycle_time.unwrap() - 68.8).abs() < 1e-9);
+    assert_eq!(s.cycle_time_leaves_out, ["speeding up and slowing down", "2 spindle starts"]);
+    let back: solidcraft_cam_sheet::SetupSheet = serde_json::from_str(&to_json(&sheet).unwrap()).unwrap();
+    assert_eq!(back.setups[0].program_time.as_ref(), Some(&program_time));
+}
+
+#[test]
+fn the_other_units_lengths_are_left_out_of_a_line_and_other_brackets_stay() {
+    use solidcraft_cam_sheet::{DisplayUnits, SheetUnits};
+    let units = |first, dual| SheetUnits { first, dual };
+    let line = "Vise [6 in] A: moved 0.4724\" [12.000 mm] of 1.0000 in [25.400 mm], see [note 2 mm] and [open";
+    let inches = "Vise [6 in] A: moved 0.4724\" of 1.0000 in, see [note 2 mm] and [open";
+    assert_eq!(units(DisplayUnits::Inches, true).first_alone(line), inches);
+    assert_eq!(units(DisplayUnits::Inches, false).first_alone(line), line);
+    assert_eq!(
+        units(DisplayUnits::Millimetres, true).first_alone("12.000 mm [0.4724\"] and 1.000 mm [0.0394 in] deep"),
+        "12.000 mm and 1.000 mm deep"
+    );
+}
+
+/// Dual dimensions (George: always on the setup sheet): the design's unit first, the other in
+/// brackets; positions stay as the control shows them. A file from before the field prints both.
+#[test]
+fn dimensions_are_said_in_both_units_and_positions_in_one() {
+    let (mut setups, tools, mut paths, machines) = sample();
+    paths[1].findings = vec![Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::NoEntry { helix_diameter: 12.7 } }];
+    setups[0].findings = vec![SetupFinding::GripTooShallow { fixture: "Kurt".into(), grip: 2.54, min: 5.08 }];
+    let sheet_in = |display_units, dual_units| {
+        build(&SheetInput {
+            generator: "t",
+            display_units,
+            dual_units,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups: &setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let texts = |s: &solidcraft_cam_sheet::SetupSheet| (s.setups[0].operations[1].findings[0].text.clone(), s.setups[0].findings[0].text.clone());
+    let inch = sheet_in(DisplayUnits::Inches, true);
+    assert_eq!(
+        texts(&inch),
+        (
+            "Not cut: no room to helix in at X0.5000 Y0.1250 Z-0.2500 (needs a 0.5000\" [12.700 mm] hole)".to_string(),
+            "Kurt: the stock sits only 0.1000\" [2.540 mm] in the jaws (at least 0.2000\" [5.080 mm])".to_string()
+        )
+    );
+    assert_eq!(
+        texts(&sheet_in(DisplayUnits::Millimetres, true)).1,
+        "Kurt: the stock sits only 2.540 mm [0.1000\"] in the jaws (at least 5.080 mm [0.2000\"])"
+    );
+    let one = sheet_in(DisplayUnits::Inches, false);
+    assert_eq!(texts(&one).1, "Kurt: the stock sits only 0.1000\" in the jaws (at least 0.2000\")");
+    assert_eq!(from_json(&to_json(&one).unwrap_or_default()).map(|s| s.dual_units), Ok(false));
+    let older = to_json(&inch).unwrap_or_default().replace("\"dual_units\": true,", "");
+    assert!(!older.contains("dual_units"));
+    assert_eq!(from_json(&older).map(|s| s.dual_units), Ok(true));
+}
+
+#[test]
 fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
     use solidcraft_cam_sheet::SheetFixture;
     let (mut setups, tools, paths, machines) = sample();
@@ -1099,6 +1215,7 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
         build(&SheetInput {
             generator: "t",
             display_units: DisplayUnits::Millimetres,
+            dual_units: false,
             job: &JobContext::default(),
             design: None,
             program: None,
@@ -1122,7 +1239,7 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
                     name: "6 in Kurt".into(),
                     jaws: Some("gripper".into()),
                     offset: Some("G55".into()),
-                    proshop: Some("https://millmold.adionsystems.com/procnc/fixtures/42".into()),
+                    proshop: Some("https://erp.example.com/procnc/fixtures/42".into()),
                 },
                 SheetFixture { id: "kurt-2".into(), name: "6 in Kurt".into(), jaws: None, offset: None, proshop: None },
             ],
@@ -1146,7 +1263,7 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
     assert_eq!(
         v["setups"][0]["workholding"],
         serde_json::json!([
-            {"id": "kurt", "name": "6 in Kurt", "jaws": "gripper", "offset": "G55", "proshop": "https://millmold.adionsystems.com/procnc/fixtures/42"},
+            {"id": "kurt", "name": "6 in Kurt", "jaws": "gripper", "offset": "G55", "proshop": "https://erp.example.com/procnc/fixtures/42"},
             {"id": "kurt-2", "name": "6 in Kurt"}
         ])
     );

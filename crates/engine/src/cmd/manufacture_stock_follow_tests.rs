@@ -1,5 +1,6 @@
 //! Stock given as an amount added to the part goes with the part; typed stock stays and is said.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 
@@ -47,7 +48,7 @@ fn stock_added_to_the_part_grows_with_it_in_one_undo_step() {
     let steps = s.undo.len();
     run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"length": 381.0}}));
     assert!(close(size(&s, 0), [15.25, 4.25, 1.15]), "the box follows: {:?}", size(&s, 0));
-    let across = 2.0 * (7.5f64.hypot(2.0) + 0.125);
+    let across = 2.0 * (7.5f64.det_hypot(2.0) + 0.125);
     assert!(close(size(&s, 1), [across, across, 1.0]), "so does the tube: {:?}", size(&s, 1));
     assert!(matches!(s.doc.manufacture.setups[1].stock, Stock::Tube { inner_radius, .. } if (inner_radius - 6.35).abs() < 1e-9), "with its bore");
     assert_eq!(s.undo.len(), steps + 1, "one step");

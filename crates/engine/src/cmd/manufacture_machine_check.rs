@@ -11,10 +11,10 @@
 //! checked" lines, never silent.
 
 use solidcraft_cam_post as cam_post;
-use solidcraft_cam_sheet::DisplayUnits;
-use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, check_posted};
+use solidcraft_cam_sheet::SheetUnits;
+use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcTime, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -27,6 +27,22 @@ pub(crate) struct MachineLines {
     pub(crate) unchecked: Vec<String>,
     /// The offset ranges and what the check rests on.
     pub(crate) notes: Vec<String>,
+    /// How long the programs take on the machine, one after the other. `None` with nothing
+    /// posted, no machine, a control whose programs are not read back (only Haas so far), or the
+    /// check stopped.
+    pub(crate) time: Option<NcTime>,
+}
+
+/// Names each section's operation in `time`. `posted` says which operations (by id) are in the
+/// program: one left out must not take the time of another of its name.
+pub(crate) fn name_operations(time: &mut NcTime, setup: &Setup, posted: &dyn Fn(&str) -> bool) {
+    let posted: Vec<(&str, String)> = setup
+        .operations
+        .iter()
+        .filter(|o| !o.suppressed && posted(&o.id))
+        .map(|o| (o.id.as_str(), cam_post::haas::operation_comment(&o.name)))
+        .collect();
+    time.name_operations(&posted);
 }
 
 /// The posted `programs` of `setup` checked on its machine, in `units`, asking `cancel` as the
@@ -35,9 +51,10 @@ pub(crate) fn check_programs(
     m: &Manufacture,
     setup: &Setup,
     programs: &[cam_post::Program],
-    units: DisplayUnits,
+    units: impl Into<SheetUnits>,
     cancel: &dyn Fn() -> bool,
 ) -> MachineLines {
+    let units = units.into();
     let mut out = MachineLines::default();
     if programs.is_empty() {
         return out;
@@ -74,10 +91,21 @@ pub(crate) fn check_programs(
         ));
     }
     let posted: Vec<_> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| (o.name.as_str(), o.compensation)).collect();
+    let timing = TimeOptions {
+        timing: solidcraft_cam_kinematics::timing(machine),
+        published_tool_change: solidcraft_cam_kinematics::published_tool_change(machine),
+        offsets: offsets.clone().unwrap_or_default(),
+        tool_lengths: tool_lengths(&m.tools).0,
+    };
     for p in programs {
         // A setup with one program names no program; a hand-loaded tool's own program is named.
         let of = if programs.len() > 1 { format!("O{}: ", p.number) } else { String::new() };
         let read = cam_post::haas::read_back_posted(&p.text, machine, &posted);
+        match (program_time(&read, machine, &timing, cancel), &mut out.time) {
+            (Some(t), Some(all)) => all.join(t),
+            (Some(t), all) => *all = Some(t),
+            (None, all) => *all = None,
+        }
         let report = match check_posted(&read, machine, &m.tools, &offsets, None, cancel) {
             Ok(r) => r,
             Err(e) => {
@@ -161,7 +189,7 @@ fn placed_offsets(setup: &Setup) -> Vec<(WorkOffset, Option<[f64; 3]>)> {
 /// whose typed place is not where its copy stands from the holding vise's (more than 0.001 in
 /// off, along the WCS axes, which the offsets share), said in words (Verify Vera on #639): the
 /// machine check takes the typed places, so the copies would be checked, and cut, off their stock.
-pub(crate) fn places_off_spacing(s: &crate::Session, setup: &Setup, units: DisplayUnits) -> Vec<String> {
+pub(crate) fn places_off_spacing(s: &crate::Session, setup: &Setup, units: SheetUnits) -> Vec<String> {
     let mut out = Vec::new();
     let su = solidcraft_doc::manufacture::setup_for_readers(&s.doc.manufacture.setups, setup);
     let Some(holder) = su.offset_place.as_ref().map(|p| p.at) else { return out };
@@ -203,7 +231,7 @@ fn not_checked_lines(of: &str, stretches: &[NotChecked], out: &mut Vec<String>) 
 
 /// A joint value as the shop reads it: a linear axis in `units`, a rotary in degrees (the check
 /// holds radians).
-fn axis_value(machine: &Machine, axis: char, value: f64, units: DisplayUnits) -> String {
+fn axis_value(machine: &Machine, axis: char, value: f64, units: SheetUnits) -> String {
     let rotary = machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.address == axis && a.kind == AxisKind::Rotary);
     if rotary { format!("{:.3}°", value.to_degrees()) } else { length_words(value, units) }
 }

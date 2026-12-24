@@ -77,7 +77,7 @@ struct Engraving<'m> {
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
-pub use crate::haas_read::{CYCLE_DELTA_Z_IN, read_back, read_back_posted, read_back_probed};
+pub use crate::haas_read::{CYCLE_DELTA_Z_IN, operation_comment, read_back, read_back_posted, read_back_probed};
 
 /// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
 /// Why `tp` is left out, as the warning says it: for a Manual NC stop or optional stop, also that
@@ -950,7 +950,7 @@ impl<'a> Haas<'a> {
                     Ok(Some(tool)) => tool,
                     // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
                     Ok(None) => {
-                        order.push(validate(tp).and_then(|()| break_check_tool(job.tools, tp)).map(|()| None));
+                        order.push(validate(tp).and_then(|()| break_check_tool(job.machine, job.tools, tp)).map(|()| None));
                         continue;
                     }
                     Err(PostLeftOut::NoMoves) => {
@@ -1685,6 +1685,13 @@ impl<'a> Haas<'a> {
                 // "Probe cycles cannot be used while co-ordinate rotation is in force"
                 // (H-2000-6222, as for P9843): the next operation turns again from #520.
                 self.rotation_off();
+                if solidcraft_cam_kinematics::tool_setter(self.job.machine).is_none() {
+                    let text = format!(
+                        "nothing says whether {} has a tool setter on its table: without one, take the tool break check out",
+                        self.job.machine.name
+                    );
+                    self.warnings.push(crate::PostWarning::about(operation, text));
+                }
                 // O9850 homes only Z and Y (H-2000-6223 p. 5-9): the table stays where the last
                 // operation left it, and a tilted table or part can be in the tool's way to the
                 // setter. Said, never moved on our own guess (Vera on #604).
@@ -3462,13 +3469,17 @@ pub(crate) fn refuse_control_comp(tp: &Toolpath) -> Result<(), String> {
     Ok(())
 }
 
-/// A tool break check's tool, as the job has it: why it is left out when it names none (no tool
+/// A tool break check's tool, as the job has it: why it is left out when the machine has no tool
+/// setter, or when it names none (no tool
 /// before it, plan "Manual NC finish"), one the job doesn't have, a probe (never sent to the
 /// tool setter) or a hand-loaded tool (the cycle's O9850 takes the tool from the changer,
 /// H-2000-6223 p. 5-9). Any other toolpath passes.
-pub(crate) fn break_check_tool(tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
+pub(crate) fn break_check_tool(machine: &Machine, tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
     for m in &tp.moves {
         if let MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } = &m.kind {
+            if solidcraft_cam_kinematics::tool_setter(machine) == Some(false) {
+                return Err(format!("the tool break check needs a tool setter on the table, and {} has none", machine.name));
+            }
             match tool {
                 None => return Err("the tool break check has no tool before it to check".into()),
                 Some(id) => match tools.iter().find(|t| &t.id == id) {

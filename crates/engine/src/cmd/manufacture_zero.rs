@@ -887,7 +887,7 @@ pub fn read(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Resu
     })
 }
 
-/// The finding that holds Post for a setup whose zero picks no longer give its stored zero
+/// The finding Post says in red for a setup whose zero picks no longer give its stored zero
 /// ([`check_setup`]), placed at the origin of the toolpath it joins; `None` while the
 /// picks hold or the setup has none. Generate adds it to every toolpath of the setup it hands
 /// out, and Post must ask again itself before it writes a program: a kept toolpath says nothing

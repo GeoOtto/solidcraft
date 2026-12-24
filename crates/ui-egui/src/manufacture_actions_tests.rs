@@ -23,6 +23,15 @@ fn a_checked_simulation_with_nothing_found_is_done() {
 }
 
 #[test]
+fn a_simulated_time_says_what_it_does_not_count() {
+    crate::i18n::install();
+    let leaves_out = ["speeding up and slowing down", "table turns"];
+    let o = simulated("setup-1", &json!({"cycle_time": 754.0, "checked": true, "issues": [], "warnings": [], "cycle_time_leaves_out": leaves_out}));
+    assert_eq!(o.tone, Tone::Done);
+    assert_eq!(o.notes, ["The time does not count: speeding up and slowing down, table turns."]);
+}
+
+#[test]
 fn an_unchecked_simulation_says_why_and_is_not_called_done() {
     crate::i18n::install();
     let o = simulated(
@@ -534,4 +543,14 @@ fn a_background_check_gives_way_to_a_toolpath_being_made() {
     h.app.manufacture_actions.check.asked = true;
     h.app.manufacture_actions.check.off = true;
     assert!(running(&mut h));
+}
+
+/// The Preferences switch for dimensions in both units reaches the setup sheet through Post, on
+/// from the start and off when it is turned off.
+#[test]
+fn post_is_told_the_both_units_switch() {
+    let mut h = crate::scenario::Harness::new();
+    assert_eq!(output_params(&h.app, "s"), json!({"setup": "s", "check_every_operation": false, "dual_units": true}));
+    h.app.preferences.dimension_dual_units = false;
+    assert_eq!(output_params(&h.app, "s")["dual_units"], json!(false));
 }

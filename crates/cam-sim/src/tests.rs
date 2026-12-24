@@ -822,6 +822,8 @@ fn three_axis_machine() -> Machine {
         proshop_resources: Vec::new(),
         tool_library: None,
         table: None,
+        tool_setter: None,
+        timing: Default::default(),
     }
 }
 
