@@ -2697,6 +2697,61 @@ fn each_place_of_a_4x_callout_has_its_sub_number() {
     assert_eq!(rows(&mut s)[0]["places_listed"].as_array().unwrap().len(), 4);
 }
 
+/// A size the match didn't find is measured off the faces a person picks and accepted as a real
+/// dimension: two flats, a hole and a flat, one round face (George, 2026-12-24).
+#[test]
+fn a_person_picks_the_faces_a_size_is_measured_between() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [18, 15, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    // None of them is on the model as printed; the second is inside once measured.
+    let dim = |n: u64, v: f64, tol: f64| json!({"number": n, "page": 1, "kind": "dimension", "value": v, "places": 1, "deviations": [tol, -tol], "lines": [format!("{v:.1}")]});
+    let params = json!({
+        "callouts": [dim(1, 90.0, 0.1), dim(2, 90.0, 80.0), dim(3, 95.0, 0.1), {"number": 4, "page": 1, "kind": "note", "lines": ["DEBURR ALL EDGES"]}],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99995"},
+        "print": {"file": "2-99995.pdf"},
+        "units": "mm",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    let (name, flat, wall) = {
+        let st = s.world_state().unwrap();
+        let b = &st.bodies[0];
+        let flat = |n: [f64; 3]| {
+            (0..b.body.face_count())
+                .find(|k| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) if { let v: solidcraft_kernel::api::record::Vec3 = normal.into(); (v.x - n[0]).abs() + (v.y - n[1]).abs() + (v.z - n[2]).abs() < 1e-9 }))
+                .unwrap()
+        };
+        let wall = (0..b.body.face_count())
+            .find(|k| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Cylinder { .. })))
+            .unwrap();
+        (b.name.clone(), [flat([-1.0, 0.0, 0.0]), flat([1.0, 0.0, 0.0]), flat([0.0, 1.0, 0.0])], wall)
+    };
+    let pick = |faces: &[usize]| faces.iter().map(|k| json!({"body": name, "index": k})).collect::<Vec<_>>();
+    let measure =
+        |s: &mut Session, row: u64, faces: &[usize]| s.execute("print.measure_faces", &json!({"plane": plane, "row": row, "faces": pick(faces)}));
+    let near = |v: &Value, want: f64| (v["model_mm"].as_f64().unwrap() - want).abs() < 1e-6;
+    let across = measure(&mut s, 1, &[flat[0], flat[1]]).unwrap();
+    assert!(near(&across, 60.0) && across["what"] == "distance" && across["status"] == "outside" && across["makes_dimension"] == true, "{across}");
+    let note = s.doc.manufacture.prints[0].rows[0].note.unwrap();
+    let text = &s.doc.notes.iter().find(|n| n.id == note).unwrap().text;
+    assert!(!text.contains("not found") && text.ends_with("(not OK'd)"), "{text}");
+    let hole = measure(&mut s, 2, &[wall, flat[0]]).unwrap();
+    assert!(near(&hole, 18.0) && hole["what"] == "hole_to_face" && hole["status"] == "matched", "{hole}");
+    let round = measure(&mut s, 3, &[wall]).unwrap();
+    assert!(near(&round, 10.0) && round["what"] == "diameter", "{round}");
+    // What can't be measured says why, and changes nothing.
+    for (row, faces, why) in [(1, vec![flat[0], flat[2]], "not parallel"), (1, vec![flat[0]], "one flat face"), (4, vec![flat[0], flat[1]], "a note")]
+    {
+        let e = measure(&mut s, row, &faces).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    }
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
+    assert!(done["accepted"][0]["kept_as_note"].is_null() && near(&done["accepted"][0], 18.0), "{done}");
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1, "outside_ok": true}]}));
+    assert!(done["accepted"][0]["kept_as_note"].is_null() && near(&done["accepted"][0], 60.0), "{done}");
+}
+
 /// The list says which rows were looked for on the model and which never are, and how many places
 /// the print calls out and the model has (George, 2026-12-24).
 #[test]

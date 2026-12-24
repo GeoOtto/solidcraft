@@ -399,7 +399,7 @@ pub(super) fn same_ring(a: &Ring, b: &Ring) -> bool {
 /// A chamfer face as measured.
 pub(super) struct Chamfer {
     /// Each leg (mm) with the face's angle to the face it is measured along (degrees).
-    legs: [(f64, f64); 2],
+    pub(super) legs: [(f64, f64); 2],
     /// A point on it, on one of its long edges.
     pub(super) at: [f64; 3],
     /// A round one's two edges.

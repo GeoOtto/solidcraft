@@ -381,6 +381,35 @@ pub struct PrintFaceListed {
     pub index: usize,
 }
 
+/// `print.measure_faces`: a row's size taken off the faces a person picks.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintMeasureFacesParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The balloon number.
+    pub row: u32,
+    /// The two faces it is measured between, or the one round or chamfer face it is the size of.
+    pub faces: Vec<PrintFacePick>,
+}
+
+/// What `print.measure_faces` found.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintMeasuredFaces {
+    pub number: u32,
+    /// `distance`, `hole_to_face`, `hole_spacing`, `diameter`, `radius`, `angle` or `chamfer`.
+    pub what: String,
+    /// The model's size, mm (degrees for an angle), and the print's.
+    pub model_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_mm: Option<f64>,
+    /// `matched` (inside the print's limits, or it gives none) or `outside`.
+    pub status: String,
+    /// Whether accepting it makes a dimension, else its OK'd note.
+    pub makes_dimension: bool,
+}
+
 /// One place of a callout that covers several.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PrintPlaceListed {
