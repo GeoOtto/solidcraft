@@ -1293,10 +1293,12 @@ fn the_feed_when_not_cutting_can_be_typed() {
     assert_eq!((form.free_feed.as_str(), form.free_feed_typed), ("123", true));
     type_over(&mut frame, &mut form, feed, false, "");
     assert_eq!(form.free_feed, "", "empty while the cursor is in it");
-    let at = ctx.memory(|m| m.focused()).unwrap();
-    ctx.memory_mut(|m| m.surrender_focus(at));
+    // On to the next box, which then has the cursor.
+    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(&mut form, vec![tab(true), tab(false)]);
     frame(&mut form, vec![]);
     frame(&mut form, vec![]);
+    assert!(ctx.memory(|m| m.focused()).is_some());
     assert_eq!((form.free_feed.as_str(), form.free_feed_typed), (worked_out.as_str(), false));
 }
 
@@ -1350,10 +1352,12 @@ fn a_cusp_height_or_its_step_can_be_typed_in_every_finishing_form() {
         }
         type_over(&mut frame, &mut form, pair, true, "");
         assert_eq!(pair(&mut form).1, "", "{choice:?}: empty while the cursor is in it");
-        let at = ctx.memory(|m| m.focused()).unwrap();
-        ctx.memory_mut(|m| m.surrender_focus(at));
+        // On to the next box, which then has the cursor.
+        let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut form, vec![tab(true), tab(false)]);
         frame(&mut form, vec![]);
         frame(&mut form, vec![]);
+        assert!(ctx.memory(|m| m.focused()).is_some());
         let (at, cusp) = pair(&mut form);
         assert!((inches(cusp) - height(inches(at))).abs() < 1e-6, "{choice:?}: {cusp} for a {at} step once left");
     }
@@ -3404,6 +3408,167 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
             }
         }
         assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+    }
+}
+
+/// The wheel turned far enough to reach any form's end.
+fn wheel_down() -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// With the form scrolled to its end on a small screen, the rows slid down one when the line over
+/// Save went away after a typed value, so the next value went in the box above (2026-12-23: 1.5 in
+/// typed into Stepdown). Nothing moves while a value is typed or its toolpath is made, with More
+/// open, the shop's defaults read and a contour deeper than the flutes.
+#[test]
+fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(8.0);
+    std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools = vec![serde_json::from_value(short).unwrap()];
+    open(&mut app);
+    let p = program(&mut app);
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut moved = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        // The tall screen shows every box; the small one scrolls as the cursor goes down the form.
+        // How it scrolls is the same for every form, so two are enough there.
+        let small = matches!(kind, StrategyChoice::Adaptive3d | StrategyChoice::Contour).then_some(420.0);
+        for height in std::iter::once(3000.0).chain(small) {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, height));
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let mut frame = |app: &mut SolveApp, generating: bool, events: Vec<egui::Event>| {
+                time += 0.5;
+                app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+            };
+            frame(&mut app, false, vec![]);
+            if height > 1000.0 {
+                let nodes = frame(&mut app, false, vec![]);
+                let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+                let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+                let button =
+                    |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                frame(&mut app, false, vec![egui::Event::PointerMoved(pos), button(true)]);
+                frame(&mut app, false, vec![button(false), egui::Event::PointerGone]);
+                (0..4).for_each(|_| drop(frame(&mut app, false, vec![])));
+            }
+            let mut boxes: Vec<egui::Id> = Vec::new();
+            let mut at_end = 0;
+            for _ in 0..120 {
+                frame(&mut app, true, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
+                (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                let Some(at) = ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some()) else { continue };
+                if boxes.contains(&at) {
+                    break;
+                }
+                boxes.push(at);
+                if height < 1000.0 {
+                    // Typing in a box half out of sight brings it into view, as it should.
+                    frame(&mut app, true, vec![egui::Event::Text("1".into())]);
+                    (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    // Then to the form's very end, as far as the box stays in sight.
+                    frame(&mut app, true, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+                    (0..12).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    if ctx.read_response(at).is_none_or(|r| r.rect.top() < 40.0) {
+                        continue;
+                    }
+                    at_end += 1;
+                }
+                let places = || boxes.iter().filter_map(|id| Some((*id, ctx.read_response(*id)?.rect.top()))).collect::<Vec<_>>();
+                let before = places();
+                for (step, generating, typed) in [("typed", true, "1"), ("nothing to say", false, ""), ("made again", true, "")] {
+                    let events = if typed.is_empty() { vec![] } else { vec![egui::Event::Text(typed.into())] };
+                    frame(&mut app, generating, events);
+                    (0..3).for_each(|_| drop(frame(&mut app, generating, vec![])));
+                    let now = places();
+                    let slid =
+                        |(id, was): &(egui::Id, f32)| now.iter().find(|n| n.0 == *id).map(|n| (*was, n.1)).filter(|(a, b)| (a - b).abs() > 0.5);
+                    if let Some((was, is)) = before.iter().find_map(slid) {
+                        moved.push(format!("{kind:?}, {height} high, box {}, {step}: {was} to {is}", boxes.len()));
+                    }
+                }
+            }
+            assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+            assert!(height > 1000.0 || at_end > 0, "{kind:?} has boxes in sight at its end");
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
+
+/// All the forms scroll in one place: after a long one is left scrolled to its end, the next one
+/// opens at its top, where it is with nothing opened before it.
+#[test]
+fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
+    use crate::manufacture_window::{form_content, open};
+    let (mut app, _) = job();
+    open(&mut app);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 420.0));
+    // The top of the open form's highest box, after `events`.
+    let first = |app: &mut SolveApp, ctx: &egui::Context, events: Vec<egui::Event>| {
+        let mut events = Some(events);
+        let mut nodes = Vec::new();
+        for _ in 0..20 {
+            let time = Some(ctx.input(|i| i.time) + 0.5);
+            let input = egui::RawInput { screen_rect: Some(screen), time, events: events.take().unwrap_or_default(), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+        }
+        let boxes = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput);
+        boxes.filter_map(|(_, n)| n.bounds()).map(|b| b.y0).fold(f64::INFINITY, f64::min)
+    };
+    let new = || {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx
+    };
+    for command in ["cam.setup.create", "cam.operation.probe", "cam.operation.drill", "cam.operation.contour"] {
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let alone = first(&mut app, &new(), vec![]);
+        assert!((0.0..420.0).contains(&alone), "{command}: {alone}");
+        let ctx = new();
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start("cam.operation.pocket");
+        let long = first(&mut app, &ctx, vec![]);
+        let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+        assert!(end < long, "scrolled: {long} to {end}");
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let after = first(&mut app, &ctx, vec![]);
+        assert!((after - alone).abs() < 0.5, "{command} opened at {after}, not {alone}");
+    }
+    // The same kind twice, the first one closed with the panel's X or replaced while open: the
+    // form is not drawn in between.
+    for command in ["cam.setup.create", "cam.operation.adaptive3d", "cam.operation.contour"] {
+        for close in [true, false] {
+            let ctx = new();
+            app.start(command);
+            let top = first(&mut app, &ctx, vec![]);
+            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+            assert!(end < top, "{command} scrolled: {top} to {end}");
+            if close {
+                crate::manufacture_window::close_form(&mut app);
+            }
+            app.start(command);
+            let again = first(&mut app, &ctx, vec![]);
+            assert!((again - top).abs() < 0.5, "{command} opened again at {again}, not {top} (closed: {close})");
+        }
     }
 }
 

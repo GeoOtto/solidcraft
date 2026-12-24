@@ -99,6 +99,8 @@ pub struct ManufactureWindow {
     pub(crate) sweep: Option<Sweep>,
     /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
     pub folded: Vec<String>,
+    /// Whether `form` was opened since it was last drawn: it then starts at its top.
+    opened: bool,
 }
 
 /// A drag over the tree that picks every operation it crosses.
@@ -121,6 +123,7 @@ impl ManufactureWindow {
     fn open_form(&mut self, form: Form) {
         self.error = None;
         self.form = Some(form);
+        self.opened = true;
     }
 }
 
@@ -152,6 +155,7 @@ pub fn open(app: &mut SolveApp) {
         feed_colours: false,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
@@ -855,8 +859,12 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut run: Option<(&'static str, Value)> = None;
     let error = w.error.clone();
     // How far an operation's toolpath has got, why it could not be made, or what to check on it.
-    let checks = matches!(w.form, Some(Form::Operation(_))).then(|| w.live.checks(&app.session.doc)).flatten();
-    let stop = with_pinned_checks(ui, "cam_form", error.as_deref().map(shop_error), checks.as_ref(), |ui| {
+    // Between a typed value and its toolpath there is nothing to say, and the line keeps its room:
+    // the form's rows moved under the pointer as it came and went (2026-12-23).
+    let checks = matches!(w.form, Some(Form::Operation(_))).then(|| w.live.checks(&app.session.doc).unwrap_or_default());
+    // Every form scrolls in the same place: another one opens at its top, not where the last was left.
+    let top = std::mem::take(&mut w.opened);
+    let stop = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // A box keeps the cursor and what is typed in it until the person leaves it, whatever
         // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
         ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
@@ -1187,7 +1195,10 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
         }
         RowAction::EditOperation(id) => {
             w.error = None;
-            w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
+            match crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id) {
+                Some(f) => w.open_form(Form::Operation(Box::new(f))),
+                None => w.form = None,
+            }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
@@ -1782,10 +1793,11 @@ fn footer_id() -> egui::Id {
 /// `error` is why the last Save was refused. It shows in the same strip, over the buttons, so it
 /// is in view wherever the form is scrolled to.
 pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
-    with_pinned_checks(ui, salt, error, None, add);
+    with_pinned_checks(ui, salt, false, error, None, add);
 }
 
-/// What a form's bottom strip says over its buttons, on one line.
+/// What a form's bottom strip says over its buttons, on one line; the line keeps its room while
+/// there is nothing to say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Checks {
     pub line: String,
@@ -1799,10 +1811,11 @@ pub(crate) struct Checks {
 
 /// [`with_pinned_buttons`] with `checks` on one line over the buttons. The things to check open
 /// from it in a list that scrolls, so a long one never pushes the form away or locks it (George,
-/// 2026-12-22). Returns whether Stop was pressed.
+/// 2026-12-22). `top` starts it at its top. Returns whether Stop was pressed.
 pub(crate) fn with_pinned_checks(
     ui: &mut egui::Ui,
     salt: &str,
+    top: bool,
     error: Option<&str>,
     checks: Option<&Checks>,
     add: impl FnOnce(&mut egui::Ui),
@@ -1831,7 +1844,20 @@ pub(crate) fn with_pinned_checks(
     let list_top = line_top - list;
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), list_top - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
-    egui::ScrollArea::vertical().id_salt(salt).max_height((full.height() - height).max(0.0)).auto_shrink([false, false]).show(ui, add);
+    let mut rows = egui::ScrollArea::vertical().id_salt(salt).max_height((strip.top() - full.top()).max(0.0)).auto_shrink([false, false]);
+    if top {
+        rows = rows.vertical_scroll_offset(0.0);
+    }
+    rows.show_viewport(ui, |ui, seen| {
+        add(ui);
+        // Scrolled to its end, a form that gets shorter keeps its rows where they are, with room
+        // under the last one until the person scrolls up: they slid under the pointer otherwise.
+        // A few rows at most, so what is left is never out of sight.
+        let gone = (seen.bottom() - ui.min_rect().height()).min(ui_kit::row_height() * 4.0).min(seen.height() / 2.0);
+        if gone > 0.0 {
+            ui.allocate_exact_size(egui::vec2(0.0, (gone - ui.spacing().item_spacing.y).max(0.0)), egui::Sense::hover());
+        }
+    });
     ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
     ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
     if let Some(e) = error {
@@ -1864,6 +1890,9 @@ pub(crate) fn with_pinned_checks(
 /// The one line of [`Checks`] in `at`, with Show, Hide or Stop at its end. True when Stop was pressed.
 fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks, open: bool, open_id: egui::Id) -> bool {
     let mut stop = false;
+    if c.line.is_empty() {
+        return stop;
+    }
     ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
         if c.busy {
             let button = ui_kit::button(ui, tr!("ui.cam.stop_generate"), ui_kit::Button::Enabled(true));

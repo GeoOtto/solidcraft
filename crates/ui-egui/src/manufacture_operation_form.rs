@@ -4544,7 +4544,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         s if s.has_passes() => tr!("ui.cam_op_section_depths"),
         _ => tr!("ui.cam_op_section_size"),
     };
-    layout::section(ui, how);
+    // What the boxes follow is on the heading's hover.
+    let follows = if form.strategy.has_passes() { layout::follows(doc, form) } else { String::new() };
+    layout::section_with_tip(ui, how, &follows);
     draw_strategy(app, ui, &p, form);
     if form.strategy.has_passes() {
         let depths = layout::beside_picture(ui, form, doc, |ui, form, hot| draw_depths(doc, &p, ui, form, hot));
@@ -4552,7 +4554,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = depths;
         }
         draw_contour_passes(doc, ui, form);
-        layout::follow_line(doc, ui, form);
     }
 
     form.follow_groups(doc);
@@ -4577,7 +4578,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     }
 
     let more = ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
-        ui_kit::status_line(ui, tr!("ui.cam_op_tip_more"), ui_kit::StatusTone::Dim);
         if !orientation_here && let Some(p) = orientation_rows(ui, form) {
             press = p;
         }
@@ -4594,7 +4594,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             });
         }
         if form.strategy.has_passes() {
-            ui_kit::status_line(ui, tr!("ui.cam_op_heights_note"), ui_kit::StatusTone::Dim);
             tip(ui, tr!("ui.cam_op_tip_clearance"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance));
             tip(ui, tr!("ui.cam_op_tip_retract"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract));
             tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp));
@@ -4626,7 +4625,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
     });
     if more.is_none() {
-        ui_kit::status_line(ui, &layout::more_line(form), ui_kit::StatusTone::Dim);
+        let line = layout::more_line(form);
+        if !line.is_empty() {
+            ui_kit::status_line(ui, &line, ui_kit::StatusTone::Dim);
+        }
     }
     press
 }
@@ -5113,31 +5115,37 @@ pub(crate) fn off_shop(doc: &Document, form: &OperationForm) -> Vec<(Rare, Strin
     off
 }
 
-/// The "not the shop default" note under `rare`'s row, when it is off.
+/// The "not the shop default" note under `rare`'s row, when it is off. The row keeps its room
+/// when it is not, so typing a value never moves the rows under it.
 fn shop_note(ui: &mut egui::Ui, off: &[(Rare, String)], rare: Rare) {
-    if let Some((_, shop)) = off.iter().find(|(r, _)| *r == rare) {
-        ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
+    match off.iter().find(|(r, _)| *r == rare) {
+        Some((_, shop)) => {
+            ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
+        }
+        None => note_room(ui),
     }
+}
+
+/// The room of a one-line note there is nothing to say in now.
+fn note_room(ui: &mut egui::Ui) {
+    let font = egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label);
+    let tall = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    ui.allocate_exact_size(egui::vec2(0.0, tall), egui::Sense::hover());
 }
 
 /// The rarely changed rows of the strategy, in the More fold, each with a "not the shop default"
 /// note when it differs.
 fn rare_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {
-    let note = |ui: &mut egui::Ui, rare: Rare| {
-        if let Some((_, shop)) = off.iter().find(|(r, _)| *r == rare) {
-            ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
-        }
-    };
     match form.strategy {
         StrategyChoice::Chamfer => {
             tip(ui, tr!("ui.cam_op_tip_tip_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset));
-            note(ui, Rare::TipOffset);
+            shop_note(ui, off, Rare::TipOffset);
         }
         StrategyChoice::Drill => match CYCLES.get(form.cycle).copied() {
             Some("peck" | "chip_break") => {}
             Some("tap") => {
                 tip(ui, tr!("ui.cam_op_tip_rigid"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid));
-                note(ui, Rare::RigidTap);
+                shop_note(ui, off, Rare::RigidTap);
             }
             // The dwell is with the speeds.
             _ => {}
@@ -5148,9 +5156,9 @@ fn rare_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Oper
                 ui_kit::hint_row_positive(ui, tr!("ui.cam_op_bore_pitch"), &mut form.bore_pitch, &pitch_hint)
             });
             tip(ui, tr!("ui.cam_op_tip_bore_finish"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_bore_finish"), &mut form.bore_finish, ""));
-            note(ui, Rare::BoreFinish);
+            shop_note(ui, off, Rare::BoreFinish);
             tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass));
-            note(ui, Rare::SpringPass);
+            shop_note(ui, off, Rare::SpringPass);
         }
         _ => {}
     }
@@ -5194,20 +5202,24 @@ pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spac
             *spacing = length_input::shown(doc, s);
         }
     };
-    // Emptied and left: it shows what the spacing leaves again.
-    if *typed && cusp.trim().is_empty() && ui.ctx().memory(|m| m.focused().is_none()) {
-        *typed = false;
-    }
+    let left_by = |spacing: &str| {
+        let height = read(spacing).and_then(|s| solidcraft_cam_library::cusp::height(rho, s));
+        height.map(|h| length_input::shown(doc, h)).unwrap_or_default()
+    };
     if *typed {
         lead(cusp, spacing);
     } else {
-        *cusp = read(spacing).and_then(|s| solidcraft_cam_library::cusp::height(rho, s)).map(|h| length_input::shown(doc, h)).unwrap_or_default();
+        *cusp = left_by(spacing);
     }
     let before = cusp.clone();
-    tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp));
+    let typing = crate::manufacture_page::typed_in(ui, |ui| tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)));
     if *cusp != before {
         *typed = true;
         lead(cusp, spacing);
+    } else if *typed && !typing && cusp.trim().is_empty() {
+        // Emptied and left: it shows what the spacing leaves again.
+        *typed = false;
+        *cusp = left_by(spacing);
     }
 }
 
@@ -5262,9 +5274,10 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         // Typed from the first key on, or the next frame puts the worked out feed back over it.
         // Emptied, it stays empty while the cursor is in it, then gives the worked out one.
         let before = form.free_feed.clone();
-        let entered = tip(ui, help, |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_free_feed_unit", unit = &unit), &mut form.free_feed));
+        let label = tr!("ui.cam_op_free_feed_unit", unit = &unit);
+        let typing = crate::manufacture_page::typed_in(ui, |ui| tip(ui, help, |ui| ui_kit::expr_row(ui, &label, &mut form.free_feed)));
         form.free_feed_typed |= form.free_feed != before;
-        if form.free_feed.trim().is_empty() && (entered || ui.memory(|m| m.focused().is_none())) {
+        if form.free_feed.trim().is_empty() && !typing {
             form.free_feed_typed = false;
         }
     }
