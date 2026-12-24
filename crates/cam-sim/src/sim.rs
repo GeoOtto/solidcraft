@@ -1525,6 +1525,10 @@ impl PartPlan {
             *cells += 1;
             let need = rim - inward + travel.along.hypot(travel.across);
             let clear = rim > inward && matches!(obstacle.signed_distance_over(frame.tip + frame.axis * hc, need), Ok(d) if d > need);
+            // (A stretch along a slope the ball is on: the cylinders would only say no as well.)
+            if !clear && !travel.none() {
+                return false;
+            }
             if clear && hc < top {
                 let above = reach(inward);
                 match self.cylinders_miss(obstacle, frame, travel, hc, top, &above, cells) {
@@ -1688,13 +1692,13 @@ impl PartPlan {
             // out is not taken as wide as the step: a holder's flange passing .037 in over the
             // part's top was measured point by point along a whole level.
             // (A hair past each, so rounding does not take the wide one in again.)
+            if hi - up <= lo + up {
+                return false;
+            }
             let mut ends: Vec<f64> = pieces.iter().flat_map(|p| [p.0 - up - 1e-7, p.1 + up + 1e-7]).filter(|&h| h > lo + up && h < hi - up).collect();
             ends.extend([lo + up, hi - up]);
             ends.sort_by(f64::total_cmp);
             let mut bands: Vec<(f64, f64, u32)> = ends.windows(2).filter_map(|w| Some((*w.first()?, *w.last()?, 0))).filter(|w| w.0 < w.1).collect();
-            if bands.is_empty() {
-                return false;
-            }
             while let Some((a, b, depth)) = bands.pop() {
                 let r = widest(a, b);
                 // A point within `inward` of the axis moved toward it may cross it: only a
@@ -1812,6 +1816,8 @@ impl PartPlan {
         let grown = radial.abs().max(axial.abs());
         let mut found = Found::default();
         let mut posed = 0usize;
+        let mut ahead = [Ahead { next: 0, ask: STRETCH_FIRST, wait: STRETCH_LEAST }; PARTS.len()];
+        let mut done = 0usize;
         for &(k, first, last) in poses {
             let Some((span, n)) = self.spans.get(k) else { continue };
             let n = *n;
@@ -1822,7 +1828,12 @@ impl PartPlan {
                 (Some(o), Some((foot, length, radius))) if matches!(o.misses_cylinder(foot, Vec3::Z, 0.0, length, radius), Some(Ok(true)))
             );
             let last = last.min(n);
-            let mut ahead = [Ahead { next: first, ask: STRETCH_FIRST, wait: STRETCH_LEAST }; PARTS.len()];
+            // What was looked at by itself goes on being so into the next move: a finishing pass is
+            // all short moves with the tool on the part.
+            for a in &mut ahead {
+                a.next = first + if a.ask == 0 { a.next.saturating_sub(done) } else { 0 };
+            }
+            done = last + 1;
             for i in first..=last {
                 if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
                     found.cancelled = true;
