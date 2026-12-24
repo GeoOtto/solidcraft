@@ -684,6 +684,27 @@ fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
     assert!(face.unknown.contains(&'X') && face.unknown.contains(&'Y'), "{face:?}");
 }
 
+#[test]
+fn cutter_comp_down_a_helix_reads_back_to_the_moves() {
+    let mut tp = path("Contour", "em", 5000.0, super::comped_bore(true, true));
+    let text = super::post_comp(solidcraft_cam_model::Compensation::Wear, tp.clone(), &vf2(), crate::PostOptions::default()).unwrap();
+    // The program names the operation, not its id.
+    tp.operation = "Contour name".into();
+    let posted = |text: &str| crate::haas::read_back_posted(text, &vf2(), &[("Contour name", solidcraft_cam_model::Compensation::Wear)]);
+    let r = posted(&text);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    round_trip(&r, &tp);
+    // The arcs go down as the toolpath's do.
+    let depths: Vec<Option<f64>> = r.motions.iter().filter(|m| matches!(m.kind, NcMotionKind::Arc { .. })).map(|m| m.target.z).collect();
+    assert_eq!(depths.len(), 4);
+    for (z, inch) in depths.into_iter().zip([-0.05, -0.1, -0.1, -0.1]) {
+        assert!((z.unwrap() - inch * IN).abs() < WORD);
+    }
+    // G41 with no D names no offset: unread.
+    let bare = text.replace(" D1", "");
+    assert!(posted(&bare).findings.iter().any(|f| matches!(f, NcFinding::Unread { why, .. } if why.contains("no D word"))));
+}
+
 /// Angle plan step 6: the post's `G10 L2 P1 G91 C#520` after its check (and `C-#520` taking it
 /// back off) reads as a named NotFollowed (the moves keep C as written), `G91` stays in force until the post's `G90`, and
 /// the face after it reads back. A G10 with no check before it, or setting more than C, is

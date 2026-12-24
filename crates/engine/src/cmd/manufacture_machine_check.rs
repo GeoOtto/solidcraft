@@ -79,7 +79,7 @@ pub(crate) fn check_programs(
             length_words(p.at[2], units)
         ));
     }
-    let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
+    let posted: Vec<_> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| (o.name.as_str(), o.compensation)).collect();
     let timing = TimeOptions {
         timing: solidcraft_cam_kinematics::timing(machine),
         published_tool_change: solidcraft_cam_kinematics::published_tool_change(machine),
@@ -89,7 +89,7 @@ pub(crate) fn check_programs(
     for p in programs {
         // A setup with one program names no program; a hand-loaded tool's own program is named.
         let of = if programs.len() > 1 { format!("O{}: ", p.number) } else { String::new() };
-        let read = cam_post::haas::read_back(&p.text, machine, &names);
+        let read = cam_post::haas::read_back_posted(&p.text, machine, &posted);
         match (program_time(&read, machine, &timing, cancel), &mut out.time) {
             (Some(t), Some(all)) => all.join(t),
             (Some(t), all) => *all = Some(t),

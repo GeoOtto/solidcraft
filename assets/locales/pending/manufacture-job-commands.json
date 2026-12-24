@@ -29,7 +29,8 @@
     "manufacture.job.search_failed": "The search of the jobs folder stopped. Try again.",
     "manufacture.job.searching": "Looking in the jobs folder…",
     "manufacture.job.several": "That part number is in more than one customer's folder. Pick one:",
-    "manufacture.job.work_order_hover": "Opens the Work Order page at {host}"
+    "manufacture.job.work_order_hover": "Opens the Work Order page at {host}",
+    "ui.heading_job": "JOB"
   },
   "ar": {
     "cmd.cam.job.find_part": "فتح مهمة",
@@ -61,7 +62,8 @@
     "manufacture.job.search_failed": "توقف البحث في مجلد المهام. حاول مرة أخرى.",
     "manufacture.job.searching": "جارٍ البحث في مجلد المهام…",
     "manufacture.job.several": "رقم القطعة هذا موجود في مجلدات أكثر من عميل. اختر واحدًا:",
-    "manufacture.job.work_order_hover": "يفتح صفحة أمر العمل على {host}"
+    "manufacture.job.work_order_hover": "يفتح صفحة أمر العمل على {host}",
+    "ui.heading_job": "المهمة"
   },
   "he": {
     "cmd.cam.job.find_part": "פתיחת עבודה",
@@ -93,7 +95,8 @@
     "manufacture.job.search_failed": "החיפוש בתיקיית העבודות נעצר. נסו שוב.",
     "manufacture.job.searching": "מחפש בתיקיית העבודות…",
     "manufacture.job.several": "מספר החלק הזה נמצא בתיקיות של יותר מלקוח אחד. בחרו אחת:",
-    "manufacture.job.work_order_hover": "פותח את דף הזמנת העבודה ב-{host}"
+    "manufacture.job.work_order_hover": "פותח את דף הזמנת העבודה ב-{host}",
+    "ui.heading_job": "עבודה"
   },
   "ja": {
     "cmd.cam.job.find_part": "ジョブを開く",
@@ -125,7 +128,8 @@
     "manufacture.job.search_failed": "ジョブフォルダーの検索が停止しました。もう一度お試しください。",
     "manufacture.job.searching": "ジョブフォルダーを検索しています…",
     "manufacture.job.several": "この部品番号は複数の顧客のフォルダーにあります。1 つ選んでください:",
-    "manufacture.job.work_order_hover": "{host} の作業指示書のページを開きます"
+    "manufacture.job.work_order_hover": "{host} の作業指示書のページを開きます",
+    "ui.heading_job": "ジョブ"
   },
   "vi": {
     "cmd.cam.job.find_part": "Mở công việc",
@@ -157,7 +161,8 @@
     "manufacture.job.search_failed": "Việc tìm trong thư mục công việc đã dừng. Hãy thử lại.",
     "manufacture.job.searching": "Đang tìm trong thư mục công việc…",
     "manufacture.job.several": "Số chi tiết này có trong thư mục của nhiều khách hàng. Hãy chọn một:",
-    "manufacture.job.work_order_hover": "Mở trang lệnh sản xuất tại {host}"
+    "manufacture.job.work_order_hover": "Mở trang lệnh sản xuất tại {host}",
+    "ui.heading_job": "CÔNG VIỆC"
   },
   "zh": {
     "cmd.cam.job.find_part": "打开作业",
@@ -189,6 +194,7 @@
     "manufacture.job.search_failed": "对作业文件夹的搜索已停止。请重试。",
     "manufacture.job.searching": "正在作业文件夹中查找…",
     "manufacture.job.several": "该零件号出现在多个客户的文件夹中。请选择一个：",
-    "manufacture.job.work_order_hover": "在 {host} 打开工单页面"
+    "manufacture.job.work_order_hover": "在 {host} 打开工单页面",
+    "ui.heading_job": "作业"
   }
 }
