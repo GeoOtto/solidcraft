@@ -44,8 +44,9 @@ pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, FeedsSource, HeavyBite,
     HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel,
-    LockedToolpath, MAX_TABS, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole,
-    TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,
+    LockedToolpath, MAX_TABS, MOST_FREE_FEED, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup,
+    SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,
+    worked_out_free_feed,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
@@ -60,8 +61,8 @@ pub use toolpath::{
     comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, note_text,
 };
 pub use zero::{
-    BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION, ZERO_SQUARE_ENOUGH,
-    ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve, on_axes,
+    BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION,
+    ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve, on_axes,
 };
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.

@@ -59,6 +59,7 @@ fn passes() -> Passes {
 fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
     Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id: id.into(),
         name: name.into(),

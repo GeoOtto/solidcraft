@@ -7,12 +7,19 @@
 //! Preferences. Of the prints there the one
 //! for the job's revision is taken, else the newest revision, else the only PDF; when that does
 //! not settle it the choices are listed for a person. Nothing is read, written or copied here.
+//!
+//! A folder on the server that doesn't answer is not a folder without the print: it is counted in
+//! `unread` and named in `why`, never passed over (a print there "was not found" one minute and
+//! was found the next, 2026-12-24). The customer folders are looked in several at a time: one after
+//! another, a share answering in 50 ms took seconds.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
 use super::CommandSpec;
+use super::print_progress::{self, PRINT_STOPPED, PrintStep};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFindParams, PrintFound};
 use crate::schema::{TypedContract, output_schema_for};
@@ -26,6 +33,12 @@ const APPROVED: &str = "Approved_Prints";
 const MAX_CUSTOMERS: usize = 5_000;
 const MAX_PRINTS: usize = 200;
 const MAX_UP: usize = 3;
+/// Customer folders looked in at the same time: the wait is the share's, not this computer's.
+const LOOKERS: usize = 8;
+/// Most of them at once over every search: a Stop can't call back one that waits on a dead share,
+/// so searching again and again would otherwise leave more and more waiting.
+const MOST_LOOKERS: usize = 16;
+static LOOKING: AtomicUsize = AtomicUsize::new(0);
 /// Longest part number, revision or folder taken.
 const MAX_TEXT: usize = 1024;
 
@@ -38,7 +51,8 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Find Approved Pri
     .params(
         "part? (default: the job's part number, else the part folder the design is saved in), revision? (default: the job's), \
          customers_folder? (the shop's, from Preferences; none: only the job's and the design's folders are looked in) → path? (the print to read), how? (revision|newest|only), part?, \
-         revision?, folder? (its Approved_Prints folder), choices: [paths] (when a person must pick), why? (when none was found). \
+         revision?, folder? (its Approved_Prints folder), choices: [paths] (when a person must pick), why? (when none was found, or a newer one may have been missed), \
+         unread: [folders that didn't answer or can't be opened, so a print in them would not have been seen]. \
          Finds the part's approved print where ProShop keeps it; reads and changes nothing.",
     )];
 
@@ -96,6 +110,151 @@ fn clean(t: Option<&str>) -> Option<String> {
     t.map(str::trim).filter(|t| !t.is_empty() && t.len() <= MAX_TEXT && !t.chars().any(char::is_control)).map(str::to_owned)
 }
 
+/// Whether an error says there is nothing there, rather than that the folder couldn't be asked.
+fn is_missing(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    // Windows calls a server that went away "not found" too: bad network path (53), name deleted
+    // (64), bad network name (67), network unreachable (1231).
+    let server_gone = cfg!(windows) && matches!(e.raw_os_error(), Some(53 | 64 | 67 | 1231));
+    !server_gone && matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename)
+}
+
+/// A folder a print could be in that couldn't be looked in: it didn't answer, or (`closed`) this
+/// login may not open it, which asking again won't change.
+struct Unread {
+    path: PathBuf,
+    closed: bool,
+}
+
+impl Unread {
+    fn new(path: PathBuf, e: &std::io::Error) -> Self {
+        Self { path, closed: e.kind() == std::io::ErrorKind::PermissionDenied }
+    }
+}
+
+/// One of the threads looking in the customers' folders, counted until it is done.
+struct Looker;
+
+impl Looker {
+    /// `None` when enough are waiting already.
+    fn start() -> Option<Self> {
+        LOOKING.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MOST_LOOKERS).then_some(n + 1)).ok().map(|_| Self)
+    }
+}
+
+impl Drop for Looker {
+    fn drop(&mut self) {
+        LOOKING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Asks a share twice before saying it didn't answer: one dropped answer is common there.
+fn twice<T>(ask: impl Fn() -> std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match ask() {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if is_missing(&e) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(e),
+        Err(_) => match ask() {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if is_missing(&e) => Ok(None),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+/// Whether `folder` is one: an error when it couldn't be asked.
+fn is_folder(folder: &Path) -> std::io::Result<bool> {
+    Ok(twice(|| std::fs::metadata(folder))?.is_some_and(|m| m.is_dir()))
+}
+
+/// A folder's entries, at most `most`: none when there is no such folder, an error when it didn't
+/// answer or broke off part way.
+fn list(folder: &Path, most: usize) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    Ok(twice(|| std::fs::read_dir(folder)?.take(most).collect::<std::io::Result<Vec<_>>>())?.unwrap_or_default())
+}
+
+/// The part folders named `number` with approved prints in any customer's folder, in the
+/// customers' order; what didn't answer goes on `unread`.
+fn in_customers(customers: &Path, number: &str, unread: &mut Vec<Unread>) -> std::result::Result<Vec<PathBuf>, String> {
+    print_progress::step(PrintStep::Finding { done: 0, total: 0 });
+    let entries = match list(customers, MAX_CUSTOMERS) {
+        Ok(entries) => entries,
+        Err(e) => {
+            unread.push(Unread::new(customers.to_path_buf(), &e));
+            return Ok(Vec::new());
+        }
+    };
+    // A file beside the customers' folders is known from the listing: not asked about.
+    let mut candidates: Vec<PathBuf> = entries.iter().filter(|e| !e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.path().join(number)).collect();
+    candidates.sort();
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let total = candidates.len();
+    let progress = print_progress::current();
+    let look = || {
+        let mut seen: Vec<(usize, std::io::Result<bool>)> = Vec::new();
+        while !progress.as_ref().is_some_and(|p| p.stopped()) {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            let Some(candidate) = candidates.get(n) else { break };
+            seen.push((n, is_folder(&candidate.join(APPROVED))));
+            let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(p) = &progress {
+                p.set(PrintStep::Finding { done, total });
+            }
+        }
+        seen
+    };
+    let mut seen = std::thread::scope(|scope| {
+        let lookers: Vec<_> = (1..LOOKERS.min(total))
+            .map_while(|n| {
+                let counted = Looker::start()?;
+                let look = move || {
+                    let _counted = counted;
+                    look()
+                };
+                std::thread::Builder::new().name(format!("print-find-{n}")).spawn_scoped(scope, look).ok()
+            })
+            .collect();
+        let mut seen = look();
+        for looker in lookers {
+            seen.extend(looker.join().unwrap_or_default());
+        }
+        seen
+    });
+    if progress.is_some_and(|p| p.stopped()) {
+        return Err(PRINT_STOPPED.to_owned());
+    }
+    seen.sort_unstable_by_key(|(n, _)| *n);
+    let mut found = Vec::new();
+    for (n, answer) in seen {
+        match answer {
+            Ok(true) => found.push(candidates[n].clone()),
+            Ok(false) => {}
+            Err(e) => unread.push(Unread::new(candidates[n].clone(), &e)),
+        }
+    }
+    Ok(found)
+}
+
+/// "3 folders didn't answer (K:\x, ...), so the print may be there: press Read print again", for
+/// the end of a `why`; `what` is the print that may be there.
+fn unread_words(unread: &[Unread], what: &str) -> String {
+    let (closed, silent): (Vec<&Unread>, Vec<&Unread>) = unread.iter().partition(|u| u.closed);
+    let folders = |of: &[&Unread]| if of.len() == 1 { "1 folder".to_owned() } else { format!("{} folders", of.len()) };
+    let named = |of: &[&Unread]| {
+        let named: Vec<String> = of.iter().take(2).map(|u| u.path.display().to_string()).collect();
+        format!("({}{})", named.join(", "), if of.len() > named.len() { ", ..." } else { "" })
+    };
+    let mut parts = Vec::new();
+    if !silent.is_empty() {
+        parts.push(format!("{} didn't answer {}", folders(&silent), named(&silent)));
+    }
+    if !closed.is_empty() {
+        parts.push(format!("{} can't be opened with this Windows login {}", folders(&closed), named(&closed)));
+    }
+    let then = if silent.is_empty() { "pick the print yourself, or get that login access" } else { "press Read print again" };
+    format!("{}, so {what} may be there: {then}", parts.join(" and "))
+}
+
 /// Finds the part's approved print where ProShop keeps it; reads and changes nothing.
 pub fn find_print(input: &FindInput) -> std::result::Result<PrintFound, String> {
     let mut part = plain("part number", input.part.clone())?;
@@ -111,11 +270,21 @@ pub fn find_print(input: &FindInput) -> std::result::Result<PrintFound, String> 
         starts.push(design.to_path_buf());
     }
     let mut folders: Vec<PathBuf> = Vec::new();
+    let mut unread: Vec<Unread> = Vec::new();
     for start in &starts {
         for up in start.ancestors().take(MAX_UP + 1) {
-            if up.join(APPROVED).is_dir() && !folders.iter().any(|f| f == up) {
-                folders.push(up.to_path_buf());
-                break;
+            if print_progress::stopped() {
+                return Err(PRINT_STOPPED.to_owned());
+            }
+            match is_folder(&up.join(APPROVED)) {
+                Ok(true) => {
+                    if !folders.iter().any(|f| f == up) {
+                        folders.push(up.to_path_buf());
+                    }
+                    break;
+                }
+                Ok(false) => {}
+                Err(e) => unread.push(Unread::new(up.to_path_buf(), &e)),
             }
         }
     }
@@ -127,11 +296,9 @@ pub fn find_print(input: &FindInput) -> std::result::Result<PrintFound, String> 
     if let Some(number) = part.as_deref()
         && folders.iter().all(|f| !same_name(f, number))
         && let Some(customers) = &customers
-        && let Ok(entries) = std::fs::read_dir(customers)
     {
-        for customer in entries.flatten().take(MAX_CUSTOMERS) {
-            let candidate = customer.path().join(number);
-            if candidate.join(APPROVED).is_dir() && !folders.contains(&candidate) {
+        for candidate in in_customers(Path::new(customers), number, &mut unread)? {
+            if !folders.contains(&candidate) {
                 folders.push(candidate);
             }
         }
@@ -146,21 +313,48 @@ pub fn find_print(input: &FindInput) -> std::result::Result<PrintFound, String> 
     // The part's own folder first; prints named for another part are left aside.
     folders.sort_by_key(|f| !same_name(f, &number));
     let mut prints: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut stamps: Vec<(std::ffi::OsString, u64, std::time::SystemTime)> = Vec::new();
+    // A prints folder that didn't answer: the newest print or the only one can't be told then.
+    let mut prints_unread = false;
     for folder in &folders {
-        let Ok(entries) = std::fs::read_dir(folder.join(APPROVED)) else { continue };
-        for e in entries.flatten().take(MAX_PRINTS) {
-            let path = e.path();
-            let is_pdf = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf"));
-            if is_pdf && path.is_file() {
-                let rev = path.file_stem().and_then(|n| rev_of(&n.to_string_lossy(), &number));
-                prints.push((path, rev));
+        let approved = folder.join(APPROVED);
+        let entries = match list(&approved, MAX_PRINTS) {
+            Ok(entries) => entries,
+            Err(e) => {
+                unread.push(Unread::new(approved, &e));
+                prints_unread = true;
+                continue;
             }
+        };
+        for e in entries {
+            let path = e.path();
+            // The listing says what is a file, without asking the share again a file at a time.
+            if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) || e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            // The same folder reached two ways (K: and the server's own name) lists each print
+            // twice: one name, length and modified time is one print, never two to pick from.
+            if let Some(stamp) = e.metadata().ok().and_then(|m| Some((e.file_name(), m.len(), m.modified().ok()?))) {
+                if folders.len() > 1 && stamps.contains(&stamp) {
+                    continue;
+                }
+                stamps.push(stamp);
+            }
+            let rev = path.file_stem().and_then(|n| rev_of(&n.to_string_lossy(), &number));
+            prints.push((path, rev));
         }
     }
     let folder = folders.first().map(|f| f.join(APPROVED).display().to_string());
-    let base = PrintFound { part: Some(number.clone()), folder: folder.clone(), ..PrintFound::default() };
+    let base = PrintFound {
+        part: Some(number.clone()),
+        folder: folder.clone(),
+        unread: unread.iter().map(|u| u.path.display().to_string()).collect(),
+        ..PrintFound::default()
+    };
     if prints.is_empty() {
-        let why = if folders.is_empty() {
+        let why = if !unread.is_empty() {
+            format!("no print for part {number} was found, but {}", unread_words(&unread, "the print"))
+        } else if folders.is_empty() {
             format!("no folder for part {number} with an {APPROVED} folder was found")
         } else {
             format!("there is no PDF in {}", folder.unwrap_or_default())
@@ -171,6 +365,9 @@ pub fn find_print(input: &FindInput) -> std::result::Result<PrintFound, String> 
     let pick = |path: &Path, rev: Option<&String>, how: &str| PrintFound {
         path: Some(path.display().to_string()),
         how: Some(how.to_owned()),
+        // The newest or only one seen: said when a folder that may hold a newer one wasn't seen.
+        why: (how != "revision" && !unread.is_empty())
+            .then(|| format!("Read {}, but {}", path.file_name().unwrap_or_default().to_string_lossy(), unread_words(&unread, "a newer print"))),
         revision: rev.cloned(),
         ..base.clone()
     };
@@ -179,12 +376,25 @@ pub fn find_print(input: &FindInput) -> std::result::Result<PrintFound, String> 
         if let [(path, rev)] = same.as_slice() {
             return Ok(pick(path, rev.as_ref(), "revision"));
         }
+        if !same.is_empty() {
+            let choices = same.iter().map(|(p, _)| p.display().to_string()).collect();
+            let why = format!("there are {} prints for revision {want}: pick the one to read", same.len());
+            return Ok(PrintFound { choices, why: Some(why), ..base });
+        }
     }
     let choices: Vec<String> = prints.iter().map(|(p, _)| p.display().to_string()).collect();
     // The job wants a revision there is no print for: a person picks, never another revision's
     // tolerances read by themselves (Vera).
     if let Some(want) = &revision {
-        return Ok(PrintFound { choices, why: Some(format!("there is no print for revision {want}: pick the one to read")), ..base });
+        let why = if unread.is_empty() {
+            format!("there is no print for revision {want}: pick the one to read")
+        } else {
+            format!("no print for revision {want} was found, but {}", unread_words(&unread, "the print"))
+        };
+        return Ok(PrintFound { choices, why: Some(why), ..base });
+    }
+    if prints_unread {
+        return Ok(PrintFound { choices, why: Some(unread_words(&unread, "the print")), ..base });
     }
     if named.len() == 1 || (!named.is_empty() && distinct_newest(&named)) {
         let (path, rev) = named.iter().max_by(|a, b| rev_order(a.1.as_deref(), b.1.as_deref())).copied().unwrap_or(named[0]);

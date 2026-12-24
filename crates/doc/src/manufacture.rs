@@ -1041,6 +1041,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    if let Some(feed) = op.free_feed {
+        rate("free_feed", feed)?;
+    }
     if is_manual_nc(op) {
         check_manual_op(op)?;
     }

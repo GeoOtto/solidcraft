@@ -310,6 +310,11 @@ pub struct OperationCreateParams {
     /// Plunge feed, mm/min; the preset's when left out.
     #[serde(default)]
     pub plunge_feed: Option<f64>,
+    /// The feed when not cutting, mm/min: a 2D adaptive's moves between cuts while the whole tool
+    /// is clear of the stock. Left out or 0: worked out from the cutting feed, three times it and
+    /// at most 5080.
+    #[serde(default)]
+    pub free_feed: Option<f64>,
     /// Coolant: off, flood, mist, through_tool, air or air_through_tool; the preset's when left out.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
@@ -354,6 +359,10 @@ pub struct OperationUpdateParams {
     pub cutting_feed: Option<f64>,
     #[serde(default)]
     pub plunge_feed: Option<f64>,
+    /// The feed when not cutting, mm/min; 0 works it out from the cutting feed again. Left out:
+    /// kept.
+    #[serde(default)]
+    pub free_feed: Option<f64>,
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
