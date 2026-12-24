@@ -934,3 +934,27 @@ fn a_setups_work_offset_place_is_typed_carried_by_a_zero_move_and_cleared() {
     run(&mut s, "cam.setup.update", json!({"setup": id, "offset_place": {"at": null}}));
     assert_eq!(place(&mut s), Value::Null);
 }
+
+#[test]
+fn a_chamfer_made_by_a_command_means_width_past_the_model_unless_it_says_otherwise() {
+    // Verify Vera on #661: a scripted or MCP 2D chamfer that leaves `past_model` out cuts its
+    // Width past a modelled chamfer, as the form's does; only a file saved before 2026-12-22
+    // reads it false. One that says false keeps it, in either orientation.
+    let three = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5});
+    let tilted = json!({"kind": "positional", "strategy": {"strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5}});
+    use super::{OperationKind, command_kind, model, read_kind};
+    let past = |k: &OperationKind| match k {
+        OperationKind::ThreeAxis(model::Strategy::Chamfer2d { past_model, .. }) => Some(*past_model),
+        _ => None,
+    };
+    assert_eq!(past(&read_kind("t", &three).unwrap()), Some(true));
+    assert_eq!(command_kind(&tilted)["strategy"]["past_model"], json!(true), "a tilted one too");
+    let mut said = three.clone();
+    said["past_model"] = json!(false);
+    assert_eq!(past(&read_kind("t", &said).unwrap()), Some(false));
+    // As a file reads it: false.
+    assert_eq!(past(&serde_json::from_value::<OperationKind>(three).unwrap()), Some(false));
+    // Other strategies are passed through untouched.
+    let face = json!({"kind": "three_axis", "strategy": "slot", "edges": [], "passes": null});
+    assert_eq!(command_kind(&face), face);
+}
