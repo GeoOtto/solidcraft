@@ -2152,6 +2152,24 @@ fn an_operation_before_a_rest_that_cannot_be_made_counts_as_cutting_nothing() {
     assert_eq!(skipped[0].0, name);
 }
 
+/// A size in why the one before cuts nothing is written out here too, for the setup sheet's line.
+#[test]
+fn a_rest_toolpath_names_the_size_in_why_the_one_before_it_is_empty() {
+    let (mut s, setup) = plate();
+    let mut big = end_mill("T2");
+    big["number"] = json!(2);
+    big["diameter"] = json!(24.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [big]}));
+    let floor = floor_face(&s);
+    add_op_with(&mut s, &setup, "T2", json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let mut rough = boss_rough(true);
+    rough["passes"] = passes(21.0, 15.0);
+    let rest = add_op(&mut s, &setup, rough);
+    let skipped = rest_skipped(&mut s, &rest);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(skipped[0].1.contains("tool 2 (24.000 mm across) fits nowhere"), "{skipped:?}");
+}
+
 #[test]
 fn an_operation_before_a_rest_whose_tool_is_gone_counts_as_cutting_nothing() {
     let (mut s, setup) = boss();
