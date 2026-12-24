@@ -14,6 +14,7 @@
 //! middle of a small cube instead ([`Cube`]), once for all the points that surely lie on that
 //! middle's side: those with no face nearer than twice the way to it.
 
+use cad_geom::det::DetMath;
 use solidcraft_kernel::PointClass;
 use solidcraft_math::Vec3;
 use std::collections::HashMap;
@@ -110,7 +111,7 @@ impl Cube {
 
 /// The side of a cube of `level`, mm.
 fn side_of(level: i32) -> f64 {
-    2.0_f64.powi(level)
+    2.0_f64.det_powi(level)
 }
 
 /// How many cubes' sides are kept: some 40 bytes each. Past that they are asked again.
