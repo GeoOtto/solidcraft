@@ -1,0 +1,454 @@
+//! A finishing toolpath's rapids kept out of the stock left before it.
+//!
+//! Finishing passes (Parallel, Steep and shallow) are planned against the part alone: each comes
+//! down at a rapid to a little over its first point, which can be deep inside stock no roughing
+//! has taken yet (Sid, 2026-12-10: 195 rapids into the stock on a plate, up to 16 mm deep, the
+//! finishing running before the 3D Adaptive). A rapid into stock is a crash on the machine, so
+//! [`feed_into_stock`] changes rapids only, against the conservative in-process stock before the
+//! operation (Verify Vera: the only stock to decide from), read over the tool's widest radius
+//! at every height it passes:
+//!
+//! - **Down:** a rapid stops `clearance` over the stock and the rest is fed. Where the start of a
+//!   pass touches a wall's leftover, the tool comes down instead in a column clear of the stock,
+//!   on the pass's own path a little way on, or just off the start by `offset` (Verify Vera's
+//!   offset column), and feeds across onto the start; with no such column it feeds from over the
+//!   stock.
+//! - **Sideways or slanted:** fed whole where the tool comes within [`SIDEWAYS_CLEAR`] of the
+//!   stock anywhere along it. That is the tool cutting stock no roughing took, and it is said.
+//! - **Up:** a retract never rapids up through stock over the tool's path: it is fed up out of it.
+//!   With the stock left read, stock is read inside the tool and over its tip by `offset` (the wall
+//!   or floor it just finished is not stock), and said; with [`RawTop`] it is fed up to the raw
+//!   top plus `clearance`, with [`Unknown`] all the way up.
+//!
+//! Stock a plunge, sideways or up move goes through (read as for a retract) is said in
+//! [`Fed::through`], with the stock left read only.
+//!
+//! Nothing moves anywhere else: the same points, only some of the way at the feed, plus the
+//! column's two rapids and its feed back onto the start.
+
+use cad_geom::det::DetMath;
+use solidcraft_cam_model::{Move, MoveKind, MoveRole};
+
+/// How the stock left before the operation is read.
+pub trait StockTops {
+    /// `Some(top)` of the material within `r` of `(x, y)` (`Some(None)`: none there), `None` when
+    /// it can't be told.
+    fn top_near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>>;
+
+    /// Whether this is the stock left itself, not a stand-in for it ([`RawTop`], [`Unknown`]):
+    /// only then are retracts read and stock cut through said.
+    fn read(&self) -> bool {
+        true
+    }
+}
+
+/// The setup's raw stock top, everywhere (the stock left could not be read).
+pub struct RawTop(pub f64);
+
+impl StockTops for RawTop {
+    fn top_near(&self, _x: f64, _y: f64, _r: f64) -> Option<Option<f64>> {
+        Some(Some(self.0))
+    }
+
+    fn read(&self) -> bool {
+        false
+    }
+}
+
+/// Nothing could be read: every rapid down or up is fed.
+pub struct Unknown;
+
+impl StockTops for Unknown {
+    fn top_near(&self, _x: f64, _y: f64, _r: f64) -> Option<Option<f64>> {
+        None
+    }
+
+    fn read(&self) -> bool {
+        false
+    }
+}
+
+/// How far (mm) a sideways rapid's tip must stay over the stock it crosses to stay a rapid.
+pub const SIDEWAYS_CLEAR: f64 = 0.25;
+
+/// How far along a pass (in tool radii) a column clear of a wall's leftover is looked for, from
+/// and to, and how far apart along a straight move.
+const COLUMN_FROM: f64 = 0.25;
+const COLUMN_TO: f64 = 3.0;
+const COLUMN_STEP: f64 = 0.25;
+
+/// How many directions an offset column is tried in round the start.
+const OFFSET_DIRECTIONS: usize = 16;
+
+/// The most points a sideways rapid is read at.
+const MAX_RAPID_SAMPLES: usize = 2000;
+
+/// The most times the reach is widened to the tool parts the stock found stands up to.
+const MAX_WIDEN: usize = 8;
+
+/// The tool as [`feed_into_stock`] reads it.
+pub struct FeedTool<'a> {
+    /// The tool's widest radius from its tip up to `h` above it (any `h >= 0`, infinite
+    /// included): the cutting radius at 0.
+    pub widest: &'a dyn Fn(f64) -> f64,
+    /// Whether a feed move at one height from the first point to the second keeps off the part
+    /// (an offset column's feed onto a pass's start).
+    pub part_clear: &'a dyn Fn([f64; 3], [f64; 3]) -> bool,
+}
+
+/// What [`feed_into_stock`] changed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Fed {
+    /// Rapids made (partly or wholly) feed moves, or come down in a column.
+    pub changed: usize,
+    /// Where the first rapid fed through stock starts (down, sideways, slanted or up): the
+    /// finishing tool cuts stock no roughing took there.
+    pub through: Option<[f64; 3]>,
+    /// How far (mm) the rapids fed through stock run, all together.
+    pub through_length: f64,
+}
+
+/// The highest stock any part of the tool meets with its tip at `(x, y, z)` (`Some(None)`: none,
+/// `None`: can't tell), the reach widened to the tool's parts as high as that stock stands over
+/// the tip plus `over`, less `inside` (never under zero), plus `extra`.
+fn top_for(tops: &dyn StockTops, tool: &FeedTool<'_>, x: f64, y: f64, z: f64, over: f64, inside: f64, extra: f64) -> Option<Option<f64>> {
+    let reach = |h: f64| ((tool.widest)(h.max(0.0)) - inside).max(0.0) + extra;
+    let mut h = over;
+    let mut last = None;
+    for _ in 0..MAX_WIDEN {
+        let got = tops.top_near(x, y, reach(h))?;
+        let Some(top) = got else { return Some(None) };
+        let need = top - z + over;
+        if last == Some(top) || need <= h {
+            return Some(Some(top));
+        }
+        last = Some(top);
+        h = need;
+    }
+    tops.top_near(x, y, reach(f64::INFINITY))
+}
+
+fn flat_dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (b[0] - a[0]).det_hypot(b[1] - a[1])
+}
+
+/// Whether a move at `p`'s height across to `(q, p[2])` keeps its tip `SIDEWAYS_CLEAR` over the
+/// stock (read like a sideways rapid).
+fn across_clear(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], q: [f64; 2]) -> bool {
+    let r = (tool.widest)(0.0);
+    let flat = (q[0] - p[0]).det_hypot(q[1] - p[1]);
+    let n = ((flat / r.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
+    let half = 0.5 * flat / n as f64;
+    let extra = r.det_hypot(half) - r;
+    (0..=n).all(|j| {
+        let t = j as f64 / n as f64;
+        let (x, y) = (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]));
+        match top_for(tops, tool, x, y, p[2], SIDEWAYS_CLEAR, 0.0, extra) {
+            Some(Some(top)) => top + SIDEWAYS_CLEAR <= p[2],
+            Some(None) => true,
+            None => false,
+        }
+    })
+}
+
+/// Whether a column at `q` down to `z` is `clearance` clear of the stock over the tool.
+fn column_clear(tops: &dyn StockTops, tool: &FeedTool<'_>, q: [f64; 2], z: f64, clearance: f64) -> bool {
+    match top_for(tops, tool, q[0], q[1], z, clearance, 0.0, 0.0) {
+        Some(Some(top)) => top + clearance <= z,
+        Some(None) => true,
+        None => false,
+    }
+}
+
+/// `moves` (a finishing toolpath) with its rapids kept out of the stock `tops` (module docs).
+/// `clearance`: how far over the stock a rapid down stops; `offset`: how far off a pass's
+/// start an offset column may stand, and how far inside the tool a retract reads the stock (the
+/// conservative copy's wall skin, the roughing's leftover and the stock to leave).
+pub fn feed_into_stock(moves: &mut Vec<Move>, tops: &dyn StockTops, tool: &FeedTool<'_>, clearance: f64, offset: f64, plunge_feed: f64) -> Fed {
+    let src = std::mem::take(moves);
+    let mut out = Vec::with_capacity(src.len());
+    let mut fed = Fed::default();
+    let mut at: Option<[f64; 3]> = None;
+    let r = (tool.widest)(0.0);
+    for (i, m) in src.iter().cloned().enumerate() {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            out.push(m);
+            continue;
+        }
+        let from = at;
+        at = Some(m.to);
+        if !matches!(m.kind, MoveKind::Rapid) {
+            out.push(m);
+            continue;
+        }
+        let to = m.to;
+        // The first move comes from wherever the tool is: taken as straight down from above.
+        let p = from.unwrap_or([to[0], to[1], f64::INFINITY]);
+        let flat = flat_dist(p, to);
+        if flat <= 1e-9 && to[2] >= p[2] {
+            // Straight up: through stock over the tool's path, fed up out of it. The stock left
+            // is read inside the tool by `offset`, and more than `offset` over the tip (what the
+            // pass itself just cut is not); a stand-in, over the whole tool (a pass may have fed
+            // through stock nobody read, and ends buried in it).
+            let (inside, over) = if tops.read() { (offset, offset.max(0.0)) } else { (0.0, 0.0) };
+            let top = match top_for(tops, tool, p[0], p[1], p[2], 0.0, inside, 0.0) {
+                Some(Some(top)) if top > p[2] + over => Some(top),
+                Some(_) => None,
+                None => Some(f64::INFINITY),
+            };
+            match top {
+                Some(top) => {
+                    fed.changed += 1;
+                    let out_at = (top + clearance).min(to[2]);
+                    out.push(Move { kind: MoveKind::Linear, to: [to[0], to[1], out_at], feed: plunge_feed, role: MoveRole::Retract, ..m.clone() });
+                    if top.is_finite() && tops.read() {
+                        fed.through.get_or_insert(p);
+                        fed.through_length += out_at - p[2];
+                    }
+                    if out_at < to[2] {
+                        out.push(m);
+                    }
+                }
+                None => out.push(m),
+            }
+            continue;
+        }
+        if flat <= 1e-9 {
+            // Down: rapid to `clearance` over the stock over the whole tool, then the feed.
+            let floor = match top_for(tops, tool, to[0], to[1], to[2], clearance, 0.0, 0.0) {
+                Some(Some(top)) => top + clearance,
+                Some(None) => f64::NEG_INFINITY,
+                None => f64::INFINITY,
+            };
+            if to[2] >= floor {
+                out.push(m);
+                continue;
+            }
+            fed.changed += 1;
+            // A column clear of the stock to come down in: on the pass's own path a little way
+            // on (the pass goes there lower down, so the feed back at this height can't meet
+            // the part), else just off the start where the feed across keeps off the part.
+            if from.is_some() && p[2] > to[2] {
+                let ahead = src.get(i + 1..).unwrap_or(&[]);
+                let column = path_column(tops, tool, p, to, ahead, clearance)
+                    .or_else(|| offset_column(tops, tool, p, to, offset, clearance).map(|q| (q, vec![(MoveKind::Linear, to)])));
+                if let Some((q, back)) = column {
+                    out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
+                    out.push(Move { to: [q[0], q[1], to[2]], ..m.clone() });
+                    out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed: plunge_feed, role: MoveRole::LeadIn, ..m.clone() }));
+                    continue;
+                }
+            }
+            if floor < p[2] {
+                out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+            }
+            // Fed down into stock over the tool's end (read as a retract reads it): said.
+            if tops.read()
+                && let Some(Some(top)) = top_for(tops, tool, to[0], to[1], to[2], 0.0, offset, 0.0)
+                && top > to[2] + offset.max(0.0)
+            {
+                let start = floor.min(p[2]);
+                if start.is_finite() {
+                    fed.through.get_or_insert([to[0], to[1], start]);
+                    fed.through_length += start - to[2];
+                }
+            }
+            out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, role: MoveRole::Plunge, ..m });
+            continue;
+        }
+        // Sideways or slanted: fed whole where the tip comes near the stock anywhere along it.
+        // Samples a step apart each read a disc reaching half a step past the tool both ways,
+        // and the tip's lowest over that half step.
+        let n = ((flat / r.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
+        let half = 0.5 * flat / n as f64;
+        let extra = r.det_hypot(half) - r;
+        let sink = 0.5 * (to[2] - p[2]).abs() / n as f64;
+        let low = (0..=n).any(|k| {
+            let t = k as f64 / n as f64;
+            let q = [p[0] + t * (to[0] - p[0]), p[1] + t * (to[1] - p[1]), p[2] + t * (to[2] - p[2])];
+            if !q[2].is_finite() {
+                return false;
+            }
+            match top_for(tops, tool, q[0], q[1], q[2] - sink, SIDEWAYS_CLEAR, 0.0, extra) {
+                Some(Some(top)) => q[2] - sink < top + SIDEWAYS_CLEAR,
+                Some(None) => false,
+                None => true,
+            }
+        });
+        if low {
+            fed.changed += 1;
+            if tops.read() {
+                fed.through.get_or_insert(p);
+            }
+            if tops.read() && p[2].is_finite() {
+                fed.through_length += flat.det_hypot(to[2] - p[2]);
+            }
+            out.push(Move { kind: MoveKind::Linear, feed: plunge_feed, ..m });
+        } else {
+            out.push(m);
+        }
+    }
+    *moves = out;
+    fed
+}
+
+/// A point on the pass after `to` (`ahead`), between [`COLUMN_FROM`] and [`COLUMN_TO`] tool radii
+/// along it, where a column down to `to`'s height is clear and a rapid across from `p` at its
+/// height is clear; with the moves (kind, end) that feed from it back along the pass to `to`, at
+/// `to`'s height. Only moves at or under `to`'s height count, straight or arcs about the tool
+/// axis, up to the first other move.
+fn path_column(
+    tops: &dyn StockTops,
+    tool: &FeedTool<'_>,
+    p: [f64; 3],
+    to: [f64; 3],
+    ahead: &[Move],
+    clearance: f64,
+) -> Option<([f64; 2], Vec<(MoveKind, [f64; 3])>)> {
+    let r = (tool.widest)(0.0);
+    let z = to[2];
+    let mut prev = [to[0], to[1]];
+    let mut along = 0.0;
+    let mut back: Vec<(MoveKind, [f64; 3])> = Vec::new();
+    for m in ahead {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if m.to[2] > z + 1e-9 {
+            return None;
+        }
+        let end = [m.to[0], m.to[1]];
+        let step = match &m.kind {
+            MoveKind::Linear => (end[0] - prev[0]).det_hypot(end[1] - prev[1]),
+            MoveKind::Arc { center, normal, ccw } if normal[0].abs() < 1e-9 && normal[1].abs() < 1e-9 => {
+                let a0 = (prev[1] - center[1]).det_atan2(prev[0] - center[0]);
+                let a1 = (end[1] - center[1]).det_atan2(end[0] - center[0]);
+                let turns_ccw = *ccw == (normal[2] > 0.0);
+                let mut sweep = if turns_ccw { a1 - a0 } else { a0 - a1 }.rem_euclid(std::f64::consts::TAU);
+                if sweep < 1e-12 {
+                    sweep = std::f64::consts::TAU;
+                }
+                (prev[0] - center[0]).det_hypot(prev[1] - center[1]) * sweep
+            }
+            _ => return None,
+        };
+        if step <= 1e-9 {
+            prev = end;
+            continue;
+        }
+        let kind = match &m.kind {
+            MoveKind::Arc { center, normal, ccw } => MoveKind::Arc { center: [center[0], center[1], z], normal: *normal, ccw: !ccw },
+            _ => MoveKind::Linear,
+        };
+        back.push((kind, [prev[0], prev[1], z]));
+        let first = (along / (COLUMN_STEP * r)).floor() as usize + 1;
+        let tries: Vec<[f64; 2]> = if matches!(m.kind, MoveKind::Linear) {
+            (first..)
+                .map(|k| k as f64 * COLUMN_STEP * r)
+                .take_while(|d| *d <= (along + step).min(COLUMN_TO * r))
+                .filter(|d| *d >= COLUMN_FROM * r)
+                .map(|d| {
+                    let t = (d - along) / step;
+                    [prev[0] + t * (end[0] - prev[0]), prev[1] + t * (end[1] - prev[1])]
+                })
+                .collect()
+        } else if along + step >= COLUMN_FROM * r && along + step <= COLUMN_TO * r {
+            vec![end]
+        } else {
+            Vec::new()
+        };
+        for q in tries {
+            if column_clear(tops, tool, q, z, clearance) && across_clear(tops, tool, p, q) {
+                // The feed back starts where the column is: the piece of this move from `q` to
+                // its start first, then the moves before it, last to first.
+                back.reverse();
+                return Some((q, back));
+            }
+        }
+        along += step;
+        prev = end;
+        if along >= COLUMN_TO * r {
+            return None;
+        }
+    }
+    None
+}
+
+/// A point `offset` off `to` (tried in [`OFFSET_DIRECTIONS`] directions) where a column down to
+/// `to`'s height is clear, a rapid across from `p` at its height is clear, and the feed across
+/// onto `to` keeps off the part.
+fn offset_column(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], to: [f64; 3], offset: f64, clearance: f64) -> Option<[f64; 2]> {
+    if !(offset > 0.0 && offset.is_finite()) {
+        return None;
+    }
+    (0..OFFSET_DIRECTIONS).find_map(|k| {
+        let (s, c) = (std::f64::consts::TAU * k as f64 / OFFSET_DIRECTIONS as f64).det_sin_cos();
+        let q = [to[0] + offset * c, to[1] + offset * s];
+        (column_clear(tops, tool, q, to[2], clearance) && across_clear(tops, tool, p, q) && (tool.part_clear)([q[0], q[1], to[2]], to)).then_some(q)
+    })
+}
+
+/// Every rapid straight down in `moves` (the first move counts as one, from far above) stops
+/// `clearance` above the stock within `radius` of it, and the rest of the way is fed at
+/// `plunge_feed`; one that ends above that is left as it is, and so is every other move. For a
+/// thread mill or a bore, which comes down in a hole that may not be open yet, or beside a boss.
+/// The stock is read `inside` (mm) in from the tool's edge: what a wall already cut may show past
+/// where it is, so a tool coming down beside one is not slowed. Where the stock can't be told, the
+/// whole way down is fed. Answers how many rapids it changed.
+pub fn feed_down(moves: &mut Vec<Move>, tops: &dyn StockTops, radius: f64, inside: f64, clearance: f64, plunge_feed: f64) -> usize {
+    let reach = (radius - inside).max(0.0);
+    let mut out = Vec::with_capacity(moves.len());
+    let mut changed = 0;
+    let mut at: Option<[f64; 3]> = None;
+    for m in std::mem::take(moves) {
+        let to = m.to;
+        let first = at.is_none();
+        let p = at.replace(to).unwrap_or([to[0], to[1], f64::INFINITY]);
+        let down = matches!(m.kind, MoveKind::Rapid) && flat_dist(p, to) <= 1e-9 && to[2] < p[2];
+        let floor = match tops.top_near(to[0], to[1], reach) {
+            _ if !down => f64::NEG_INFINITY,
+            Some(Some(top)) if to[2] < top => top + clearance,
+            Some(_) => f64::NEG_INFINITY,
+            // The first move is where the tool is brought to, over everything.
+            None if first => f64::NEG_INFINITY,
+            None => p[2],
+        };
+        if to[2] >= floor {
+            out.push(m);
+            continue;
+        }
+        changed += 1;
+        if floor < p[2] {
+            out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+        }
+        out.push(Move { kind: MoveKind::Linear, role: MoveRole::Plunge, feed: plunge_feed, ..m });
+    }
+    *moves = out;
+    changed
+}
+
+/// Where `moves` come straight down, rapid or fed, from above the stock within `radius` into it:
+/// the point at the stock's top and how deep under it they go (mm), once for each move that ends
+/// lower. A descent that starts under the stock's top is inside what is already cut. Read over
+/// the tool's whole disc (`radius` its own), the ring a pilot leaves counts, and so does an open
+/// hole's own wall where the stock shows it close beside the tool.
+pub fn comes_down_through(moves: &[Move], tops: &dyn StockTops, radius: f64) -> Vec<([f64; 3], f64)> {
+    let mut through = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    // Where the descent it is on began.
+    let mut from = f64::INFINITY;
+    for m in moves {
+        let to = m.to;
+        let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+        if !(straight && at.replace(to).is_none_or(|p| (to[0] - p[0]).det_hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2])) {
+            at = Some(to);
+            from = to[2];
+        } else if let Some(Some(top)) = tops.top_near(to[0], to[1], radius)
+            && to[2] < top
+            && from >= top
+        {
+            through.push(([to[0], to[1], top], top - to[2]));
+        }
+    }
+    through
+}

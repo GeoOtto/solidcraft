@@ -201,6 +201,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::ScribeLineLeftOut { line: "3::NOT-THERE".into(), why: "it is no longer in the design".into() },
         // Ops before it measure or cut the part unturned (Verify Vera on #330).
         FindingKind::AngleProbeNotFirst { before: "Probe Z".into() },
+        // A core cut round in solid can come loose (Verify Vera, 2026-12-23).
+        FindingKind::CoreLeft { diameter: 1.4757, loose: true },
         // Another part body stood in the way: red (Iggy, 2026-12-22).
         FindingKind::PartBlocked { body: "corner".into(), length: 12.0 },
         FindingKind::Other,
