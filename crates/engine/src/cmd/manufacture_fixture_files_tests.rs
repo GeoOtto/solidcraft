@@ -271,7 +271,7 @@ fn a_nickname_leaves_the_library_stamp_as_it_was() {
     assert_eq!(of("{\n  \"id\": \"0\",\n  \"nickname\": \"Big, blue\",\n  \"parts\": []\n}"), was);
     assert_eq!(of("{\n  \"id\": \"0\",\n  \"parts\": [],\n  \"nickname\": \"Big blue\"\n}"), was, "the last of its fixture");
     assert_ne!(of("{\n  \"id\": \"1\",\n  \"nickname\": \"Big blue\",\n  \"parts\": []\n}"), was);
-    let mut library = solidcraft_doc::manufacture::model::FixtureLibrary { name: "test".into(), fixtures: vec![vise("0")], default_fixture: None };
+    let mut library = solidcraft_doc::manufacture::model::FixtureLibrary { name: "test".into(), fixtures: vec![vise(&"0".repeat(64))], default_fixture: None };
     let before = of(&solidcraft_cam_fixture::write(&library).unwrap());
     library.fixtures[0].nickname = Some("Big blue".into());
     let named = solidcraft_cam_fixture::write(&library).unwrap();
