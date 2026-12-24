@@ -382,8 +382,8 @@ impl Player {
                 _ => ShownRole::Rapid,
             };
             match out.last_mut() {
-                Some(p) if (p.role, p.rapid, p.feed) == (role, s.rapid, s.feed) => p.points.push(s.to),
-                _ => out.push(TailPiece { role, rapid: s.rapid, feed: s.feed, points: vec![s.from, s.to] }),
+                Some(p) if (p.role, p.rapid, p.feed) == (role, s.rapid, s.feed) => p.points.push(s.to.into()),
+                _ => out.push(TailPiece { role, rapid: s.rapid, feed: s.feed, points: vec![s.from.into(), s.to.into()] }),
             }
         }
         out

@@ -934,7 +934,7 @@ fn shown(app: &SolveApp, ctx: &egui::Context) -> Option<scene::Shown> {
         (Some(outline), Some(op)) if Lines::of(app) == Lines::Tail && crate::manufacture_toolpath_view::op_shown(ctx, &op.id) => {
             let [least, most] = tail_length(outline);
             let colour = crate::manufacture_toolpath_view::colours_now(app);
-            let line = |p: TailPiece| scene::Line { colour: colour(p.role, p.feed), dashed: p.rapid, points: p.points };
+            let line = |p: TailPiece| scene::Line { colour: colour(p.role, p.feed), dashed: p.rapid, points: p.points.into_iter().map(Into::into).collect() };
             player.tail(at, TAIL_WATCHED * speed, least, most).into_iter().map(line).collect()
         }
         _ => Vec::new(),
