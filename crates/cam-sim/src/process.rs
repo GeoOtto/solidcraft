@@ -583,6 +583,64 @@ fn start_stock_in<'a>(
     }
 }
 
+/// [`first_certain`] was asked to stop.
+struct Stopped;
+
+/// What was certainly material of the stock that `setup`'s own comes from, through every setup
+/// between, before any toolpath cut it, on the grid of `current`: a box above its dovetail tenon,
+/// round stock and bodies without their padding, and past every saw cut on the way nothing a
+/// blade's width and two cells from it. `None` for a setup with its own stock, for a stock made
+/// bigger ([`ProcessOptions::grow`]) and where it can't be made.
+fn first_certain(
+    setups: &[SetupRun<'_>],
+    setup: &Setup,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    options: &ProcessOptions,
+    current: &InProcessStock,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<DexelStock>, Stopped> {
+    let mut at = setup;
+    let mut sawn = Vec::new();
+    // No more steps than there are setups: a chain that comes round on itself has no first one.
+    for _ in 0..setups.len() {
+        let Stock::FromSetup { setup: earlier, cuts } = &at.stock else { break };
+        sawn.extend(cuts);
+        let Some(next) = setups.iter().map(|s| s.setup).find(|s| s.id == *earlier) else { return Ok(None) };
+        at = next;
+    }
+    if std::ptr::eq(at, setup) || options.grow > 0.0 {
+        return Ok(None);
+    }
+    let cell = current.dexels.cell();
+    let Some(from) = certain_stock(at) else { return Ok(None) };
+    let made = match &from.stock {
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let Some((_, solid)) = bodies.iter().find(|(n, _)| *n == name) else { return Ok(None) };
+            current.dexels.regrown(*solid, &current.frame, cancel)
+        }
+        _ => {
+            let centre = ProcessOptions { cell: Some(cell), model: StockModel::Centre, ..options.clone() };
+            start_stock(&from, &|_| None, bodies, &centre, cancel).map(|s| s.map(|s| s.dexels))
+        }
+    };
+    let mut stock = match made {
+        Ok(Some(stock)) if stock.same_grid(&current.dexels) => stock,
+        Ok(None) => return Err(Stopped),
+        _ => return Ok(None),
+    };
+    let back = current.frame.inverse();
+    for c in sawn {
+        let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+        let Some(u) = n.normalized() else { return Ok(None) };
+        let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2])) - u * (SAW_KERF + 2.0 * cell);
+        if stock.saw_cut(p, u).is_err() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(stock))
+}
+
 /// How much a body taken as the stock is padded all round over the body itself, mm: a Conservative
 /// stock's columns hold all the material of their cells, and a body is sampled at their centres.
 /// None for the other stocks, whose tops are exact, nor said of one from another setup: some of
@@ -1245,6 +1303,19 @@ fn run_core(
         } else {
             None
         };
+        // What was certainly there before any setup it comes from cut it: a wall one of them cut is
+        // no stock that no cut has reached (Verify Vera, 2026-12-24).
+        let certain = if options.model == StockModel::Conservative && s.operations.len() > skip {
+            match first_certain(setups, s.setup, bodies, options, &current, cancel) {
+                Ok(certain) => certain,
+                Err(Stopped) => {
+                    ends.complete = false;
+                    return Ok(ends);
+                }
+            }
+        } else {
+            None
+        };
         for op in s.operations.iter().skip(skip) {
             if cancel() {
                 if let Some(e) = ends.setups.last_mut() {
@@ -1269,7 +1340,7 @@ fn run_core(
                     let origin =
                         if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
                     let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
-                    let origin = origin.map(|stock| First { stock, padded });
+                    let origin = origin.map(|stock| First { stock, padded, certain: certain.as_ref() });
                     simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
                 })
                 .map_err(|e| e.to_string());

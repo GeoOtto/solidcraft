@@ -802,6 +802,10 @@ fn overlap_in(
 pub(crate) struct First<'a> {
     pub stock: &'a DexelStock,
     pub padded: f64,
+    /// For a setup whose stock comes from another: what was certainly material of the first of
+    /// them, on the same grid ([`crate::process::first_certain`]). A stock that is its own
+    /// `certain` is asked more strictly in [`Strip::in_cut_skin`].
+    pub certain: Option<&'a DexelStock>,
 }
 
 impl First<'_> {
@@ -1270,6 +1274,10 @@ impl Strip<'_> {
     /// pieces meet the column (less the skin): one that only faced the top left no skin 10 mm
     /// down (Verify Vera, 2026-12-23). `origin` and `at_start` stand on this stock's grid.
     /// `true` when the pieces meet nothing here.
+    ///
+    /// With `origin` its own `certain`, a cut counts only where it took material that was
+    /// certainly there all along the heights met (but for the skin at their ends): a casting's own
+    /// pocket stays uncut stock though a cut faced the metal above it (Verify Vera, 2026-12-24).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn in_cut_skin(
         &self,
@@ -1296,8 +1304,12 @@ impl Strip<'_> {
         // a floor by less than that still reads as its skin: accepted only because
         // [`crate::sure_hits`] catches it (Verify Vera, 2026-12-23).
         let floor = band - cell / 2.0;
+        let certain = origin.certain.is_some_and(|c| std::ptr::eq(c, origin.stock));
         let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
             let Some(first) = origin.stock.columns.get(j * nx + i) else { return false };
+            if certain && !first.iter().any(|&(a, b)| a <= z0 + floor && b >= z1 - floor) {
+                return false;
+            }
             let real = origin.real_top(i, j).unwrap_or(f64::INFINITY);
             let now = if (r0..r1).contains(&j) {
                 self.columns.get((j - r0) * nx + i)
@@ -1516,6 +1528,19 @@ impl DexelStock {
             return Err(SimError::Stock(format!("the solid's Z extent {} to {} is empty", min[2], max[2])));
         }
         DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?.of_solid(solid, to_solid, (min[2], max[2]), cancel)
+    }
+
+    /// `solid`'s own material on this stock's grid, as [`DexelStock::from_solid`] (`None` when
+    /// `cancel` answered).
+    pub(crate) fn regrown(
+        &self,
+        solid: &(dyn Obstacle + Sync),
+        to_solid: &Rigid3,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<DexelStock>, SimError> {
+        let (lo, hi) = crate::process::box_in(to_solid, solid);
+        let empty = DexelStock { columns: vec![Column::default(); self.columns.len()], ..self.clone() };
+        empty.of_solid(solid, to_solid, (lo.z - self.cell, hi.z + self.cell), cancel)
     }
 
     /// This grid holding `solid`'s material between the heights `span` ([`DexelStock::from_solid`]).

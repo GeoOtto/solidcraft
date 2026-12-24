@@ -4263,7 +4263,7 @@ fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
             &mut stock,
             &SimOptions::default(),
             erode,
-            origin.map(|stock| crate::stock::First { stock, padded: 0.0 }),
+            origin.map(|stock| crate::stock::First { stock, padded: 0.0, certain: None }),
         )
         .unwrap()
     };
@@ -5334,7 +5334,7 @@ fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
         &mut stock,
         &SimOptions::default(),
         erode,
-        Some(crate::stock::First { stock: &first, padded: 0.0 }),
+        Some(crate::stock::First { stock: &first, padded: 0.0, certain: None }),
     )
     .unwrap();
     let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
@@ -5365,7 +5365,7 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
                 &mut stock,
                 &SimOptions::default(),
                 erode,
-                Some(crate::stock::First { stock: &first, padded: 0.0 }),
+                Some(crate::stock::First { stock: &first, padded: 0.0, certain: None }),
             )
         })
         .unwrap()
@@ -6038,5 +6038,103 @@ fn a_run_gone_on_with_tells_a_cut_wall_from_uncut_stock_as_a_whole_run_does() {
     for n in 0..2 {
         let prior = process::run_ends(&[job(n)], &bodies, &options, &|| false).unwrap();
         assert_eq!(process::run_from(&prior, &[job(2)], &bodies, &options, &|| false).unwrap(), whole, "gone on after {n}");
+    }
+}
+
+/// How `second` (its stock the one `first` leaves) meets the stock on its move 1, `[within the
+/// erosion, in its own cut's skin, in the skin of any cut since the first stock]`.
+fn met_after(
+    first: &Setup,
+    before: &[(Toolpath, Tool)],
+    second: &Setup,
+    after: &(Toolpath, Tool),
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+) -> [bool; 3] {
+    let options = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let job = |all: bool| {
+        let mut runs =
+            vec![SetupRun { setup: first, operations: before.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() }];
+        runs.extend(all.then(|| SetupRun { setup: second, operations: vec![OperationRun { toolpath: &after.0, tool: &after.1 }] }));
+        runs
+    };
+    let whole = process::run_ends(&job(true), bodies, &options, &|| false).unwrap();
+    // The same on one core, and gone on with after the first setup.
+    let one = solidcraft_cam_par::with_threads(1, || process::run_ends(&job(true), bodies, &options, &|| false)).unwrap();
+    let prior = process::run_ends(&job(false), bodies, &options, &|| false).unwrap();
+    assert_eq!(process::run_from(&prior, &job(true), bodies, &options, &|| false).unwrap(), whole);
+    assert_eq!(one, whole);
+    let r = whole.operation(&second.id, &after.0.operation).unwrap().report.as_ref().unwrap();
+    let hits: Vec<_> = r.events.iter().filter(|e| e.move_index == 1).collect();
+    assert!(!hits.is_empty(), "nothing met: this shows nothing");
+    [hits.iter().all(|e| e.within_erosion), hits.iter().all(|e| e.in_cut_skin), hits.iter().all(|e| e.in_earlier_cut_skin)]
+}
+
+/// The plate turned over, made from what `op1` leaves.
+fn turned_over(cuts: Vec<solidcraft_cam_model::SawCut>) -> Setup {
+    setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts })
+}
+
+#[test]
+fn a_wall_the_setup_before_cut_is_no_stock_that_no_cut_has_reached() {
+    // Verify Vera (2026-12-24): "cut" was measured from the start of the setup, so the tool back
+    // in a slot the setup before cut read as beside uncut stock, 477 moves on a 30 in block.
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let through = |tool: f64| {
+        let slot = named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]);
+        (slot, flat(tool))
+    };
+    // From below, 8 mm in, at `x` along the middle.
+    let into = |x: f64| (named("into", vec![rapid([x, 20.0, 5.0]), rapid([x, 20.0, -8.0])]), flat(10.0));
+    for cell in [0.3, 0.5, 1.0] {
+        let met = |slot: &(Toolpath, Tool), second: &Setup, after: &(Toolpath, Tool)| {
+            met_after(&first, std::slice::from_ref(slot), second, after, &[], cell)
+        };
+        assert_eq!(met(&through(10.0), &turned_over(Vec::new()), &into(50.0)), [true, false, true], "back in the slot, cell {cell}");
+        // The slot .1 mm narrower a side: within the erosion, so said in the gray note, and the
+        // second look is certain of it.
+        let narrow = through(9.8);
+        assert_eq!(met(&narrow, &turned_over(Vec::new()), &into(50.0)), [true, false, true], "a proud wall, cell {cell}");
+        assert_eq!(sure_after(std::slice::from_ref(&narrow), &turned_over(Vec::new()), &into(50.0), Some(1e9)).1, 1);
+        // A little into the end of the plate, which nothing cut.
+        assert_eq!(met(&through(10.0), &turned_over(Vec::new()), &into(0.6 * cell - 5.0)), [true, false, false], "the uncut end, cell {cell}");
+        // And into the side a saw left between the setups, as before.
+        let sawn = vec![solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: String::new() }];
+        assert_eq!(met(&through(10.0), &turned_over(sawn), &into(75.0 - 0.6 * cell)), [true, false, false], "the sawn side, cell {cell}");
+        // Held 30 degrees over, along the slot.
+        let (s, c) = (0.5, 0.75_f64.sqrt());
+        let tilted = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+        let at = |x: f64, up: f64| rapid([x, c * 20.0 - s * 6.0, -c * 6.0 - s * 20.0 + up]);
+        let leaning = |x: f64| (named("into", vec![at(x, 60.0), at(x, 0.0)]), flat(10.0));
+        assert_eq!(met(&through(10.0), &tilted, &leaning(50.0)), [true, false, true], "tilted, cell {cell}");
+        assert_eq!(met(&through(10.0), &tilted, &leaning(0.6 * cell - 5.0)), [true, false, false], "tilted, the uncut end, cell {cell}");
+    }
+}
+
+#[test]
+fn a_castings_own_pocket_is_uncut_stock_though_the_setup_before_faced_it() {
+    // A plate cast with a 10 mm wide pocket from below, 5 deep; the first setup faces the top off.
+    let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 100.0, 40.0), holes: vec![] }, -10.0, 0.0).unwrap();
+    let pocket = Prism::new(&Region2 { outer: rect(45.0, 5.0, 55.0, 35.0), holes: vec![] }, -20.0, -5.0).unwrap();
+    let solid = Less { solid: &block, cut: &pocket };
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let mut moves = vec![rapid([-20.0, 0.0, 20.0])];
+    for k in 0..6 {
+        let y = 8.0 * f64::from(k);
+        moves.extend([rapid([-20.0, y, -1.0]), line([120.0, y, -1.0]), rapid([120.0, y, 20.0]), rapid([-20.0, y, 20.0])]);
+    }
+    let faced = (named("faced", moves), flat(12.0));
+    let into = (named("into", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -4.0])]), flat(9.9));
+    for cell in [0.3, 0.5, 1.0] {
+        let met = |before: &[(Toolpath, Tool)]| met_after(&first, before, &turned_over(Vec::new()), &into, &bodies, cell);
+        assert_eq!(met(std::slice::from_ref(&faced)), [true, false, false], "cell {cell}");
+        // The same place in solid metal that the first setup cut through.
+        let solid_plate = Prism::new(&Region2 { outer: rect(0.0, 0.0, 100.0, 40.0), holes: vec![] }, -10.0, 0.0).unwrap();
+        let through = (
+            named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]),
+            flat(10.0),
+        );
+        assert_eq!(met_after(&first, &[through], &turned_over(Vec::new()), &into, &[("b", &solid_plate)], cell), [true, false, true], "cut, cell {cell}");
     }
 }
