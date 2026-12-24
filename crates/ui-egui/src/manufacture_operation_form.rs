@@ -2428,7 +2428,11 @@ impl OperationForm {
         };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
         // 0: worked out from the cutting feed, so it follows it.
-        let free = match self.strategy == StrategyChoice::Adaptive && self.free_feed_typed && self.kept_kind.is_none() {
+        let free = match self.strategy == StrategyChoice::Adaptive
+            && self.free_feed_typed
+            && !self.free_feed.trim().is_empty()
+            && self.kept_kind.is_none()
+        {
             true => feed(&self.free_feed, tr!("ui.cam_op_free_feed").to_string())?,
             false => 0.0,
         };
@@ -4945,8 +4949,13 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
             true => tr!("ui.cam_op_tip_free_feed_typed"),
             false => tr!("ui.cam_op_tip_free_feed"),
         };
-        if tip(ui, help, |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_free_feed_unit", unit = &unit), &mut form.free_feed)) {
-            form.free_feed_typed = !form.free_feed.trim().is_empty();
+        // Typed from the first key on, or the next frame puts the worked out feed back over it.
+        // Emptied, it stays empty while the cursor is in it, then gives the worked out one.
+        let before = form.free_feed.clone();
+        let entered = tip(ui, help, |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_free_feed_unit", unit = &unit), &mut form.free_feed));
+        form.free_feed_typed |= form.free_feed != before;
+        if form.free_feed.trim().is_empty() && (entered || ui.memory(|m| m.focused().is_none())) {
+            form.free_feed_typed = false;
         }
     }
     let coolants = [

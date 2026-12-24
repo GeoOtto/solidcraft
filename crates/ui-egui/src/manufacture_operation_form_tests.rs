@@ -1268,6 +1268,38 @@ fn type_over(frame: &mut dyn FnMut(&mut OperationForm, Vec<egui::Event>), form: 
     panic!("{:?}: no box to type in, height {height}", form.strategy);
 }
 
+/// The Adaptive's feed when not cutting can be typed over key by key: worked out until then, as
+/// typed after, and worked out again once emptied and left.
+#[test]
+fn the_feed_when_not_cutting_can_be_typed() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        let (mut run, mut error) = (None, None);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            show(&mut app, ui, &p, form, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+    };
+    let feed: StepAndCusp = |f| (&mut f.free_feed, &mut f.cutting_feed);
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    let worked_out = form.free_feed.clone();
+    assert!(!worked_out.is_empty() && !form.free_feed_typed);
+    type_over(&mut frame, &mut form, feed, false, "123");
+    assert_eq!((form.free_feed.as_str(), form.free_feed_typed), ("123", true));
+    type_over(&mut frame, &mut form, feed, false, "");
+    assert_eq!(form.free_feed, "", "empty while the cursor is in it");
+    let at = ctx.memory(|m| m.focused()).unwrap();
+    ctx.memory_mut(|m| m.surrender_focus(at));
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    assert_eq!((form.free_feed.as_str(), form.free_feed_typed), (worked_out.as_str(), false));
+}
+
 /// George (2026-12-23, Steep and Shallow): "it wouldn't let me adjust the cusp height only the
 /// step I should be able to do either". Typed key by key in the open form, whichever of the two is
 /// typed stays as typed and the other follows. An emptied height is filled again once left.
