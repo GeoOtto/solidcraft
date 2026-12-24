@@ -2999,6 +2999,11 @@ fn a_face_saved_with_its_own_ends_says_so_and_goes_back_to_the_cutters() {
     };
     assert_eq!(ends(&form), json!({"extension": 7.0, "arc_radius": 2.0}));
     assert_eq!(form.face_ends_text(doc), shown(2.0, 2.0), "the 10 mm tool's edge, 2 mm past the stock");
+    let saved = form.face_ends.replace(solidcraft_engine::doc::manufacture::model::FaceEnds { extension: 3.0, arc_radius: 2.0 });
+    let len = |mm: f64| crate::length_input::shown(doc, mm);
+    let short = tr!("ui.cam_op_face_ends_short", run = &len(2.0), arc = &len(2.0)).to_string();
+    assert_eq!(form.face_ends_text(doc), Some(short), "the edge stops 2 mm short of the stock's");
+    form.face_ends = saved;
     let small = std::mem::replace(&mut form.tool, "em50".to_string());
     assert_eq!(ends(&form), json!({"extension": 35.0, "arc_radius": 10.0}));
     form.tool = small;

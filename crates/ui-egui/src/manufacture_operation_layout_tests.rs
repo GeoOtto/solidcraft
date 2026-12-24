@@ -142,6 +142,29 @@ fn a_linked_box_that_does_not_read_is_said_then_put_back() {
     assert!(f.command(doc).is_ok());
 }
 
+/// Bad words left in a linked box don't stop Save once another tool takes the box away (Verify
+/// Vera on #791): a tap's chip load is its pitch, to read only.
+#[test]
+fn a_linked_box_that_is_gone_does_not_stop_save() {
+    let (mut app, setup) = job();
+    let mut f = form(&mut app, &setup, StrategyChoice::Face, "em");
+    let doc = &app.session.doc;
+    f.spindle_rpm = "5000".into();
+    f.set_feed_text("60".into());
+    f.plunge_feed = "20".into();
+    for tool in ["tap", "gone"] {
+        f.links.unread = [Some(("Surface (SFM)", "fast".into())), Some(("Chip load (IPT)", "big".into()))];
+        f.tool = tool.into();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            surface_row(doc, ui, &mut f);
+            chip_row(doc, ui, &mut f);
+        });
+        out.textures_delta.clear();
+        assert_eq!(f.links.unread, [None, None], "{tool}");
+    }
+}
+
 /// A chip load typed before there is a speed waits for it.
 #[test]
 fn a_chip_load_typed_first_sets_the_feed_once_there_is_a_speed() {

@@ -3,6 +3,7 @@
     "ui.cam_op_face_ends": "Run past the stock",
     "ui.cam_op_face_ends_cutter": "Set by the cutter",
     "ui.cam_op_face_ends_own": "This toolpath was saved with its own numbers here, not the cutter's.",
+    "ui.cam_op_face_ends_short": "Stops {run} short of the stock, on a {arc} arc",
     "ui.cam_op_face_ends_value": "{run}, on a {arc} arc",
     "ui.cam_op_tip_face_ends": "How far the edge of the cutter runs past the stock at both ends of a pass, and the radius of the arc it comes down and goes back up on. The cutter's diameter sets both."
   },
@@ -10,6 +11,7 @@
     "ui.cam_op_face_ends": "الامتداد خارج الخام",
     "ui.cam_op_face_ends_cutter": "حسب القاطع",
     "ui.cam_op_face_ends_own": "حُفظ مسار الأداة هذا بأرقامه الخاصة هنا، لا بأرقام القاطع.",
+    "ui.cam_op_face_ends_short": "يتوقف قبل حافة الخام بمقدار {run}، على قوس {arc}",
     "ui.cam_op_face_ends_value": "{run}، على قوس {arc}",
     "ui.cam_op_tip_face_ends": "المسافة التي تتجاوز بها حافة القاطع الخام عند طرفي التمريرة، ونصف قطر القوس الذي ينزل عليه ويصعد. يحدد قطر القاطع كليهما."
   },
@@ -17,6 +19,7 @@
     "ui.cam_op_face_ends": "Überlauf über das Rohteil",
     "ui.cam_op_face_ends_cutter": "Nach dem Fräser",
     "ui.cam_op_face_ends_own": "Dieser Werkzeugweg wurde hier mit eigenen Werten gespeichert, nicht mit denen des Fräsers.",
+    "ui.cam_op_face_ends_short": "Endet {run} vor dem Rand des Rohteils, auf einem Bogen von {arc}",
     "ui.cam_op_face_ends_value": "{run}, auf einem Bogen von {arc}",
     "ui.cam_op_tip_face_ends": "Wie weit die Schneide an beiden Enden einer Bahn über das Rohteil hinausläuft, und der Radius des Bogens, auf dem sie ab- und auffährt. Der Durchmesser des Fräsers bestimmt beides."
   },
@@ -24,6 +27,7 @@
     "ui.cam_op_face_ends": "יציאה מעבר לחומר הגלם",
     "ui.cam_op_face_ends_cutter": "לפי הכלי",
     "ui.cam_op_face_ends_own": "מסלול הכלי נשמר כאן עם מספרים משלו, לא לפי הכלי.",
+    "ui.cam_op_face_ends_short": "נעצר {run} לפני קצה חומר הגלם, על קשת {arc}",
     "ui.cam_op_face_ends_value": "{run}, על קשת {arc}",
     "ui.cam_op_tip_face_ends": "כמה שפת הכלי עוברת את חומר הגלם בשני קצות המעבר, ורדיוס הקשת שעליה הוא יורד ועולה. קוטר הכלי קובע את שניהם."
   },
@@ -31,6 +35,7 @@
     "ui.cam_op_face_ends": "素材からのはみ出し",
     "ui.cam_op_face_ends_cutter": "工具に合わせる",
     "ui.cam_op_face_ends_own": "このツールパスは、工具に基づく値ではなく独自の値で保存されています。",
+    "ui.cam_op_face_ends_short": "素材の端の{run}手前で停止、円弧 {arc}",
     "ui.cam_op_face_ends_value": "{run}、円弧 {arc}",
     "ui.cam_op_tip_face_ends": "パスの両端で刃先が素材を越える距離と、工具が下降・上昇する円弧の半径。どちらも工具径で決まります。"
   },
@@ -38,6 +43,7 @@
     "ui.cam_op_face_ends": "소재 밖 연장",
     "ui.cam_op_face_ends_cutter": "공구에 맞춤",
     "ui.cam_op_face_ends_own": "이 공구 경로는 공구에 따른 값이 아니라 자체 값으로 저장되었습니다.",
+    "ui.cam_op_face_ends_short": "소재 끝 {run} 앞에서 멈춤, 원호 {arc}",
     "ui.cam_op_face_ends_value": "{run}, 원호 {arc}",
     "ui.cam_op_tip_face_ends": "경로의 양쪽 끝에서 날 끝이 소재를 벗어나는 거리와, 공구가 내려가고 올라가는 원호의 반경입니다. 둘 다 공구 직경으로 정해집니다."
   },
@@ -45,6 +51,7 @@
     "ui.cam_op_face_ends": "Chạy quá phôi",
     "ui.cam_op_face_ends_cutter": "Theo dao",
     "ui.cam_op_face_ends_own": "Đường chạy dao này được lưu với số riêng ở đây, không theo dao.",
+    "ui.cam_op_face_ends_short": "Dừng cách mép phôi {run}, trên cung {arc}",
     "ui.cam_op_face_ends_value": "{run}, trên cung {arc}",
     "ui.cam_op_tip_face_ends": "Khoảng mép dao chạy quá phôi ở hai đầu đường chạy, và bán kính cung mà dao đi xuống và đi lên. Đường kính dao quyết định cả hai."
   },
@@ -52,6 +59,7 @@
     "ui.cam_op_face_ends": "超出毛坯的距离",
     "ui.cam_op_face_ends_cutter": "按刀具设定",
     "ui.cam_op_face_ends_own": "此刀具路径保存时使用了自己的数值，而不是按刀具设定的数值。",
+    "ui.cam_op_face_ends_short": "在毛坯边缘内 {run} 处停止，圆弧 {arc}",
     "ui.cam_op_face_ends_value": "{run}，圆弧 {arc}",
     "ui.cam_op_tip_face_ends": "走刀两端刀刃超出毛坯的距离，以及下刀和抬刀所用圆弧的半径。两者都由刀具直径决定。"
   }
