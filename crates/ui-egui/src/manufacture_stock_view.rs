@@ -58,8 +58,8 @@ struct Drawn {
     stock: usize,
     /// The view direction the order was sorted for.
     eye: Option<Vec3>,
-    /// Triangle numbers back to front, each with how squarely it faces the eye.
-    order: Vec<(u32, f32)>,
+    /// The triangles toward the eye, back to front.
+    order: Vec<u32>,
     /// The view the mesh was painted for, and the mesh.
     painted: Option<(solidcraft_viewport::Mat4, egui::Rect, Arc<egui::Mesh>)>,
 }
@@ -270,6 +270,9 @@ fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
 
+/// How solid one stock face is drawn: light enough that a toolpath under it still reads.
+const FACE_ALPHA: u8 = 50;
+
 /// The see-through faces as one mesh: the last one when the view hasn't moved, else projected
 /// again in the kept order, sorted afresh only once the view has turned past [`RESORT_COS`].
 fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, accent: Color32) -> Arc<egui::Mesh> {
@@ -285,37 +288,34 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
     }
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
     if drawn.eye.is_none_or(|e| e.dot(eye) < RESORT_COS) {
-        let mut faces: Vec<(f64, u32, f32)> = Vec::with_capacity(stock.triangles.len());
+        let mut faces: Vec<(f64, u32)> = Vec::with_capacity(stock.triangles.len());
         for (i, tri) in stock.triangles.iter().enumerate() {
             let [a, b, c] = tri.map(point);
-            let n = (b - a).cross(c - a);
-            let l = n.len();
-            if l <= 0.0 {
+            // Only the faces toward the eye (wound outward, so their normal points back at it):
+            // one see-through layer over the toolpaths, never a stack of them (Bill, 12-19).
+            if (b - a).cross(c - a).dot(eye) >= 0.0 {
                 continue;
             }
-            let facing = (n.dot(eye) / l).abs() as f32;
             let depth = ((a + b + c) * (1.0 / 3.0)).dot(eye);
-            faces.push((depth, i as u32, facing));
+            faces.push((depth, i as u32));
         }
         faces.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-        drawn.order = faces.into_iter().map(|(_, i, f)| (i, f)).collect();
+        drawn.order = faces.into_iter().map(|(_, i)| i).collect();
         drawn.eye = Some(eye);
     }
     let mut mesh = egui::Mesh::default();
-    for &(i, facing) in &drawn.order {
+    for &i in &drawn.order {
         let Some(tri) = stock.triangles.get(i as usize) else { continue };
         let [a, b, c] = tri.map(point);
         let (Some(pa), Some(pb), Some(pc)) = (proj.to_screen(a), proj.to_screen(b), proj.to_screen(c)) else { continue };
-        let shade = 0.55 + 0.45 * facing;
-        let colour = Color32::from_rgba_unmultiplied(
-            (f32::from(accent.r()) * shade) as u8,
-            (f32::from(accent.g()) * shade) as u8,
-            (f32::from(accent.b()) * shade) as u8,
-            70,
-        );
+        let normals = stock.normals.get(i as usize).copied().unwrap_or_default();
         let base = mesh.vertices.len() as u32;
-        for p in [pa, pb, pc] {
-            mesh.colored_vertex(p, colour);
+        for (p, n) in [pa, pb, pc].into_iter().zip(normals) {
+            // Shaded by how squarely the material's surface there faces the eye.
+            let facing = -(f64::from(n[0]) * eye.x + f64::from(n[1]) * eye.y + f64::from(n[2]) * eye.z);
+            let shade = 0.55 + 0.45 * facing.clamp(0.0, 1.0) as f32;
+            let part = |c: u8| (f32::from(c) * shade) as u8;
+            mesh.colored_vertex(p, Color32::from_rgba_unmultiplied(part(accent.r()), part(accent.g()), part(accent.b()), FACE_ALPHA));
         }
         mesh.add_triangle(base, base + 1, base + 2);
     }
@@ -341,7 +341,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
 }
 
 /// Draws a stock see-through, its faces shaded by how squarely they face the eye, back to front,
-/// and its creases as lines.
+/// and its edges as lines.
 pub(crate) fn paint_stock(painter: &egui::Painter, proj: &Proj, stock: &ShownStock) {
     let t = Tokens::get();
     let (_, eye) = proj.ray(proj.rect.center());
