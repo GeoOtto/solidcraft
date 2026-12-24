@@ -63,11 +63,15 @@ pub(crate) fn plate() -> (Session, String) {
 
 /// The name of the face of Part that `pick` chooses by its exact surface.
 pub(crate) fn face_named(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> String {
+    face_of(s, "Part", pick)
+}
+
+fn face_of(s: &Session, body: &str, pick: impl Fn(&FaceSurface) -> bool) -> String {
     let st = s.world_state().unwrap();
-    let b = st.body("Part").unwrap();
+    let b = st.body(body).unwrap();
     let names = solidcraft_doc::naming::face_names(b);
     let i = (0..names.len()).find(|i| solidcraft_kernel::face_surface(&b.body, *i).is_some_and(|f| pick(&f))).expect("face");
-    format_geometry_ref("Part", &names[i])
+    format_geometry_ref(body, &names[i])
 }
 
 pub(crate) fn floor_face(s: &Session) -> String {
@@ -225,10 +229,12 @@ fn a_picked_floor_open_on_two_sides_is_cut_off_both() {
 
 /// A slot across the part cut .010 in into its floor on purpose: where an open end slopes out below
 /// the floor, the part stands past it and the end is cut as a wall, and one line says so with its
-/// place. An upright end says nothing (Verify Vera on #795).
+/// place. An upright end says nothing, nor does a wall with a fillet at its foot (Verify Vera on #795
+/// and #801).
 #[test]
 fn an_open_end_that_slopes_out_below_a_floor_cut_into_is_said() {
-    for sloped in [false, true] {
+    // The last: a .125 in fillet at the foot of one wall, off a STEP stating .01 mm.
+    for (sloped, fillet) in [(false, false), (true, false), (false, true)] {
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
         if sloped {
@@ -236,11 +242,21 @@ fn an_open_end_that_slopes_out_below_a_floor_cut_into_is_said() {
             run(&mut s, "solid.draft", json!({"faces": [[30, 0, 10]], "angle": "10 deg", "neutral": up}));
         }
         run(&mut s, "solid.box", json!({"length": 20, "width": 70, "height": 5, "corner": [20, -15, 15], "operation": "cut", "targets": ["Part"]}));
+        if fillet {
+            run(&mut s, "solid.fillet", json!({"edges": [[20, 20, 15]], "radius": 0.125 * INCH, "body": "Part"}));
+            let text = step_stating(&s.world_state().unwrap().body("Part").unwrap().body, 0.01);
+            let path = std::env::temp_dir().join(format!("solidcraft-floor-fillet-{}.step", std::process::id()));
+            std::fs::write(&path, text).unwrap();
+            s = Session::default();
+            run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+            let _ = std::fs::remove_file(&path);
+        }
+        let part = s.world_state().unwrap().bodies[0].name.clone();
         run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
         let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
-        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [&part], "stock_around": around}));
         let setup = setup["setup"].as_str().unwrap().to_string();
-        let floor = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-9));
+        let floor = face_of(&s, &part, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-6));
         let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
         let into = json!({"from": {"kind": "face", "face": floor}, "offset": -0.254});
         let mut p = passes(20.0, 14.746);
@@ -249,7 +265,7 @@ fn an_open_end_that_slopes_out_below_a_floor_cut_into_is_said() {
         let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
         let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
         let said = found.iter().filter(|f| format!("{:?}", f.kind).contains("stands out past this open side")).count();
-        assert_eq!(said, usize::from(sloped), "{found:?}");
+        assert_eq!(said, usize::from(sloped), "{sloped} {fillet}: {found:?}");
     }
 }
 
@@ -3892,6 +3908,7 @@ fn hole_work_starts_over_a_body_stock_that_could_not_be_read_as_it_is_left() {
     const IN: f64 = 25.4;
     let (mut s, setup, hole, _) = counterbored_inch_plate();
     run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1.04, "corner": [0, 0, 0], "operation": "new", "body_name": "Blank"}));
+    run(&mut s, "solid.box", json!({"length": 1, "width": 2, "height": 0.5, "corner": [3.0 * IN, 0, 0], "operation": "new", "body_name": "Side"}));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": "Blank"}}));
     let heights = json!({"top": 0.704 * IN, "bottom": 0.0, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
         "axial_stock_to_leave": 0.0, "clearance_height": 0.9 * IN, "retract_height": 0.8 * IN, "ramp_angle": null, "lead_radius": 0.0});
@@ -3915,17 +3932,76 @@ fn hole_work_starts_over_a_body_stock_that_could_not_be_read_as_it_is_left() {
     };
     let mut later = first.clone();
     later.stock = Stock::FromSetup { setup: setup.clone(), cuts: Vec::new() };
-    for setup in [&first, &later] {
+    // The metal over the hole is in the second body; the first is lower and beside it.
+    let mut second = first.clone();
+    second.stock = Stock::Body { body: "Side".into(), also: vec!["Blank".into()] };
+    for setup in [&first, &later, &second] {
         let (top, retract, lowest, notes) = lift(setup);
         assert!((top - 1.04).abs() < 1e-3 && retract >= 1.04 && lowest >= 1.04, "top {top}, retract {retract}, rapid to {lowest}");
         assert!(notes.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not be read"))), "{notes:?}");
         assert!(!notes.iter().any(|f| f.kind.holds_post()), "{notes:?}");
     }
     let mut gone = first.clone();
-    gone.stock = Stock::Body { body: "Gone".into() };
+    gone.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
     let (_, _, lowest, notes) = lift(&gone);
     assert!(lowest >= 2.0 - 1e-9, "a rapid goes down to {lowest} over stock nobody could read");
     assert!(notes.iter().any(|f| matches!(f.kind, FindingKind::HeightUnresolved { .. }) && f.kind.holds_post()), "{notes:?}");
+}
+
+/// Stock of two bodies, the metal over the hole in the second: a bore is made from over it, a
+/// drill's hole reads it, and a thread mill's hole is red until it is open. Reading only the first
+/// body, a lower block beside the part, would start the tool inside the other (Verify Vera on
+/// #683).
+#[test]
+fn hole_work_starts_over_the_second_body_of_a_stock() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    // Sizes are inches, places millimetres. The hole is at (1, 1), its own top at 0.704.
+    run(&mut s, "solid.box", json!({"length": 1, "width": 2, "height": 0.5, "corner": [3.0 * IN, 0, 0], "operation": "new", "body_name": "Side"}));
+    run(&mut s, "solid.box", json!({"length": 3, "width": 2, "height": 1.04, "corner": [0, 0, 0], "operation": "new", "body_name": "Blank"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": "Side", "also": ["Blank"]}}));
+    let heights = json!({"top": 0.704 * IN, "bottom": 0.0, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 0.8 * IN, "ramp_angle": null, "lead_radius": 0.0});
+    let drill = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let bore = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": heights});
+    let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 18.0, "major_diameter": 0.3125 * IN});
+    let rapid = |z: f64| Move { kind: MoveKind::Rapid, to: [IN, IN, z * IN], axis: [0.0, 0.0, 1.0], feed: 0.0, role: Default::default() };
+    for (tool, kind) in [("drill", drill), ("mill", bore), ("threader", thread)] {
+        let op = add_op_with(&mut s, &setup, tool, kind);
+        if tool == "mill" {
+            // The whole toolpath: no rapid ends under the second body's top on its way down.
+            run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let moves = moves_of(&mut s, &op);
+            let start = moves.iter().position(|m| !matches!(m.kind, MoveKind::Rapid)).expect("a bore that cuts");
+            let lowest = moves[..start].iter().map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+            assert!((1.04..2.0).contains(&lowest), "the first rapid down ends at {lowest}");
+        }
+        let st = s.world_state().unwrap();
+        let mfg = &s.doc.manufacture;
+        let (job, tool_made) = (&mfg.setups[0], mfg.tool(tool).unwrap());
+        let operation = job.operations.iter().find(|o| o.id == op).unwrap();
+        let strategy = strategy_of(operation).unwrap();
+        let frame = Frame::of_wcs(&job.wcs).unwrap();
+        let before = holes_over_stock(&s, &st, operation, None).unwrap();
+        assert!(before.ends.is_ok(), "{tool}: {:?}", before.ends.as_ref().err());
+        assert!(["Side", "Blank"].iter().all(|b| before.used.iter().any(|u| u == b)), "{tool}: {:?}", before.used);
+        let (mut g, _, _) = geometry(&st, job, &frame, strategy, None).unwrap();
+        let l = start_over_stock(&s, &before, job, operation, tool_made, &mut g).unwrap();
+        let top = l.over.tops().top_near(IN, IN, 0.0).flatten().unwrap() / IN;
+        // Never under the metal, and over it by no more than the reader's own skin.
+        assert!((1.04 - 1e-6..1.2).contains(&top), "{tool}: the stock's top over the hole reads {top}");
+        match tool {
+            "drill" => assert!(g.holes[0].r_plane(0.0) >= 1.04 * IN - 1e-6, "{:?}", g.holes[0]),
+            "mill" => assert!(matches!(strategy_of(&l.op), Some(Strategy::Bore { passes, .. }) if passes.top >= 1.04 * IN - 1e-6)),
+            _ => {
+                let mut closed = holes_not_open(strategy, &l.over, &[rapid(2.0), rapid(0.5)], tool_made, &g.threads);
+                still_closed(&s, &st, job, 0, &frame, 0.5 * tool_made.diameter, None, &mut closed);
+                let stands: Vec<f64> = closed.iter().map(|c| c.stands / IN).collect();
+                assert!(matches!(&stands[..], [z] if *z > 0.5), "{stands:?}");
+            }
+        }
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
 }
 
 /// A counterbore only a little wider than the drill, in a plate long enough that the stock is

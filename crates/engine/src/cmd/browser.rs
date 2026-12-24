@@ -3565,7 +3565,7 @@ fn redefine_after(s: &mut Session, id: u64, plane: u64, p: &Value, cmd: &str) ->
         ));
     }
     let mut out = redefine_in_place(&mut moved, id, p, cmd)?;
-    s.doc = moved.doc;
+    s.take_doc(moved.doc);
     s.pending_moves = moved.pending_moves;
     let note = format!("{sketch} moved after {plane_name} in the timeline, because {later}");
     out.note = Some(match out.note.take() {
@@ -3669,7 +3669,7 @@ fn redefine_in_place(s: &mut Session, id: u64, p: &Value, cmd: &str) -> Result<R
     }
     trial.doc_mut().marker = marker;
     trial.refresh();
-    s.doc = trial.doc;
+    s.take_doc(trial.doc);
     s.pending_moves = trial.pending_moves;
     s.pending_move_records = trial.pending_move_records;
 

@@ -370,6 +370,8 @@ fn open_ends_kept(st: &ModelState, frame: &Frame, cut_into: &[(String, f64, Regi
     const PAST: f64 = 0.05;
     // Less of it than this (square mm) is a corner, not a side.
     const CORNER: f64 = 0.1;
+    // The largest fillet (mm, 1 in) at a wall's foot that is still read as that wall.
+    const FOOT: f64 = 25.4;
     let boolean = |a: &[Region2], b: &[Region2], op| Solidcore.region_boolean(a, b, op, 1e-6).ok();
     let kept = |(body, floor, region): &(String, f64, Region2)| -> Option<Finding> {
         let b = st.body(body)?;
@@ -382,7 +384,9 @@ fn open_ends_kept(st: &ModelState, frame: &Frame, cut_into: &[(String, f64, Regi
         }
         let up = CLOSED_IN_ABOVE.max(section_clearance(b));
         let walls = section_clear(frame, b, &[floor + up, floor + 3.0 * up, floor + 10.0 * up]).ok()?;
-        let walls = if walls.is_empty() { walls } else { offset_regions(&Solidcore, &walls, 4.0 * PAST).ok()? };
+        // This far up, a fillet at a wall's foot has already drawn back from the floor.
+        let drawn_back = (2.0 * FOOT * up).sqrt().max(4.0 * PAST);
+        let walls = if walls.is_empty() { walls } else { offset_regions(&Solidcore, &walls, drawn_back).ok()? };
         let past = if walls.is_empty() { band } else { boolean(&band, &walls, BoolOp::Cut)? };
         let side = past.iter().find(|r| region_area(r) > CORNER)?;
         let at = side.outer.segs.first().map(solidcraft_math::Seg2Geom::start)?;
@@ -1989,7 +1993,7 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
     }
     let mut seen: Vec<&String> = Vec::new();
     for name in &setup.part_bodies {
-        let stock = matches!(&setup.stock, Stock::Body { body } if body == name);
+        let stock = matches!(&setup.stock, Stock::Body { body, also } if body == name || also.contains(name));
         if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || seen.contains(&name) {
             continue;
         }
@@ -3506,7 +3510,7 @@ fn bore_starts(
             let Ok((toolpath, _, _)) = toolpath_with(s, st, &earlier.id, stop) else { continue };
             toolpath
         } else {
-            let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
+            let Some(toolpath) = held_for_view(s, st, &earlier.id) else { return false };
             toolpath
         };
         // Each hole it made: the middle of its full diameter's foot, and that diameter.
@@ -3661,13 +3665,15 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         imported: None,
         free_feed: None,
     };
-    let frame = Frame::of_operation(&setup.wcs, &op).ok()?;
+    // Said in the log: the form only shows no count.
+    let unread = |why: &dyn std::fmt::Display| log::warn!("bore passes not counted: {why}");
+    let frame = Frame::of_operation(&setup.wcs, &op).inspect_err(|e| unread(e)).ok()?;
     match setup.operations.get_mut(oi) {
         Some(o) => *o = op,
         None => setup.operations.push(op),
     }
-    let st = s.world_state().ok()?;
-    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, Some(tool)).ok()?;
+    let st = s.world_state().inspect_err(|e| unread(e)).ok()?;
+    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, Some(tool)).inspect_err(|e| unread(e)).ok()?;
     let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g, None);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,
@@ -4342,6 +4348,17 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
         .find_map(|e| current(s, Some(st), e, &files).then(|| (e.toolpath.clone(), e.stats.clone())))
 }
 
+/// [`cached`] for what a form shows, asked on the window's thread: by the fixture files as held, never
+/// waiting for the drive they are on, and with the keys worked out before the store is locked
+/// (a Generate holds it to keep what it made). Never what a program is posted from.
+pub(super) fn held_for_view(s: &Session, st: &ModelState, op_id: &str) -> Option<Arc<Toolpath>> {
+    let files = Files::held(s);
+    key_kept(s, op_id, &files);
+    let mut kept = store();
+    let mut mine = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id);
+    mine.find_map(|e| current(s, Some(st), e, &files).then(|| e.toolpath.clone()))
+}
+
 /// Whether `strategy` comes down over a hole or boss whose own top may still be under material (a
 /// counterbore not cut yet): it reads the stock the operations before it left there
 /// ([`start_over_stock`]).
@@ -4529,11 +4546,9 @@ fn stock_of(
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for &k in chain {
-        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            let solid = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
-            solids.push((body.clone(), solid));
-            shapes.push((body.clone(), b.body.clone()));
+        if let Some(su) = mfg.setups.get(k) {
+            solids.extend(super::manufacture_stock_check::stock_solid(st, &su.stock)?);
+            shapes.extend(super::manufacture_stock_check::stock_shapes(st, &su.stock));
         }
     }
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
@@ -4585,8 +4600,8 @@ fn stock_of(
             .max_by_key(|e| e.ran())
             .map(|e| e.ends.clone())
     });
-    let bodies: Vec<(&str, &dyn solidcraft_cam_sim::Obstacle)> =
-        solids.iter().map(|(n, p)| (n.as_str(), p as &dyn solidcraft_cam_sim::Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
+        solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
     let setups: Vec<SetupRun<'_>> = made
         .iter()
         .filter_map(|(k, runs)| {
@@ -4881,9 +4896,7 @@ fn make_and_keep(
     // Made just now (not kept from before): what the heights and the stock read go with it.
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
-        if let Stock::Body { body } = &setup.stock {
-            used.push(body.clone());
-        }
+        used.extend(setup.stock.bodies());
         match unresolved {
             Some(u) => {
                 let mut raw = (*raw).clone();
@@ -5020,9 +5033,7 @@ fn strategy_toolpath(
                 if reads_earlier(setup, oi) {
                     for from in setups_before(&s.doc.manufacture, setup).into_iter().chain([setup]) {
                         used.extend(from.part_bodies.iter().chain(&from.fixture_bodies).cloned());
-                        if let Stock::Body { body } = &from.stock {
-                            used.push(body.clone());
-                        }
+                        used.extend(from.stock.bodies());
                     }
                 }
             }
@@ -5141,9 +5152,7 @@ fn chain_bodies(mfg: &solidcraft_doc::manufacture::Manufacture, chain: &[usize])
     let mut used = Vec::new();
     for su in chain.iter().filter_map(|k| mfg.setups.get(*k)) {
         used.extend(su.part_bodies.iter().cloned());
-        if let Stock::Body { body } = &su.stock {
-            used.push(body.clone());
-        }
+        used.extend(su.stock.bodies());
     }
     used
 }
