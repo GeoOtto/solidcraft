@@ -5963,9 +5963,9 @@ fn a_contour_goes_round_and_down_between_depths_and_lifts_where_it_cannot() {
 
 #[test]
 fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
-    // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
-    // 2 back and 2 out): it slides a lead's width (4 mm) up the side, and that much more is left
-    // out by the jaw before it (each side's kept stretch starts where it leaves a jaw).
+    // A lead of 2 mm right where the side leaves the keep-out would start inside it from behind (its
+    // start is 2 back and 2 out): it comes in from ahead, so only what the jaw is in the way of is
+    // left out, and the lead starts 2 mm further up the side.
     let mut p = passes(0.0, -5.0, 5.0, 1.0);
     p.lead_radius = 2.0;
     let tp = contour_in_vise(p);
@@ -5989,7 +5989,7 @@ fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
         .collect();
     let plain = 40.0 + 5.0 * std::f64::consts::PI + 2.0 * (3.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE);
     assert_eq!(lens.len(), 2);
-    assert!(lens.iter().all(|l| (l - plain - 4.0).abs() < 0.15), "{lens:?}");
+    assert!(lens.iter().all(|l| (l - plain).abs() < 0.15), "{lens:?}");
 }
 
 #[test]
@@ -9780,4 +9780,42 @@ fn adaptive_links_round_a_boss_run_over_cut_floor() {
         println!("boss, load {load}: {:.1} of {:.1} mm of links cut, {:.1} at once, {lifts} lifts", got.cutting, got.links, got.longest);
         assert!(got.longest <= 2.0 * r && got.cutting <= 0.1 * got.links.max(20.0 * r), "load {load}: {:.1} of {:.1} mm, {:.1} at once", got.cutting, got.links, got.longest);
     }
+}
+
+/// George's comparison part 8 (2026-12-23): beside the part standing at a floor's end, a contour
+/// slid its lead along the wall and left what it slid past, a lead's width (.250 with a .500 tool),
+/// uncut. It comes in from the open side there, and only what the part is in the way of is left.
+#[test]
+fn a_contour_cuts_its_wall_right_up_to_the_part_standing_beside_it() {
+    const IN: f64 = 25.4;
+    let r = 0.25 * IN;
+    let mill = Tool { diameter: 2.0 * r, shaft_diameter: 2.0 * r, flute_length: 1.25 * IN, ..tool() };
+    // A 1 x 1 floor .2 down, the part standing from x 1 on, set in .15 from both its sides.
+    let (a, b) = ([IN, 0.15 * IN, -0.2 * IN], [2.0 * IN, 0.85 * IN, 0.0]);
+    let own = OwnSection { name: "Part".into(), regions: vec![region(rect(a[0], a[1], b[0], b[1]), vec![])], bottom: a[2], top: b[2], over: None };
+    let g = Geometry { regions: vec![region(rect(0.0, 0.0, IN, IN), vec![])], own_part: vec![own], ..Default::default() };
+    // Below the part's side at y .15 the centre may come to y .15 - r, on the arc round the floor's
+    // corner (1, 0): left out are the end and that much of the arcs at both its corners.
+    let meet = v(IN + (r * r - (0.1 * IN).powi(2)).sqrt(), -0.1 * IN);
+    let through = IN + 2.0 * r * (0.1 * IN / r).asin();
+    for lead in [0.0, 0.05, 0.125] {
+        let mut p = passes(0.0, a[2], 0.2 * IN, 4.0);
+        p.lead_radius = lead * IN;
+        let tp = generate(&K, &setup(), &op(contour_outside(p)), &mill, &g).unwrap();
+        let near = nearest_below(&tp, a, b);
+        assert!((r - 0.02..r + 0.02).contains(&near), "lead {lead}: {} from the part", near / IN);
+        let left = blocked_by_part(&tp);
+        assert!(left.len() == 1 && (left[0] - through).abs() < 0.002 * IN, "lead {lead}: {left:?}, not {through}");
+        // Both ends of what is cut reach the part.
+        for q in [meet, v(meet.x, IN - meet.y)] {
+            let short = cut_points_at(&tp.moves, a[2], 0.05).iter().map(|c| c.dist(q)).fold(f64::INFINITY, f64::min);
+            assert!(short < 0.004 * IN, "lead {lead}: the cut ends {} short of the part", short / IN);
+        }
+    }
+}
+
+/// How long each stretch of `tp` left out for the part standing in the way is.
+fn blocked_by_part(tp: &Toolpath) -> Vec<f64> {
+    let of = |f: &Finding| if let FindingKind::PartBlocked { length, .. } = f.kind { Some(length) } else { None };
+    tp.findings.iter().filter_map(of).collect()
 }
