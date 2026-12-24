@@ -201,6 +201,8 @@ fn a_new_setup_reads_the_fixture_library_with_the_fixture_part_folded() {
     std::fs::create_dir_all(&root).unwrap();
     library_with_a_vise(&root);
     let mut h = Harness::new();
+    // Tall enough that the whole form shows: the heading below is clicked where it stands.
+    h.call("ui.resize", json!({"width": 1600, "height": 2400}));
     h.app.home.open = false;
     h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
