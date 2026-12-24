@@ -97,8 +97,7 @@ pub(super) fn note_row_need(ui: &Ui, width: f32) {
     }
 }
 
-/// [`note_row_need`] for a row whose label column has to be `label` wide: half the row, and a
-/// picture's room.
+/// [`note_row_need`] for a row whose label column has to be `label` wide: half the row.
 fn note_label_need(ui: &Ui, label: f32) {
     note_row_need(ui, label * 2.0);
 }

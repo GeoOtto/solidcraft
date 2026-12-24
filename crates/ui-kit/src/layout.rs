@@ -41,9 +41,12 @@ pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Measure the rows `add` draws: [`rows_need`] then says how wide they have to be for no label or
-/// check box name to be cut short, so a form can give them that room. Tokens: `font_label`.
+/// check box name to be cut short, so a form can give them that room. The rows' controls are known
+/// by `key`, so rows moved elsewhere in the form for that room keep the cursor; use a key once a
+/// pass. Tokens: `font_label`.
 pub fn with_rows_measured<R>(ui: &mut Ui, key: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(ROWS_MEASURED, key)), add).inner
+    let known_by = egui::UiBuilder::new().scope_id(key);
+    ui.scope_builder(known_by.ui_stack_info(egui::UiStackInfo::default().with_tag_value(ROWS_MEASURED, key)), add).inner
 }
 
 /// The width the rows last drawn under `key` need ([`with_rows_measured`]); `None` before the
