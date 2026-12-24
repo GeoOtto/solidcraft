@@ -120,6 +120,9 @@ winreg = "0.56"
 
 [dev-dependencies]
 # The tool form's tests check what it sends against the tool library's own checks.
+solidcraft-cam-library = { workspace = true }
+# The job screens' tests set a job as the command line would.
+solidcraft-cam-sheet = { workspace = true }
 # Every command family installed when a test binary loads (engine-app's `test-support`), so no
 # test has to call solidcraft_engine_app::install() itself.
 solidcraft-engine-app = { workspace = true, features = ["test-support"] }
