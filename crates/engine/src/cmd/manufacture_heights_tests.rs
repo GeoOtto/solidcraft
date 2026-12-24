@@ -578,24 +578,30 @@ mod raw_stock {
             let m = moves(&mut s, &op);
             assert!(m.iter().any(|q| q.kind != MoveKind::Rapid), "{name} cuts");
             assert!(m[0].kind == MoveKind::Rapid && m[0].to[2] > 1.5 * IN, "{name}: comes in at {:?}", m[0].to);
-            // A drill cycle is saved at its hole's top; the tool leaves it from its R plane or higher.
-            let ends = |q: &Move| if let MoveKind::Cycle { retract, .. } = &q.kind { *retract } else { q.to[2] };
-            for w in m.windows(2) {
-                let (from, to) = (ends(&w[0]), ends(&w[1]));
-                let up = to >= from && (0..2).all(|a| (w[0].to[a] - w[1].to[a]).abs() < 1e-9);
-                // A rapid straight up the way it came down is open; a cycle's own
-                // way to its R plane is a rapid too.
-                if up || !matches!(w[1].kind, MoveKind::Rapid | MoveKind::Cycle { .. }) {
-                    continue;
+            // Where each rapid runs, each hundredth of it: beside the pad, or over it.
+            let over = |p: [f64; 3]| p[0] > 5.1 * IN && p[0] < 6.0 * IN && p[1] > 0.0 && p[1] < 0.9 * IN;
+            let clear = |from: [f64; 3], to: [f64; 3]| {
+                let places = (0..=100).map(|k| [0, 1, 2].map(|a| from[a] + f64::from(k) / 100.0 * (to[a] - from[a])));
+                places.into_iter().all(|p| !over(p) || p[2] > 1.5 * IN - 1e-6)
+            };
+            let (mut at, mut holes) = (m[0].to, 0);
+            for q in &m[1..] {
+                match &q.kind {
+                    // Down to its R plane at rapid; done, the tool is back where it came from.
+                    MoveKind::Cycle { retract, .. } => {
+                        assert!(clear(at, [q.to[0], q.to[1], *retract]), "{name}: down to {:.3} in over the pad", retract / IN);
+                        holes += usize::from(over(q.to));
+                        continue;
+                    }
+                    // Straight up is the way it came down.
+                    MoveKind::Rapid if q.to[2] < at[2] || (0..2).any(|a| (q.to[a] - at[a]).abs() > 1e-9) => {
+                        assert!(clear(at, q.to), "{name}: a rapid from {at:?} to {:?} through the pad", q.to);
+                    }
+                    _ => {}
                 }
-                let low = from.min(to);
-                // Each hundredth of the rapid: over the pad, or beside it.
-                for k in 0..=100 {
-                    let [x, y] = [0, 1].map(|a| (w[0].to[a] + f64::from(k) / 100.0 * (w[1].to[a] - w[0].to[a])) / IN);
-                    let over = x > 5.1 && x < 6.0 && y > 0.0 && y < 0.9;
-                    assert!(!over || low > 1.5 * IN - 1e-6, "{name}: a rapid at {:.3} in over the pad", low / IN);
-                }
+                at = q.to;
             }
+            assert_eq!(holes, usize::from(name == "drill"), "the hole under the pad is drilled");
         }
     }
 
