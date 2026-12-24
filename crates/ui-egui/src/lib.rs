@@ -221,6 +221,7 @@ mod manufacture_clear_heights;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_figure_words;
 mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;

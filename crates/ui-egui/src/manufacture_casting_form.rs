@@ -76,7 +76,7 @@ impl CastingFields {
     /// The fields of a setup whose stock is `bodies`, when they are copies changed here.
     pub fn of_stock(app: &SolveApp, bodies: &[String]) -> Option<Self> {
         let list = casting_changes(&app.session, bodies);
-        (list.copies && (!list.changes.is_empty() || bodies.iter().all(|b| b.ends_with(" casting")))).then(|| CastingFields {
+        (list.copies && (!list.changes.is_empty() || bodies.iter().all(|b| b.contains(" casting")))).then(|| CastingFields {
             copies: bodies.to_vec(),
             changes: list.changes,
             ..CastingFields::default()
