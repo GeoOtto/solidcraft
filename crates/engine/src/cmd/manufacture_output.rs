@@ -1336,7 +1336,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
-    // is written, since the person asked it to stop.
+    // is written, since the person asked it to stop. Said first, then asked ([`OutputStep::Writing`]).
+    (w.progress)(OutputStep::Writing);
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
         let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
@@ -1547,7 +1548,7 @@ impl OutputJob {
     }
 
     pub fn run(mut self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
-        let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
+        let cancel = || stop.load(std::sync::atomic::Ordering::SeqCst);
         let w = Watch { cancel: &cancel, progress };
         if self.command == "cam.post" { post_with(&mut self.session, &self.params, &w) } else { simulate_with(&mut self.session, &self.params, &w) }
     }
@@ -1563,6 +1564,10 @@ pub enum OutputStep {
     /// Checking operation `operation` (named), the `done + 1`th of `of`, against the part and
     /// fixtures.
     Part { done: usize, of: usize, operation: String },
+    /// Writing the program and its sheet. Said just before a stop is asked for the last time: one
+    /// asked for before this was said writes nothing, so a window that hasn't heard it may say so
+    /// without waiting for the answer.
+    Writing,
 }
 
 /// How a run is asked to stop and told what is happening.

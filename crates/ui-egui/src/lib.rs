@@ -259,6 +259,7 @@ mod manufacture_shop_file;
 pub mod manufacture_stock;
 mod manufacture_stock_joint;
 mod manufacture_stock_view;
+mod manufacture_stopping;
 mod manufacture_table_view;
 pub mod manufacture_templates;
 mod manufacture_tool_choice;
