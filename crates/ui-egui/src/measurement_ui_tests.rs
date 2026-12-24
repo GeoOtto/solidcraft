@@ -100,6 +100,8 @@ fn vertex_measurement(a: [f64; 3], b: [f64; 3]) -> Harness {
     h.app.home.open = false;
     h.app.set_origin_shown(false);
     h.app.ui.show_browser = false;
+    // One unit to begin with in every build; a test that wants both turns them on.
+    h.app.preferences.measure_dual_units = false;
     h.app.run("solid.box", json!({"length":3,"width":4,"height":12,"corner":[-3,0,-12],"body_name":"Box"})).unwrap();
     h.app.session.selection = [a, b].into_iter().map(|p| Sel::Vertex { body: "Box".into(), point: p.into() }).collect();
     h.app.start("inspect.measure");
@@ -687,6 +689,34 @@ fn dual_measure_toggle_updates_panel_and_viewport_and_can_be_turned_off() {
     dual_measure_evidence(&mut h, "dual-measure-distance.png");
 }
 
+/// Measure opens with Dual units the way the box was left, on from the start in the shop's build.
+#[test]
+fn dual_units_opens_the_way_the_box_was_left() {
+    assert_eq!(crate::prefs::Prefs::default().measure_dual_units, crate::fork_options::SHOP_BUILD);
+    let ticked = |h: &Harness| match &h.app.dialog.as_ref().expect("Measure is open").kind {
+        Kind::Measure { dual_units, .. } => *dual_units,
+        _ => panic!("Measure is open"),
+    };
+    let mut h = vertex_measurement([0., 0., 0.], [3., 4., 12.]);
+    let measure_again = |h: &mut Harness| {
+        h.app.dialog = None;
+        h.app.session.selection = [[0., 0., 0.], [3., 4., 12.]].into_iter().map(|p| Sel::Vertex { body: "Box".into(), point: p.into() }).collect();
+        h.app.start("inspect.measure");
+        h.frames(3);
+    };
+    for on in [true, false] {
+        h.app.preferences.measure_dual_units = on;
+        measure_again(&mut h);
+        assert_eq!(ticked(&h), on, "opens as kept");
+        assert_eq!(crate::scenario::rect_of("dialog:column:measure_results:in").is_some(), on, "the second unit's column");
+        h.step(&json!({"click":{"handle":"measure:dual_units"}})).unwrap();
+        h.frames(3);
+        assert_eq!(h.app.preferences.measure_dual_units, !on, "the click is kept");
+        measure_again(&mut h);
+        assert_eq!(ticked(&h), !on, "the next Measure opens the way the box was left");
+    }
+}
+
 /// Optional full-size UI evidence from the same rendered controls exercised by the test.
 fn dual_measure_evidence(h: &mut Harness, name: &str) {
     let Ok(dir) = std::env::var("SOLIDCRAFT_DUAL_MEASURE_EVIDENCE") else { return };
@@ -720,6 +750,7 @@ fn dual_measure_shows_a_selected_edges_length_in_both_units() {
         mesh.edges.iter().position(|e| e.windows(2).any(|w| point.dist_to_segment(w[0], w[1]) < 1e-6)).unwrap()
     };
     h.app.session.selection = vec![Sel::Edge { body: "Box".into(), index, point }];
+    h.app.preferences.measure_dual_units = false;
     h.app.start("inspect.measure");
     h.call("ui.view", json!({"view":"fit"}));
     h.step(&json!({"click":{"handle":"measure:dual_units"}})).unwrap();
