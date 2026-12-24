@@ -1717,6 +1717,8 @@ fn holes_drilled_among<K: Regions>(
         if into - bottom > fixtures::FIXTURE_SECTION_TOL {
             let fixture = touching.piece(hit, h.at, into);
             findings.push(Finding { at: at(into), kind: FindingKind::DrillsIntoFixture { fixture, depth: into - bottom } });
+        } else if let Some(near) = keep.near_over(kernel, h.at, bottom, h.top)? {
+            close.push((near, at(h.top)));
         }
     }
     if let Some((name, at)) = close.first() {
