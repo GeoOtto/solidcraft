@@ -2,6 +2,7 @@
 //! places too narrow for it (George, 2026-12-23: values follow the tool). Said on the form
 //! before anything is made; no toolpath reads it.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::Side;
 use solidcraft_kernel_api::regions::Regions;
@@ -159,7 +160,7 @@ fn inside_corners(lp: &Loop2, side: Side, open: &[Seg2]) -> Vec<f64> {
         {
             out.push(*radius);
         }
-        let turn = |a: Vec2, b: Vec2| (a.cross(b)).atan2(a.dot(b));
+        let turn = |a: Vec2, b: Vec2| a.cross(b).det_atan2(a.dot(b));
         if let (Some(a), Some(b)) = (prev.end_tangent().normalized(), seg.start_tangent().normalized())
             && turn(a, b) * toward > CORNER
         {
