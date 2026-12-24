@@ -389,21 +389,21 @@ const CHAMFER_ANGLE_TOL: f64 = 0.5;
 
 /// A round chamfer's two round edges, each its centre and radius: both halves of one split along
 /// its length have the same.
-type Ring = [([f64; 3], f64); 2];
+pub(super) type Ring = [([f64; 3], f64); 2];
 
-fn same_ring(a: &Ring, b: &Ring) -> bool {
+pub(super) fn same_ring(a: &Ring, b: &Ring) -> bool {
     let same = |p: &([f64; 3], f64), q: &([f64; 3], f64)| length(minus(p.0, q.0)) <= SAME_MM && (p.1 - q.1).abs() <= SAME_MM;
     (same(&a[0], &b[0]) && same(&a[1], &b[1])) || (same(&a[0], &b[1]) && same(&a[1], &b[0]))
 }
 
 /// A chamfer face as measured.
-struct Chamfer {
+pub(super) struct Chamfer {
     /// Each leg (mm) with the face's angle to the face it is measured along (degrees).
     legs: [(f64, f64); 2],
     /// A point on it, on one of its long edges.
-    at: [f64; 3],
+    pub(super) at: [f64; 3],
     /// A round one's two edges.
-    ring: Option<Ring>,
+    pub(super) ring: Option<Ring>,
 }
 
 /// Add a chamfer face under each of its legs, or to a like size already there: its count is the
@@ -457,7 +457,7 @@ const MAX_CHAMFER_PLACES: usize = 16;
 /// flat face between exactly two flat faces (each leg its setback along one of them, to the line
 /// where they would meet), or a cone between two round edges (its run across the axis and
 /// along it). Anything else gives none. All from the faces' and edges' exact geometry.
-fn chamfer_of(body: &solidcraft_kernel::Body, face: usize) -> Option<Chamfer> {
+pub(super) fn chamfer_of(body: &solidcraft_kernel::Body, face: usize) -> Option<Chamfer> {
     let topo = body.topology();
     let loops = topo.face_edge_loops(face)?;
     let edges: Vec<usize> = loops.iter().flatten().map(|(e, _)| *e as usize).take(64).collect();
@@ -1009,7 +1009,8 @@ fn match_one(
             off,
             within,
             count: s.count,
-            faces: s.faces.iter().take(8).cloned().collect(),
+            // One that may be on several places names them all: each gets its sub-number.
+            faces: s.faces.iter().take(if matches!(s.what, "chamfer" | "radius" | "diameter") { 64 } else { 8 }).cloned().collect(),
             at: s.at.clone(),
             degrees: s.degrees,
         };

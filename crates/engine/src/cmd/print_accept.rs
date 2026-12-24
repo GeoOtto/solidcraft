@@ -125,6 +125,9 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     if row.scan && !alone {
         return Err("read from a scan: accept it by itself, looking at its picture".into());
     }
+    if row.asks_count() {
+        return Err("the print says TYP and no number: say how many places it covers first".into());
+    }
     let Some(size) = row.size.clone() else {
         let why = row.why.clone().unwrap_or_else(|| "the model has no size for it".into());
         return as_note(s, record, i, None, None, why, alone);
@@ -191,15 +194,9 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
     kept.tolerance_from = Some(from);
-    // The size a person picked goes first: the feature list takes the model's value from it.
-    if let Some(z) = kept.size.as_mut()
-        && pick > 0
-        && pick < z.candidates.len()
-    {
-        let picked = z.candidates.remove(pick);
-        z.candidates.insert(0, picked);
-    }
+    first_goes(kept, &cand);
     kept.accepted = true;
+    super::print_places::settle(kept, &[]);
     kept.left_off = false;
     Ok(AcceptedRow {
         number: ask.number,
@@ -210,6 +207,17 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         print_mm: size.nominal,
         kept_as_note: None,
     })
+}
+
+/// The size a person picked goes first: the feature list takes the model's value from it, and its
+/// places are the row's.
+fn first_goes(row: &mut PrintRow, cand: &PrintCandidate) {
+    if let Some(z) = row.size.as_mut()
+        && let Some(k) = z.candidates.iter().position(|c| c == cand)
+    {
+        let picked = z.candidates.remove(k);
+        z.candidates.insert(0, picked);
+    }
 }
 
 /// What a row's note says once a person OK'd it.
@@ -245,7 +253,11 @@ fn as_note(
     let kept = &mut record.rows[i];
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Note { id });
+    if let Some(cand) = cand {
+        first_goes(kept, cand);
+    }
     kept.accepted = true;
+    super::print_places::settle(kept, &[]);
     kept.left_off = false;
     Ok(AcceptedRow {
         number: kept.number,
@@ -905,7 +917,7 @@ pub(super) fn is_confirmed(row: &PrintRow) -> bool {
     let fits = |z: &solidcraft_doc::manufacture_print::PrintSize| {
         z.status == "matched" && z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))
     };
-    !row.accepted && !row.scan && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
+    !row.accepted && !row.scan && !row.asks_count() && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
 }
 
 /// Whether accepting a size just matched can only keep its note: no view shows it as a dimension.

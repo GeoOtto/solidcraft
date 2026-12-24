@@ -13,7 +13,7 @@ use super::print_accept::{is_confirmed, makes_dimension, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
     PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintNoteFaceParams, PrintNoteFaced,
-    PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
+    PrintPlaceListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -130,8 +130,20 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         lower_mm: size.and_then(|z| z.lower),
         looked: looked(row).map(str::to_owned),
         makes_dimension: size.is_some_and(|z| z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))),
-        count: row.listed.as_ref().map(|f| f.count.max(1)).or_else(|| size.map(|z| z.count)),
+        count: row.count_said.or_else(|| row.listed.as_ref().map(|f| f.count.max(1))).or_else(|| size.map(|z| z.count)),
         places: size.and_then(places),
+        asks_count: row.asks_count(),
+        places_listed: row
+            .places
+            .iter()
+            .map(|p| PrintPlaceListed {
+                label: format!("{}.{}", row.number, p.sub),
+                sub: p.sub,
+                at: p.at,
+                out: p.out,
+                faces: p.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+            })
+            .collect(),
         tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),
         sizes: size
             .map(|z| {
@@ -173,10 +185,15 @@ fn looked(row: &PrintRow) -> Option<&'static str> {
     Some(if old && kind == FeatureKind::Chamfer { "read_again" } else { "not_found" })
 }
 
-/// How many places have the row's first size: one point is kept for each hole or chamfer. None for
+/// How many places have the row's first size: told when the print calls out several,
+/// else one point is kept for each hole or chamfer. None for
 /// other sizes, and past the most points kept.
 fn places(size: &solidcraft_doc::manufacture_print::PrintSize) -> Option<u32> {
-    let first = size.candidates.first().filter(|c| matches!(c.what.as_str(), "hole" | "chamfer"))?;
+    let first = size.candidates.first()?;
+    if !first.places.is_empty() {
+        return u32::try_from(first.places.len()).ok();
+    }
+    let first = Some(first).filter(|c| matches!(c.what.as_str(), "hole" | "chamfer"))?;
     let kept = first.at.len();
     (1..solidcraft_doc::manufacture_print::MAX_CANDIDATE_PARTS).contains(&kept).then(|| u32::try_from(kept).ok()).flatten()
 }

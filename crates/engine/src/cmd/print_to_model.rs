@@ -17,6 +17,7 @@ use solidcraft_kernel::api::record::Vec3;
 use super::CommandSpec;
 use super::print_accept::{makes_dimension, only_a_note};
 use super::print_features::{Cand, Listed, Matched, feature_list};
+use super::print_places::{places_of, settle};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeaturesParams, PrintLeftOff, PrintNote, PrintToModel};
 use crate::schema::{TypedContract, output_schema_for};
@@ -247,6 +248,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     s.doc_mut().notes.retain(|n| !old_notes.contains(&n.id));
     let replaced = before - s.doc.notes.len();
     let mut notes = Vec::new();
+    let counted: Vec<PrintRow> = old_rows.iter().filter(|r| r.count_said.is_some() || !r.places.is_empty()).cloned().collect();
     let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted || r.left_off).collect();
     rows.extend(off_rows);
     for ((number, anchor, text, from, size, printed), id) in wanted.into_iter().zip(note_ids) {
@@ -271,6 +273,26 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     for row in rows.iter_mut().filter(|r| r.accepted || r.left_off) {
         let own = row.listed_units.unwrap_or(before);
         row.listed_units = (own != list.units).then_some(own);
+    }
+    // Which places a callout over several covers. The person's answer to a TYP with no number, and
+    // each place's sub-number, stay through another reading of the same callout.
+    for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
+        let Some(size) = sizes.get(row.number.wrapping_sub(1) as usize).and_then(Option::as_ref) else { continue };
+        let before = counted.iter().find(|r| r.number == row.number && r.text == row.text);
+        row.count_said = before.and_then(|r| r.count_said);
+        if let (Some(n), Some(z)) = (row.count_said, row.size.as_mut()) {
+            z.count = n;
+        }
+        let asks = row.asks_count();
+        let Some(z) = row.size.as_mut() else { continue };
+        if !asks && z.count < 2 {
+            continue;
+        }
+        for (kept, found) in z.candidates.iter_mut().zip(&size.candidates) {
+            let faces: Vec<PrintFace> = found.faces.iter().filter_map(face_of).collect();
+            kept.places = places_of(s, &found.what, found.size, &faces, &found.at);
+        }
+        settle(row, before.map(|r| r.places.as_slice()).unwrap_or_default());
     }
     // Where each new row sits on the print, and whether it was read off a scan.
     for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
@@ -324,6 +346,7 @@ fn print_size(s: &Session, f: &Feature, m: &Matched) -> PrintSize {
             faces: c.faces.iter().take(MAX_CANDIDATE_PARTS).filter_map(face_of).collect(),
             at: c.at.iter().take(MAX_CANDIDATE_PARTS).copied().collect(),
             note_only: false,
+            places: Vec::new(),
         })
         .map(|c| PrintCandidate { note_only: makes_dimension(&kind, &c.what) && only_a_note(s, &kind, &c), ..c })
         .collect();

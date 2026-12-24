@@ -306,6 +306,8 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
             list.warnings.push(format!("F{n}: read in {own} before the print was read in {units}, its numbers turned into {units}: check it"));
         }
         f.number = n;
+        // TYP with no number: how many is what a person said.
+        f.count = row.count_said.unwrap_or(f.count);
         let accepted = row.accepted && standing(s, row);
         f.accepted_by_person = accepted;
         if accepted {
