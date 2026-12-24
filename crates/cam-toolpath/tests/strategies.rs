@@ -5774,7 +5774,15 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
     t.tip_angle = Some(118.0_f64.to_radians());
     (t.diameter, t.shaft_diameter, t.flute_length, t.body_length) = (0.1875 * IN, 0.1875 * IN, 2.0 * IN, 2.5 * IN);
     let run = |holes: Vec<Hole>, break_through: f64| {
-        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through };
+        let s = Strategy::Drill {
+            holes: vec![],
+            cycle: DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through: false,
+            break_through,
+            to_stock_bottom: false,
+            feed_height: None,
+        };
         let geo = Geometry { holes, ..Default::default() };
         generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap()
     };
@@ -5827,7 +5835,15 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
         segments: vec![solidcraft_cam_model::HolderSegment { height: 3.0 * IN, lower_diameter: 1.5 * IN, upper_diameter: 1.5 * IN }],
     });
     let run = |fixtures: Vec<(&'static str, [f64; 3], [f64; 3])>, break_through: f64| {
-        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through };
+        let s = Strategy::Drill {
+            holes: vec![],
+            cycle: DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through: false,
+            break_through,
+            to_stock_bottom: false,
+            feed_height: None,
+        };
         let geo = Geometry { holes: holes.map(hole).to_vec(), ..Default::default() };
         let fx = Boxes(fixtures, vec![]);
         generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap()
@@ -6661,6 +6677,8 @@ fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
         chamfer: None,
         tip_through: false,
         break_through,
+        to_stock_bottom: false,
+        feed_height: None,
     };
     let run = |through: f64| generate(&K, &setup(), &op(drill(through)), &tool(), &geo).unwrap();
     let cycles = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).count();
