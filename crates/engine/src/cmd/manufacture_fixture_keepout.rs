@@ -23,7 +23,7 @@ use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use solidcraft_cam_toolpath::resolve::{frame_plane, section_regions};
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, FixtureUse, LIBRARY_NEWER, Operation, PartRole, STOCK_STANDS_IN, Setup, SetupFinding};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, FixtureUse, Operation, PartRole, STOCK_STANDS_IN, Setup, SetupFinding};
 use solidcraft_kernel::{Body, Solidcore};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
@@ -254,9 +254,9 @@ fn keepout_of(
             out.unchecked.extend(solids.unchecked.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
             out.doubted.extend(solids.findings.iter().filter_map(|f| match f {
                 SetupFinding::PlaceGuessed { fixture } => Some((fixture.clone(), PLACE_GUESSED.to_string())),
-                SetupFinding::LibraryDiffers { fixture } => Some((fixture.clone(), format!("{LIBRARY_NEWER}: open the setup and press \"Use the library's copy\" on it"))),
                 _ => None,
             }));
+            out.doubted.extend(solids.as_drawn.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
             if let Some(bodies) = stock {
                 let inside = stock_inside(setup, &solids, bodies, cancel);
                 // Where a guess or old numbers put it says nothing more about the stock.

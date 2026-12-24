@@ -20,7 +20,7 @@ pub use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::{PlacedParallel, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawSet, ModelRef, PieceRead, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawSet, LIBRARY_GONE, LIBRARY_NEWER, ModelRef, PieceRead, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -128,6 +128,10 @@ pub struct FixtureSolids {
     /// Placement findings, then a `ModelMissing` or `ModelChanged` per fixture whose file is so.
     pub findings: Vec<SetupFinding>,
     pub unchecked: Vec<Unchecked>,
+    /// Fixtures that are there as the setup draws them, and what is not sure of each: the library
+    /// has other numbers for it now, or no longer has it. Only when reading what to keep a tool
+    /// off; everywhere else such a fixture is in `unchecked`.
+    pub(crate) as_drawn: Vec<Unchecked>,
     /// The jaw version in each fixture that has one fitted, by its name in the setup.
     pub fitted: Vec<(String, String)>,
 }
@@ -251,9 +255,10 @@ pub(crate) fn solids_where(
     solids_held(workholding, stock, folder, stock_box, cancel, if by_stamp { Held::Drawn } else { Held::ToLibrary }, wanted)
 }
 
-/// [`fixture_solids`] for keeping a tool off: a fixture the library has newer numbers for is there
-/// too, as the setup has it and draws it, with [`SetupFinding::LibraryDiffers`] in the findings.
-/// Left out, the tool would be free to go through it.
+/// [`fixture_solids`] for keeping a tool off: what the setup draws is there, also when the library
+/// has newer numbers for it or no longer has it, which [`FixtureSolids::as_drawn`] says. Running
+/// through a vise a person sees there is worse than keeping off old numbers (Verify Vera,
+/// 2026-12-24).
 pub(crate) fn solids_to_keep_off(
     setup: &Setup,
     folder: Option<&Path>,
@@ -270,7 +275,7 @@ enum Held {
     Drawn,
     /// The library as it is now: one that changed there is not checked.
     ToLibrary,
-    /// The setup's own copy, with a finding where the library's changed.
+    /// The setup's own copy, saying where the library's is another or gone.
     ToSetup,
 }
 
@@ -290,6 +295,7 @@ fn solids_held(
         parallels: placed.parallels.clone(),
         findings: placed.findings.clone(),
         unchecked: Vec::new(),
+        as_drawn: Vec::new(),
         fitted: placed.fixtures.iter().filter_map(|f| f.jaw_set.clone().map(|j| (f.id.clone(), j))).collect(),
     };
     // Checks hold each fixture to the library's entry as it is now (drawing does not).
@@ -339,13 +345,21 @@ fn solids_held(
             && let Some(as_added) = super::manufacture_fixture_piece::as_in_library(u)
             && !super::manufacture_new_plate::is_recipe(&as_added.model)
         {
-            match lib.fixtures.iter().find(|f| f.id == u.def.id) {
+            let now = lib.fixtures.iter().find(|f| f.id == u.def.id);
+            match now {
+                _ if held == Held::ToSetup => {
+                    let why = match now {
+                        None => Some(format!("{LIBRARY_GONE}: pick a fixture again")),
+                        Some(now) if !same_fixture(now, &as_added) || stood_on(workholding, id) > now.stations.len() => {
+                            Some(format!("{LIBRARY_NEWER}: open the setup and press \"Use the library's copy\" on it"))
+                        }
+                        Some(_) => None,
+                    };
+                    out.as_drawn.extend(why.map(|reason| Unchecked { fixture: id.clone(), reason }));
+                }
                 None => {
                     skip(&mut out, "it was removed from the fixture library; pick a fixture again".into());
                     continue;
-                }
-                Some(now) if !same_fixture(now, &as_added) && held == Held::ToSetup => {
-                    out.findings.push(SetupFinding::LibraryDiffers { fixture: id.clone() });
                 }
                 Some(now) if !same_fixture(now, &as_added) => {
                     skip(&mut out, "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it".into());

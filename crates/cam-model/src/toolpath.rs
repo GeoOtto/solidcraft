@@ -395,11 +395,14 @@ pub const STOCK_STANDS_IN: &str = "the stock stands inside its ";
 /// As [`STOCK_STANDS_IN`], for a fixture kept off with the numbers the setup has.
 pub const LIBRARY_NEWER: &str = "the fixture library has newer numbers for it";
 
+/// As [`LIBRARY_NEWER`], for a fixture taken out of the library.
+pub const LIBRARY_GONE: &str = "it is no longer in the fixture library";
+
 /// Whether a [`FindingKind::FixtureUnchecked`] of this `reason` is for a fixture the toolpath keeps
-/// off all the same ([`STOCK_STANDS_IN`], [`LIBRARY_NEWER`]).
+/// off all the same ([`STOCK_STANDS_IN`], [`LIBRARY_NEWER`], [`LIBRARY_GONE`]).
 #[must_use]
 pub fn kept_off_as_drawn(reason: &str) -> bool {
-    reason.starts_with(STOCK_STANDS_IN) || reason.starts_with(LIBRARY_NEWER)
+    [STOCK_STANDS_IN, LIBRARY_NEWER, LIBRARY_GONE].iter().any(|start| reason.starts_with(start))
 }
 
 /// A [`FindingKind::StockChangeBroken`] in one sentence, the same on Generate, the setup sheet,

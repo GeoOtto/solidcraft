@@ -376,6 +376,9 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     run(&mut s, "cam.fixtures.remove", json!({"folder": path(&dir), "id": "vise"}));
     let gone = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(gone.unchecked.iter().any(|u| u.reason.contains("removed from the fixture library")), "{:?}", gone.unchecked);
+    let kept = crate::cmd::manufacture_fixture_keepout::fixture_keepout(&setup, &[], Some(dir.path()), None, &same, &|| false);
+    assert!(kept.boxes.iter().any(|b| b.fixture == "vise") && kept.unchecked.is_empty(), "{kept:?}");
+    assert!(matches!(&kept.doubted[..], [(_, why)] if kept_off(why) && why.contains("no longer")), "{:?}", kept.doubted);
     assert!(dir.path().join("vise.step").exists(), "the model file stays");
     assert!(refused(&mut s, "cam.fixtures.remove", json!({"folder": path(&dir), "id": "vise"})).contains("no fixture"));
 }
