@@ -91,7 +91,10 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     assert!(missed.is_empty(), "{} real-stock points outside the body, first {:?}", missed.len(), missed.first());
     // And at most `oversize` bigger: out past that is air.
     let oversize = r["oversize"].as_f64().unwrap();
-    assert!(oversize > grow && oversize < 3.5 * CELL, "{r}");
+    // Furthest off at a corner of the plate: the growth and up to half a cell of the grid's own
+    // rounding three ways at once, then what lies between two of the measured columns.
+    let furthest = 3.0_f64.sqrt() * (grow + 0.5 * CELL) + 0.5 * (2.0_f64.sqrt() + 1.0) * CELL;
+    assert!(oversize > grow && oversize < furthest, "{oversize} against {furthest}: {r}");
     let slack = oversize + 0.01;
     for p in
         [[20.0, 20.0, 15.0 + slack], [10.0 + slack, 20.0, 18.0], [30.0 - slack, 20.0, 18.0], [-2.0 - slack, 20.0, 10.0], [30.0, 20.0, 21.0 + slack]]
