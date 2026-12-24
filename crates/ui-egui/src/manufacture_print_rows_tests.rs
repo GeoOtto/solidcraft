@@ -611,3 +611,38 @@ fn a_print_says_the_unit_it_was_read_in_and_is_read_in_the_other_when_asked() {
     close(&mut h.app);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// "A newer print may be there" is said about the print Read print took: it stays while that one
+/// is read again, and goes when another is read or that one can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_newer_print_may_be_there_goes_with_the_print_it_was_said_of() {
+    let folder = std::env::temp_dir().join(format!("print-unsure-{}", std::process::id()));
+    let (mut h, plane, path) = read_print_on_a_block(&folder);
+    let other = folder.join("2-99995_Rev_B.pdf").to_string_lossy().into_owned();
+    std::fs::write(&other, tiny_print(&[(300.0, 500.0, "2.362")])).unwrap();
+    let broken = folder.join("2-99995_Rev_C.pdf").to_string_lossy().into_owned();
+    std::fs::write(&broken, b"not a print").unwrap();
+    let mut said_after = |said_of: &str, read: &str| {
+        CARD.with(|c| {
+            let mut card = c.borrow_mut();
+            let card = card.as_mut().unwrap();
+            card.unsure = Some((said_of.to_owned(), "a newer print may be there".to_owned()));
+            card.pages.insert((plane, 1), Ok(Vec::new()));
+        });
+        press(&mut h, Ask::ReadChoice(read.to_owned()));
+        let done = (0..1000).any(|_| {
+            h.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            !reading()
+        });
+        assert!(done, "{read} is done with");
+        h.frames(1);
+        CARD.with(|c| c.borrow().as_ref().map(|card| (card.unsure.is_some(), card.pages.contains_key(&(plane, 1))))).unwrap()
+    };
+    assert_eq!(said_after(&path, &path), (true, false), "the same print read again: still said, its pictures cut afresh");
+    assert!(!said_after(&path, &other).0, "another print was read");
+    assert!(!said_after(&broken, &broken).0, "that print couldn't be read");
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&folder);
+}

@@ -81,7 +81,7 @@ pub fn contour_with<K: Regions>(
             match (passes.ramp_angle, lead) {
                 (Some(angle), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
-                    let rest = path.ramp_on_loop(&segs, z_above, z, angle);
+                    let rest = path.helix_on_loop(&segs, z_above, z, angle);
                     path.segs_at(&rest, z);
                 }
                 (None, Some((lead_in, lead_out))) => {
@@ -327,7 +327,7 @@ pub fn contour_passes_around<K: Regions>(
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
         }
         if let Some(p) = log.plunged {
-            let text = "Goes straight down where it comes back in past a fixture: no room for a ramp or lead there";
+            let text = "Goes straight down where it comes in beside a fixture or a wall of the part: no room for a ramp or lead there";
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
         }
     }
@@ -596,16 +596,16 @@ fn pass_round<K: Regions>(
                 (None, Some((lead_in, lead_out))) => {
                     path.retract_and_enter(lead_in.start(), z, passes.retract_height, passes.clearance_height);
                     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |p| p.segs_at(&[lead_in], z));
-                    crate::tabs::follow(path, &segs, &prof);
+                    crate::tabs::follow(path, &segs, &prof, None);
                     path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[lead_out], z));
                 }
-                (Some(_), _) => {
+                (Some(angle), _) => {
                     path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
-                    crate::tabs::follow(path, &segs, &prof);
+                    crate::tabs::follow(path, &segs, &prof, helix_entry(path, z_above - z, angle, lap));
                 }
                 (None, None) => {
                     path.retract_and_enter(p, z, passes.retract_height, passes.clearance_height);
-                    crate::tabs::follow(path, &segs, &prof);
+                    crate::tabs::follow(path, &segs, &prof, None);
                 }
             }
             continue;
@@ -613,7 +613,7 @@ fn pass_round<K: Regions>(
         match (ramp, lead) {
             (Some(angle), _) => {
                 path.retract_and_enter(p, z_above, passes.retract_height, passes.clearance_height);
-                let rest = path.ramp_on_loop(&segs, z_above, z, angle);
+                let rest = path.helix_on_loop(&segs, z_above, z, angle);
                 path.segs_at(&rest, z);
             }
             (None, Some((lead_in, lead_out))) => {
@@ -699,19 +699,19 @@ fn cut_runs<K: Regions>(
             Entry::Ramp(run) => {
                 path.retract_and_enter(p, z_above.max(prof.start()), passes.retract_height, passes.clearance_height);
                 let entered = crate::tabs::Profile::through(&[(0.0, z_above), (run, z), (rest_len, z)]);
-                crate::tabs::follow(path, &rest, &prof.max(&entered, rest_len));
+                crate::tabs::follow(path, &rest, &prof.max(&entered, rest_len), None);
             }
             Entry::Lead(arc) => {
                 path.retract_and_enter(arc.start(), z, passes.retract_height, passes.clearance_height);
                 path.segs_at(&[arc], z);
-                crate::tabs::follow(path, &rest, &prof);
+                crate::tabs::follow(path, &rest, &prof, None);
             }
             Entry::Down => {
                 path.retract_and_enter(p, prof.start(), passes.retract_height, passes.clearance_height);
                 if passes.ramp_angle.is_some() || lead_radius > MIN_LEAD {
                     log.plunged.get_or_insert(p);
                 }
-                crate::tabs::follow(path, &rest, &prof);
+                crate::tabs::follow(path, &rest, &prof, None);
             }
         }
     }
@@ -788,7 +788,10 @@ pub fn centre_loops<K: Regions>(
     }
     match side {
         Side::Outside => {
-            let grown = offset_regions_until(kernel, regions, d, stop)?;
+            let mut grown = Vec::new();
+            for apart in one_inside_another(kernel, regions)? {
+                grown.extend(offset_regions_until(kernel, &apart, d, stop)?);
+            }
             // Round the outside clockwise: the part is on the right.
             let loops = grown.iter().map(|r| r.outer.reversed()).collect();
             Ok(CentreLoops { loops, keep: Some((grown, RegionPlace::Outside)), entry: None })
@@ -804,6 +807,51 @@ pub fn centre_loops<K: Regions>(
         }
         Side::On => Ok(CentreLoops { loops: regions.iter().flat_map(|r| r.loops().cloned()).collect(), keep: None, entry: None }),
     }
+}
+
+/// Whether `r` stands wholly inside `round`'s outline, touching it nowhere: a boss and the floor it
+/// stands on, both picked.
+pub fn stands_inside<K: Regions>(kernel: &K, r: &Region2, round: &Region2) -> Result<bool, ToolpathError> {
+    let bounds = |r: &Region2| {
+        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for b in r.outer.segs.iter().map(Seg2::bounds) {
+            lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
+            hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
+        }
+        (lo, hi)
+    };
+    let ((lo, hi), (l, h)) = (bounds(r), bounds(round));
+    // The one it stands in is wider than it both ways.
+    if r.outer.segs.is_empty() || !(l.x < lo.x && l.y < lo.y && h.x > hi.x && h.y > hi.y) {
+        return Ok(false);
+    }
+    let round = Region2 { outer: round.outer.clone(), holes: Vec::new() };
+    for p in r.outer.segs.iter().flat_map(|s| [s.start(), s.point_at(0.5)]) {
+        if kernel.region_place(&round, p).map_err(ToolpathError::kernel)? != RegionPlace::Inside {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `regions` in groups grown apart: an outline standing inside another ([`stands_inside`]) is gone
+/// round on its own. Grown together with the one round it, it would be lost in it, and never cut.
+fn one_inside_another<K: Regions>(kernel: &K, regions: &[Region2]) -> Result<Vec<Vec<Region2>>, ToolpathError> {
+    let mut groups: Vec<Vec<Region2>> = Vec::new();
+    for (i, r) in regions.iter().enumerate() {
+        let mut deep = 0;
+        for (j, round) in regions.iter().enumerate() {
+            deep += usize::from(i != j && stands_inside(kernel, r, round)?);
+        }
+        if groups.len() <= deep {
+            groups.resize(deep + 1, Vec::new());
+        }
+        if let Some(group) = groups.get_mut(deep) {
+            group.push(r.clone());
+        }
+    }
+    groups.retain(|g| !g.is_empty());
+    Ok(groups)
 }
 
 /// How near `p` (mm) a lead arc may meet the contour: they touch there, and a tangent meeting
@@ -957,6 +1005,15 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
     let Some(d) = first.start_tangent().normalized() else {
         return Ok(None);
     };
+    // An outline round this one (a floor picked with the boss on it) is no wall to a lead of this
+    // one, which stands on it: the floor's own walls are the fence's.
+    let mid = first.mid();
+    let mut own: Vec<&Region2> = Vec::new();
+    for region in keep {
+        if place != RegionPlace::Outside || kernel.region_place(region, mid).map_err(ToolpathError::kernel)? != RegionPlace::Inside {
+            own.push(region);
+        }
+    }
     let free = d.perp();
     let mut rho = radius;
     for _ in 0..4 {
@@ -966,7 +1023,7 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         // Exact: neither arc meets a loop of the kept-out region except where it touches the
         // contour at `p`, and the lead-in's middle lies on the free side.
         let mut fits = true;
-        'loops: for region in keep {
+        'loops: for region in own.iter() {
             for lp in region.loops() {
                 for seg in &lp.segs {
                     let meets = arc_meets_seg(&lead_in, seg).into_iter().chain(arc_meets_seg(&lead_out, seg));
@@ -980,7 +1037,7 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         if fits {
             let q = lead_in.mid();
             let mut inside_any = false;
-            for region in keep {
+            for region in own.iter() {
                 inside_any |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
             }
             fits = match place {
@@ -994,4 +1051,11 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         rho /= 2.0;
     }
     Ok(None)
+}
+
+/// How far along the walk round a loop `lap` long the way down of `drop` at `angle` runs at
+/// [`helix_feed`], and that feed: where it goes all the way round, and so is the cut itself.
+fn helix_entry(path: &Path, drop: f64, angle: f64, lap: f64) -> Option<(f64, f64)> {
+    let run = drop / angle.det_tan();
+    (run.is_finite() && run >= lap - TOL).then(|| (run, crate::build::helix_feed(&path.feeds(), angle)))
 }

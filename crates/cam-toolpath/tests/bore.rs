@@ -9,7 +9,15 @@ use solidcraft_cam_toolpath::bore::{
 };
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
-const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood };
+const FEEDS: Feeds = Feeds {
+    spindle_rpm: 8000.0,
+    cutting: 500.0,
+    plunge: 150.0,
+    ramp: 250.0,
+    coolant: Coolant::Flood,
+    link: 0.0,
+    link_gap: solidcraft_cam_toolpath::FREE_GAP,
+};
 const AT: Vec2 = Vec2 { x: 30.0, y: -12.0 };
 
 fn mill(diameter: f64) -> Tool {

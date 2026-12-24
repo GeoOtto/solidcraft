@@ -735,13 +735,17 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 1 mm too deep:
-/// the toolpath goes into the part under the floor.
+/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) set 1 mm below that
+/// floor: the toolpath goes into the part under it.
 fn too_deep_pocket() -> (Session, String) {
     use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 14.0)}));
+    let mut deep = passes(20.0, 14.0);
+    let at = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    let bottom = json!({"from": {"kind": "face", "face": floor}, "offset": -1.0});
+    deep["height_refs"] = json!({"top": at(20.0), "bottom": bottom, "clearance": at(35.0), "retract": at(25.0)});
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": deep}));
     with_machine(&mut s, &setup);
     (s, setup)
 }
@@ -776,6 +780,32 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
     assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("a tool meets the part")), "{posted}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP10.sheet.json")).unwrap();
     assert!(sheet.contains("WARNING: a tool meets the part"), "the sheet says it: {sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rapids_down_over_cut_floor_are_said_clear_by_simulate_and_post() {
+    // SurfCAM row 18 (2026-12-23): a contour in several depths is entered at rapid down to just
+    // over the depth before, which the stock check must find empty.
+    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
+    let (mut s, setup) = plate();
+    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    let mut p = passes(20.0, 15.0);
+    (p["stepdown"], p["lead_radius"]) = (json!(1.0), json!(2.0));
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+    let low = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 20.0).count();
+    assert!(low >= 3, "{low} rapids down below the top of the stock");
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let issues = r["issues"].as_array().unwrap();
+    assert!(!issues.iter().any(|i| i["kind"] == "rapid_into_stock" || i["message"].as_str().is_some_and(|m| m.contains("may touch"))), "{r}");
+    let dir = scratch("rapids_down");
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("OP10.nc").to_string_lossy()}));
+    let said = posted["alerts"].to_string();
+    assert!(!said.contains("may touch") && !said.contains("rapid"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1058,16 +1088,11 @@ fn a_mazak_program_gets_a_name_its_control_takes() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A setup with a library fixture: its operations were checked against the part, so Simulate
-/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
-/// #439); with no part body at all it still says "not checked against the part".
-#[test]
-fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
+/// A vise from a fixture library that is not given, on `setup`'s table: nothing can read its shape.
+fn with_library_vise(s: &mut Session, setup: &str) {
     use solidcraft_doc::manufacture::model::{
         FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, QuarterTurn,
     };
-    let (mut s, setup, _) = session_with_part("OP20");
-    with_machine(&mut s, &setup);
     let def = FixtureDef {
         id: "vise".into(),
         name: "vise".into(),
@@ -1096,6 +1121,16 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None });
+}
+
+/// A setup with a library fixture: its operations were checked against the part, so Simulate
+/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
+/// #439); with no part body at all it still says "not checked against the part".
+#[test]
+fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
+    let (mut s, setup, _) = session_with_part("OP20");
+    with_machine(&mut s, &setup);
+    with_library_vise(&mut s, &setup);
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(lines.iter().any(|w| w.contains("is not fully checked: it was checked against the part")), "{r}");
@@ -1105,6 +1140,37 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(lines.iter().any(|w| w.contains("is not checked against the part: no part body")), "{r}");
+}
+
+/// Simulate and Post say in plain words what a probe's moves were and weren't checked against; a
+/// library vise they could not be checked against stays in red (Verify Vera on #716).
+#[test]
+fn a_library_vise_a_probe_was_not_checked_against_stays_in_red_in_simulate_and_post() {
+    use solidcraft_kernel::FaceSurface;
+
+    use crate::cmd::manufacture_toolpath::tests::{face_named, plate, probe_tool};
+    let (mut s, setup) = plate();
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = json!({"setup": setup, "tool": "P", "name": "Probe side", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    run(&mut s, "cam.operation.create", probe);
+    let dir = scratch("probe-vise");
+    let path = dir.join("a.nc").to_string_lossy().to_string();
+    let words = |r: &Value, key: &str| -> Vec<String> { r[key].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect() };
+    for vise in [false, true] {
+        if vise {
+            with_library_vise(&mut s, &setup);
+        }
+        for r in [run(&mut s, "cam.simulate", json!({"setup": setup})), run(&mut s, "cam.post", json!({"setup": setup, "path": path}))] {
+            let red = words(&r, "alerts").iter().any(|w| w.contains("Probe side") && w.contains("vise"));
+            assert_eq!(red, vise, "{r}");
+            let said = words(&r, "warnings");
+            assert_eq!(said.iter().filter(|w| w.contains("Probing (Probe side)") && w.contains("not against the stock left")).count(), 1, "{r}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1630,7 +1696,8 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
         "chamfer_tip_offset": 1.0, "chamfer_cusp": 0.05, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
-        "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4
+        "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4,
+        "free_feed": 3000.0
     });
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.shop_defaults.save", json!({"folder": folder, "defaults": changed, "base": null}));

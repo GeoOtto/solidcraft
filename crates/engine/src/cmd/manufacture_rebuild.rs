@@ -12,7 +12,7 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
+    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
 };
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -27,6 +27,8 @@ const CURVE_SAMPLES: usize = 9;
 /// Clearance and retract above the top when the job gave none, mm (as a new operation's form).
 const CLEARANCE_ABOVE: f64 = 10.0;
 const RETRACT_ABOVE: f64 = 5.0;
+/// A chamfer's tip offset when the job gave none, mm (as a new chamfer's form).
+const TIP_OFFSET: f64 = 0.5;
 /// How far a drill's diameter may be from its hole's before it is named, mm (0.001 in).
 const DRILL_FIT: f64 = 0.0254;
 /// How far the original's tool centre may be from a tool radius (plus wall stock) off the picked
@@ -126,6 +128,29 @@ fn distance(p: P, c: &PickCurve) -> f64 {
             if at <= sweep(from, to, center, normal) + 1e-12 { ((len(flat) - r).det_powi(2) + h * h).sqrt().min(ends) } else { ends }
         }
     }
+}
+
+/// How many ends of the picked curves meet no other end (within [`MATCH_TOL`]): an open chain
+/// has two, a closed loop none. A curve that closes on itself (a full circle) meets itself. A
+/// curve listed twice, either way round, counts once, so it never closes a chain by itself.
+pub(super) fn open_ends(picks: &[PickCurve]) -> usize {
+    let mut once: Vec<(&PickCurve, Vec<P>)> = Vec::new();
+    for c in picks {
+        let at = samples(c);
+        let near = |(a, b): (&P, &P)| len(sub(*a, *b)) <= MATCH_TOL;
+        let same = |o: &[P]| o.len() == at.len() && (o.iter().zip(&at).all(near) || o.iter().rev().zip(&at).all(near));
+        if !once.iter().any(|(_, o)| same(o)) {
+            once.push((c, at));
+        }
+    }
+    let ends: Vec<P> = once
+        .iter()
+        .flat_map(|(c, _)| match **c {
+            PickCurve::Line { from, to } | PickCurve::Arc { from, to, .. } => [from, to],
+        })
+        .collect();
+    // An end is open when an odd number of ends (itself among them) sit on it.
+    ends.iter().filter(|e| ends.iter().filter(|o| len(sub(**e, **o)) <= MATCH_TOL).count() % 2 == 1).count()
 }
 
 /// The design edges lying on the picked curves, and how many curves are not all on them.
@@ -440,6 +465,9 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
     if !(low.is_finite() && high.is_finite()) {
         return Err("its original toolpath has no cutting moves to rebuild from".into());
     }
+    if r.kind == RebuildKind::Chamfer2d {
+        return chamfer(st, setup, original, tool, r, gaps);
+    }
     let top = r.heights.top.unwrap_or_else(|| {
         defaults.push("top");
         high
@@ -481,15 +509,27 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         ramp_angle: r.ramp_angle,
         lead_radius: d * 0.25,
         helix_diameter: None,
-        feed_height: r.heights.feed_height,
+        // The 2.5D strategies refuse a set feed height until they are built for it, so it would
+        // leave the rebuilt operation empty: it is left out and named. Without it the tool comes
+        // down from the retract height at the plunge feed.
+        feed_height: None,
         height_refs: None,
         leads: Some(Leads::for_tool(d)),
     };
+    if let Some(f) = r.heights.feed_height {
+        gaps.push(format!("its feed height ({} above the top) was left out: Millmold feeds down from the retract height", mm(f)));
+    }
     let strategy = match r.kind {
         RebuildKind::Face => Strategy::Face { passes },
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
+            }
+            // Millmold's 2D contour cuts whole loops: an open chain would be cut all the way
+            // round (integrator, 2026-12-20). Kept as the imported toolpath until an open-chain
+            // contour is built; never made a Trace, which has no radius offset.
+            if open_ends(&r.edges) > 0 {
+                return Err("its picked edges are an open chain, and an open-chain contour is not supported yet".into());
             }
             let (edges, unmatched) = match_edges(st, bodies, &r.edges);
             if edges.is_empty() {
@@ -524,6 +564,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
             defaults.push("leads");
             Strategy::Pocket2d { faces, passes, rest: false }
         }
+        RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, r, gaps),
         RebuildKind::Drill => {
             if r.holes.is_empty() {
                 return Err("the job gave no holes for its drilling".into());
@@ -572,9 +613,14 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            Strategy::Drill { holes, cycle, chamfer: None }
+            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0 }
         }
     };
+    finish(original, strategy, gaps, &defaults)
+}
+
+/// The rebuilt operation in `original`'s frame, with the defaults it took named once.
+fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defaults: &[&str]) -> Result<Rebuilt, String> {
     if !defaults.is_empty() {
         gaps.push(format!("Millmold's default was used for: {}", defaults.join(", ")));
     }
@@ -586,4 +632,43 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })
+}
+
+/// A chamfer on the picked edges. It takes no passes: its depth comes from its width, its tip
+/// offset and the tool's tip angle, from the top of the edges it is on, so the job's heights
+/// and step-downs don't apply. The cut is compared with the original's like any other.
+fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r: &Rebuild, mut gaps: Vec<String>) -> Result<Rebuilt, String> {
+    let Some(width) = r.chamfer_width else {
+        return Err("the job gave no chamfer width".into());
+    };
+    // Only a pointed tool cuts a chamfer of a known width.
+    if !tool.tip_angle.is_some_and(|a| a > 0.0 && a < std::f64::consts::PI) {
+        return Err("its tool has no tip angle, so it can't cut a chamfer".into());
+    }
+    if r.edges.is_empty() {
+        return Err("the job gave no picked edges for its chamfer".into());
+    }
+    let (edges, unmatched) = match_edges(st, &setup.part_bodies, &r.edges);
+    if edges.is_empty() {
+        return Err("none of its picked edges are on this model".into());
+    }
+    if unmatched > 0 {
+        gaps.push(format!("{unmatched} of {} picked curves are not on this model", r.edges.len()));
+    }
+    let mut defaults = vec!["leads"];
+    let tip_offset = r.tip_offset.unwrap_or_else(|| {
+        defaults.push("tip offset");
+        TIP_OFFSET
+    });
+    // As a new chamfer: the width goes past a chamfer already in the model.
+    let strategy = Strategy::Chamfer2d {
+        edges,
+        width,
+        tip_offset,
+        leads: Some(Leads::for_tool(tool.diameter)),
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+    };
+    finish(original, strategy, gaps, &defaults)
 }

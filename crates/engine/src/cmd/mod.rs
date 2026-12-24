@@ -105,6 +105,7 @@ mod print_features;
 mod print_find;
 mod print_list;
 mod print_match;
+pub mod print_progress;
 mod print_read;
 mod print_rows;
 mod print_tagged;
@@ -316,6 +317,7 @@ mod machinability;
 mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
+pub(crate) mod manufacture_ceiling;
 mod manufacture_filing;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
@@ -342,6 +344,7 @@ mod manufacture_shop_defaults;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
 pub mod manufacture_stock_view;
+pub(crate) mod manufacture_surface;
 mod manufacture_templates;
 mod manufacture_thread_name;
 pub mod manufacture_toolpath;
@@ -408,7 +411,7 @@ pub use print_accept::fail_next_accept_after_dimension;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input, find_print as print_find_ahead};
 #[cfg(not(target_arch = "wasm32"))]
-pub use print_read::read_ahead as print_read_ahead;
+pub use print_read::{read_ahead as print_read_ahead, read_ahead_for as print_read_ahead_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
 pub(crate) use script::step_params;

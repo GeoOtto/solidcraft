@@ -17,6 +17,7 @@ fn threading(name: Option<&str>, per_inch: f64, major: Option<f64>) -> Operation
         spindle_rpm: 6000.0,
         cutting_feed: 127.0,
         plunge_feed: 127.0,
+        free_feed: None,
         coolant: Default::default(),
         compensation: Default::default(),
         kind: OperationKind::ThreeAxis(strategy),
