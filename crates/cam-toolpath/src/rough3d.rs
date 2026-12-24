@@ -447,6 +447,9 @@ pub struct Outside<'a> {
     /// stock outline as a prism): every part of the tool comes down outside it, grown by the part's
     /// radius and [`TOL_LINK`], at every height from its bottom up to the stock's top.
     pub stock: &'a dyn Remaining,
+    /// The stock's own shape, where `stock` is only the box around it: going straight down is
+    /// judged on it (never where the tool goes). `None`: on the stock left, else on `stock`.
+    pub standing: Option<&'a dyn Remaining>,
     /// The setup's fixtures, kept out of the same way (their avoid distances, [`Fixtures::avoid`], past each part).
     /// `None`, or none checked: entered from outside anyway, with one red warning (George's card,
     /// 2026-12-09: "Yes, with a red warning").
@@ -487,7 +490,7 @@ pub fn rough_outside<K: Regions + Sync>(
     crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, crate::adaptive::link_feed(feeds.cutting), stop)?;
     // Entered by a ramp or a helix, the tool never comes straight down into stock on purpose.
     if s.ramp_angle.is_some() {
-        let known = remaining.or(outside.map(|o| o.stock));
+        let known = remaining.or(outside.map(|o| o.standing.unwrap_or(o.stock)));
         let top = known.and_then(Remaining::top).unwrap_or(s.top);
         let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
         let skin = known.map_or(0.0, Remaining::floor_skin);
@@ -2224,7 +2227,7 @@ mod tests {
         let kernel = solidcraft_kernel::backend::Solidcore;
         let made = |jaw: f64, kept: &Kept| {
             let jaw = Jaw(jaw);
-            let outside = Outside { stock: &Bar, fixtures: Some(&jaw), past_boundary: true };
+            let outside = Outside { stock: &Bar, standing: None, fixtures: Some(&jaw), past_boundary: true };
             let stop = solidcraft_cam_surface::Stop::NEVER;
             rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds, None, stop, None, None, Some(outside), kept).unwrap()
         };

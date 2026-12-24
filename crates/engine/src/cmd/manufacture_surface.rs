@@ -95,7 +95,7 @@ pub(crate) fn generate_3d(
     stock: Option<&dyn Remaining>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
-    generate_3d_with(st, setups, setup, op, tool, stock, None, None, stop)
+    generate_3d_with(st, setups, setup, op, tool, stock, None, None, None, stop)
 }
 
 /// Whether the stock before an operation still stands above a height at a point, both in the
@@ -115,6 +115,8 @@ struct Caps<'a> {
 /// [`generate_3d`] among the setup's fixtures: 3D Adaptive keeps every level clear of them by the
 /// operation's avoid distances, and its retract and clearance heights over them; the finishing
 /// strategies drop every stretch that comes within those distances and link over the fixtures.
+/// `body_stock`: a stock body as it came, where `stock` doesn't read it (rest off); no path
+/// depends on it, only whether 3D Adaptive goes straight down into it is judged on it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate_3d_with(
     st: &ModelState,
@@ -123,12 +125,13 @@ pub(crate) fn generate_3d_with(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
+    body_stock: Option<&dyn Remaining>,
     fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
     filled: Option<Filled<'_>>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let flag = stop.flag();
-    let made = make_3d(st, setups, setup, op, tool, stock, fixtures, filled, stop);
+    let made = make_3d(st, setups, setup, op, tool, stock, body_stock, fixtures, filled, stop);
     // Asked for after the strategy answers too: a kernel call stopped halfway answers as if it had
     // found nothing or could not, and either would read as a finished toolpath with nothing in it.
     let stopped = flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
@@ -220,6 +223,7 @@ fn make_3d(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
+    body_stock: Option<&dyn Remaining>,
     fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
     filled: Option<Filled<'_>>,
     stop: Stop<'_>,
@@ -556,8 +560,8 @@ fn make_3d(
             // A region the person drew holds the tool's center: no coming in past it.
             let past_boundary = !matches!(boundary, Boundary3d::Region { .. });
             let outside = match (stock, prism.as_ref()) {
-                (Some(r), _) => Some(rough3d::Outside { stock: r, fixtures, past_boundary }),
-                (None, Some(p)) => Some(rough3d::Outside { stock: p, fixtures, past_boundary }),
+                (Some(r), _) => Some(rough3d::Outside { stock: r, standing: body_stock, fixtures, past_boundary }),
+                (None, Some(p)) => Some(rough3d::Outside { stock: p, standing: body_stock, fixtures, past_boundary }),
                 (None, None) => None,
             };
             let got = rough3d::rough_outside(
