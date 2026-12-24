@@ -57,7 +57,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_stock")
         .contract(&COPY)
         .output(output_schema_for::<CopyPart>)
-        .params("bodies: [the part's bodies] → bodies: [the copies, lying on the part], to change until they match the casting or weldment as measured, then give a setup as its stock body. The part never changes. One undo step"),
+        .params("bodies: [the part's bodies] → bodies: [the copies, lying on the part, in one new component, both named for the part], to change until they match the casting or weldment as measured, then give a setup as its stock body. The part never changes. One undo step"),
     CommandSpec::new("cam.stock.fill_holes", "Fill Holes in Casting Stock", crate::checked!("cam.stock.fill_holes", fill_holes))
         .begins_edit()
         .icon("cam_stock")
@@ -97,15 +97,16 @@ pub static COMMANDS: &[CommandSpec] = &[
 // ---------------------------------------------------------------------------------------------
 // Shared pieces
 
-/// A design to work in, whose steps come back as one undo step. The copy is in the design's own
-/// frame, so its features are made there whichever component is active.
-fn workbench(s: &Session, cmd: &str) -> Result<Session> {
+/// A design to work in, whose steps come back as one undo step. What is made of `body` goes in its
+/// own component, whichever is active; with no body, in the design itself.
+fn workbench(s: &Session, body: Option<&str>, cmd: &str) -> Result<Session> {
     if s.doc.marker.is_some() {
         return Err(bad(cmd, "the timeline is rolled back: move its marker to the end first"));
     }
+    let owner = body.and_then(|b| s.model.state().body(b).map(|b| s.doc.model_body_component(b))).unwrap_or(0);
     let mut scratch = s.scratch();
-    scratch.active_component = 0;
-    scratch.active_occurrence_path = None;
+    scratch.active_component = owner;
+    scratch.active_occurrence_path = (owner != 0).then(|| s.doc.first_path(owner));
     Ok(scratch)
 }
 
@@ -235,16 +236,40 @@ fn reply(cmd: &str, out: impl serde::Serialize) -> Result<Value> {
 // ---------------------------------------------------------------------------------------------
 // The copy
 
+/// What the part `body` belongs to is called: its component, the file it was imported from, or the
+/// design's own file, before the body's name, which can be that of a hole in it (George's
+/// "M4 Clearance Hole1").
+fn part_name(s: &Session, body: &str) -> String {
+    let st = s.model.state();
+    let in_model = st.body(body);
+    let owner = in_model.map_or(0, |b| s.doc.model_body_component(b));
+    let component = s.doc.components.iter().find(|c| owner != 0 && c.id == owner).map(|c| c.name.trim().to_string());
+    let stem = |path: &str| super::file_import::file_stem_name(std::path::Path::new(path));
+    let imported = || match &s.doc.feature(in_model?.feature)?.kind {
+        FeatureKind::Import { file, .. } => stem(file),
+        _ => None,
+    };
+    let design = || s.path.as_deref().and_then(stem);
+    component.filter(|n| !n.is_empty()).or_else(imported).or_else(design).unwrap_or_else(|| body.to_string())
+}
+
 fn copy_part(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.stock.copy_part";
     let r: CopyPartParams = crate::schema::read(CMD, p)?;
     if r.bodies.is_empty() {
         return Err(bad(CMD, "pick the part first"));
     }
-    let mut scratch = workbench(s, CMD)?;
-    let made = scratch.execute("component.copy_bodies", &json!({"bodies": r.bodies}))?;
+    let mut scratch = workbench(s, None, CMD)?;
+    // One component for the casting, named for the part, holding a copy of each of its bodies
+    // (George, 2026-12-24: "i want the pieces I make in the setup to be components, not bodies").
+    let part = part_name(s, r.bodies.first().map_or("", String::as_str));
+    let base = format!("{part} casting");
+    let taken = |n: &str| scratch.doc.components.iter().any(|c| c.name == n);
+    let name = if taken(&base) { solidcraft_doc::copy_name(&base, taken) } else { base };
+    let component = scratch.execute("component.create", &json!({"name": name, "parent": 0, "activate": false, "grounded": true}))?["component"].clone();
+    let made = scratch.execute("component.copy_bodies", &json!({"bodies": r.bodies, "component": component}))?;
     let mut copies = string_list(CMD, &made, "bodies")?;
-    for (copy, part) in copies.iter_mut().zip(&r.bodies) {
+    for copy in &mut copies {
         let base = format!("{part} casting");
         let name = {
             let st = scratch.model.state();
@@ -361,7 +386,7 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
         |g: &Gone| -> Vec<[f64; 3]> { g.faces.iter().filter_map(|f| face_of(&st, b, *f)).map(|p| [p.point.x, p.point.y, p.point.z]).collect() };
     let sets: Vec<(Vec<[f64; 3]>, Option<f64>)> = gone.iter().map(|g| (points(g), g.diameter)).collect();
 
-    let mut scratch = workbench(s, CMD)?;
+    let mut scratch = workbench(s, Some(&body), CMD)?;
     let before = feature_ids(&scratch);
     let all: Vec<[f64; 3]> = sets.iter().flat_map(|(p, _)| p.iter().copied()).collect();
     let mut left: Vec<String> = Vec::new();
@@ -506,7 +531,7 @@ fn move_face(s: &mut Session, p: &Value) -> Result<Value> {
     let round: Vec<Vec<[f64; 3]>> =
         round.iter().map(|w| w.iter().filter_map(|f| face_of(&st, b, *f)).map(|p| [p.point.x, p.point.y, p.point.z]).collect()).collect();
 
-    let mut scratch = workbench(s, CMD)?;
+    let mut scratch = workbench(s, Some(&body), CMD)?;
     let before = feature_ids(&scratch);
     let mut notes = Vec::new();
     for p in &flat {
@@ -864,7 +889,7 @@ fn undo_change(s: &mut Session, p: &Value) -> Result<Value> {
     if r.changes.is_empty() {
         return Err(bad(CMD, "pick a change to take back"));
     }
-    let mut scratch = workbench(s, CMD)?;
+    let mut scratch = workbench(s, None, CMD)?;
     let done = scratch.execute("timeline.delete", &json!({"groups": r.changes}))?;
     let broken: Vec<u64> =
         done.get("failing").and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.get("feature").and_then(Value::as_u64)).collect();

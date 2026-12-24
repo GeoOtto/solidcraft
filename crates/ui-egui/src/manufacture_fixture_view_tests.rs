@@ -64,7 +64,9 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     let ctx = egui::Context::default();
     let mut got = None;
     for _ in 0..600 {
-        got = answer(&h.app, &ctx, drawn.clone(), library_folder(&h.app, false));
+        // Until its own is ready the last drawing stays, here one of another test's with no folder.
+        let own = |a: &Arc<Result<ShownFixtures, String>>| a.as_ref().as_ref().is_ok_and(|s| s.unchecked.is_empty() && !s.meshes.is_empty());
+        got = answer(&h.app, &ctx, drawn.clone(), library_folder(&h.app, false)).filter(own);
         if got.is_some() {
             break;
         }
