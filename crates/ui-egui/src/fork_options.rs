@@ -129,6 +129,11 @@ pub(crate) fn manufacture_after_surface(tabs: &mut Vec<&'static str>) {
     }
 }
 
+/// Whether Measure's Dual units box starts ticked (George, 2026-12-23: "can we have the dual units
+/// check box on by default in inspect?"). Unticking it is kept on that PC
+/// (`Prefs::measure_dual_units`). Off in a plain build, so upstream's Measure tests run unchanged.
+pub(crate) const MEASURE_DUAL_UNITS: bool = SHOP_BUILD;
+
 /// The units every opened or imported design is shown in. George (2026-12-06): "I'd like all files
 /// to automatically open in inches"; the shop works in inches only. The geometry never changes:
 /// `document.units` keeps every length, writing old bare numbers out in their own unit. The design
