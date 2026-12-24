@@ -28,8 +28,10 @@ pub struct PartHit {
     /// `PartCollision` (the shank or holder in the part, or the tool in it on a rapid) or
     /// `FixtureCollision`.
     pub kind: EventKind,
-    /// How deep, mm.
+    /// How deep, mm: to the nearest face, or how far the tool went in where that is known.
     pub depth: f64,
+    /// Whether `depth` is how far it went in ([`solidcraft_cam_sim::SimEvent::went_in`]).
+    pub went_in: bool,
     /// Where, in design coordinates.
     pub at: Vec3,
 }
@@ -642,6 +644,7 @@ fn check_inner(
                             move_index: h.move_index,
                             kind: EventKind::FixtureCollision { part },
                             depth: h.depth,
+                            went_in: false,
                             at: v(frame.point_out(h.at)),
                         });
                     }
@@ -677,6 +680,7 @@ fn check_inner(
                             move_index: e.move_index,
                             kind: e.kind,
                             depth: e.depth,
+                            went_in: e.went_in,
                             at: v(frame.point_out(e.at)),
                         });
                     }

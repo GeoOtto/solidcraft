@@ -2357,22 +2357,57 @@ fn a_flats_bound_holds(body: &solidcraft_kernel::Body, facets: &crate::FacetSoli
     assert!(close > 40, "only {close} large boxes bounded by the floor");
 }
 
-/// A plunge three quarters of the way through a plate reads as deep as the nearest face, not as far
-/// as it went in: 19 mm down through a 25 mm plate is never more than half of it from one. So the
-/// words say "at least" (SurfCAM row 215: .750 in below a floor, said as .250 in deep).
-#[test]
-fn a_plunge_through_a_floor_reads_the_nearest_face_and_never_more_than_it_went_in() {
+/// The gouge on move 1 of a toolpath from `from` to `to`, by facets and by the exact part of
+/// the plate 40 x 40 x 25, each on one piece and on many.
+fn gouges_going(from: [f64; 3], to: [f64; 3]) -> Vec<solidcraft_cam_sim::SimEvent> {
     let plate = || PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(40.0, 40.0, 25.0)).unwrap()]).unwrap();
     let mut t = wall_pass(0.0);
-    let m = |kind, z: f64, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [20.0, 20.0, z], axis: [0.0, 0.0, 1.0], feed };
-    t.moves = vec![m(MoveKind::Rapid, 30.0, 0.0), m(MoveKind::Linear, 6.0, 500.0)];
+    let m = |kind, to, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
+    t.moves = vec![m(MoveKind::Rapid, from, 0.0), m(MoveKind::Linear, to, 500.0)];
     let base = PartCheckOptions::default();
     let options = PartCheckOptions { clearance_limit: base.tolerance, ..base };
     let facets = crate::FacetSolid::from_part(plate(), 0.00125, 0.01).unwrap();
     let exact = plate();
+    let mut out = Vec::new();
     for part in [&facets as &(dyn Obstacle + Sync), &exact] {
-        let r = solidcraft_cam_sim::check_part_on_cores(&t, &flat(6.35), Some(part), None, &options, &|| false).unwrap();
-        let gouge = r.events.iter().find(|e| e.move_index == 1).unwrap();
-        assert!(gouge.depth > 12.4 && gouge.depth < 12.51, "{gouge:?}");
+        let on_cores = solidcraft_cam_sim::check_part_on_cores(&t, &flat(6.35), Some(part), None, &options, &|| false).unwrap();
+        let on_one = check_part(&t, &flat(6.35), Some(part as &dyn Obstacle), None, &options).unwrap();
+        for r in [on_cores, on_one] {
+            out.push(*r.events.iter().find(|e| e.move_index == 1 && e.kind == solidcraft_cam_sim::EventKind::Gouge).unwrap());
+        }
+    }
+    out
+}
+
+/// A plunge .750 in through a plate stands .236 in from its nearest face, the one below; the depth
+/// said is the .750 it went in (SurfCAM row 215: .750 in below a floor, said as .250 in deep).
+#[test]
+fn a_plunge_through_a_floor_reads_how_far_it_went_in() {
+    for e in gouges_going([20.0, 20.0, 30.0], [20.0, 20.0, 25.0 - 19.05]) {
+        assert!(e.went_in && (e.depth - 19.05).abs() < 0.012, "{e:?}");
+    }
+    // Sideways a tenth of the way down is still down, along the slant; more is not.
+    let slant = |aside: f64| gouges_going([20.0, 20.0, 30.0], [20.0 + aside, 20.0, 10.0]);
+    for e in slant(1.9) {
+        assert!(e.went_in && (e.depth - 15.0 * (1.0 + 0.095_f64 * 0.095).sqrt()).abs() < 0.012, "{e:?}");
+    }
+    assert!(slant(2.1).iter().all(|e| !e.went_in && e.depth < 12.51));
+}
+
+/// A plunge whose side scrapes a wall is as deep as the scrape, however far down it goes; its
+/// center is beside the part.
+#[test]
+fn a_plunge_that_scrapes_a_wall_reads_the_scrape() {
+    for e in gouges_going([0.254 - 3.175, 20.0, 30.0], [0.254 - 3.175, 20.0, 5.0]) {
+        // As deep as the search's resolution (.05 mm) lets it say, never more.
+        assert!(!e.went_in && e.depth > 0.254 - 0.05 && e.depth < 0.255, "{e:?}");
+    }
+}
+
+/// A move across the part's top .010 in too deep is that deep, not as long as the move.
+#[test]
+fn a_move_across_a_floor_too_deep_reads_the_depth_not_the_length() {
+    for e in gouges_going([-10.0, 20.0, 25.0 - 0.254], [50.0, 20.0, 25.0 - 0.254]) {
+        assert!(!e.went_in && (e.depth - 0.254).abs() < 0.011, "{e:?}");
     }
 }

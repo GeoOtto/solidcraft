@@ -102,6 +102,7 @@ fn gouge(depth: f64, at: [f64; 3], design_at: [f64; 3]) -> serde_json::Value {
         "message": format!("Pocket 1, move 12: the tool cuts into the part, {depth:.3} mm deep"),
         "at": at,
         "depth": depth,
+        "at_least": true,
         "design_at": design_at,
     })
 }
@@ -135,6 +136,11 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     assert!(line.contains("Pocket 1, move 12"), "{line}");
     assert!(line.contains("at least 0.1000 in deep"), "to the nearest face, which may not be the one it came in by: {line}");
     assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
+    // One that says how far the tool went in is said plainly.
+    let mut down = gouge(19.05, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0]);
+    down["at_least"] = json!(false);
+    let line = hit_line(&posted("s", &json!({"held": true, "part_hits": [down]})).hits[0], "in");
+    assert!(line.contains("0.7500 in deep") && !line.contains("at least"), "{line}");
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");
     // A may-touch in uncut stock carries no depth: said without "deep" (Bill, 2026-12-20).
@@ -803,7 +809,7 @@ fn a_red_line_and_the_hits_it_counts_are_one_line_that_opens() {
     let mut may = hit(20, "gouge", 9.0);
     may["may_touch"] = json!(true);
     let rapid = json!({"operation": "op1", "kind": "rapid_into_stock", "rapid": true, "message": "RAPID through stock: Slot, move 2", "depth": 1.0});
-    let worst = "Slot, move 11: gouge, 0.1 in deep (the worst of 3 like it in this toolpath); other moves of it may touch";
+    let worst = "Slot, move 11: gouge, 0.1 in deep (one of 3 like it in this toolpath); other moves of it may touch";
     let o = simulated(
         "s",
         &json!({"issues": [rapid, hit(11, "gouge", 3.0), hit(12, "gouge", 2.0), hit(13, "gouge", 2.5), may, hit(14, "fixture", 1.0)],
