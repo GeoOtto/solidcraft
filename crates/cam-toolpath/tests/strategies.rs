@@ -6927,7 +6927,7 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         );
         let (cut, found) = run(vec![clamp]);
         assert_eq!(cut, 0, "{what}");
-        assert!(found.iter().any(|k| matches!(k, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")), "{what}: {found:?}");
+        assert!(matches!(found.as_slice(), [FindingKind::NotMade { why, .. }] if why == "Nothing cut: clamp is in the way"), "{what}: {found:?}");
     }
     let boss = generate_with(&K, &setup(), &op(bore(false)), &tool(), &bores, None, Some(&Boxes(vec![jaw], vec![])), Stop::NEVER).unwrap();
     assert!(boss.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", boss.findings);
