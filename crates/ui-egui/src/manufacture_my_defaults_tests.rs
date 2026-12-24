@@ -373,6 +373,8 @@ fn the_heights_are_kept_over_the_top() {
         clearance: over(127.0),
         retract: over(76.2),
         stock: solidcraft_engine::schema::manufacture_toolpath::StockRead::RawForNow,
+        part_top: None,
+        stock_top: None,
         ignored: None,
         unread: vec![],
         guessed: vec![],
