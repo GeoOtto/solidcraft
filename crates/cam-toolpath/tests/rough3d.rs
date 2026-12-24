@@ -2783,3 +2783,44 @@ fn a_shank_wider_than_the_cutter_is_named_for_the_stock_it_leaves() {
     let shank = got.findings.iter().any(|f| matches!(&f.kind, FindingKind::LeftUncut { why, .. } if why == SHANK_STOCK_LEFT));
     assert!(shank, "{:?}", got.findings);
 }
+
+/// A blank that is the part's own shape, with a lump standing on one side, read .3 bigger all round.
+struct Wrapped;
+
+impl Remaining for Wrapped {
+    fn wall_skin(&self) -> f64 {
+        0.3
+    }
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > 30.0 {
+            return Ok(Vec::new());
+        }
+        let at = [[-50.3, -30.3], [50.3, -30.3], [50.3, -10.3], [56.3, -10.3], [56.3, 10.3], [50.3, 10.3], [50.3, 30.3], [-50.3, 30.3]];
+        let v = |i: usize| Vec2::new(at[i % 8][0], at[i % 8][1]);
+        Ok(vec![Region2 { outer: Loop2 { segs: (0..8).map(|i| Seg2::Line { a: v(i), b: v(i + 1) }).collect() }, holes: vec![] }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(30.0)
+    }
+}
+
+/// George, 2026-12-24: "this stock box is shrink wrapped to the part, and it's still going all the
+/// way around even though there's zero stock to cut there."
+#[test]
+fn passes_stay_beside_the_stock_that_is_left_and_do_not_go_round_the_part() {
+    let part = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -30.0, 0.0), Vec3::new(50.0, 30.0, 30.0)));
+    let part = Part3d::read(&[part.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let s = Rough3d { top: 30.0, bottom: 5.0, stepdown: 5.0, retract_height: 40.0, clearance_height: 45.0, ..settings() };
+    let outside = Outside { stock: &Wrapped, standing: None, fixtures: None, past_boundary: true };
+    let got =
+        rough_outside(&K, &part, &stack, cutter, &[sides(62.0, 36.0)], &s, &feeds(), Some(&Wrapped), Stop::NEVER, None, None, Some(outside)).unwrap();
+    let cuts = level_cuts(&got.moves);
+    assert!(cuts.iter().any(|(p, _)| p[0] > 50.0 && p[1].abs() < 10.0), "the lump is left: {:?}", got.findings);
+    let far = cuts.iter().map(|(p, q)| p[0].min(q[0])).fold(f64::INFINITY, f64::min);
+    assert!(far > 30.0, "the lump's passes go out to x {far}");
+    // Five levels of a lump 6 by 20: 1,721 when all the open air round the part was joined to it.
+    let long = cut_length(&got.moves);
+    assert!(long < 1300.0, "{long:.0} of cutting moves for the lump");
+}
