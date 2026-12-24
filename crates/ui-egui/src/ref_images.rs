@@ -214,6 +214,8 @@ fn placed_canvases(app: &SolveApp) -> Vec<(&Canvas, solidcraft_engine::doc::canv
         }
         // An anchored canvas follows its sketch's points in the sketch's component frame.
         let Ok((owner, local)) = doc.canvas_local_corners(&vals, c, &state) else { continue };
+        #[cfg(not(target_arch = "wasm32"))]
+        let local = crate::manufacture_print_on_part::slid(app, c, local);
         let edited = app.tree.canvas_panel.as_ref().is_some_and(|p| p.canvas == c.id);
         let face_own = face_body(app, c);
         // On the face itself, not on a plane offset from it, the picture is part of the body's look.
@@ -273,8 +275,12 @@ pub fn gpu_images(app: &SolveApp) -> Vec<GpuImage> {
             let Some((version, size, rgba)) = pixels(c) else { return Vec::new() };
             let region = placed_cover(corners, &region);
             let corners = corners.map(|p| [p.x as f32, p.y as f32, p.z as f32]);
-            let image =
-                GpuImage { id: gpu_key(c.id), version, size, rgba, corners, opacity: c.opacity.clamp(0.0, 1.0) as f32, region: region.clone() };
+            #[cfg(not(target_arch = "wasm32"))]
+            let uncut = crate::manufacture_print_on_part::is_section(app, c);
+            #[cfg(target_arch = "wasm32")]
+            let uncut = false;
+            let opacity = c.opacity.clamp(0.0, 1.0) as f32;
+            let image = GpuImage { id: gpu_key(c.id), version, size, rgba, corners, opacity, region: region.clone(), uncut };
             // Keep the mask next to its reference image so later images retain their draw order;
             // it covers the same part of the picture.
             let overlay = crate::browser_canvas::trace_overlay(app, c.id).map(|mut overlay| {
@@ -462,6 +468,7 @@ mod codec_tests {
             corners: [[0.0; 3]; 4],
             opacity: 1.0,
             region: None,
+            uncut: false,
         };
         let first = super::trace_texture(&h.ctx, &image);
         image.version += 1;

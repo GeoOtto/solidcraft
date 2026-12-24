@@ -1164,3 +1164,56 @@ fn parallel_passes_drop_into_a_pocket_that_lies_off_the_middle_of_the_pass() {
         }
     }
 }
+
+#[test]
+fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
+    // SurfCAM rows 188, 236 and 260 (2026-12-23): the -X end of a bar got two corner arcs at each
+    // height and never the wall between them, and nothing was said. +X was cut.
+    use solidcraft_cam_model::MoveKind;
+    use solidcraft_cam_surface::steep::{steep_shallow, SteepShallow};
+    let (lx, ly, h, r) = (152.4, 38.1, 12.7, 6.35);
+    let bar = ok(solidcraft_kernel::box_solid(Vec3::new(-0.5 * lx, -0.5 * ly, 0.0), Vec3::new(0.5 * lx, 0.5 * ly, h)));
+    let whole = Part3d::read(&[bar.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&tool(ToolKind::FlatEndMill, 2.0 * r, 0.0), 0.0).unwrap();
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 2.54,
+        stepover: 4.0,
+        overlap: 2.0,
+        shallow_angle: 0.0,
+        top: h,
+        floor: 0.0,
+        tolerance: 0.005,
+        link_z: h + 5.0,
+        plunge_from: 2.54,
+        direction: solidcraft_cam_model::CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: Some(0.005),
+        edge_band: None,
+    };
+    for (axis, value) in [(0, -0.5 * lx), (0, 0.5 * lx), (1, -0.5 * ly), (1, 0.5 * ly)] {
+        let mut face = whole.clone();
+        face.patches.retain(|p| (p.bounds.min[axis] - value).abs() < 1e-6 && (p.bounds.max[axis] - value).abs() < 1e-6);
+        let region = solidcraft_cam_surface::silhouette::outline(&face, r + 0.02, Stop::NEVER).unwrap();
+        let got = steep_shallow(&whole, &stack, &region, &s, Stop::NEVER).unwrap();
+        let wide = if axis == 0 { ly } else { lx };
+        // How far each height's moves run along the wall, the tool a radius off it.
+        let mut along: Vec<(f64, f64)> = Vec::new();
+        let mut at = [f64::NAN; 3];
+        for m in &got.moves {
+            let cuts = !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. });
+            let on = |q: [f64; 3]| ((q[axis] - value).abs() - r).abs() < 0.02;
+            if cuts && (m.to[2] - at[2]).abs() < 1e-9 && on(at) && on(m.to) {
+                let d = (m.to[1 - axis] - at[1 - axis]).abs();
+                match along.iter_mut().find(|(z, _)| (z - m.to[2]).abs() < 1e-6) {
+                    Some(l) => l.1 += d,
+                    None => along.push((m.to[2], d)),
+                }
+            }
+            at = m.to;
+        }
+        let whole_wall = along.iter().filter(|(_, d)| *d > 0.99 * wide).count();
+        assert!(whole_wall >= 5, "axis {axis} at {value}: {along:?}, {:?}", got.findings);
+    }
+}

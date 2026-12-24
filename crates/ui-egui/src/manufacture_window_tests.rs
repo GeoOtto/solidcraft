@@ -62,7 +62,7 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
-    assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP50", "the main machining op");
     assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
     // The next new setup starts on that machine.
     h.app.start("cam.setup.create");
@@ -346,11 +346,11 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     let prog = program(&mut h.app);
-    let first = new_setup_form(&h.app, &prog, 0);
+    let first = new_setup_form(&h.app, &prog);
     assert_eq!(first.stock.stock_type(), crate::manufacture_stock::StockType::RelativeBox);
     let a = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let prog = program(&mut h.app);
-    let second = new_setup_form(&h.app, &prog, 1);
+    let second = new_setup_form(&h.app, &prog);
     assert_eq!(second.stock.stock_type(), crate::manufacture_stock::StockType::FromSetup);
     let p = setup_params(&h.app.session.doc, &second).unwrap();
     assert_eq!(p["stock"], json!({"kind": "from_setup", "setup": a}));
@@ -386,16 +386,20 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         pick: None,
         form: None,
         error: None,
+        note: None,
         feed_colours: false,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         also: Vec::new(),
         drag: None,
+        adopt: None,
         folded: Vec::new(),
         queued_generate: None,
     };
@@ -609,6 +613,22 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     assert!(crate::context_menu::radial_items(&h.app).iter().any(|i| i.id == "solid.extrude"));
 }
 
+#[test]
+fn a_folded_setup_part_says_what_it_holds_in_one_line() {
+    let stock = crate::manufacture_stock::StockFields { kind: 1, size: ["4.00".into(), "3.00".into(), "1.00".into()], ..Default::default() };
+    let line = stock_summary(&stock);
+    assert!(line.ends_with(": 4.00 x 3.00 x 1.00"), "{line}");
+    let place = crate::manufacture_setup::Placement { part: vec!["Plate".into(), "Boss".into()], z: Some(4), x: Some(0), ..Default::default() };
+    assert_eq!(part_summary(&place), "Plate, Boss");
+    let o = orientation_summary(&place);
+    assert!(o.starts_with("Z: ") && o.contains(" · X: "), "{o}");
+    let unset = crate::manufacture_setup::Placement::default();
+    assert_eq!(orientation_summary(&unset), tr!("ui.cam.as_set").to_string());
+    let mut m = crate::manufacture_material::MaterialFields::default();
+    m.text = " 6061-T6 ".into();
+    assert_eq!(material_summary(&m), "6061-T6");
+}
+
 /// The arrow before a setup in the tree folds its operations away and back (George, 2026-12-09:
 /// "i should be able to fold the setup in the panel").
 #[test]
@@ -697,7 +717,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     h.app.run("document.units", json!({"units": "in"})).unwrap();
     let prog = program(&mut h.app);
-    let plain = new_setup_form(&h.app, &prog, 0);
+    let plain = new_setup_form(&h.app, &prog);
     let built_in = plain.clone().seeded(&h.app.session.doc, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
     assert_eq!(format!("{built_in:?}"), format!("{plain:?}"), "the built-ins are today's form");
 
@@ -715,7 +735,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     forget_shop_defaults();
     let shop = shop_defaults(&mut h.app);
     assert_eq!(shop.as_ref(), Some(&d));
-    let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());
+    let mut f = new_setup_form(&h.app, &prog).seeded(&h.app.session.doc, shop.clone());
     assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
     f.machine = Some(String::new());
     let p = setup_params(&h.app.session.doc, &f).unwrap();
@@ -789,6 +809,34 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
 }
 
+/// Why Save was refused shows right over Save and Cancel, in view however long the form is and
+/// wherever it is scrolled to (a hands-on try, 2026-12-22: it was only at the form's top).
+#[test]
+fn a_refused_save_says_why_beside_the_buttons() {
+    crate::i18n::install();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let why = tr!("ui.cam.machine_pick_first").to_string();
+    let mut out = ctx.run_ui(input, |ui| {
+        with_pinned_checks(ui, "test_form", false, Some(&why), None, |ui| {
+            for _ in 0..80 {
+                ui.label("a field");
+            }
+            form_buttons(ui, || Err("never pressed".into()), &mut None, &mut None);
+        });
+    });
+    out.textures_delta.clear();
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let bounds = |text: &str| {
+        let found = nodes.iter().find(|(_, n)| n.value() == Some(text) || n.label() == Some(text));
+        found.unwrap_or_else(|| panic!("{text}")).1.bounds().unwrap()
+    };
+    let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
+    assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
+}
+
 /// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size
 /// stock starts its sizes at the stock around the part; a typed size stays; a tube's bore starts
 /// at half its outside and a dovetail's tenon at two thirds of the blank across it.
@@ -812,41 +860,139 @@ fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed
     f.stock.kind = index_of(StockType::FixedBox);
     // The form's own 0, in the shop's unit.
     let no_top = f.stock.fixed_top.clone();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
     // A typed size stays; only the blank ones are filled.
     f.stock.size = ["3".into(), String::new(), String::new()];
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size, ["3".to_string(), inch(1.2), inch(0.5)]);
     // A dovetail blank: the tenon along X takes 2/3 of the 1.2" across it.
     f.stock.kind = index_of(StockType::FixedDovetail);
     f.stock.tenon_width.clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.tenon_width, inch(0.8));
     // The tenon is under the part, so a dovetail blank's height has it too: 0.5 + 0.08.
     f.stock.size[2].clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.size[2], inch(0.58));
     // Extra on top around the part stays on top, and the bottom's stays at the bottom.
     assert_eq!(f.stock.fixed_top, no_top);
     (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
     f.stock.size[2].clear();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.125"));
     // One typed stays.
     f.stock.size[2].clear();
     f.stock.fixed_top = "0.05".into();
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.05"));
     // A tube: its outside around the part, its bore half of that; its top as the box's.
     f.stock.kind = index_of(StockType::FixedTube);
     f.stock.fixed_top = inch(0.0);
-    fill_stock_blanks(&h.app, &mut f);
+    pick_again(&h.app, &mut f);
     assert_eq!(f.stock.fixed_top, "0.125");
     assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
     let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
     assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
     assert!(!f.stock.has_blank_size());
+}
+
+/// The stock type picked again: every blank size is filled.
+fn pick_again(app: &crate::SolveApp, f: &mut SetupForm) {
+    f.stock.forget_cleared();
+    follow_stock_sizes(app, f);
+}
+
+/// George (2026-12-23): "the fixed size stock boxes have been blank". They fill whatever else in
+/// the form is unfinished, follow the part until typed over, and one cleared stays clear.
+#[test]
+fn fixed_stock_sizes_fill_with_the_rest_unfinished_and_follow_the_part() {
+    use crate::manufacture_setup::{DIRECTIONS, Origin};
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let mut f = *f;
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    // Zero set to picks with none picked, words for the offset and an op number that isn't one:
+    // Save would refuse all of them.
+    f.place.origin = Origin::Picks(Vec::new());
+    (f.offset, f.op_number, f.offset_place) = ("nope".into(), "ten".into(), "left".into());
+    assert!(setup_params(&doc, &f).is_err());
+    let part = std::mem::take(&mut f.place.part);
+    f.stock.kind = index_of(StockType::FixedBox);
+    pick_again(&h.app, &mut f);
+    assert!(f.stock.has_blank_size(), "no part ticked yet: nothing to go by");
+    // The part ticked later fills them.
+    f.place.part = part;
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(2.0), inch(1.0), inch(0.5)]);
+    // Turned so the part's X is up, the sizes turn with it, and the extra around it counts.
+    let dir = |k: &str| DIRECTIONS.iter().position(|(key, _)| solidcraft_ui_text::tr_by_id(key) == k);
+    (f.place.z, f.place.x) = (dir("+X"), dir("+Y"));
+    assert!(f.place.z.is_some() && f.place.x.is_some());
+    f.stock.side = "0.1".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(1.2), inch(0.7), inch(2.0)]);
+    // One typed over stays, and so does one cleared to type again.
+    f.stock.size = ["3".into(), String::new(), inch(2.0)];
+    f.stock.side = "0.2".into();
+    f.stock.top = "0.25".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), String::new(), inch(2.25)]);
+    assert_eq!(f.stock.fixed_top, "0.25", "the extra on top stays on top");
+    f.stock.top = "0.5".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(2.5).as_str(), "0.5"));
+    // Another type picked fills the cleared one again.
+    f.stock.kind = index_of(StockType::FixedDovetail);
+    pick_again(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), inch(0.9), inch(2.58)]);
+    // Its tenon is two thirds of the blank across it, and follows a width typed over.
+    assert_eq!(f.stock.tenon_width, inch(0.6));
+    f.stock.size[1] = "1.5".into();
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!((f.stock.size[1].as_str(), f.stock.tenon_width.as_str()), ("1.5", inch(1.0).as_str()));
+}
+
+/// A saved size cleared to type again stays clear, whatever else is changed meanwhile, though the
+/// form never filled it itself (Vera's review, 2026-12-23).
+#[test]
+fn a_saved_stock_size_cleared_to_type_again_stays_clear() {
+    use crate::manufacture_stock::edit_fields;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let doc = h.app.session.doc.clone();
+    let open = |stock: Value| {
+        let mut f = (*f).clone();
+        f.stock = edit_fields(&doc, &json!({"id": "s", "stock": stock}), vec![], vec![]);
+        follow_stock_sizes(&h.app, &mut f);
+        f
+    };
+    let mut round = open(json!({"kind": "cylinder", "radius": 50.8, "z_min": 0.0, "z_max": 25.4}));
+    assert_eq!(round.stock.diameter, length_input::shown(&doc, 101.6));
+    round.stock.diameter.clear();
+    follow_stock_sizes(&h.app, &mut round);
+    assert_eq!(round.stock.diameter, "");
+    let mut block = open(json!({"kind": "box", "min": [0.0, 0.0, 0.0], "max": [76.2, 50.8, 25.4],
+        "tenon": {"width": 12.7, "height": 2.032, "angle": 0.78, "along": "x"}}));
+    block.stock.size[1].clear();
+    follow_stock_sizes(&h.app, &mut block);
+    block.stock.tenon_height = "0.1".into();
+    follow_stock_sizes(&h.app, &mut block);
+    assert_eq!(block.stock.size, [length_input::shown(&doc, 76.2), String::new(), length_input::shown(&doc, 25.4)]);
 }
 
 /// George (2026-12-22): "this from body should be from selection, and i should be able to select
@@ -1032,4 +1178,70 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
     assert_eq!(operation_icon(&json!({"kind": {"kind": "three_axis", "strategy": "pocket2d"}})), "cam_pocket");
     assert_eq!(operation_icon(&json!({"kind": {"kind": "positional", "strategy": {"strategy": "drill"}}})), "cam_drill");
     assert_eq!(operation_icon(&json!({"kind": "garbled"})), "cam_generate");
+}
+
+/// A part that outgrows its typed stock puts a mark on its setup's row, at the end of the row so
+/// the toolpaths under it keep their place; a click on it opens the list with the words
+/// (George, 2026-12-23: warnings in a pop-up, never piled up in the panel).
+#[test]
+fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
+    use crate::scenario::{clear_handles, handle_at};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 12, "width": 4, "height": 1, "body_name": "Part"})).unwrap();
+    let feature = json!(h.app.session.doc.features.last().unwrap().id);
+    let params = json!({"part_bodies": ["Part"], "stock_fixed": {"size": [317.5, 114.3, 31.75], "top": 1.27}});
+    let setup = h.app.run("cam.setup.create", params).unwrap()["setup"].as_str().unwrap().to_string();
+    let next = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 3.175}})).unwrap();
+    h.app.ui.tab = TAB.into();
+    let (mark, below) = (format!("cam:setup-mark:{setup}"), format!("cam:{}", next["setup"].as_str().unwrap()));
+    let drawn = |h: &mut Harness| {
+        clear_handles();
+        h.frames(2);
+        (handle_at(&mark), handle_at(&below).expect("the next setup's row"))
+    };
+    let (none, was) = drawn(&mut h);
+    assert_eq!(none, None, "nothing is off yet: {:?}", setup_warnings(&h.app, &h.ctx));
+    h.app.run("timeline.edit", json!({"feature": feature, "set": {"length": 381.0}})).unwrap();
+    let (at, now) = drawn(&mut h);
+    let pos = at.expect("the setup's row has its mark");
+    assert_eq!(now, was, "nothing under the row moved");
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![egui::Event::PointerMoved(pos)]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![button(false)]);
+    assert!(ui_kit::Menu::any_open(&h.ctx), "a click opens the list");
+    let lines = setup_warnings(&h.app, &h.ctx);
+    assert!(lines[0].len() == 1 && lines[0][0].1 && lines[0][0].0.contains("2.75"), "{lines:?}");
+    // The part back inside its stock takes the mark away.
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(drawn(&mut h).0, None);
+}
+
+/// ProShop's size reaches the boxes of the form itself, once the drive answers.
+#[test]
+fn proshops_size_reaches_the_forms_boxes() {
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 7.75, "width": 5.5, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let mut f = *f;
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    f.stock.kind = index_of(StockType::FixedBox);
+    pick_again(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(7.75), inch(5.5), inch(0.5)], "the part's until ProShop's is read");
+    let row = json!({"shape": "box", "unit": "in", "height": 0.75, "width": 5.625, "length": 8.0, "sure": true, "typed": ".75 x 5.625 x 8"});
+    let file = json!({"format": "millmold-part-stock", "version": 1, "read_at": "2026-12-23T09:40:00-05:00", "part": "TEST-1", "part_stock": [row]});
+    let read = solidcraft_engine::cmd::manufacture_output::part_stock::parse(file.to_string().as_bytes());
+    f.stock.proshop = crate::manufacture_part_stock::PartStockFields::as_read(read.map(Some));
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(8.0), inch(5.625), inch(0.75)]);
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
+    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
     StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
@@ -325,12 +325,43 @@ pub const MAX_SAW_CUTS: usize = 20;
 /// The most fixtures one operation may ignore (`Operation.fixtures_ignored`).
 pub const MAX_FIXTURES_IGNORED: usize = 50;
 
+/// The longest text saying where one filled speed or feed came from.
+pub const MAX_FEED_WORDS: usize = 400;
+
 /// Checks fixture avoid distances (`Setup.fixture_avoid`, `Operation.fixture_avoid`): each a
 /// finite length of at least zero. `None` is fine (it follows the setup, then the shop default).
 pub fn check_fixture_avoid(name: &str, avoid: Option<&solidcraft_cam_model::FixtureAvoid>) -> Result<(), Refusal> {
     let Some(a) = avoid else { return Ok(()) };
     if !a.is_valid() || a.radial > MAX_LENGTH || a.axial > MAX_LENGTH {
         return Err(format!("`{name}` must hold `radial` and `axial` lengths of at least 0 and at most {MAX_LENGTH} mm"));
+    }
+    Ok(())
+}
+
+/// Checks where an operation's filled speeds and feeds came from: each value once, in few words.
+fn check_feeds_filled(op: &Operation) -> Result<(), Refusal> {
+    if !op.feeds_filled.is_empty() && is_manual_nc(op) {
+        return Err("a Manual NC entry has no speeds or feeds: `feeds_filled` must be empty".into());
+    }
+    for (i, f) in op.feeds_filled.iter().enumerate() {
+        if op.feeds_filled[..i].iter().any(|g| g.field == f.field) {
+            return Err(format!("`feeds_filled[{i}]` names a value twice"));
+        }
+        let words = match &f.from {
+            FeedFrom::ShopRow { row } => row,
+            FeedFrom::NearestDiameter { row, row_diameter } => {
+                if !row_diameter.is_finite() || *row_diameter <= 0.0 {
+                    return Err(format!("`feeds_filled[{i}]`: `row_diameter` must be above 0"));
+                }
+                row
+            }
+            FeedFrom::ToolPreset { name } => name,
+            FeedFrom::MaterialsFile { material } => material,
+            FeedFrom::BuiltIn { why } => why,
+        };
+        if words.chars().count() > MAX_FEED_WORDS {
+            return Err(format!("`feeds_filled[{i}]` says more than {MAX_FEED_WORDS} characters"));
+        }
     }
     Ok(())
 }
@@ -550,9 +581,9 @@ pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> 
     let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
     if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
         return Err(if probing {
-            format!("a probing operation needs a probe; tool {} is not one", tool.id)
+            format!("a probing toolpath needs a probe; tool {} is not one", tool.id)
         } else {
-            format!("tool {} is a probe; it can only be used by a probing operation", tool.id)
+            format!("tool {} is a probe; it can only be used by a probing toolpath", tool.id)
         });
     }
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
@@ -645,9 +676,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 None => Ok(()),
             }
         }
-        Strategy::Drill { holes, cycle, chamfer, break_through, .. } => {
+        Strategy::Drill { holes, cycle, chamfer, break_through, feed_height, .. } => {
             refs("holes", holes)?;
             non_negative_length("break_through", *break_through)?;
+            if let Some(h) = feed_height {
+                positive_length("feed_height", *h)?;
+            }
             match chamfer {
                 Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
                 Some(HoleChamfer::TopDiameter { diameter }) => positive_length("chamfer top diameter", *diameter)?,
@@ -772,8 +806,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             p.update.check(p.probe)?;
             p.angle.check()?;
-            if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
-                non_negative_length("update.null_band", *null_band)?;
+            non_negative_length("stock_left", p.stock_left)?;
+            match &p.update {
+                solidcraft_cam_model::ProbeUpdate::WorkOffset => {}
+                solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, limit, .. } => {
+                    non_negative_length("update.null_band", *null_band)?;
+                    length("update.limit", *limit)?;
+                }
+                solidcraft_cam_model::ProbeUpdate::CheckSize { tolerance } => length("update.tolerance", *tolerance)?,
             }
             Ok(())
         }
@@ -875,7 +915,7 @@ pub fn is_manual_nc(op: &Operation) -> bool {
 /// no coolant, no hand edits and no work plane.
 fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
     if matches!(op.kind, OperationKind::Positional { .. }) {
-        return Err("a Manual NC entry has no work plane: make it a 3-axis operation".into());
+        return Err("a Manual NC entry has no work plane: make it a 3-axis toolpath".into());
     }
     if !op.tool.trim().is_empty() || op.preset.is_some() {
         return Err("a Manual NC entry has no tool: leave `tool` empty and `preset` unset".into());
@@ -1075,6 +1115,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     check_edits(&op.edits)?;
     check_fixture_avoid("fixture_avoid", op.fixture_avoid.as_ref())?;
     check_fixtures_ignored(&op.fixtures_ignored)?;
+    check_feeds_filled(op)?;
     if let Some(i) = &op.imported {
         check_imported(i)?;
     }
@@ -1151,7 +1192,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
 pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), Refusal> {
     use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Lead, LinkKind};
     if edits.len() > MAX_EDITS {
-        return Err(format!("an operation can hold at most {MAX_EDITS} toolpath edits"));
+        return Err(format!("a toolpath can hold at most {MAX_EDITS} toolpath edits"));
     }
     for (i, e) in edits.iter().enumerate() {
         if !name_is_valid(&e.id) {
@@ -1473,6 +1514,7 @@ mod tests {
                 feed,
                 clearance,
                 from_stock: false,
+                stock_left: 0.0,
                 update: Default::default(),
                 angle: Default::default(),
                 print: Default::default(),
@@ -1497,7 +1539,8 @@ mod tests {
                 feed: 1016.0,
                 clearance: 5.08,
                 from_stock: false,
-                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                stock_left: 0.0,
+                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 },
                 angle: Default::default(),
                 print: Default::default(),
             })

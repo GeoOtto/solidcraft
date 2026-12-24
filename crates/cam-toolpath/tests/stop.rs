@@ -130,6 +130,7 @@ fn operation(strategy: Strategy) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
     }
 }
@@ -335,8 +336,15 @@ fn chamfer_hears_stop() {
 fn hole_strategies_hear_stop() {
     let at = grid(70);
     let holes = at.iter().map(|c| Hole { at: *c, top: 0.0, depth: 0.9 * IN, diameter: Some(0.125 * IN), open_depth: 0.0, standing: None }).collect();
-    let drills =
-        Strategy::Drill { holes: vec![], cycle: DrillCycle::Peck { peck: 0.02 * IN }, chamfer: None, tip_through: false, break_through: 0.0 };
+    let drills = Strategy::Drill {
+        holes: vec![],
+        cycle: DrillCycle::Peck { peck: 0.02 * IN },
+        chamfer: None,
+        tip_through: false,
+        break_through: 0.0,
+        to_stock_bottom: false,
+        feed_height: None,
+    };
     both("drill", drills, &tool(ToolKind::Drill, 0.125 * IN), &Geometry { holes, ..Geometry::default() });
 
     let threads = at.iter().map(|c| ThreadHole { at: *c, top: 0.0, depth: 0.9 * IN, diameter: 0.2 * IN }).collect();

@@ -323,7 +323,7 @@ fn anchor_of(s: &Session, sel: &Sel) -> Option<Vec3> {
 
 /// A sketch point's world position. The id of a point of any sketch may name its sketch
 /// ("<sketch id>:<point id>").
-fn sketch_point(s: &Session, sketch: Option<u64>, id: &str) -> Option<Vec3> {
+pub(super) fn sketch_point(s: &Session, sketch: Option<u64>, id: &str) -> Option<Vec3> {
     let st = s.world_state().ok()?;
     let (sketch, id) = match id.split_once(':').and_then(|(k, p)| k.parse::<u64>().ok().map(|k| (k, p))) {
         Some((k, p)) if sketch.is_none() => (Some(k), p),
@@ -332,6 +332,19 @@ fn sketch_point(s: &Session, sketch: Option<u64>, id: &str) -> Option<Vec3> {
     let ss = sketch_of(s, &st, sketch, |sk| sk.point_index(id).is_some())?;
     let pt = ss.sketch.point_index(id).and_then(|i| ss.sketch.points.get(i))?;
     Some(ss.plane.to_world(pt.pos))
+}
+
+/// The center of a sketch circle, arc or ellipse, in world space; `None` for any other curve.
+pub(super) fn sketch_center(s: &Session, sketch: u64, id: &str) -> Option<Vec3> {
+    let st = s.world_state().ok()?;
+    let ss = sketch_of(s, &st, Some(sketch), |sk| sk.curve_index(id).is_some())?;
+    let curve = ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i))?;
+    match curve.kind {
+        solidcraft_sketch::CurveKind::Circle { c, .. }
+        | solidcraft_sketch::CurveKind::Ellipse { c, .. }
+        | solidcraft_sketch::CurveKind::Arc { c, .. } => Some(ss.plane.to_world(ss.sketch.point(c)?)),
+        _ => None,
+    }
 }
 
 /// A sketch line's midpoint, in world space.

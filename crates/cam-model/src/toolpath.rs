@@ -192,6 +192,11 @@ pub enum FindingKind {
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
+    /// A hole is drilled although the tool goes `depth` (mm) into the setup's fixture (or other
+    /// part body) `fixture` on the way to its bottom: a parallel or a jaw under it, most often
+    /// (George, 2026-12-24: a drill through the part in a vise made no toolpath at all). `at` is
+    /// the hole's middle where the tool first touches it. Red.
+    DrillsIntoFixture { fixture: String, depth: f64 },
     /// Cutting near `at` was left out because the tool would cut into `body`, another part body
     /// of the setup than the ones the operation's picks are on (George's comparison part 3,
     /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
@@ -348,6 +353,7 @@ impl FindingKind {
             | Self::AngleProbeNotFirst { .. }
             | Self::DeepFirstCut { .. }
             | Self::UnroughedStock { .. }
+            | Self::DrillsIntoFixture { .. }
             | Self::HoleNotOpen { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
@@ -407,7 +413,7 @@ pub mod comp_notes {
     pub const NO_ROOM: &str = "No room for the cutter comp lead: this loop is cut without comp (no G41/G42), as Computer";
     pub const ON_EDGE: &str = "A contour on the edge has no side for cutter comp: it is cut without comp (no G41/G42), as Computer";
     pub const LIFTED: &str = "Cutter comp is off on passes that lift over tabs or round fixtures: they are cut as Computer";
-    pub const NOT_BUILT: &str = "Cutter comp at the control isn't built for this operation yet: it is cut as Computer (no G41/G42)";
+    pub const NOT_BUILT: &str = "Cutter comp at the control isn't built for this toolpath yet: it is cut as Computer (no G41/G42)";
     pub const CHAMFER_CONTROL: &str = "Control comp isn't offered on a chamfer (the chamfer tool runs closer to the edge than its radius): it is cut as Computer (no G41/G42). Use Wear to adjust it at the machine";
     pub const TIGHT_CORNER: &str = "This loop can't be offset by the tool radius for Control comp (a corner tighter than the tool): it is cut without comp (no G41/G42), as Computer";
     pub const OPEN_CHAIN: &str =

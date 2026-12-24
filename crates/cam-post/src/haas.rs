@@ -105,7 +105,10 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
     }
-    post_one(job, None, &Carry::default())
+    let (corrections, held) = tool_corrections(job);
+    let (text, mut warnings) = with_checks_only(job, &held, |job| post_one(job, None, &Carry::default()))?;
+    warnings.extend(corrections);
+    Ok((text, warnings))
 }
 
 /// Post `job` for a Haas NGC mill as one or more programs. A tool marked
@@ -119,7 +122,19 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
 /// program runs, so a hand-loaded program says at its start which tool to put away and at its
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
-    post_programs_with(job, post_one)
+    let (corrections, held) = tool_corrections(job);
+    let mut programs = with_checks_only(job, &held, |job| post_programs_with(job, post_one))?;
+    // Over the whole job: the cut before the probe and the finish after it may be in different
+    // programs. Each lands on the program its probe is in, the first when that isn't told apart.
+    // Haas only: the Mazak post leaves every probing operation out.
+    for w in corrections {
+        let shown = w.operation.as_deref().map(|id| format!("({})", crate::op_name(&job.setups, id)));
+        let at = programs.iter().position(|p| shown.as_deref().is_some_and(|s| p.text.contains(s))).unwrap_or(0);
+        if let Some(p) = programs.get_mut(at) {
+            p.warnings.push(w);
+        }
+    }
+    Ok(programs)
 }
 
 /// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
@@ -146,6 +161,184 @@ pub(crate) struct Carry {
     pub next_run_probe: Option<u32>,
     pub split: bool,
 }
+
+/// Whether a cut follows the D a probe corrects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FollowsD {
+    Yes,
+    /// Inverse wear: more in D moves the tool toward the wall, against the probe's correction.
+    Backwards,
+    /// Its compensation is Computer.
+    Computer,
+    /// Compensation is asked for, but no cut of it got G41/G42 (no room for the leads, or a
+    /// strategy that places none).
+    NotPlaced,
+}
+
+/// What to know before a probe corrects a tool: the first run, and every way the correction
+/// would be wrong or do nothing. A size measured off a cut the control didn't offset by the
+/// tool's D holds the whole tool error, wear already in D included, so adding it corrects twice;
+/// a finish that doesn't use D never sees it. With it, the probe operations whose correction no
+/// later cut would use: they check the size and write nothing to the tool (Vera, 2026-12-23), or
+/// D would carry it into the next job.
+fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>) {
+    let all: Vec<(&crate::PostSetup<'_>, &Toolpath)> =
+        job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp))).filter(|(_, tp)| !has_no_moves(tp)).collect();
+    let corrects = |tp: &Toolpath| {
+        tp.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => Some(tool.clone()),
+            _ => None,
+        })
+    };
+    let operation = |s: &crate::PostSetup<'_>, tp: &Toolpath| s.setup.operations.iter().find(|o| o.id == tp.operation).cloned();
+    let strategy = |s: &crate::PostSetup<'_>, tp: &Toolpath| operation(s, tp).and_then(|o| o.kind.strategy().cloned());
+    let cuts_walls = |s: &crate::PostSetup<'_>, tp: &Toolpath| strategy(s, tp).is_some_and(|k| k.wall_cut().is_some());
+    let follows_d = |s: &crate::PostSetup<'_>, tp: &Toolpath| match operation(s, tp).map(|o| o.compensation) {
+        None | Some(Compensation::Computer) => FollowsD::Computer,
+        Some(_) if !solidcraft_cam_model::compensation_spans(&tp.moves).is_ok_and(|spans| !spans.is_empty()) => FollowsD::NotPlaced,
+        Some(Compensation::InverseWear) => FollowsD::Backwards,
+        Some(Compensation::Wear | Compensation::Control) => FollowsD::Yes,
+    };
+    // A cut with G41/G42 on some of its loops only: which of them the probe measures isn't known.
+    let partly = |s: &crate::PostSetup<'_>, tp: &Toolpath| {
+        matches!(follows_d(s, tp), FollowsD::Yes | FollowsD::Backwards) && solidcraft_cam_model::comp_left_off(&tp.findings)
+    };
+    let length = |mm: f64| match job.options.units {
+        Units::Inch => format!("{} in", num(mm / MM_PER_INCH, 4)),
+        Units::Millimetre => format!("{} mm", num(mm, 3)),
+    };
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    for (i, (probe_setup, tp)) in all.iter().enumerate() {
+        let Some(id) = corrects(tp) else { continue };
+        let Some(tool) = job.tools.iter().find(|t| t.id == id) else { continue };
+        let (t, d) = (format!("T{}", tool.number), tool.diameter_offset);
+        let mut warn = |text: String| out.push(crate::PostWarning::about(&tp.operation, text));
+        // The cuts the correction is for: the walls the tool cuts after the probe, or any cut of
+        // it when none is known to be a wall.
+        let later = |walls: bool| -> Vec<(FollowsD, &str)> {
+            let cuts = all.iter().skip(i + 1).filter(|(s, a)| a.tool == id && (!walls || cuts_walls(s, a)));
+            cuts.map(|(s, a)| (follows_d(s, a), crate::op_name(&job.setups, &a.operation))).collect()
+        };
+        let after = Some(later(true)).filter(|v| !v.is_empty()).unwrap_or_else(|| later(false));
+        let ignores_d = |f: FollowsD| matches!(f, FollowsD::Computer | FollowsD::NotPlaced);
+        let names = |cuts: &[(FollowsD, &str)]| cuts.iter().map(|(_, n)| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+        let ignoring: Vec<(FollowsD, &str)> = after.iter().copied().filter(|(f, _)| ignores_d(*f)).collect();
+        if !after.is_empty() && ignoring.len() == after.len() {
+            let placed = ignoring.iter().any(|(f, _)| *f == FollowsD::NotPlaced);
+            let how = if placed { "it got no G41/G42 (its own note says why)" } else { "set its compensation to Wear" };
+            warn(format!(
+                "doesn't correct {t}: no cut by {t} after it uses cutter comp at the control ({}: {how}), so the correction would do nothing now and stay in D{d} for the next job. The size is only checked",
+                names(&ignoring)
+            ));
+            held.push(tp.operation.clone());
+            continue;
+        }
+        warn(format!(
+            "corrects {t}'s diameter offset D{d} at the machine: single-block the first run and check that D{d} moves the right way and by the right amount. The probe's own setup decides whether it writes a radius or a diameter, in wear or geometry, and that isn't confirmed for this machine"
+        ));
+        // The cut that made the size: the last wall the tool cut, or its last cut of any kind.
+        let by_tool = |walls: bool| all.iter().take(i).rposition(|(s, b)| b.tool == id && (!walls || cuts_walls(s, b)));
+        let before = by_tool(true).or_else(|| by_tool(false));
+        let inverse = |name: &str| {
+            format!(
+                "corrects {t}, but `{name}` runs in Inverse wear: the correction goes the wrong way there (more in D{d} moves the tool toward the wall). Set that operation's compensation to Wear"
+            )
+        };
+        match before.and_then(|b| all.get(b)) {
+            None => warn(format!("corrects {t}, but {t} cuts nothing before this probe: the size it measures is another tool's")),
+            Some((s, b)) => {
+                let name = crate::op_name(&job.setups, &b.operation);
+                match follows_d(s, b) {
+                    FollowsD::Yes => {}
+                    FollowsD::Backwards => warn(inverse(name)),
+                    FollowsD::Computer => warn(format!(
+                        "corrects {t} from a size cut by `{name}`, which doesn't use cutter comp at the control: wear already in D{d} would be corrected twice. Set that operation's compensation to Wear"
+                    )),
+                    FollowsD::NotPlaced => warn(format!(
+                        "corrects {t} from a size cut by `{name}`, which got no G41/G42 (its own note says why): wear already in D{d} would be corrected twice"
+                    )),
+                }
+                // The size expected is the finished one plus the stock that cut was to leave.
+                let expected = match strategy(probe_setup, tp) {
+                    Some(Strategy::Probe(p)) => Some(p.stock_left),
+                    _ => None,
+                };
+                let left = strategy(s, b).and_then(|k| k.wall_cut().map(|(left, _)| left));
+                if let (Some(expected), Some(left)) = (expected, left)
+                    && (expected - left).abs() > STOCK_LEFT_SAME
+                {
+                    warn(format!(
+                        "expects {} left on each wall, but `{name}` leaves {}: {t} would be corrected by twice the difference. Set the probe's Stock left to match",
+                        length(expected),
+                        length(left)
+                    ));
+                }
+            }
+        }
+        if all.iter().take(i).skip(before.map_or(0, |b| b + 1)).any(|(_, b)| corrects(b).as_deref() == Some(id.as_str())) {
+            warn(format!("corrects {t} a second time with no cut by {t} between: the same error would be added twice"));
+        }
+        if after.is_empty() {
+            warn(format!("corrects {t}, but {t} cuts nothing after this probe: only the next part gets the correction"));
+        }
+        if !ignoring.is_empty() {
+            warn(format!("corrects {t}, but not for {}: no G41/G42 there, so the correction doesn't change its size", names(&ignoring)));
+        }
+        for (_, name) in after.iter().filter(|(f, _)| *f == FollowsD::Backwards) {
+            warn(inverse(name));
+        }
+        // The cut that made the size and the cuts it is for, with G41/G42 on only some loops.
+        let some = all.iter().enumerate().filter(|(n, (s, b))| b.tool == id && (Some(*n) == before || *n > i) && partly(s, b));
+        for (_, (_, b)) in some {
+            let name = crate::op_name(&job.setups, &b.operation);
+            warn(format!(
+                "corrects {t}, but some loops of `{name}` got no G41/G42 (its own notes say which): if the size measured is on one of those, the correction is added twice or does nothing. Measure a loop that has G41/G42, or make room for the others"
+            ));
+        }
+    }
+    (out, held)
+}
+
+/// Posts `job` with the corrections of the probe operations named in `held` turned into checks of
+/// the size, to the correction's own limit.
+fn with_checks_only<T>(job: &PostJob<'_>, held: &[String], post: impl FnOnce(&PostJob<'_>) -> T) -> T {
+    if held.is_empty() {
+        return post(job);
+    }
+    let toolpaths: Vec<Vec<Toolpath>> = job
+        .setups
+        .iter()
+        .map(|s| {
+            let mut paths = s.toolpaths.to_vec();
+            for tp in paths.iter_mut().filter(|tp| held.contains(&tp.operation)) {
+                for m in &mut tp.moves {
+                    if let MoveKind::Probe { update, .. } = &mut m.kind
+                        && let ProbeUpdate::ToolOffset { limit, .. } = update
+                    {
+                        *update = ProbeUpdate::CheckSize { tolerance: *limit };
+                    }
+                }
+            }
+            paths
+        })
+        .collect();
+    let setups = job.setups.iter().zip(&toolpaths).map(|(s, toolpaths)| crate::PostSetup { setup: s.setup, toolpaths }).collect();
+    post(&PostJob {
+        program_number: job.program_number,
+        comment: job.comment.clone(),
+        machine: job.machine,
+        tools: job.tools,
+        setups,
+        kinematics: job.kinematics,
+        options: job.options.clone(),
+        program_names: job.program_names.clone(),
+    })
+}
+
+/// Two stock amounts closer than this (mm) are the same: a value typed in inches comes back a
+/// rounding away.
+const STOCK_LEFT_SAME: f64 = 1.0e-3;
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.
@@ -438,7 +631,7 @@ struct Haas<'a> {
     /// A probe cycle has set this setup's work offset already (an angle probe should come first).
     offset_probed: bool,
     /// An angle probe in the current probing operation has added the part's angle to the work
-    /// offset's C, and the table has not turned by it yet (it turns at the next operation).
+    /// offset's C, and the table has not turned by it yet (it turns at the next toolpath).
     c_pending: bool,
     /// The operation whose angle turned C in this setup, and whether X and Y have been probed
     /// since the table turned (in a later operation).
@@ -797,6 +990,21 @@ impl<'a> Haas<'a> {
         }
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
+        }
+        // Before the tool list, where the operator reads first: a tool on another tool's offsets.
+        // The tools the program runs, and those whose diameter offset a probe corrects (`T`).
+        let corrected = job.setups.iter().flat_map(|s| s.toolpaths).zip(order.iter()).filter(|(_, slot)| slot.is_ok()).flat_map(|(tp, _)| &tp.moves);
+        let corrected = corrected.filter_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => job.tools.iter().find(|t| t.id == *tool),
+            _ => None,
+        });
+        let mut runs: Vec<&Tool> = order.iter().flatten().flatten().copied().chain(corrected).collect();
+        runs.sort_by_key(|t| t.number);
+        for w in runs.into_iter().filter_map(|t| crate::offset_warning(t, true)) {
+            if !self.warnings.contains(&w) {
+                self.w.long_comment(&format!("WARNING: {}", w.text));
+                self.warnings.push(w);
+            }
         }
         // Each tool's lowest tip Z over the program, per work offset (the shop's programs list
         // it, so the operator can check the stick-out): `None` once a toolpath of that tool on
@@ -1671,7 +1879,7 @@ impl<'a> Haas<'a> {
         let radius = tool.diameter / 2.0;
         let moves: &'t [Move] = match (comp, &tp.control_profile) {
             (Compensation::Computer, _) if !spans.is_empty() => {
-                return Err("the toolpath has cutter compensation markers, but its operation's compensation is Computer".into());
+                return Err("the toolpath has cutter compensation markers, but its compensation is set to Computer".into());
             }
             (Compensation::Computer | Compensation::Wear | Compensation::InverseWear, Some(_)) => {
                 return Err("a control profile is only for Control compensation".into());
@@ -1949,6 +2157,7 @@ impl<'a> Haas<'a> {
                     }
                     self.w.block(&words);
                     self.after_macro();
+                    self.size_stop(cycle, update);
                     match cycle {
                         ProbeCycle::Angle { axis, nominal_deg, angle, .. } => {
                             // The manual's O9843 refuses a zero X or Y (alarm 91, "X0/Y0 INPUT NOT
@@ -2131,12 +2340,13 @@ impl<'a> Haas<'a> {
         Ok(w)
     }
 
-    /// The words that say what a cycle's result updates: `S` for the setup's work offset, or
-    /// `T<diameter offset>. V<null band>` for a tool's offset (manual p. 3-3: T "is the tool
+    /// The words that say what a cycle's result updates: `S` for the setup's work offset, `H<size
+    /// tolerance>` for a size check that updates nothing (p. 3-2; no S beside it, which is alarm
+    /// 91, p. 10-3), or `T<diameter offset>. V<null band> U<limit>` for a tool's offset (manual p. 3-3: T "is the tool
     /// offset number to be updated", V "the tolerance zone where no tool offset adjustment
-    /// occurs"; written with a decimal point as in the manual's P9814 line, p. 7-10). A tool
-    /// offset is for a bore or a boss only, of a tool in the job that is not the probe, with a
-    /// diameter offset the control has.
+    /// occurs", U the size error past which nothing is updated; written with a decimal point as in
+    /// the manual's P9814 line, p. 7-10). A tool offset is for one measured size only, of a tool
+    /// in the job that is not the probe, with a diameter offset the control has.
     fn probe_update_words(&self, cycle: &ProbeCycle, update: &ProbeUpdate, s: &str) -> Result<Vec<String>, String> {
         // O9843 sets no offset of its own (manual p. 9-38: no S or T input); what is done with the
         // angle is written after it.
@@ -2144,13 +2354,21 @@ impl<'a> Haas<'a> {
             return match update {
                 ProbeUpdate::WorkOffset => Ok(Vec::new()),
                 ProbeUpdate::ToolOffset { .. } => Err("an angle probe does not update a tool offset".into()),
+                ProbeUpdate::CheckSize { .. } => Err("an angle probe does not measure a size".into()),
             };
         }
+        let sized = matches!(cycle, ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } | ProbeCycle::Web { .. } | ProbeCycle::Pocket { .. });
         match update {
             ProbeUpdate::WorkOffset => Ok(vec![s.to_string()]),
-            ProbeUpdate::ToolOffset { tool, null_band } => {
-                if !matches!(cycle, ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. }) {
-                    return Err("a probe updates a tool offset only from a bore or a boss".into());
+            ProbeUpdate::CheckSize { tolerance } => {
+                if !sized {
+                    return Err("a size is checked on a bore, a boss, a web or a pocket".into());
+                }
+                Ok(vec![format!("H{}", self.bound("size tolerance", *tolerance)?)])
+            }
+            ProbeUpdate::ToolOffset { tool, null_band, limit } => {
+                if !sized {
+                    return Err("a probe corrects a tool only from a bore, a boss, a web or a pocket".into());
                 }
                 let Some(t) = self.job.tools.iter().find(|t| &t.id == tool) else {
                     return Err(format!("the tool whose offset the probe updates ({tool}) is not in the job"));
@@ -2164,9 +2382,48 @@ impl<'a> Haas<'a> {
                 if !(null_band.is_finite() && *null_band >= 0.0) {
                     return Err(format!("the probe's null band must be a length not below 0, not {null_band}"));
                 }
-                Ok(vec![format!("T{}.", t.diameter_offset), format!("V{}", self.len(*null_band))])
+                if *limit <= *null_band {
+                    return Err(format!("the most the probe may correct a tool by must be above its null band {null_band}, not {limit}"));
+                }
+                Ok(vec![
+                    format!("T{}.", t.diameter_offset),
+                    format!("V{}", self.len(*null_band)),
+                    format!("U{}", self.bound("limit on a tool correction", *limit)?),
+                ])
             }
         }
+    }
+
+    /// A size error's bound in the program's units. Refused when it isn't a length above 0 once
+    /// rounded: a bound of 0 would stop the machine on every part.
+    fn bound(&self, name: &str, mm: f64) -> Result<String, String> {
+        let word = self.len(mm);
+        if mm.is_finite() && mm > 0.0 && word != self.len(0.0) {
+            Ok(word)
+        } else {
+            Err(format!("the probe's {name} must be a length above 0, not {mm}"))
+        }
+    }
+
+    /// The program's own stop after a cycle that checks a size or corrects a tool: the size the
+    /// cycle measured (#188, manual p. 4-2) against the size it was given, so nothing hangs on
+    /// how or with which sign the macro states its error. The macro's H and U stops can be set to
+    /// only raise a flag (O9724's #170, Appendix C), and its stop past U goes on at Cycle Start
+    /// with the tool uncorrected (chapter 10). So past the limit this is an alarm that needs a
+    /// reset: the finish pass can't run on a bad measurement. A size out of tolerance is a
+    /// message stop: the operator looks at the part and decides.
+    fn size_stop(&mut self, cycle: &ProbeCycle, update: &ProbeUpdate) {
+        let nominal = match *cycle {
+            ProbeCycle::Bore { diameter } | ProbeCycle::Boss { diameter, .. } => diameter,
+            ProbeCycle::Web { width, .. } | ProbeCycle::Pocket { width, .. } => width,
+            _ => return,
+        };
+        let (bound, stop) = match update {
+            ProbeUpdate::WorkOffset => return,
+            ProbeUpdate::CheckSize { tolerance } => (*tolerance, "#3006=1(SIZE OUT OF TOLERANCE)"),
+            ProbeUpdate::ToolOffset { limit, .. } => (*limit, "#3000=4(TOOL CORRECTION OVER LIMIT)"),
+        };
+        self.w.block(&[format!("IF[ABS[#188-{}]GT{}]{stop}", self.len(nominal), self.len(bound))]);
     }
 
     // ----- moves -------------------------------------------------------------------------------
@@ -2645,14 +2902,14 @@ pub(crate) const ANGLE_NO_C_TABLE: &str =
 
 /// The first-run check for a program that turns C by a measured angle (angle plan step 6;
 /// George 2026-12-19: tilted G254 programs cut square with the angle in the offset's C).
-pub(crate) const TURN_C_FIRST_RUN: &str = "adds the part's measured angle to the work offset's C (G10), so every operation after it, G254 included, cuts from the turned table, and takes it back off after the setup's last operation: single-block the first run and check #189, #520 and the offset's C after the probe. The alarm OFFSET C STILL TURNED BY LAST RUN means a run stopped before the angle came back off: subtract #520 from the offset's C, then set #520 vacant (#520=#0) and run again";
+pub(crate) const TURN_C_FIRST_RUN: &str = "adds the part's measured angle to the work offset's C (G10), so every toolpath after it, G254 included, cuts from the turned table, and takes it back off after the setup's last toolpath: single-block the first run and check #189, #520 and the offset's C after the probe. The alarm OFFSET C STILL TURNED BY LAST RUN means a run stopped before the angle came back off: subtract #520 from the offset's C, then set #520 vacant (#520=#0) and run again";
 
 /// An angle probe set to turn C where the probe's frame is not square to C (the C axis is not
 /// along Z with every rotary at 0): #189 is not a turn about C, so it measures and checks only.
 pub(crate) const ANGLE_NOT_SQUARE_TO_C: &str = "is set to turn C, but this machine's C is not square to the probe with the table at 0: it measures the part's angle and stops the program past its tolerance only";
 
 /// An angle that turned C with X or Y not probed in a later operation of the setup.
-pub(crate) const NOT_PROBED_AFTER_TURN: &str = "turns the table about the C centre, which moves the part's zero unless it sits on that centre, and X and Y are not both probed after it: probe them in an operation after the angle probe";
+pub(crate) const NOT_PROBED_AFTER_TURN: &str = "turns the table about the C centre, which moves the part's zero unless it sits on that centre, and X and Y are not both probed after it: probe them in a toolpath after the angle probe";
 
 /// Whether `machine` has a C table axis along Z (either way) with every rotary at 0, so an angle
 /// probed square to the table is a turn about C.
@@ -2683,7 +2940,7 @@ fn sets_xy(cycle: &ProbeCycle) -> [bool; 2] {
 /// A probe that sets the work offset after the angle in the same probing operation: it measures
 /// before the table turns.
 pub(crate) const PROBED_BEFORE_TURN: &str =
-    "sets X, Y or Z before the table turns by the measured angle (it turns at the next operation): probe them in an operation after the angle probe";
+    "sets X, Y or Z before the table turns by the measured angle (it turns at the next toolpath): probe them in a toolpath after the angle probe";
 
 /// Where the measured angle error is kept for `G68 ... R`: the first of the user variables kept
 /// at power off that Renishaw's macros leave alone (#520-#539, manual p. ii, Haas
@@ -2698,7 +2955,7 @@ const TOUCH_OFF_LIMIT: f64 = 0.0127;
 /// real-machine run single-blocks, said in the program).
 pub(crate) const ROTATE_FIRST_RUN_LINE: &str = "SINGLE BLOCK THE FIRST RUN - G68 TURNS BY THE PROBED ANGLE";
 
-pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
+pub(crate) const ROTATE_FIRST_RUN: &str = "turns the toolpaths after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
@@ -2708,7 +2965,7 @@ pub(crate) const ANGLE_NOT_FIRST: &str =
 pub(crate) const ANGLE_AT_ZERO: &str =
     "the angle probe's face is at X0 or Y0, which the Renishaw cycle may refuse (alarm 91); check it on the first run";
 
-/// The tolerance of the angle probe in `tp` that turns the operations after it (`G68`), if any.
+/// The tolerance of the angle probe in `tp` that turns the toolpaths after it (`G68`), if any.
 fn rotate_tolerance(tp: &Toolpath) -> Option<f64> {
     tp.moves.iter().find_map(|m| match &m.kind {
         MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply == AngleUse::Rotate => Some(angle.tolerance_deg),
@@ -3074,7 +3331,10 @@ const PROFILE_TOLERANCE: f64 = 1.0e-3;
 pub(crate) fn refuse_control_comp(tp: &Toolpath) -> Result<(), String> {
     let spans = solidcraft_cam_model::compensation_spans(&tp.moves)?;
     if !spans.is_empty() || tp.control_profile.is_some() {
-        return Err("this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set the operation's compensation to Computer".into());
+        return Err(
+            "this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set its compensation to Computer"
+                .into(),
+        );
     }
     Ok(())
 }

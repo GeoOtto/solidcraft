@@ -63,11 +63,15 @@ pub(crate) fn plate() -> (Session, String) {
 
 /// The name of the face of Part that `pick` chooses by its exact surface.
 pub(crate) fn face_named(s: &Session, pick: impl Fn(&FaceSurface) -> bool) -> String {
+    face_of(s, "Part", pick)
+}
+
+fn face_of(s: &Session, body: &str, pick: impl Fn(&FaceSurface) -> bool) -> String {
     let st = s.world_state().unwrap();
-    let b = st.body("Part").unwrap();
+    let b = st.body(body).unwrap();
     let names = solidcraft_doc::naming::face_names(b);
     let i = (0..names.len()).find(|i| solidcraft_kernel::face_surface(&b.body, *i).is_some_and(|f| pick(&f))).expect("face");
-    format_geometry_ref("Part", &names[i])
+    format_geometry_ref(body, &names[i])
 }
 
 pub(crate) fn floor_face(s: &Session) -> String {
@@ -205,6 +209,64 @@ fn a_picked_floor_open_on_two_sides_is_cut_off_both() {
     }
     // Nor does a top the stock is cleared round.
     assert_eq!(left(&mut s, "adaptive2d", &top, 2.0, true), Vec::<String>::new());
+    // Set .010 in into that floor on purpose, in red: its open ends are still run off (Verify Vera
+    // on #749).
+    let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    let into = json!({"from": {"kind": "face", "face": floor}, "offset": -0.254});
+    let mut p = passes(20.0, 14.746);
+    p["height_refs"] = json!({"top": absolute(20.0), "bottom": into, "clearance": absolute(35.0), "retract": absolute(25.0)});
+    for kind in [json!({"strategy": "pocket2d"}), json!({"strategy": "adaptive2d", "optimal_load": 1.0, "from_outside": false})] {
+        let mut kind = kind;
+        (kind["kind"], kind["faces"], kind["passes"]) = (json!("three_axis"), json!([floor]), p.clone());
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        assert_eq!(found.iter().filter(|(kind, _)| kind == "part_not_kept").count(), 1, "{found:?}");
+        let ys: Vec<f64> = moves_of(&mut s, &op).iter().filter(|m| (m.to[2] - 14.746).abs() < 1e-6).map(|m| m.to[1]).collect();
+        let (y0, y1) = ys.iter().fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(*y), b.max(*y)));
+        assert!(y1 - y0 > 40.0, "{y0} {y1}");
+    }
+}
+
+/// A slot across the part cut .010 in into its floor on purpose: where an open end slopes out below
+/// the floor, the part stands past it and the end is cut as a wall, and one line says so with its
+/// place. An upright end says nothing, nor does a wall with a fillet at its foot (Verify Vera on #795
+/// and #801).
+#[test]
+fn an_open_end_that_slopes_out_below_a_floor_cut_into_is_said() {
+    // The last: a .125 in fillet at the foot of one wall, off a STEP stating .01 mm.
+    for (sloped, fillet) in [(false, false), (true, false), (false, true)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        if sloped {
+            let up = json!({"origin": [0, 0, 20], "normal": [0, 0, 1]});
+            run(&mut s, "solid.draft", json!({"faces": [[30, 0, 10]], "angle": "10 deg", "neutral": up}));
+        }
+        run(&mut s, "solid.box", json!({"length": 20, "width": 70, "height": 5, "corner": [20, -15, 15], "operation": "cut", "targets": ["Part"]}));
+        if fillet {
+            run(&mut s, "solid.fillet", json!({"edges": [[20, 20, 15]], "radius": 0.125 * INCH, "body": "Part"}));
+            let text = step_stating(&s.world_state().unwrap().body("Part").unwrap().body, 0.01);
+            let path = std::env::temp_dir().join(format!("solidcraft-floor-fillet-{}.step", std::process::id()));
+            std::fs::write(&path, text).unwrap();
+            s = Session::default();
+            run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+            let _ = std::fs::remove_file(&path);
+        }
+        let part = s.world_state().unwrap().bodies[0].name.clone();
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [&part], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let floor = face_of(&s, &part, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-6));
+        let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+        let into = json!({"from": {"kind": "face", "face": floor}, "offset": -0.254});
+        let mut p = passes(20.0, 14.746);
+        p["height_refs"] = json!({"top": absolute(20.0), "bottom": into, "clearance": absolute(35.0), "retract": absolute(25.0)});
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let said = found.iter().filter(|f| format!("{:?}", f.kind).contains("stands out past this open side")).count();
+        assert_eq!(said, usize::from(sloped), "{sloped} {fillet}: {found:?}");
+    }
 }
 
 #[test]
@@ -1244,6 +1306,29 @@ fn a_pocket_clears_inside_a_picked_edge_loop() {
     assert!(found.contains("goes round the part itself"), "{found}");
 }
 
+/// From outside, with the bottom set below the floor inside a picked edge: an edge names no floor to
+/// cut into, so nothing is cut there and it says to raise the bottom, for a floor closed in by walls
+/// and for one open on three sides (Verify Vera on #749). At its floor each is cleared.
+#[test]
+fn from_outside_an_edge_whose_floor_is_over_the_bottom_is_left_out_and_said() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 15, "width": 50, "height": 15, "corner": [50, -5, 5], "operation": "cut", "targets": ["Part"]}));
+    for (y, floor) in [(10.0, 15.0), (0.0, 5.0)] {
+        let edge = level_edge_at(&s, y, floor);
+        for (bottom, cut) in [(floor, true), (floor - 2.0, false)] {
+            let mut kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [edge], "passes": passes(20.0, bottom)});
+            kind["optimal_load"] = json!(1.0);
+            kind["from_outside"] = json!(true);
+            let op = add_op(&mut s, &setup, kind);
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found = g["generated"][0]["findings"].to_string();
+            assert_eq!(found.contains("raise the bottom to that floor"), !cut, "edge at Y {y}, bottom {bottom}: {found}");
+            let low = moves_of(&mut s, &op).iter().any(|m| m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }));
+            assert_eq!(low, cut, "edge at Y {y}, bottom {bottom}: {found}");
+        }
+    }
+}
+
 /// How many of `found` are notes holding `text`.
 fn notes(found: &[Finding], text: &str) -> usize {
     found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text: t, .. } if t.contains(text))).count()
@@ -1402,6 +1487,15 @@ fn a_blind_pockets_edges_clear_its_floor() {
             assert!(found.iter().any(said), "{strategy:?} {pick}: {found:?}");
             assert_eq!(reach, None, "{strategy:?} {pick}");
         }
+    }
+    // Nor under a slot open at both ends, by an edge of its floor.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 50, "height": 5, "corner": [31, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    let foot = edge_where(&s, |p| (p.x - 31.0).abs() < 1e-6 && (p.z - 15.0).abs() < 1e-6);
+    for strategy in EDGE_STRATEGIES {
+        let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&foot], (20.0, 13.0));
+        let said = |f: &Finding| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } | FindingKind::NotMade { why, .. } if why.contains("bottom is below the floor"));
+        assert!(found.iter().any(said), "{strategy:?}: {found:?}");
+        assert_eq!(reach, None, "{strategy:?}");
     }
 }
 
@@ -2047,6 +2141,94 @@ fn raw_of(s: &Session, op: &str) -> Arc<Toolpath> {
     store().iter().find(|e| e.session == s.uid && e.operation == op).map(|e| e.raw.clone()).expect("a kept toolpath")
 }
 
+/// Looking at another component, or a part moved and put back without capturing it, places the
+/// bodies anew from the same model: a toolpath on a part in a component stays current.
+#[test]
+fn a_toolpath_stays_current_through_view_only_changes_of_a_component() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name": "Plate", "grounded": false}));
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let part = s.world_state().unwrap().bodies.first().unwrap().name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [part], "stock_around": around}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let shown = |s: &Session| shown_toolpaths(s).iter().any(|t| t.operation == op);
+    assert!(shown(&s));
+    let revision = s.doc_revision();
+
+    let plate = s.doc.occurrences.first().unwrap().component;
+    s.active_component = plate;
+    assert!(shown(&s), "the plate's component active");
+    s.active_component = 0;
+    assert!(shown(&s), "and the design again");
+
+    let (occurrence, placed) = s.doc.occurrences.first().map(|o| (o.id, o.transform)).unwrap();
+    let mut moved = placed;
+    moved[3][0] += 25.0;
+    s.pending_moves.insert(occurrence, moved);
+    let _ = shown(&s);
+    s.pending_moves.remove(&occurrence);
+    assert!(shown(&s), "moved and put back");
+    assert_eq!(s.doc_revision(), revision, "none of it changed the design");
+}
+
+/// A STEP file's part is checked beside the window and may be repaired after it is shown: other
+/// bodies in a document that did not change. A toolpath made on the part as read, looked at
+/// before, is not current afterwards (2026-12-24: the first opening of a die block checked its
+/// toolpaths on another part than every later one).
+#[test]
+fn a_toolpath_goes_stale_when_an_imported_part_is_repaired_after_it() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-repaired-after-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let step = dir.join("block.step");
+    let mut made = Session::default();
+    run(&mut made, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new"}));
+    run(&mut made, "file.export", json!({"path": step}));
+    let mut s = Session::default();
+    let import = run(&mut s, "file.insert_step", json!({"path": step, "link": false}))["feature"].as_u64().unwrap();
+    let part = s.world_state().unwrap().bodies.first().unwrap().name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [part], "stock_around": around}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let shown = |s: &Session| shown_toolpaths(s).iter().any(|t| t.operation == op);
+    assert!(shown(&s));
+    let (revision, doc, key) = (s.doc_revision(), s.doc.clone(), setup_toolpaths_key(&s, &setup));
+    assert!(key.is_some());
+
+    // The check ends with the part repaired: here half as wide, to tell the two apart.
+    let repaired = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(60.0, 20.0, 20.0)).unwrap();
+    let faces = repaired.face_count();
+    let body = solidcraft_kernel::HealedBody { index: 0, body: repaired, face_origin: vec![0; faces], face_source: (0..faces).collect() };
+    let checks = solidcraft_kernel::ImportChecks::ended_for_tests(Vec::new(), vec![body]);
+    let r = s.model.results.iter_mut().find(|r| r.id == import).unwrap();
+    r.import_report =
+        Some(Arc::new(solidcraft_kernel::ImportReport { parts: 1, solids: 1, issues: Vec::new(), single_root: true, split_edges: 0, checks }));
+    assert!(s.settle_import_checks(), "the repair is taken");
+    assert!(Arc::ptr_eq(&doc, &s.doc), "the document stood still");
+    assert!(!shown(&s), "made on the part as read");
+    assert_eq!(setup_toolpaths_key(&s, &setup), None);
+    assert_ne!(s.doc_revision(), revision, "what the window keeps for the design is worked out again");
+
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(shown(&s), "made again on the repaired part");
+    let settled = s.doc_revision();
+    assert!(!s.settle_import_checks());
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(s.doc_revision(), settled, "taken once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_change_of_hand_edits_alone_runs_them_again_without_the_strategy() {
     let (mut s, setup) = plate();
@@ -2402,21 +2584,50 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow(
     let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).expect("a cycle");
     assert!((cycle.to[0] - 68.08).abs() < 1e-9 && (cycle.to[1] - 20.0).abs() < 1e-9 && (cycle.to[2] - 13.0).abs() < 1e-9, "{cycle:?}");
     // The 20 mm pocket in X has room for the 6 mm ball, but its walls stand only 4 (Z16 to Z20)
-    // and the tip goes 3 + 1 + 3 = 7 under their top: left out, named on the toolpath.
+    // and the tip goes 3 + 1 + 3 = 7 under their top: left out, named on the toolpath after the
+    // line that says nothing was probed.
     let walls = vec![
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
     ];
-    let op = probe_op(&mut s, "pocket_x", walls);
+    let op = probe_op(&mut s, "pocket_x", walls.clone());
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
+            [
+                Finding { kind: FindingKind::NotMade { why, .. }, .. },
+                Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. },
+            ] if why.starts_with("Nothing probed: the wall is too short")
         ),
         "{findings:?}"
     );
+    // A 2 mm ball's tip goes 1 + 1 + 1 = 3 down. A size check (George, 2026-12-22) rides the
+    // cycle to the post.
+    let mut small = probe_tool("P2");
+    small["diameter"] = json!(2.0);
+    small["corner_radius"] = json!(1.0);
+    small["number"] = json!(25);
+    small["length_offset"] = json!(25);
+    small["diameter_offset"] = json!(25);
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    let made = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P2", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "pocket_x", "target": walls,
+                        "update": {"set": "check_size", "tolerance": 0.127}},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    );
+    let op = made["operation"].as_str().unwrap().to_string();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]));
+    let moves = moves_of(&mut s, &op);
+    let update = moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Probe { update, .. } => Some(update.clone()),
+        _ => None,
+    });
+    assert_eq!(update, Some(solidcraft_doc::manufacture::model::ProbeUpdate::CheckSize { tolerance: 0.127 }));
 }
 
 /// An angle probe that is not the first operation its setup runs carries a red finding naming
@@ -2580,7 +2791,15 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     let st = s.world_state().unwrap();
     let su = &s.doc.manufacture.setups[0];
     let frame = Frame::of_wcs(&su.wcs).unwrap();
-    let strategy = Strategy::Drill { holes, cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 1.0 };
+    let strategy = Strategy::Drill {
+        holes,
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: false,
+        break_through: 1.0,
+        to_stock_bottom: false,
+        feed_height: None,
+    };
     let (g, _, left) = geometry(&st, su, &frame, &strategy, None).unwrap();
     assert!(left.is_empty(), "{left:?}");
     let floors: Vec<f64> = g.holes.iter().map(|h| ((h.top - h.depth) * 1e9).round() / 1e9).collect();
@@ -2590,7 +2809,7 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     assert!(g.holes[1].open_depth >= 3.0, "{:?}", g.holes[1]);
     assert_eq!(g.holes[2].open_depth, 0.0, "{:?}", g.holes[2]);
     // A 118° Ø6.8 drill's point (2.04) past each floor: only the countersunk hole goes unnamed.
-    let found = drill::through_findings(&g.holes, point, 0.0, true);
+    let found = drill::through_findings(&g.holes, point, 0.0);
     let at: Vec<[f64; 2]> = found.iter().map(|f| [f.at[0], f.at[1]]).collect();
     assert_eq!(at, vec![[45.0, 20.0], [20.0, 12.0]], "{found:?}");
     assert!(found.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("blind hole"))), "{found:?}");
@@ -2792,6 +3011,65 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
     assert!(matches!(past(&made, 0)[..], [a] if (a - 1.5).abs() < 1e-9), "{made}");
 }
 
+/// "Drill to the bottom of the stock" on a C shape (Verify Vera on #700): the hole in the upper
+/// flange, 40 over the lower one, keeps its own depth, and the lower flange isn't drilled. Beside
+/// it a hole with nothing of the part under it goes to the bottom of the stock, and a second part
+/// body under a hole counts as the lower flange does.
+#[test]
+fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 60, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    // A slot 40 high open to +X leaves flanges 10 thick at the bottom and the top; past X 40 the
+    // lower one is cut away.
+    run(&mut s, "solid.box", json!({"length": 50, "width": 40, "height": 40, "corner": [10, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 10, "corner": [40, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 5, "corner": [40, 20, 0], "operation": "new", "body_name": "Foot"}));
+    // A sheet 0.1 thick, 29.77 under the fourth hole's floor.
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 6.3, "width": 7, "height": 0.1, "corner": [40.5, 1.5, 20.13], "operation": "new", "body_name": "Sheet"}),
+    );
+    // A block flush under the fifth hole's floor, down to the stock's bottom.
+    run(&mut s, "solid.box", json!({"length": 7, "width": 7, "height": 50, "corner": [52.5, 1.5, 0], "operation": "new", "body_name": "Flush"}));
+    for (x, y) in [(20, 10), (50, 10), (50, 30), (44, 5), (56, 5)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 3, "height": 10, "base": [x, y, 60], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part", "Foot", "Sheet", "Flush"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    );
+    let st = s.world_state().unwrap();
+    let wall_at = |x: f64, y: f64| {
+        face_named(&s, move |f| matches!(f, FaceSurface::Cylinder { origin, .. } if (origin.x - x).abs() < 1e-6 && (origin.y - y).abs() < 1e-6))
+    };
+    let holes = vec![wall_at(20.0, 10.0), wall_at(50.0, 10.0), wall_at(50.0, 30.0), wall_at(44.0, 5.0), wall_at(56.0, 5.0)];
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let strategy = Strategy::Drill {
+        holes,
+        cycle: solidcraft_doc::manufacture::model::DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: false,
+        break_through: 0.0,
+        to_stock_bottom: true,
+        feed_height: None,
+    };
+    let (g, used, left) = geometry(&st, su, &frame, &strategy, None).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(used.iter().any(|b| b == "Foot"), "a change of the other body makes the toolpath again: {used:?}");
+    let floor = g.holes[0].top - g.holes[0].depth;
+    let depths: Vec<f64> =
+        g.holes.iter().map(|h| (solidcraft_cam_toolpath::drill::to_stock_bottom(h, floor - 50.0).depth * 1e6).round() / 1e6).collect();
+    assert_eq!(depths, [10.0, 60.0, 10.0, 10.0, 10.0], "{:?}", g.holes);
+}
+
 /// Each hole a drill operation on `holes` reads: (top, depth).
 fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<Vec<(f64, f64)>, String> {
     use solidcraft_doc::manufacture::model::{DrillCycle, HoleChamfer};
@@ -2804,6 +3082,8 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
         tip_through: false,
         break_through: 0.0,
+        to_stock_bottom: false,
+        feed_height: None,
     };
     let (g, used, left) = geometry(&st, su, &frame, &strategy, s.doc.manufacture.tools.first())?;
     assert!(used.iter().all(|b| b == "Part"));
@@ -3713,7 +3993,7 @@ fn hole_work_starts_over_the_second_body_of_a_stock() {
         let l = start_over_stock(&s, &before, job, operation, tool_made, &mut g).unwrap();
         let top = l.over.tops().top_near(IN, IN, 0.0).flatten().unwrap() / IN;
         // Never under the metal, and over it by no more than the reader's own skin.
-        assert!(top >= 1.04 - 1e-6 && top < 1.2, "{tool}: the stock's top over the hole reads {top}");
+        assert!((1.04 - 1e-6..1.2).contains(&top), "{tool}: the stock's top over the hole reads {top}");
         match tool {
             "drill" => assert!(g.holes[0].r_plane(0.0) >= 1.04 * IN - 1e-6, "{:?}", g.holes[0]),
             "mill" => assert!(matches!(strategy_of(&l.op), Some(Strategy::Bore { passes, .. }) if passes.top >= 1.04 * IN - 1e-6)),
@@ -4703,6 +4983,45 @@ fn each_drawn_move_says_what_it_does_for_its_colour() {
     }
 }
 
+/// Low on memory, only what is quick to do without goes: an open form's older tries. The design's
+/// toolpaths and the form's newest stay, and are taken again, not made again.
+#[test]
+fn letting_go_of_what_is_kept_leaves_every_toolpath_in_use() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = |feed: f64| Operation { id: NEW_OPERATION.into(), cutting_feed: feed, ..saved.clone() };
+    for feed in [1100.0, 1150.0] {
+        assert!(begin_generate_draft(&s, &setup, &draft(feed)).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_some());
+    let_go_of_kept(Some(s.uid));
+    assert_eq!(shown_toolpaths(&s).len(), 1, "the design's own");
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_none(), "an older try");
+    assert!(shown_draft(&s, &setup, &draft(1150.0)).is_some(), "the form's newest");
+}
+
+/// A new operation's form cancelled over other operations finds none it was saved as without
+/// working out a single key: each reads the vises' model files, on the window's thread.
+#[test]
+fn a_form_closed_without_saving_works_out_no_key() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let ops: Vec<String> = (0..3).map(|_| add_op(&mut s, &setup, kind.clone())).collect();
+    let saved = s.doc.manufacture.find_operation(&ops[2]).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = Operation { id: NEW_OPERATION.into(), name: String::new(), cutting_feed: saved.cutting_feed + 100.0, ..saved.clone() };
+    let before = KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    assert_eq!(saved_as(&s, &setup, &draft), None);
+    assert_eq!(saved_as(&s, &setup, &Operation { cutting_feed: 1.0, ..saved.clone() }), None, "an edited one, cancelled");
+    assert_eq!(KEYS_WORKED_OUT.with(std::cell::Cell::get), before);
+    // Saved as it stood: the newest that is the same.
+    let same = Operation { cutting_feed: saved.cutting_feed, ..draft };
+    assert_eq!(saved_as(&s, &setup, &same), Some(ops[2].clone()));
+}
+
 /// The 2.5D strategies hear Stop themselves, with a fixture to keep clear of and without: asked
 /// with Stop already pressed they plan nothing.
 #[test]
@@ -5249,4 +5568,40 @@ fn time_drilling_a_plate_of_split_holes() {
             serde_json::from_value(json!({"strategy": "drill", "holes": holes, "cycle": {"cycle": "drill", "dwell_s": 0.0}})).unwrap();
         timed(&format!("Drill's holes, {what} named"), &|| geometry(&st, su, &frame, &strategy, None).unwrap().0.holes.len());
     }
+}
+
+/// The view asks for the current and the out-of-date toolpaths on every repaint. A toolpath that is
+/// out of date, or was made for an open form's older values, has its operation's key worked out once
+/// per revision of the design: each key reads the vises' model files (2026-12-23: the window stood
+/// still while a form was open).
+#[test]
+fn toolpaths_out_of_date_have_their_key_worked_out_once_per_revision_not_every_repaint() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    // Two values typed in an open form, each made and kept, and then a saved change.
+    for feed in [1100.0, 1150.0] {
+        let mut draft = saved.clone();
+        draft.cutting_feed = feed;
+        assert!(begin_generate_draft(&s, &setup, &draft).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1200.0}));
+    let worked_out = || KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    let before = worked_out();
+    for _ in 0..20 {
+        assert!(shown_toolpaths(&s).is_empty());
+        assert_eq!(out_of_date_toolpaths(&s).len(), 1);
+    }
+    assert_eq!(worked_out() - before, 1, "one operation, one revision");
+    // A new revision is looked at afresh: back to the first value, its toolpath is current again.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": saved.cutting_feed}));
+    assert_eq!(shown_toolpaths(&s).len(), 1);
+    assert!(out_of_date_toolpaths(&s).is_empty());
+    // So is another fixture library folder.
+    let before = worked_out();
+    s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
+    let _ = (shown_toolpaths(&s), shown_toolpaths(&s));
+    assert_eq!(worked_out() - before, 1);
 }

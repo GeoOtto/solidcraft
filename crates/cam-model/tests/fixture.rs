@@ -177,6 +177,23 @@ fn a_missing_fixture_finding_clears_once_the_setup_holds_that_fixture() {
 }
 
 #[test]
+fn a_zero_the_template_could_not_set_clears_once_the_zero_comes_from_picks() {
+    let mut s = setup(Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 0.0], tenon: None }, vec![]);
+    let f = SetupFinding::ZeroNotFromTemplate { why: "\"bed\" of fixture \"vise\" is not there".into() };
+    s.findings = vec![f.clone()];
+    let out = serde_json::to_string(&s).unwrap();
+    assert!(out.contains(r#"{"kind":"zero_not_from_template","why":"#), "{out}");
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![f.clone()], "no picks yet: kept");
+    s.zero_from = Some(vec![]);
+    s.clear_settled_findings();
+    assert_eq!(s.findings, vec![f], "an empty pick list sets nothing");
+    s.zero_from = Some(vec![solidcraft_cam_model::ZeroPick::Datum { fixture: "vise".into(), datum: "bed".into() }]);
+    s.clear_settled_findings();
+    assert!(s.findings.is_empty());
+}
+
+#[test]
 fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_with_a_warning() {
     let op: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::json!({
         "id": "op1", "name": "Pocket 1", "tool": "em10", "spindle_rpm": 9000.0, "cutting_feed": 2000.0, "plunge_feed": 500.0,
@@ -426,7 +443,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     let mut pre4 = pre.clone();
     pre4.operations[0].suppressed = true;
     let found = pre_op_findings(&[pre4, held.clone()], &held);
-    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks operation in the pre-op".into() }]);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks toolpath in the pre-op".into() }]);
     // Gone, or naming itself: the held setup says its pre-op is missing.
     assert_eq!(pre_op_findings(std::slice::from_ref(&held), &held), vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
     let mut own = held.clone();

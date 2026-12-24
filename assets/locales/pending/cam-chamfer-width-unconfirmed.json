@@ -1,8 +1,29 @@
 {
+  "ar": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "حُفظ قبل أن يصبح «العرض» ما يزيد على الشطفة المنمذجة، لذا يُقطع كما كان: {width} من الحافة الحادة، فوق شطفة النموذج {modelled}. افتح مسار الأداة وتحقق من «العرض» واحفظه."
+  },
+  "de": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "Gespeichert, bevor Breite das Zusätzliche über eine modellierte Fase hinaus bedeutete, daher wird wie zuvor geschnitten: {width} von der scharfen Kante, über der Fase {modelled} des Modells. Öffnen Sie den Werkzeugweg, prüfen Sie Breite und speichern Sie ihn."
+  },
   "en": {
-    "ui.cam.finding.chamfer_width_unconfirmed": "Saved before Width meant the extra past a modeled chamfer, so it is cut as before: {width} from the sharp edge, over the model's {modelled} chamfer. Open the operation, check Width and save it."
+    "ui.cam.finding.chamfer_width_unconfirmed": "Saved before Width meant the extra past a modeled chamfer, so it is cut as before: {width} from the sharp edge, over the model's {modelled} chamfer. Open the toolpath, check Width and save it."
   },
   "en-GB": {
-    "ui.cam.finding.chamfer_width_unconfirmed": "Saved before Width meant the extra past a modelled chamfer, so it is cut as before: {width} from the sharp edge, over the model's {modelled} chamfer. Open the operation, check Width and save it."
+    "ui.cam.finding.chamfer_width_unconfirmed": "Saved before Width meant the extra past a modelled chamfer, so it is cut as before: {width} from the sharp edge, over the model's {modelled} chamfer. Open the toolpath, check Width and save it."
+  },
+  "he": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "נשמר לפני שרוחב ציין את התוספת מעבר לפאזה שבמודל, ולכן נחתך כמו קודם: {width} מהפינה החדה, מעל הפאזה {modelled} של המודל. פתחו את מסלול הכלי, בדקו את הרוחב ושמרו."
+  },
+  "ja": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "幅がモデルの面取りからの追加量を意味する前に保存されたため、以前と同じく切削します: 角から {width}、モデルの面取り {modelled} の上。ツールパスを開き、幅を確認して保存してください。"
+  },
+  "ko": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "폭이 모델 모따기를 넘는 추가량을 뜻하기 전에 저장되어 이전처럼 가공합니다: 날카로운 모서리에서 {width}, 모델의 모따기 {modelled} 위. 공구 경로를 열어 폭을 확인하고 저장하세요."
+  },
+  "vi": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "Được lưu trước khi Bề rộng có nghĩa là phần thêm ngoài vát mép trong mô hình, nên vẫn cắt như trước: {width} từ cạnh sắc, trên vát mép {modelled} của mô hình. Mở đường chạy dao, kiểm tra Bề rộng rồi lưu."
+  },
+  "zh": {
+    "ui.cam.finding.chamfer_width_unconfirmed": "保存时“宽度”尚不表示超出模型倒角的部分，因此仍按原样切削：从锐边起 {width}，覆盖模型的 {modelled} 倒角。请打开刀具路径，检查宽度并保存。"
   }
 }

@@ -57,7 +57,7 @@ pub(crate) fn convert(raw: &[u8], k: f64, lift: f64, multi_axis: bool) -> Result
         }
         let axis = unit(&format!("move {n}'s tool axis"), m.axis)?;
         if !multi_axis && (axis[2] - 1.0).abs() > UNIT_TOLERANCE {
-            return Err(format!("move {n} tilts the tool, but the operation is not multi-axis"));
+            return Err(format!("move {n} tilts the tool, but the toolpath is not multi-axis"));
         }
         let shift = scaled(axis, lift);
         let to = sub(point(&format!("move {n}'s end"), scaled(m.to, k))?, shift);
@@ -90,7 +90,7 @@ pub(crate) fn convert(raw: &[u8], k: f64, lift: f64, multi_axis: bool) -> Result
                     return Err(format!("move {n} is a drilling cycle given at the tool's centre; give cycles at the tip"));
                 }
                 if multi_axis {
-                    return Err(format!("move {n} is a drilling cycle in a multi-axis operation"));
+                    return Err(format!("move {n} is a drilling cycle in a multi-axis toolpath"));
                 }
                 let (depth, retract) = (depth * k, retract * k);
                 if !(depth.is_finite() && depth > 0.0 && depth <= MAX_LENGTH) {

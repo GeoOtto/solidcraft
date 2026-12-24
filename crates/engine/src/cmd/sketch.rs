@@ -1969,6 +1969,14 @@ fn entry_point(s: &Session, working_features: std::collections::BTreeSet<u64>) -
         pending_joint_bases: s.pending_joint_bases.clone(),
         last_capture_state: s.last_capture_state.clone(),
         visibility: s.visibility.clone(),
+        // Opened before an earlier sketch was evaluated, or in place of one still open: the part is
+        // as it was before that one.
+        part: super::manufacture_stock_follow::part_to_follow(s).or_else(|| {
+            match s.sketch_entry.as_ref().filter(|open| s.active_sketch == Some(open.sketch)) {
+                Some(open) => open.part.clone(),
+                None => s.part_was.clone(),
+            }
+        }),
     }
 }
 
@@ -2041,7 +2049,7 @@ fn cancel_sketch(s: &mut Session, p: &Value) -> Result<Value> {
     // As Undo does: the session evaluates the design it is given.
     // Undo of Cancel reopens this edit, so retain its return position for a later Finish.
     s.sketch_entry = entry.restore_marker.map(|_| entry.clone());
-    s.doc = entry.doc;
+    s.take_doc(entry.doc);
     let marker = marker.filter(|m| *m < s.doc.features.len());
     if s.doc.marker != marker {
         s.doc_mut().marker = marker;
@@ -2071,7 +2079,9 @@ pub(crate) fn finish_model_edit(s: &mut Session, restore: bool, fold: bool) -> R
     let id = s.active_sketch.take();
     s.sketching_view = None;
     let profiles = id.and_then(|i| s.model.state().sketch(i).map(|ss| ss.profiles.len())).unwrap_or(0);
-    if let Some(entry) = s.sketch_entry.take().filter(|entry| Some(entry.sketch) == id)
+    let entry = s.sketch_entry.take().filter(|entry| Some(entry.sketch) == id);
+    s.part_was = entry.as_ref().and_then(|entry| entry.part.clone());
+    if let Some(entry) = entry
         && let Some(marker) = entry.restore_marker
     {
         if fold {
