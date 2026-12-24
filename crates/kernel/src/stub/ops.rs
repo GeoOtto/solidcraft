@@ -2120,6 +2120,14 @@ pub fn with_same_surface(_b: &Body, chosen: &[usize]) -> Vec<usize> {
     unanswered("with_same_surface", chosen.to_vec())
 }
 
+/// Every face with the faces [`with_same_surface`] gives for it.
+///
+/// Unanswered in the stub build (`super::unanswered`): none, as for a mesh body.
+#[must_use]
+pub fn same_surface_pieces(_b: &Body) -> Vec<Vec<usize>> {
+    unanswered("same_surface_pieces", Vec::new())
+}
+
 /// Whether two non-analytic face records lie on one surface within `tol`.
 ///
 /// Unanswered in the stub build (`super::unanswered`): `false`, as for two faces of different

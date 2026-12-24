@@ -24,7 +24,7 @@ const SETUP_DELETE: TypedContract<SetupRef> = TypedContract::new();
 const SETUP_REFIT: TypedContract<SetupRef> = TypedContract::new();
 const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
 const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
-const OP_DELETE: TypedContract<OperationRef> = TypedContract::new();
+const OP_DELETE: TypedContract<OperationDeleteParams> = TypedContract::new();
 const OP_MOVE: TypedContract<OperationMoveParams> = TypedContract::new();
 const TOOLS_ADD: TypedContract<ToolsAddParams> = TypedContract::new();
 const TOOLS_IMPORT: TypedContract<ToolsImportParams> = TypedContract::new();
@@ -61,12 +61,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
-        .params("operation: id → deleted: id"),
+        .params("operation: id; also?: [operation id] (deleted with it, one undo) → deleted: id"),
     CommandSpec::new("cam.operation.move", "Move Operation", crate::checked!("cam.operation.move", operation_move))
         .icon("move")
         .contract(&OP_MOVE)
@@ -1054,6 +1054,9 @@ fn find_operation(cmd: &str, s: &Session, id: &str) -> Result<(usize, usize)> {
 fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.update";
     let r: OperationUpdateParams = crate::schema::read(CMD, p)?;
+    if !r.also.is_empty() {
+        return suppress_several(s, p, &r);
+    }
     let (si, oi) = find_operation(CMD, s, &r.operation)?;
     let mut op = s.doc.manufacture.setups[si].operations[oi].clone();
     let before = op.clone();
@@ -1138,14 +1141,52 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "operation": id }))
 }
 
+/// `also` of a command that acts on several operations at once, no more than a setup can hold.
+pub(super) fn check_also(cmd: &str, also: &[String]) -> Result<()> {
+    if also.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(cmd, "`also`: too many operations"));
+    }
+    Ok(())
+}
+
+/// `cam.operation.update` with `also`: every one named suppressed, or not, in one step. Nothing
+/// else can be given: one operation's tool or cut is not another's.
+fn suppress_several(s: &mut Session, p: &Value, r: &OperationUpdateParams) -> Result<Value> {
+    const CMD: &str = "cam.operation.update";
+    let only = p.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "operation" | "also" | "suppressed")));
+    let (Some(suppressed), true) = (r.suppressed, only) else {
+        return Err(bad(CMD, "`also` goes with `suppressed` alone"));
+    };
+    check_also(CMD, &r.also)?;
+    let at = std::iter::once(&r.operation).chain(&r.also).map(|id| find_operation(CMD, s, id)).collect::<Result<Vec<_>>>()?;
+    if at.iter().all(|&(si, oi)| s.doc.manufacture.setups[si].operations[oi].suppressed == suppressed) {
+        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+    }
+    let m = manufacture(s);
+    for (si, oi) in at {
+        m.setups[si].operations[oi].suppressed = suppressed;
+    }
+    Ok(json!({ "operation": r.operation }))
+}
+
 fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.delete";
-    let r: OperationRef = crate::schema::read(CMD, p)?;
-    let (si, oi) = find_operation(CMD, s, &r.operation)?;
-    let setup = &mut manufacture(s).setups[si];
-    let gone = setup.operations.remove(oi);
-    setup.operation_checked(&gone.id);
-    Ok(json!({ "deleted": gone.id }))
+    let r: OperationDeleteParams = crate::schema::read(CMD, p)?;
+    check_also(CMD, &r.also)?;
+    // Every one is found before any goes, so a wrong id deletes nothing.
+    let mut going: Vec<&String> = std::iter::once(&r.operation).chain(&r.also).collect();
+    for id in &going {
+        find_operation(CMD, s, id)?;
+    }
+    going.sort();
+    going.dedup();
+    for id in going {
+        let (si, oi) = find_operation(CMD, s, id)?;
+        let setup = &mut manufacture(s).setups[si];
+        let gone = setup.operations.remove(oi);
+        setup.operation_checked(&gone.id);
+    }
+    Ok(json!({ "deleted": r.operation }))
 }
 
 fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1156,9 +1197,7 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => setup_index(CMD, s, id)?,
         None => si,
     };
-    if r.also.len() >= mfg::MAX_OPERATIONS {
-        return Err(bad(CMD, "`also`: too many operations"));
-    }
+    check_also(CMD, &r.also)?;
     let mut moving: Vec<&str> = std::iter::once(r.operation.as_str()).chain(r.also.iter().map(String::as_str)).collect();
     for id in &moving {
         find_operation(CMD, s, id)?;
