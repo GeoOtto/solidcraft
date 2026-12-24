@@ -90,6 +90,9 @@ struct Card {
     /// The prints Read print found but could not settle on, and why: a person picks one.
     choices: Vec<String>,
     choices_why: String,
+    /// The print Read print took (its PDF) though a newer one may be in a folder that wasn't seen,
+    /// and the words that say so: on the card until another print is read.
+    unsure: Option<(String, String)>,
     /// The row lit from the print view last frame (its tag under the pointer), outlined here.
     linked: Option<(u64, u64)>,
     /// A row whose tag was clicked on the print: the list scrolls to it once.
@@ -278,15 +281,14 @@ fn finding() -> bool {
 fn found(app: &mut SolveApp, card: &mut Card, answer: Found) {
     card.choices.clear();
     card.choices_why.clear();
+    card.unsure = None;
     // One found is read on under the same box; else the looking is over.
     if !matches!(answer, Ok((Some(_), ..))) {
         end_work();
     }
     match answer {
         Ok((Some(path), _, why)) => {
-            if let Some(why) = why {
-                app.set_status(why, false);
-            }
+            card.unsure = why.map(|why| (path.clone(), why));
             start_read(app, path, None);
             return;
         }
@@ -437,6 +439,7 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         pointing: None,
         choices: Vec::new(),
         choices_why: String::new(),
+        unsure: None,
         linked: None,
         scroll_to: None,
     };
@@ -1006,6 +1009,11 @@ fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) {
     match app.run(READ, params) {
         Err(e) => app.set_status(e, true),
         Ok(v) => {
+            CARD.with(|c| {
+                if let Some(card) = c.borrow_mut().as_mut() {
+                    card.unsure.take_if(|(of, _)| of != path);
+                }
+            });
             if let Some(plane) = v["plane"].as_u64() {
                 let document = app.session.document_id.clone();
                 PDFS.with(|c| c.borrow_mut().insert((document, plane), path.to_owned()));
