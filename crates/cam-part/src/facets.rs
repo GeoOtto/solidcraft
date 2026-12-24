@@ -1631,7 +1631,10 @@ impl Obstacle for FacetSolid {
         Some(
             self.bodies
                 .iter()
-                .map(|b| solidcraft_cam_sim::ClosedFacets { nodes: &b.nodes_at, facets: &b.triangles, proud: b.slack, extra: &b.extra })
+                .map(|b| {
+                    let proud = b.extra.iter().map(|e| b.slack + e).collect();
+                    solidcraft_cam_sim::ClosedFacets { nodes: &b.nodes_at, facets: &b.triangles, proud }
+                })
                 .collect(),
         )
     }

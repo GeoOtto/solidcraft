@@ -1821,7 +1821,7 @@ fn no_column_of_a_body_stock_loses_material() {
             (a - g, b + g)
         }
         fn closed_facets(&self) -> Option<Vec<solidcraft_cam_sim::ClosedFacets<'_>>> {
-            Some(self.0.closed_facets()?.into_iter().map(|b| solidcraft_cam_sim::ClosedFacets { proud: b.proud + self.1, ..b }).collect())
+            Some(self.0.closed_facets()?.into_iter().map(|b| b.grown(self.1)).collect())
         }
     }
     // Twice the facets' chord and the kernel's own tolerance, and a little for the walk.
@@ -2386,7 +2386,7 @@ fn columns_off_the_facets_are_the_ones_the_distance_finds() {
             self.solid.bounds()
         }
         fn closed_facets(&self) -> Option<Vec<ClosedFacets<'_>>> {
-            let grown = || self.solid.closed_facets().unwrap().into_iter().map(|b| ClosedFacets { proud: b.proud + self.by, ..b });
+            let grown = || self.solid.closed_facets().unwrap().into_iter().map(|b| b.grown(self.by));
             self.off_facets.then(|| grown().collect())
         }
     }
@@ -2422,5 +2422,47 @@ fn columns_off_the_facets_are_the_ones_the_distance_finds() {
                 assert!(same || (sliver(a) - sliver(b)).abs() <= 2.0 * near, "solid {n}, tilt {tilt}, grown {by}, at {:?}: {a:?}, not {b:?}", new.center(i, j));
             }
         }
+    }
+}
+
+/// A stock body with one corner looser than the rest, its facets standing inside the body there:
+/// the columns read off the facets lose nothing of it, the ones by the corner least of all.
+#[test]
+fn a_stock_with_a_loose_corner_keeps_all_its_material_off_the_facets() {
+    let (hi, low) = (Vec3::new(40.0, 30.0, 20.0), 0.4);
+    let block = with_record(&box_solid(Vec3::ZERO, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = v.point.map(|c| c - low);
+        v.tolerance = 0.87;
+    });
+    let solid = crate::FacetSolid::for_stock(PartSolid::for_stock(vec![block]).unwrap(), 0.00125).unwrap();
+    assert!(solid.closed_facets().is_some() && solid.loose_facets() > 0);
+    // Right way up, on its side and on the corner's own diagonal.
+    for (x, y) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, -2.0))] {
+        let frame = solidcraft_math::Rigid3::frame(hi, x, y).unwrap();
+        let far = 60.0;
+        let stock = solidcraft_cam_sim::DexelStock::from_solid(&solid, &frame, [-far; 3], [far; 3], 0.3, &|| false).unwrap().unwrap();
+        let (nx, ny) = stock.dims();
+        let mut held = 0;
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let (cx, cy) = stock.center(i, j);
+            // The true block's length of this column.
+            let (from, along) = (frame.point(Vec3::new(cx, cy, 0.0)), frame.vector(Vec3::Z));
+            let (mut lo, mut top) = (f64::NEG_INFINITY, f64::INFINITY);
+            for (p, d, h) in [(from.x, along.x, hi.x), (from.y, along.y, hi.y), (from.z, along.z, hi.z)] {
+                if d.abs() > 1e-12 {
+                    let (a, b) = (-p / d, (h - p) / d);
+                    (lo, top) = (lo.max(a.min(b)), top.min(a.max(b)));
+                } else if !(0.0..=h).contains(&p) {
+                    top = f64::NEG_INFINITY;
+                }
+            }
+            if top - lo > 1e-6 {
+                let column = stock.column(i, j);
+                assert!(column.iter().any(|c| c.0 <= lo + 1e-6 && c.1 >= top - 1e-6), "at {cx} {cy}: {column:?} lacks some of {lo} to {top}");
+                held += 1;
+            }
+        }
+        assert!(held > 1000, "{held}");
     }
 }

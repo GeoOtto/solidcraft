@@ -5300,7 +5300,7 @@ fn a_column_the_facets_do_not_close_over_is_left_to_the_distance() {
             (self.0.min, self.0.max)
         }
         fn closed_facets(&self) -> Option<Vec<crate::ClosedFacets<'_>>> {
-            Some(vec![crate::ClosedFacets { nodes: &self.1, facets: &self.2[..12 - self.3], proud: 1e-6, extra: &[] }])
+            Some(vec![crate::ClosedFacets { nodes: &self.1, facets: &self.2[..12 - self.3], proud: vec![1e-6; 12 - self.3] }])
         }
     }
     let faceted = |open: usize| {

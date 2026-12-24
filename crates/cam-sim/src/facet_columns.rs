@@ -16,15 +16,22 @@
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 /// One body's facets: a closed surface, each facet's corners turning left seen from outside.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ClosedFacets<'a> {
     pub nodes: &'a [Vec3],
     /// Each facet's corners, by their index in `nodes`.
     pub facets: &'a [[u32; 3]],
-    /// How far outside the facets the solid still is, mm: above 0.
-    pub proud: f64,
-    /// How much further it is so beside each facet; none are 0 all over.
-    pub extra: &'a [f64],
+    /// How far outside each facet the solid still is, mm: above 0, one for every facet. At a corner
+    /// looser than the rest a facet's is the most of its corners'.
+    pub proud: Vec<f64>,
+}
+
+impl ClosedFacets<'_> {
+    /// The same solid, `by` mm bigger all round.
+    #[must_use]
+    pub fn grown(self, by: f64) -> Self {
+        ClosedFacets { proud: self.proud.iter().map(|r| r + by).collect(), ..self }
+    }
 }
 
 /// The grid of columns: `count` of them along each axis, the first at `first`, `cell` apart.
@@ -166,21 +173,20 @@ type Lengths = Vec<(f64, f64)>;
 
 impl FacetRows {
     /// The facets of `bodies` in the frame `to_solid` brings into theirs; `None` where one of them
-    /// can't be read so (a facet without its corners, or nothing to grow it by).
+    /// can't be read so (a facet without its corners, or not one growth above 0 for every facet).
     pub(crate) fn new(bodies: &[ClosedFacets<'_>], to_solid: &Rigid3, grid: Grid) -> Option<FacetRows> {
         let back = to_solid.inverse();
         let mut out = Vec::with_capacity(bodies.len());
         for body in bodies {
-            if !(body.proud > 0.0 && body.proud.is_finite()) {
+            if body.proud.len() != body.facets.len() || !body.proud.iter().all(|r| *r > 0.0 && r.is_finite()) {
                 return None;
             }
             let nodes: Vec<Vec3> = body.nodes.iter().map(|p| back.point(*p)).collect();
             let mut rolled = Vec::with_capacity(body.facets.len());
             let mut rows = vec![Vec::new(); grid.count[1]];
-            for (n, names) in body.facets.iter().enumerate() {
+            for (n, (names, &r)) in body.facets.iter().zip(&body.proud).enumerate() {
                 let [a, b, c] = names.map(|i| nodes.get(i as usize).copied().filter(|p| p.is_finite()));
                 let corners = [a?, b?, c?];
-                let r = body.proud + body.extra.get(n).copied().unwrap_or(0.0).max(0.0);
                 let across = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
                 let normal = if across.len() > 0.0 { across * (1.0 / across.len()) } else { Vec3::ZERO };
                 let ys = corners.map(|p| p.y);
