@@ -493,7 +493,7 @@ fn make_3d(
     clock.lap("link height (over stock and fixtures)");
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
+        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             // Picked faces and those of a surface group too, each with its own group's stock.
@@ -564,6 +564,10 @@ fn make_3d(
                 (None, Some(p)) => Some(rough3d::Outside { stock: p, standing: body_stock, fixtures, past_boundary }),
                 (None, None) => None,
             };
+            // Rest on with nothing cut before reads box stock too: round a blank close to the part
+            // the passes went all the way round it where only its corners held stock (George,
+            // 2026-12-24).
+            let left = stock.or(prism.as_ref().filter(|_| *rest).map(|p| p as &dyn Remaining));
             let got = rough3d::rough_outside(
                 &Solidcore,
                 part,
@@ -572,7 +576,7 @@ fn make_3d(
                 &regions,
                 &s,
                 &feeds,
-                stock,
+                left,
                 stop,
                 Some(&levels_at_once),
                 Some(&pieces_at_once),
