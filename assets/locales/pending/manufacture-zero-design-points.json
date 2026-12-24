@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam.zero_what_construction": "Construction {name}",
+    "ui.cam.zero_what_sketch": "Sketch point or circle center"
+  },
+  "de": {
+    "ui.cam.zero_what_construction": "Konstruktion {name}",
+    "ui.cam.zero_what_sketch": "Skizzenpunkt oder Kreismittelpunkt"
+  },
+  "ja": {
+    "ui.cam.zero_what_construction": "作図ジオメトリ {name}",
+    "ui.cam.zero_what_sketch": "スケッチの点または円の中心"
+  },
+  "zh": {
+    "ui.cam.zero_what_construction": "构造 {name}",
+    "ui.cam.zero_what_sketch": "草图点或圆心"
+  },
+  "ko": {
+    "ui.cam.zero_what_construction": "구성 {name}",
+    "ui.cam.zero_what_sketch": "스케치 점 또는 원 중심"
+  },
+  "vi": {
+    "ui.cam.zero_what_construction": "Hình dựng {name}",
+    "ui.cam.zero_what_sketch": "Điểm phác thảo hoặc tâm đường tròn"
+  },
+  "ar": {
+    "ui.cam.zero_what_construction": "هندسة الإنشاء {name}",
+    "ui.cam.zero_what_sketch": "نقطة رسم تخطيطي أو مركز دائرة"
+  },
+  "he": {
+    "ui.cam.zero_what_construction": "גאומטריית בנייה {name}",
+    "ui.cam.zero_what_sketch": "נקודת סקיצה או מרכז מעגל"
+  }
+}

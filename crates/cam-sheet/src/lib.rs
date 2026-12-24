@@ -546,6 +546,9 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::ZeroNotFromTemplate { why } => {
+            ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
+        }
         SetupFinding::PreOpMissing { pre_op } => {
             ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
         }
@@ -747,6 +750,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 length(*flutes, units, true)
             ),
         ),
+        FindingKind::DrillsIntoFixture { fixture, depth } => (
+            "drills_into_fixture",
+            format!("The drill goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
+        ),
+        FindingKind::FixtureBlocked { fixture, length: run } if *run <= 0.0 => {
+            ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place}"))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }
