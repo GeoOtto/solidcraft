@@ -232,6 +232,36 @@ fn the_list_says_what_was_changed_and_takes_changes_back() {
     assert_eq!(list["copies"], json!(false));
 }
 
+/// The component a body is in, by its name; empty for the design itself.
+fn component_of(s: &Session, body: &str) -> String {
+    let id = s.doc.model_body_component(s.model.state().body(body).unwrap());
+    s.doc.components.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default()
+}
+
+#[test]
+fn the_casting_is_a_component_of_its_own_and_one_undo_takes_it_back() {
+    let (mut s, copy) = casting();
+    assert_eq!(component_of(&s, &copy), "Part casting");
+    assert_eq!(s.active_component, 0, "what is made next still goes where it did");
+    let hole = face(&s, &copy, round(0.75));
+    run(&mut s, "cam.stock.fill_holes", json!({"faces": [hole]}));
+    assert_eq!(component_of(&s, &copy), "Part casting", "changing it leaves it there");
+    assert!(component_of(&s, "Part").is_empty());
+    let owner = s.doc.components.iter().find(|c| c.name == "Part casting").unwrap().id;
+    let changes = super::casting_changes(&s, std::slice::from_ref(&copy));
+    let folder = s.doc.timeline_groups.iter().find(|g| g.id == changes.changes[0].change).unwrap();
+    assert!(folder.features.iter().all(|f| s.doc.feature(*f).unwrap().component == owner), "its changes are made in it");
+    // A second one beside it, of a part of two bodies: one component for both.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [500, 0, 0], "operation": "new_body", "body_name": "Lug"}));
+    let made = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part", "Lug"]}));
+    let two: Vec<String> = made["bodies"].as_array().unwrap().iter().map(|b| component_of(&s, b.as_str().unwrap())).collect();
+    assert!(two[0] == two[1] && two[0] != "Part casting" && !two[0].is_empty(), "{two:?}");
+    let count = s.doc.components.len();
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.components.len(), count - 1, "one undo takes the whole piece back");
+    assert!(s.model.state().body(made["bodies"][1].as_str().unwrap()).is_none());
+}
+
 #[test]
 fn the_part_itself_is_never_changed() {
     let (mut s, copy) = casting();
