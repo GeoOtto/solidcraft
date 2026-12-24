@@ -501,6 +501,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             }
         });
     });
+    sight.keep();
 }
 
 /// A click in the view with no tool running: true when it was on a callout, which its line in the
