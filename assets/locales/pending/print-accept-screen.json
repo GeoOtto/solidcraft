@@ -12,7 +12,7 @@
     "cmd.print_zero_move": "Move Part to Print Zero",
     "help.print.rows": "Lists every balloon of the customer's print that was put on the model, as printed. Accept makes it a real dimension with the print's tolerance; Leave off takes it off the model.",
     "prefs.dimension_dual_units": "Show dimensions in both units",
-    "prefs.dimension_dual_units_help": "A dimension on the model also shows its size in the other unit, as a shop print does: 2.387 [60.62] in an inch design, 60.62 [2.387] in a metric one.",
+    "prefs.dimension_dual_units_help": "A dimension on the model also shows its size in the other unit, as a shop print does: 2.387 [60.62] in an inch design, 60.62 [2.387] in a metric one. The setup sheet and the red lines after a post say both too.",
     "prefs.manufacture.customers_folder": "Customers folder",
     "prefs.manufacture.customers_folder_help": "The folder with one folder per customer, each holding its parts' folders. Read print looks there for the part's approved print. Empty: Read print looks only beside the job's programs and the design.",
     "ui.cam.print": "Print",
