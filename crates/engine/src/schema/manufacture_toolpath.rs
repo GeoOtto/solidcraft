@@ -47,6 +47,17 @@ pub struct MeasureParams {
     /// it): heights are then along its Z, and the stock's are left out.
     #[serde(default)]
     pub work_plane: Option<WorkPlaneParams>,
+    /// Also answer `clear`: what an operation's clearance and retract must stand over. Reads the
+    /// fixture library and may simulate the operations before it, so it can take a while.
+    #[serde(default)]
+    pub clear: bool,
+    /// With `clear`: the operation of this setup it is asked for; left out, one after all of them.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// With `clear`: the fixtures (their names in the setup) the operation does not keep off. They
+    /// count for the clearance only.
+    #[serde(default)]
+    pub fixtures_ignored: Vec<String>,
 }
 
 /// A tilted work plane in a setup's WCS.
@@ -158,6 +169,71 @@ pub struct MeasureResult {
     /// and when measured in a work plane.
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
+    /// Asked for with `clear`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear: Option<ClearHeights>,
+}
+
+/// What stands highest along an operation's tool (mm, in the frame its heights are in), for its
+/// clearance and retract to go over.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ClearHeights {
+    /// Over everything: the part, the raw stock and every fixture. Null when nothing can be read.
+    pub clearance: Option<Highest>,
+    /// Over the part, the fixtures the operation keeps off, and the stock the operations before it
+    /// left (the raw stock where that can't be told: `stock`).
+    pub retract: Option<Highest>,
+    pub stock: StockRead,
+    /// The highest fixture the operation ignores, when it stands over the retract's own height.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<Highest>,
+    /// What could not be read, or stands at a guessed place, with why. The heights hold the rest.
+    pub unread: Vec<NotRead>,
+}
+
+/// The highest thing over an operation.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Highest {
+    pub top: f64,
+    pub by: StandsHighest,
+    /// The fixture's name in the setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<String>,
+    /// The fixture's name in the library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture_name: Option<String>,
+    /// The least height the toolpath itself is lifted to over the fixtures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StandsHighest {
+    Part,
+    Stock,
+    Fixture,
+}
+
+/// Which stock the retract is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StockRead {
+    /// What the operations before it left.
+    Left,
+    /// The raw stock: nothing is cut before it.
+    Raw,
+    /// The raw stock, because an operation before it has no current toolpath, or could not be
+    /// simulated.
+    RawForNow,
+    /// None could be read.
+    Unread,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NotRead {
+    pub name: String,
+    pub why: String,
 }
 
 /// Set the saved heights of operations with height references to what the references give now.

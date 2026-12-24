@@ -72,6 +72,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("work_order?; part?; rev?; op?; sheet_folder? (each left out is cleared; checked like the command line's job options) → job; title"),
     CommandSpec::new("cam.short_part.set", "Short Part Name", crate::checked!("cam.short_part.set", short_part_set))
+        .icon("cam_program")
         .contract(&SHORT_PART)
         .output(output_schema_for::<ShortPart>)
         .params("name?: 1 to 8 characters, for a control that can't take a long program name (left out: the end of the part number) → name"),
@@ -282,7 +283,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         }
     }
     if check.cancelled {
-        unchecked.push("the part check was stopped before every operation was checked".into());
+        unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     for op in &check.made_against_part {
@@ -516,7 +517,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         });
     }
     if toolpaths.is_empty() {
-        out.warnings.push("no operation has a toolpath yet, so nothing was checked".into());
+        out.warnings.push("no toolpath is generated yet, so nothing was checked".into());
     } else {
         out.checked = stock.unchecked.is_empty();
         out.issues.extend(stock.issues);
@@ -633,6 +634,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
                 }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::DrillsIntoFixture { fixture, depth } => {
+                    format!("{op}: the drill goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
+                }
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
@@ -707,6 +711,7 @@ pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<Strin
 /// can't be made is left out and said in the second list (George, 2026-12-08: Post and Simulate
 /// go through; the programmer takes responsibility for what is sent out).
 pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(String, Arc<Toolpath>)>, Vec<String>)> {
+    super::manufacture_fixture_files::read_again(s);
     let st = s.world_state()?;
     let mut made = Vec::new();
     let mut left_out = Vec::new();
@@ -879,7 +884,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup.machine = Some(machine.clone());
     }
     if !setup.operations.iter().any(|o| !o.suppressed) {
-        return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
+        return Err(bad(CMD, format!("{} has no toolpaths to post", setup.name)));
     }
     let op = op_number(&setup, &s.cam_job);
     let mut warnings = Vec::new();
@@ -967,7 +972,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         // With every operation left out the program would hold only their comments: it is not
         // written under a name the machinist runs, and what is in the folder stays as it is.
         if cuts_nothing {
-            post_notes.push("no operation was posted, so no program was written; the programs already in the folder were left there".into());
+            post_notes.push("no toolpath was posted, so no program was written; the programs already in the folder were left there".into());
             programs.clear();
             n.archive.clear();
         } else {

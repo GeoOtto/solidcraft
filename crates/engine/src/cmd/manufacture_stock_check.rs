@@ -93,6 +93,17 @@ pub(super) struct ReadStock {
 /// the note says so (Verify Vera on #684: never slow without a word). `Err` names a body that is
 /// gone or can't be measured.
 pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<ReadStock>, String> {
+    read_stock(st, stock, solidcraft_cam_part::EXACT_WITHIN)
+}
+
+/// [`stock_solid`] for a stock that is grown: its distance is exact however far out, where a body
+/// on its exact faces otherwise gives its box's from a few millimetres off.
+pub(super) fn stock_solid_to_grow(st: &ModelState, stock: &Stock) -> Result<Option<ReadStock>, String> {
+    read_stock(st, stock, f64::MAX)
+}
+
+/// The solid of [`stock_solid`], its exact faces measured to `within` mm outside each body's box.
+fn read_stock(st: &ModelState, stock: &Stock, within: f64) -> Result<Option<ReadStock>, String> {
     let Some(name) = stock.solid_name() else { return Ok(None) };
     let bodies = stock.bodies();
     let solids = bodies
@@ -101,7 +112,8 @@ pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<ReadS
         .collect::<Result<Vec<_>, _>>()?;
     let mesh = solids.iter().any(solidcraft_kernel::Body::is_mesh);
     let mut solid = solidcraft_cam_part::PartSolid::for_stock(solids)
-        .map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?;
+        .map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?
+        .with_exact_within(within);
     let mut reason = String::new();
     for chord in STOCK_CHORDS {
         match solidcraft_cam_part::FacetSolid::for_stock(solid, chord) {
@@ -222,7 +234,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     };
     let mut out = StockCheck { unchecked: missing_tools, notes: read_notes(&solids), ..StockCheck::default() };
     if !stock.complete {
-        out.unchecked.push("the stock check was stopped before every operation was checked".into());
+        out.unchecked.push("the stock check was stopped before every toolpath was checked".into());
     }
     // Setups whose stock could not be made: none of their operations was cut, so the stock this
     // setup starts from (or its own) is not checked. Said, never read as clear.

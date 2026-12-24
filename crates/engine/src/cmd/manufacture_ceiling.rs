@@ -38,40 +38,66 @@ pub(crate) struct Ceiling {
 /// to itself, or a stock with sizes that are not numbers, in the person's words.
 pub(crate) fn setup_ceiling(st: &ModelState, setups: &[Setup], setup: &Setup, frame: &Frame) -> Result<Ceiling, String> {
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
-    // A body's highest point: the lower of two bounds above it, its patches' boxes in the frame
-    // (tight on curved faces) and its exact design box's corners (tight on a box's flat faces,
-    // whose patches may run past their trims).
-    let body_top = |name: &str| -> Result<Option<f64>, String> {
-        let b = st.body(name).ok_or_else(|| format!("the body {name:?} is not in the design"))?;
-        if b.body.is_mesh() {
-            return mesh_top(&b.body, frame).map(Some).ok_or_else(|| format!("the mesh body {name:?} has no points to measure"));
-        }
-        let read = Part3d::read(&[b.body.record()], &surface_frame).map_err(|e| e.to_string())?;
-        let boxed = b.body.exact_bounds().map_err(|e| format!("can't measure the body {name:?}: {e}"))?;
-        let corners = (0..8)
-            .map(|i| {
-                let p = [
-                    if i & 1 == 0 { boxed.min.x } else { boxed.max.x },
-                    if i & 2 == 0 { boxed.min.y } else { boxed.max.y },
-                    if i & 4 == 0 { boxed.min.z } else { boxed.max.z },
-                ];
-                frame.point_in(p)[2]
-            })
-            .fold(f64::NEG_INFINITY, f64::max);
-        Ok(read.bounds().map(|b| b.max[2].min(corners)))
-    };
     let mut top: Option<f64> = None;
-    let mut higher = |z: Option<f64>| {
-        if let Some(z) = z {
-            top = Some(top.map_or(z, |t: f64| t.max(z)));
-        }
-    };
-    let mut read: Vec<String> = Vec::new();
     for name in setup.part_bodies.iter().chain(&setup.fixture_bodies) {
-        higher(body_top(name)?);
+        top = top.into_iter().chain(body_top(st, frame, &surface_frame, name)?).reduce(f64::max);
     }
-    read.extend(setup.fixture_bodies.iter().filter(|b| !setup.part_bodies.contains(b)).cloned());
-    // The stock: an earlier setup's leftover counts as the first stock of its chain.
+    let mut read: Vec<String> = setup.fixture_bodies.iter().filter(|b| !setup.part_bodies.contains(b)).cloned().collect();
+    let (stock, bodies) = raw_stock_top(st, setups, setup, frame)?;
+    for body in bodies {
+        if !setup.part_bodies.contains(&body) && !read.contains(&body) {
+            read.push(body);
+        }
+    }
+    Ok(Ceiling { top: top.into_iter().chain(stock).reduce(f64::max), read })
+}
+
+/// The highest point of the part bodies, and those that can't be read, each with why.
+pub(crate) fn part_top(st: &ModelState, setup: &Setup, frame: &Frame) -> (Option<f64>, Vec<(String, String)>) {
+    let surface_frame = match SurfaceFrame::new(frame.origin, frame.x, frame.z) {
+        Ok(f) => f,
+        Err(e) => return (None, setup.part_bodies.iter().map(|b| (b.clone(), e.to_string())).collect()),
+    };
+    let mut unread = Vec::new();
+    let mut top: Option<f64> = None;
+    for name in &setup.part_bodies {
+        match body_top(st, frame, &surface_frame, name) {
+            Ok(z) => top = top.into_iter().chain(z).reduce(f64::max),
+            Err(why) => unread.push((name.clone(), why)),
+        }
+    }
+    (top, unread)
+}
+
+/// A body's highest point along `frame`'s Z: the lower of two bounds above it, its patches' boxes
+/// in the frame (tight on curved faces) and its exact design box's corners (tight on a box's flat
+/// faces, whose patches may run past their trims).
+fn body_top(st: &ModelState, frame: &Frame, surface_frame: &SurfaceFrame, name: &str) -> Result<Option<f64>, String> {
+    let b = st.body(name).ok_or_else(|| format!("the body {name:?} is not in the design"))?;
+    if b.body.is_mesh() {
+        return mesh_top(&b.body, frame).map(Some).ok_or_else(|| format!("the mesh body {name:?} has no points to measure"));
+    }
+    let read = Part3d::read(&[b.body.record()], surface_frame).map_err(|e| e.to_string())?;
+    let boxed = b.body.exact_bounds().map_err(|e| format!("can't measure the body {name:?}: {e}"))?;
+    let corners = (0..8)
+        .map(|i| {
+            let p = [
+                if i & 1 == 0 { boxed.min.x } else { boxed.max.x },
+                if i & 2 == 0 { boxed.min.y } else { boxed.max.y },
+                if i & 4 == 0 { boxed.min.z } else { boxed.max.z },
+            ];
+            frame.point_in(p)[2]
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    Ok(read.bounds().map(|b| b.max[2].min(corners)))
+}
+
+/// The highest point of the raw stock `setup` is cut from, with the stock bodies read: an earlier
+/// setup's leftover counts as the first stock of its chain, which bounds what is left.
+///
+/// # Errors
+/// As [`setup_ceiling`]'s for the stock.
+pub(crate) fn raw_stock_top(st: &ModelState, setups: &[Setup], setup: &Setup, frame: &Frame) -> Result<(Option<f64>, Vec<String>), String> {
     let mut owner = setup;
     let mut seen: Vec<&str> = vec![setup.id.as_str()];
     loop {
@@ -87,21 +113,17 @@ pub(crate) fn setup_ceiling(st: &ModelState, setups: &[Setup], setup: &Setup, fr
                 seen.push(earlier.as_str());
             }
             stock @ Stock::Body { .. } => {
-                for body in stock.bodies() {
-                    higher(body_top(&body)?);
-                    if !setup.part_bodies.contains(&body) && !read.contains(&body) {
-                        read.push(body);
-                    }
+                let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
+                let bodies = stock.bodies();
+                let mut top: Option<f64> = None;
+                for body in &bodies {
+                    top = top.into_iter().chain(body_top(st, frame, &surface_frame, body)?).reduce(f64::max);
                 }
-                break;
+                return Ok((top, bodies));
             }
-            stock => {
-                higher(Some(shape_top(stock, &Frame::of_wcs(&owner.wcs)?, frame)?));
-                break;
-            }
+            stock => return Ok((Some(shape_top(stock, &Frame::of_wcs(&owner.wcs)?, frame)?), Vec::new())),
         }
     }
-    Ok(Ceiling { top, read })
 }
 
 /// Feeds `h` what [`setup_ceiling`] reads from the document besides bodies' shapes: the setup's

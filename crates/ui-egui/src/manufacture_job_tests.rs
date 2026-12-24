@@ -60,21 +60,50 @@ fn open_job_opens_the_design_else_the_newest_model_and_says_which() {
     assert_eq!(job_for("TP-1000", &json!({"sheet_folder": null})), json!({"part": "TP-1000"}));
 }
 
+/// Waits for the search running beside the window, and takes its answer.
+fn searched(app: &mut SolveApp) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.manufacture_job.search.is_some() && std::time::Instant::now() < until {
+        poll_search(app);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(app.manufacture_job.search.is_none(), "the search answered");
+}
+
+#[test]
+fn open_job_waits_for_a_slow_folder_beside_the_window_and_cancel_lets_it_go() {
+    let mut app = app();
+    assert!(start(&mut app, OPEN_JOB));
+    // A drive that has not answered yet.
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.manufacture_job.search = Some(("TP-1000".into(), rx));
+    poll_search(&mut app);
+    assert!(app.manufacture_job.search.is_some(), "still looking");
+    assert!(app.manufacture_job.open_job.as_ref().is_some_and(|c| c.error.is_none() && c.answer.is_none()));
+    // Cancel: a late answer has nowhere to go and brings nothing back.
+    close_open_job(&mut app);
+    assert!(tx.send(Ok(json!({"found": "none"}))).is_err());
+    poll_search(&mut app);
+    assert!(app.manufacture_job.open_job.is_none() && app.manufacture_job.pending.is_none());
+}
+
 #[test]
 fn open_job_lists_several_folders_for_a_pick_and_opens_none_by_itself() {
     let dir = std::env::temp_dir().join(format!("solidcraft-open-job-{}", std::process::id()));
     for customer in ["BETA", "GAMMA"] {
-        std::fs::create_dir_all(dir.join(customer).join("2-12783-04").join("CAM_Data")).unwrap();
+        std::fs::create_dir_all(dir.join(customer).join("9-99999-04").join("CAM_Data")).unwrap();
     }
     let mut app = app();
     app.preferences.cam_jobs_folder = dir.to_string_lossy().into_owned();
     assert!(start(&mut app, OPEN_JOB));
-    find(&mut app, "2-12783-04", None);
+    find(&mut app, "9-99999-04", None);
+    searched(&mut app);
     let card = app.manufacture_job.open_job.clone().expect("still open");
     assert_eq!(card.answer.as_ref().unwrap()["found"], "several");
     assert!(app.manufacture_job.pending.is_none(), "nothing guessed, nothing opened");
-    find(&mut app, "2-12783-04", Some("GAMMA"));
+    find(&mut app, "9-99999-04", Some("GAMMA"));
+    searched(&mut app);
     let card = app.manufacture_job.open_job.clone().expect("open: GAMMA's folder has nothing to open");
-    assert!(card.error.as_deref().unwrap_or_default().contains("2-12783-04"));
+    assert!(card.error.as_deref().unwrap_or_default().contains("9-99999-04"));
     let _ = std::fs::remove_dir_all(&dir);
 }

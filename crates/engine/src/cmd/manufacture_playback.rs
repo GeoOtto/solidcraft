@@ -81,7 +81,7 @@ pub struct PlaybackJob {
 pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
     let found = s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
     if !found.operations.iter().any(|o| !o.suppressed) {
-        return Err("this setup has no operation to play".into());
+        return Err("this setup has no toolpath to play".into());
     }
     Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
 }
@@ -109,7 +109,7 @@ impl PlaybackJob {
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
             return Err(match notes.first() {
                 Some(first) => format!("nothing to play: {first}"),
-                None => "nothing to play: this setup has no operation with a toolpath".into(),
+                None => "nothing to play: no toolpath in this setup is generated".into(),
             });
         }
         let mut cell = None;

@@ -425,6 +425,10 @@ impl Session {
         {
             return false;
         }
+        // As `Session::evaluate_shared`: parts an import's checks healed, brought in with it.
+        if self.model.owes_import_heals() && prepared.evaluated {
+            self.doc_generation = self.doc_generation.wrapping_add(1);
+        }
         self.model = prepared.model;
         if let Ok(mut cache) = self.world_cache.lock() {
             *cache = prepared.world_cache;
