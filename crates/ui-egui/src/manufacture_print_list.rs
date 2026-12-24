@@ -358,11 +358,13 @@ fn filters(ui: &mut egui::Ui, card: &mut Card, rows: &[&Value]) {
             let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
             let text = painter.layout_no_wrap(label.clone(), font.clone(), ink);
             let mark = filter.colour().map_or(0.0, |_| dot + t.space_4);
-            let left = (rect.center().x - (text.size().x + mark) / 2.0).max(rect.left());
+            let row = egui::Rect::from_center_size(rect.center(), text.size() + egui::vec2(mark, 0.0));
+            // Too long for its place, it starts at the edge and is cut at the end.
+            let row = row.translate(egui::vec2((rect.left() - row.left()).max(0.0), 0.0));
             if let Some(colour) = filter.colour() {
-                painter.circle_filled(egui::pos2(left + dot / 2.0, rect.center().y), dot / 2.0, colour);
+                painter.circle_filled(row.left_center() + egui::vec2(dot / 2.0, 0.0), dot / 2.0, colour);
             }
-            painter.galley(egui::pos2(left + mark, rect.center().y - text.size().y / 2.0), text, ink);
+            painter.galley(row.left_top() + egui::vec2(mark, 0.0), text, ink);
         };
         let look = ui_kit::Segments { targets: &targets, small: true, compact: true, proportional: true, glyphs: Some(&paint), ..Default::default() };
         let width = need.min(ui.available_width());
