@@ -190,6 +190,10 @@ pub enum FindingKind {
     /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
     /// is where the operation starts cutting (George, 2026-12-23).
     DeeperThanFlutes { cut: f64, flutes: f64 },
+    /// A roughing's tool comes straight down into stock nothing has cut, `depth` (mm) of it, though
+    /// it was to ramp in: the worst such place of the operation. It is cut all the same, so it is
+    /// red.
+    StraightIntoStock { depth: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -362,6 +366,7 @@ impl FindingKind {
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::HoleNotOpen { .. }
             | Self::DeeperThanFlutes { .. }
+            | Self::StraightIntoStock { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::DrillsIntoFixture { .. }
