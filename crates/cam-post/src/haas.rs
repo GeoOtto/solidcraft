@@ -631,7 +631,7 @@ struct Haas<'a> {
     /// A probe cycle has set this setup's work offset already (an angle probe should come first).
     offset_probed: bool,
     /// An angle probe in the current probing operation has added the part's angle to the work
-    /// offset's C, and the table has not turned by it yet (it turns at the next operation).
+    /// offset's C, and the table has not turned by it yet (it turns at the next toolpath).
     c_pending: bool,
     /// The operation whose angle turned C in this setup, and whether X and Y have been probed
     /// since the table turned (in a later operation).
@@ -1871,7 +1871,7 @@ impl<'a> Haas<'a> {
         let radius = tool.diameter / 2.0;
         let moves: &'t [Move] = match (comp, &tp.control_profile) {
             (Compensation::Computer, _) if !spans.is_empty() => {
-                return Err("the toolpath has cutter compensation markers, but its operation's compensation is Computer".into());
+                return Err("the toolpath has cutter compensation markers, but its compensation is set to Computer".into());
             }
             (Compensation::Computer | Compensation::Wear | Compensation::InverseWear, Some(_)) => {
                 return Err("a control profile is only for Control compensation".into());
@@ -2902,14 +2902,14 @@ pub(crate) const ANGLE_NO_C_TABLE: &str =
 
 /// The first-run check for a program that turns C by a measured angle (angle plan step 6;
 /// George 2026-12-19: tilted G254 programs cut square with the angle in the offset's C).
-pub(crate) const TURN_C_FIRST_RUN: &str = "adds the part's measured angle to the work offset's C (G10), so every operation after it, G254 included, cuts from the turned table, and takes it back off after the setup's last operation: single-block the first run and check #189, #520 and the offset's C after the probe. The alarm OFFSET C STILL TURNED BY LAST RUN means a run stopped before the angle came back off: subtract #520 from the offset's C, then set #520 vacant (#520=#0) and run again";
+pub(crate) const TURN_C_FIRST_RUN: &str = "adds the part's measured angle to the work offset's C (G10), so every toolpath after it, G254 included, cuts from the turned table, and takes it back off after the setup's last toolpath: single-block the first run and check #189, #520 and the offset's C after the probe. The alarm OFFSET C STILL TURNED BY LAST RUN means a run stopped before the angle came back off: subtract #520 from the offset's C, then set #520 vacant (#520=#0) and run again";
 
 /// An angle probe set to turn C where the probe's frame is not square to C (the C axis is not
 /// along Z with every rotary at 0): #189 is not a turn about C, so it measures and checks only.
 pub(crate) const ANGLE_NOT_SQUARE_TO_C: &str = "is set to turn C, but this machine's C is not square to the probe with the table at 0: it measures the part's angle and stops the program past its tolerance only";
 
 /// An angle that turned C with X or Y not probed in a later operation of the setup.
-pub(crate) const NOT_PROBED_AFTER_TURN: &str = "turns the table about the C centre, which moves the part's zero unless it sits on that centre, and X and Y are not both probed after it: probe them in an operation after the angle probe";
+pub(crate) const NOT_PROBED_AFTER_TURN: &str = "turns the table about the C centre, which moves the part's zero unless it sits on that centre, and X and Y are not both probed after it: probe them in a toolpath after the angle probe";
 
 /// Whether `machine` has a C table axis along Z (either way) with every rotary at 0, so an angle
 /// probed square to the table is a turn about C.
@@ -2940,7 +2940,7 @@ fn sets_xy(cycle: &ProbeCycle) -> [bool; 2] {
 /// A probe that sets the work offset after the angle in the same probing operation: it measures
 /// before the table turns.
 pub(crate) const PROBED_BEFORE_TURN: &str =
-    "sets X, Y or Z before the table turns by the measured angle (it turns at the next operation): probe them in an operation after the angle probe";
+    "sets X, Y or Z before the table turns by the measured angle (it turns at the next toolpath): probe them in a toolpath after the angle probe";
 
 /// Where the measured angle error is kept for `G68 ... R`: the first of the user variables kept
 /// at power off that Renishaw's macros leave alone (#520-#539, manual p. ii, Haas
@@ -2959,7 +2959,7 @@ pub(crate) const COMP_HELIX_FIRST_RUN: &str = "CUTTER COMP ON A HELIX - SINGLE B
 /// real-machine run single-blocks, said in the program).
 pub(crate) const ROTATE_FIRST_RUN_LINE: &str = "SINGLE BLOCK THE FIRST RUN - G68 TURNS BY THE PROBED ANGLE";
 
-pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
+pub(crate) const ROTATE_FIRST_RUN: &str = "turns the toolpaths after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
@@ -2969,7 +2969,7 @@ pub(crate) const ANGLE_NOT_FIRST: &str =
 pub(crate) const ANGLE_AT_ZERO: &str =
     "the angle probe's face is at X0 or Y0, which the Renishaw cycle may refuse (alarm 91); check it on the first run";
 
-/// The tolerance of the angle probe in `tp` that turns the operations after it (`G68`), if any.
+/// The tolerance of the angle probe in `tp` that turns the toolpaths after it (`G68`), if any.
 fn rotate_tolerance(tp: &Toolpath) -> Option<f64> {
     tp.moves.iter().find_map(|m| match &m.kind {
         MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply == AngleUse::Rotate => Some(angle.tolerance_deg),
@@ -3337,7 +3337,10 @@ const PROFILE_TOLERANCE: f64 = 1.0e-3;
 pub(crate) fn refuse_control_comp(tp: &Toolpath) -> Result<(), String> {
     let spans = solidcraft_cam_model::compensation_spans(&tp.moves)?;
     if !spans.is_empty() || tp.control_profile.is_some() {
-        return Err("this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set the operation's compensation to Computer".into());
+        return Err(
+            "this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set its compensation to Computer"
+                .into(),
+        );
     }
     Ok(())
 }

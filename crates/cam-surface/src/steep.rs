@@ -583,6 +583,37 @@ fn clear_at(part: &Part3d, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: St
     Ok(search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
 }
 
+/// The outline `lp` with points added where it goes in or out of what `kept` asks for, and a cell
+/// further in. A straight wall's outline has points at its two ends only: with one past the
+/// boundary the contour stopped at the other, and with both past it the wall got none at all.
+fn with_ends(lp: &[[f64; 2]], cell: f64, kept: &dyn Fn([f64; 2]) -> bool) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(lp.len());
+    for (&a, &b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
+        out.push(a);
+        let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / (0.5 * cell)).ceil() as usize;
+        let on = |k: usize| {
+            let t = k as f64 / n as f64;
+            [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+        };
+        let mut before = kept(a);
+        let mut last = 0;
+        for k in 1..=n {
+            let now = kept(on(k));
+            if now != before {
+                let places = if now { [k, k + 2] } else { [k.saturating_sub(3), k - 1] };
+                for at in places {
+                    if at > last && at < n {
+                        out.push(on(at));
+                        last = at;
+                    }
+                }
+            }
+            before = now;
+        }
+    }
+    out
+}
+
 /// The outward normal of a loop (the allowed side on its left) at each point.
 fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let k = lp.len();
@@ -628,14 +659,19 @@ fn steep_passes(
     }
     let count = count as usize;
     let dz = (zhi - zlo) / count as f64;
-    // The box of the steep cells, a cell round.
+    // The box of the steep cells, with room round it. The level below follows whole cells the tool
+    // is clear in, so between a wall and the box's edge at least one of them has to fit: with a
+    // cell round, the -X end of a bar picked alone (its steep cells the first of the grid) had
+    // none, and got two corner arcs and no pass along the wall, with nothing said (SurfCAM rows
+    // 188, 236 and 260, 2026-12-23).
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for i in 0..sp.n {
         for j in 0..sp.m {
             if sp.steep_grown[i * sp.m + j] {
                 let c = [sp.origin[0] + i as f64 * sp.cell, sp.origin[1] + j as f64 * sp.cell];
-                lo = [lo[0].min(c[0] - sp.cell), lo[1].min(c[1] - sp.cell)];
-                hi = [hi[0].max(c[0] + 2.0 * sp.cell), hi[1].max(c[1] + 2.0 * sp.cell)];
+                let round = STEEP_BOX_CELLS * sp.cell;
+                lo = [lo[0].min(c[0] - round), lo[1].min(c[1] - round)];
+                hi = [hi[0].max(c[0] + sp.cell + round), hi[1].max(c[1] + sp.cell + round)];
             }
         }
     }
@@ -675,6 +711,7 @@ fn steep_passes(
             if lp.len() < 3 {
                 continue;
             }
+            let lp = &with_ends(lp, sp.cell, &|p| sp.steep_at(p) && inside(p));
             let ns = normals(lp);
             let pts: Vec<Option<Pushed>> = solidcraft_cam_par::try_map(lp.len(), |i| {
                 let (Some(p), Some(n)) = (lp.get(i), ns.get(i)) else { return Ok(None) };
@@ -820,7 +857,10 @@ fn steep_passes(
                 let closed = piece.len() > 2 && piece.first() == piece.last();
                 if closed {
                     // A closed contour keeps its rolls (they link its faces) unless it only rolls.
-                    let all = piece.iter().try_fold(true, |acc, &p| -> Result<bool, SurfaceError> { Ok(acc && r.rolls(part, stack, p, stop)?) })?;
+                    let mut all = true;
+                    for i in 0..piece.len() {
+                        all = all && r.rolls_on(part, stack, &piece, i, stop)?;
+                    }
                     return Ok(if all { Vec::new() } else { piece });
                 }
                 r.without_rolling_ends(part, stack, &mut piece, stop)?;
@@ -1211,12 +1251,40 @@ impl Roll {
         Ok(dot < self.cos)
     }
 
+    /// [`Self::rolls`] at the point `i` of a level contour `points`, the part on their right. A
+    /// contour stands a hair off its wall, so let down beside an upright one the tool falls past it
+    /// and rests on whatever is under it: on the edge of a step there the whole wall read as a roll,
+    /// and its contour was left out with nothing said (SurfCAM row 39, 2026-12-24). So where the
+    /// tool, moved up against either stretch beside the point, meets a wall standing higher than its
+    /// corner reaches, it cuts that with its side.
+    fn rolls_on(&self, part: &Part3d, stack: &Stack, points: &[[f64; 3]], i: usize, stop: Stop) -> Result<bool, SurfaceError> {
+        let Some(&tip) = points.get(i) else { return Ok(false) };
+        if !self.rolls(part, stack, tip, stop)? {
+            return Ok(false);
+        }
+        let to = |k: usize| points.get(k).copied();
+        let beside = [i.checked_sub(1).and_then(to).map(|a| (a, tip)), to(i + 1).map(|b| (tip, b))];
+        for (a, b) in beside.into_iter().flatten() {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.det_hypot(dy);
+            if !(l > 0.0) {
+                continue;
+            }
+            let d = 2.0 * self.tolerance / l;
+            let up = search::drop_touching(part, stack, tip[0] + d * dy, tip[1] - d * dx, self.touch_tol, stop)?;
+            if up.drop.by == Part::Flutes && up.at.is_some_and(|q| q[2] > tip[2] + self.corner + self.tolerance) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// `points` without their ends where the tool only rolls over an edge (George, 2026-12-06:
     /// a contact-point boundary). A roll inside a pass stays: it links the faces either side.
     /// Empty when every point rolls.
     fn without_rolling_ends(&self, part: &Part3d, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
         let mut last = points.len();
-        while last > 0 && self.rolls(part, stack, points[last - 1], stop)? {
+        while last > 0 && self.rolls_on(part, stack, points, last - 1, stop)? {
             last -= 1;
         }
         if last == 0 {
@@ -1224,7 +1292,7 @@ impl Roll {
             return Ok(());
         }
         let mut first = 0;
-        while first + 1 < last && self.rolls(part, stack, points[first], stop)? {
+        while first + 1 < last && self.rolls_on(part, stack, points, first, stop)? {
             first += 1;
         }
         // Keep one rolling point each side: there the tool still touches its own face's edge.
@@ -1239,6 +1307,9 @@ impl Roll {
 /// How far a face's normal may stand from the tool's own where it touches before the touch is
 /// called a roll over an edge (plus what the touch's reach allows).
 const ROLL_ANGLE: f64 = 3.0 * std::f64::consts::PI / 180.0;
+
+/// Cells of room round the steep cells where the contours' outlines are read.
+const STEEP_BOX_CELLS: f64 = 4.0;
 
 /// How far past the steep slope a shallow pass still cuts (the two meet with this overlap).
 const CONTACT_OVERLAP: f64 = 10.0 * std::f64::consts::PI / 180.0;

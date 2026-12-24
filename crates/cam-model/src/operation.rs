@@ -46,6 +46,12 @@ pub struct Operation {
     /// is set. Older designs read `Typed`.
     #[serde(default)]
     pub feeds_source: FeedsSource,
+    /// The speeds, feeds and steps the shop's speeds-and-feeds table filled in, and where each
+    /// came from. A field not listed was typed (or came from a preset) and is never filled again;
+    /// a field listed is filled afresh when the tool or the setup's material changes, and leaves
+    /// the list once a person types it. Empty for an operation never filled, and older designs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_filled: Vec<FilledFeed>,
     /// Set when the operation was rebuilt from another CAM program's job (plan
     /// `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`): where it came from, the
     /// source's own toolpath kept beside it, and what did not carry over. `None` for an operation
@@ -145,6 +151,45 @@ pub struct ImportInAir {
     pub hi: [f64; 2],
 }
 
+/// One value the shop's speeds-and-feeds table filled in on an operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FilledFeed {
+    pub field: FeedField,
+    pub from: FeedFrom,
+}
+
+/// The operation values the speeds-and-feeds table fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedField {
+    SpindleRpm,
+    CuttingFeed,
+    PlungeFeed,
+    /// `Passes::stepover`.
+    Stepover,
+    /// `Passes::stepdown`.
+    Stepdown,
+}
+
+/// Where a filled value came from, said in words on the form and the setup sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FeedFrom {
+    /// A row of the shop's table for this material, tool, cut and size. `row` is the row's own
+    /// words ("Aluminum · as supplied · end mill · adaptive · 1/4\"").
+    ShopRow { row: String },
+    /// The shop's row for the nearest tool size the table has (`row_diameter`, mm); a chip load
+    /// is scaled to this tool's size.
+    NearestDiameter { row: String, row_diameter: f64 },
+    /// The tool's own preset, used before a built-in value when the table has no row.
+    ToolPreset { name: String },
+    /// Worked out from the shop's materials file for `material` and what the tool is made of, when
+    /// the table has no row and the tool no preset for it.
+    MaterialsFile { material: String },
+    /// Built-in starting values: the table has no row for this material, tool or cut.
+    BuiltIn { why: String },
+}
+
 /// Where an operation's speeds and feeds came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -154,7 +199,8 @@ pub enum FeedsSource {
     Typed,
     /// The tool's preset named by `Operation::preset`.
     Preset,
-    /// Worked out from the materials file for the setup's material.
+    /// Worked out for the setup's material: from the shop's speeds-and-feeds table
+    /// ([`Operation::feeds_filled`] says which row) or the materials file.
     Calculated,
 }
 
@@ -214,6 +260,15 @@ pub enum Strategy {
         tabs: Option<Tabs>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry: Option<Vec3>,
+        /// Cut only the picked edges, as open chains, instead of the whole face loop each lies
+        /// on (Verify Vera, 2026-12-20). `side` then reads per chain: `Outside` the air side,
+        /// `Inside` the metal side, `On` the tool centre on the edge. Picks that close a loop
+        /// cut that loop as a closed contour with a note; separate runs cut as their own chains;
+        /// a fork or a gap leaves that run out with a red finding. False (older files and the
+        /// default): one picked edge means its whole loop, as before. Left out of the file when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -284,6 +339,12 @@ pub enum Strategy {
         /// `width` either way.
         #[serde(default)]
         past_model: bool,
+        /// Chamfer only the picked edges, as open chains, each from its air side, instead of the
+        /// whole loop each lies on (as `Contour2d.open_chain`). Picks that close a loop are cut
+        /// all the way round. False (older files and the default): one picked edge means its
+        /// whole loop. Left out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
     /// the cycle goes deeper than the hole's depth by the tool's point length
@@ -303,6 +364,15 @@ pub enum Strategy {
         tip_through: bool,
         #[serde(default)]
         break_through: f64,
+        /// A hole that runs through the part is drilled on to the bottom of the stock (then the
+        /// point and `break_through` past it), so the stock left under the part is cut too. A
+        /// blind hole keeps its own depth. Left out of the file when off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        to_stock_bottom: bool,
+        /// Feed height (mm above each hole's top): the cycle's R plane, where it starts feeding.
+        /// `None` (older files) is [`DEFAULT_DRILL_FEED_HEIGHT`]. Above 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed_height: Option<f64>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -933,7 +1003,8 @@ pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
     /// Nobody typed this height: it was worked out. On a bore's bottom each hole goes to its own,
-    /// and `offset` is the deepest. The height itself is `from` and `offset`. Older files have
+    /// and `offset` is the deepest. A clearance or a retract stands over the part, the stock and
+    /// the fixtures, and the form fills it in again when the operation is opened. The height itself is `from` and `offset`. Older files have
     /// none: typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follows: bool,
@@ -1152,6 +1223,9 @@ impl EdgeProfile {
         *self == EdgeProfile::Chamfer
     }
 }
+
+/// A drilling cycle's R plane above each hole's top when the operation names none, mm.
+pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

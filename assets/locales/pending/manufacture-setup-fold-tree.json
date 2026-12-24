@@ -1,26 +1,26 @@
 {
   "en": {
-    "ui.cam.fold_setup": "Show or hide this setup's operations"
+    "ui.cam.fold_setup": "Show or hide this setup's toolpaths"
   },
   "ar": {
-    "ui.cam.fold_setup": "إظهار عمليات هذا الإعداد أو إخفاؤها"
+    "ui.cam.fold_setup": "إظهار مسارات أدوات هذا الإعداد أو إخفاؤها"
   },
   "de": {
-    "ui.cam.fold_setup": "Vorgänge dieser Aufspannung ein- oder ausblenden"
+    "ui.cam.fold_setup": "Werkzeugwege dieser Aufspannung ein- oder ausblenden"
   },
   "he": {
-    "ui.cam.fold_setup": "הצגה או הסתרה של פעולות ההצבה הזו"
+    "ui.cam.fold_setup": "הצגה או הסתרה של מסלולי הכלי של ההצבה הזו"
   },
   "ja": {
-    "ui.cam.fold_setup": "このセットアップの加工を表示/非表示"
+    "ui.cam.fold_setup": "このセットアップのツールパスを表示/非表示"
   },
   "ko": {
-    "ui.cam.fold_setup": "이 셋업의 작업 표시 또는 숨기기"
+    "ui.cam.fold_setup": "이 셋업의 공구 경로 표시 또는 숨기기"
   },
   "vi": {
-    "ui.cam.fold_setup": "Hiện hoặc ẩn các nguyên công của thiết lập này"
+    "ui.cam.fold_setup": "Hiện hoặc ẩn các đường chạy dao của thiết lập này"
   },
   "zh": {
-    "ui.cam.fold_setup": "显示或隐藏此装夹的工序"
+    "ui.cam.fold_setup": "显示或隐藏此装夹的刀具路径"
   }
 }

@@ -1,6 +1,7 @@
 {
   "en": {
-    "ui.cam_op_probe_after": "After measuring",
+    "ui.cam_op_about_probe_geometry": "Checks the size of a hole, boss, slot or web with the probe, or corrects the end mill that cut it before the finish.",
+    "ui.cam_op_probe_after": "Then",
     "ui.cam_op_probe_after_check": "Check size only",
     "ui.cam_op_probe_after_correct": "Correct the tool",
     "ui.cam_op_probe_limit": "Stop if off by",
@@ -15,7 +16,8 @@
     "ui.cam_op_tip_probe_stock_left": "What the semi-finish pass left on each wall. The probe expects the size with this stock still on it. 0 for a finished size."
   },
   "de": {
-    "ui.cam_op_probe_after": "Nach dem Messen",
+    "ui.cam_op_about_probe_geometry": "Prüft mit dem Taster das Maß einer Bohrung, eines Zapfens, einer Nut oder eines Stegs, oder korrigiert vor dem Schlichten den Fräser, der es geschnitten hat.",
+    "ui.cam_op_probe_after": "Danach",
     "ui.cam_op_probe_after_check": "Nur Maß prüfen",
     "ui.cam_op_probe_after_correct": "Werkzeug korrigieren",
     "ui.cam_op_probe_limit": "Anhalten bei Abweichung über",
@@ -30,6 +32,7 @@
     "ui.cam_op_tip_probe_stock_left": "Was das Vorschlichten an jeder Wand stehen ließ. Der Taster erwartet das Maß mit diesem Aufmaß. 0 für ein fertiges Maß."
   },
   "ja": {
+    "ui.cam_op_about_probe_geometry": "穴、ボス、溝、ウェブの寸法をプローブで確認するか、仕上げの前に削ったエンドミルを補正します。",
     "ui.cam_op_probe_after": "測定後",
     "ui.cam_op_probe_after_check": "寸法の確認のみ",
     "ui.cam_op_probe_after_correct": "工具を補正",
@@ -45,6 +48,7 @@
     "ui.cam_op_tip_probe_stock_left": "中仕上げで各壁に残した代。プローブはこの代が付いた寸法を想定します。仕上がり寸法なら 0。"
   },
   "ko": {
+    "ui.cam_op_about_probe_geometry": "구멍, 보스, 홈, 웹의 치수를 프로브로 확인하거나, 정삭 전에 이를 가공한 엔드밀을 보정합니다.",
     "ui.cam_op_probe_after": "측정 후",
     "ui.cam_op_probe_after_check": "치수만 확인",
     "ui.cam_op_probe_after_correct": "공구 보정",
@@ -60,6 +64,7 @@
     "ui.cam_op_tip_probe_stock_left": "중삭이 각 벽에 남긴 여유입니다. 프로브는 이 여유가 남은 치수를 예상합니다. 완성 치수면 0입니다."
   },
   "zh": {
+    "ui.cam_op_about_probe_geometry": "用测头检查孔、凸台、槽或筋的尺寸，或在精加工前修正加工它的立铣刀。",
     "ui.cam_op_probe_after": "测量后",
     "ui.cam_op_probe_after_check": "仅检查尺寸",
     "ui.cam_op_probe_after_correct": "修正刀具",
@@ -75,6 +80,7 @@
     "ui.cam_op_tip_probe_stock_left": "半精加工在每侧壁留下的余量。探头按带此余量的尺寸测量。成品尺寸填 0。"
   },
   "vi": {
+    "ui.cam_op_about_probe_geometry": "Kiểm tra kích thước lỗ, vấu, rãnh hoặc gân bằng đầu dò, hoặc hiệu chỉnh dao phay đã cắt nó trước khi chạy tinh.",
     "ui.cam_op_probe_after": "Sau khi đo",
     "ui.cam_op_probe_after_check": "Chỉ đo kích thước",
     "ui.cam_op_probe_after_correct": "Hiệu chỉnh dao",
@@ -90,6 +96,7 @@
     "ui.cam_op_tip_probe_stock_left": "Lượng dư mà bước bán tinh để lại trên mỗi vách. Đầu dò chờ kích thước còn lượng dư này. 0 cho kích thước hoàn thiện."
   },
   "ar": {
+    "ui.cam_op_about_probe_geometry": "يفحص بالمجس مقاس ثقب أو بروز أو مجرى أو ضلع، أو يصحّح أداة التفريز التي قطعته قبل التشطيب.",
     "ui.cam_op_probe_after": "بعد القياس",
     "ui.cam_op_probe_after_check": "فحص المقاس فقط",
     "ui.cam_op_probe_after_correct": "تصحيح الأداة",
@@ -105,6 +112,7 @@
     "ui.cam_op_tip_probe_stock_left": "ما تركه نصف التشطيب على كل جدار. يتوقع المجسّ المقاس مع هذه الزيادة. 0 للمقاس النهائي."
   },
   "he": {
+    "ui.cam_op_about_probe_geometry": "בודק עם הגשש את המידה של קדח, בליטה, חריץ או צלע, או מתקן לפני הגימור את הכרסום שחתך אותם.",
     "ui.cam_op_probe_after": "אחרי המדידה",
     "ui.cam_op_probe_after_check": "בדיקת המידה בלבד",
     "ui.cam_op_probe_after_correct": "תיקון הכלי",
