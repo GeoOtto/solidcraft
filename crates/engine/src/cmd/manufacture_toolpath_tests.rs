@@ -1051,7 +1051,7 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let strategy: Strategy =
         serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
-    let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
+    let (g, _, left) = geometry(&st, su, &frame, &strategy, None).unwrap();
     assert!(left.is_empty(), "{left:?}");
     // The hole's rim is cut from inside it, so it is an opening; the pocket's floor is an area.
     assert_eq!((g.regions.len(), g.openings.len()), (1, 1), "{:?} {:?}", g.regions, g.openings);
@@ -1171,7 +1171,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         let o = &su.operations[oi];
         let frame = Frame::of_operation(&su.wcs, o).unwrap();
         let OperationKind::ThreeAxis(strategy) = &o.kind else { panic!("a three-axis operation") };
-        let (g, _, findings) = geometry(&st, su, &frame, strategy).unwrap();
+        let (g, _, findings) = geometry(&st, su, &frame, strategy, None).unwrap();
         assert!(findings.is_empty(), "{findings:?}");
         // Cut at the chamfer's top (the plate's top), round the walls' outline: the plate's
         // 60 x 40 outline and, from inside, the Ø6 hole.
