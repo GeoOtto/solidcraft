@@ -1854,23 +1854,15 @@ fn a_hole_in_two_half_faces_is_one_whole_hole() {
 /// slot is bored round its own walls (Verify Vera, 2026-12-23).
 #[test]
 fn a_slot_end_in_two_pieces_is_not_a_whole_bore() {
-    // Lengths are inches; points are mm. A 1/2 x 1 1/2 in slot through a 2 x 2 x 1/2 in block. It
-    // runs along Y: a cylinder's own seam is on its +X side, and would cut that end in two.
+    // Lengths are inches; points are mm. A 1/2 x 1 1/2 in slot through a 2 x 2 x 1/2 in block,
+    // drawn as a slot, so each end is one face.
     let mut s = Session::default();
     run(&mut s, "document.units", json!({"units": "in"}));
     run(&mut s, "solid.box", json!({"length": 2, "width": 2, "height": 0.5, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
-    run(
-        &mut s,
-        "solid.box",
-        json!({"length": 0.5, "width": 1, "height": 0.5, "corner": [19.05, 12.7, 0], "operation": "cut", "targets": ["Part"]}),
-    );
-    for y in [12.7, 38.1] {
-        run(
-            &mut s,
-            "solid.cylinder",
-            json!({"radius": 0.25, "height": 0.5, "base": [25.4, y, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
-        );
-    }
+    run(&mut s, "sketch.create", json!({"plane": "XY"}));
+    run(&mut s, "sketch.slot.center_to_center", json!({"p0": [25.4, 12.7], "p1": [25.4, 38.1], "width": 0.5}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance": 0.5, "operation": "cut"}));
     let st = s.world_state().unwrap();
     let whole = &st.body("Part").unwrap().body;
     assert_eq!(round_faces(whole).len(), 2, "the slot's two ends");
