@@ -3389,6 +3389,15 @@ impl Session {
         self.doc = Arc::new(doc);
     }
 
+    /// Takes a design made elsewhere: one undo goes back to, or one a trial worked out. What is
+    /// kept by [`Self::doc_revision`] is then worked out again.
+    pub(crate) fn take_doc(&mut self, doc: Arc<Document>) {
+        if !Arc::ptr_eq(&self.doc, &doc) {
+            self.doc_generation = self.doc_generation.wrapping_add(1);
+        }
+        self.doc = doc;
+    }
+
     /// Before the document changes: the placement index keeps the document alive with its
     /// answers; let it go, so an in-place edit stays in place (a shared handle would clone the
     /// document to a new address behind the crash journal's back, #7502) and no stale lookup

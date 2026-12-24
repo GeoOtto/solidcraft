@@ -51,8 +51,10 @@ fn stock_added_to_the_part_grows_with_it_in_one_undo_step() {
     assert!(close(size(&s, 1), [across, across, 1.0]), "so does the tube: {:?}", size(&s, 1));
     assert!(matches!(s.doc.manufacture.setups[1].stock, Stock::Tube { inner_radius, .. } if (inner_radius - 6.35).abs() < 1e-9), "with its bore");
     assert_eq!(s.undo.len(), steps + 1, "one step");
+    let revision = s.doc_revision();
     run(&mut s, "edit.undo", json!({}));
     assert!(close(size(&s, 0), [12.25, 4.25, 1.15]), "one undo takes both back");
+    assert!(s.doc_revision() > revision, "and what is kept by the design's revision is worked out again");
     run(&mut s, "edit.redo", json!({}));
     assert!(close(size(&s, 0), [15.25, 4.25, 1.15]), "and redo brings both");
     run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"length": 254.0}}));
