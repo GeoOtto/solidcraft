@@ -6591,68 +6591,6 @@ fn a_heavy_adaptive_load_leaves_no_stock_standing() {
     }
 }
 
-/// The kernel, refusing every region boolean from the `after`th on for `of` of them.
-struct Refusing {
-    asked: std::sync::atomic::AtomicUsize,
-    after: usize,
-    of: usize,
-}
-
-impl Backend for Refusing {
-    type Form = <Solidcore as Backend>::Form;
-    type Error = <Solidcore as Backend>::Error;
-    const ID: solidcraft_kernel_api::BackendId = <Solidcore as Backend>::ID;
-    fn version(&self) -> &'static str {
-        K.version()
-    }
-    fn supports(&self, op: solidcraft_kernel_api::OpKind) -> solidcraft_kernel_api::Support {
-        K.supports(op)
-    }
-    fn import(&self, record: &solidcraft_kernel_api::record::brep::Brep) -> Result<Self::Form, Self::Error> {
-        K.import(record)
-    }
-    fn export(&self, form: &Self::Form) -> Result<solidcraft_kernel_api::Exported, Self::Error> {
-        K.export(form)
-    }
-}
-
-type Refused = <Refusing as Backend>::Error;
-type RefusingForm = <Refusing as Backend>::Form;
-
-impl Regions for Refusing {
-    fn region_boolean(&self, a: &[Region2], b: &[Region2], op: solidcraft_kernel_api::BoolOp, tolerance: f64) -> Result<Vec<Region2>, Refused> {
-        let n = self.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // No tolerance at all is refused.
-        K.region_boolean(a, b, op, if n >= self.after && n < self.after + self.of { f64::NAN } else { tolerance })
-    }
-    fn offset_loop(&self, lp: &Loop2, distance: f64) -> Result<Vec<Option<Seg2>>, Refused> {
-        K.offset_loop(lp, distance)
-    }
-    fn region_place(&self, region: &Region2, p: Vec2) -> Result<RegionPlace, Refused> {
-        K.region_place(region, p)
-    }
-    fn region_reach_lower(&self, region: &Region2, from: Vec2, along: solidcraft_kernel_api::PlaneDirection) -> Option<f64> {
-        K.region_reach_lower(region, from, along)
-    }
-    fn planar_faces_on(
-        &self,
-        body: &RefusingForm,
-        plane: &solidcraft_kernel_api::Plane,
-        tolerance: f64,
-    ) -> Result<Vec<solidcraft_kernel_api::PlanarFaceOn>, Refused> {
-        K.planar_faces_on(body, plane, tolerance)
-    }
-    fn plane_section_regions(&self, body: &RefusingForm, plane: &solidcraft_kernel_api::Plane, tolerance: f64) -> Result<Vec<Region2>, Refused> {
-        K.plane_section_regions(body, plane, tolerance)
-    }
-    fn parallel_faces(&self, body: &RefusingForm, plane: &solidcraft_kernel_api::Plane) -> Result<solidcraft_kernel_api::ParallelFaces, Refused> {
-        K.parallel_faces(body, plane)
-    }
-    fn regions_overlap(&self, a: &Region2, b: &Region2, eps: f64) -> Option<bool> {
-        K.regions_overlap(a, b, eps)
-    }
-}
-
 #[test]
 fn a_heavy_adaptive_load_the_kernel_refuses_partway_names_what_it_leaves() {
     // When the kernel refuses a front, the fronts go back to an earlier one and on from there
