@@ -641,7 +641,7 @@ fn list(
             if is_open {
                 out.selected = sizes_faces(row);
             }
-            if line.clicked() || on_text {
+            if line.clicked() {
                 card.open = if is_open { None } else { Some(key) };
             }
             if is_open {

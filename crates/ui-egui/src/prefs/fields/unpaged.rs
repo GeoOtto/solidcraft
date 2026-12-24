@@ -52,14 +52,9 @@ macro_rules! unpaged_preferences {
             cam_fixture_library: String = String::new();
             /// The Manufacture panel's Live toolpath updates, as last set there.
             cam_live_toolpaths: bool = true;
-            /// The person's own starting values for new toolpaths and setups, set by a right-click on a
-            /// form's box and listed under Preferences > Manufacture > My defaults, which resets them
-            /// one by one or all together; the page's Defaults, which is the shop's, leaves them.
-            #[serde(deserialize_with = "crate::manufacture_my_defaults::that_read")]
-            cam_my_defaults: crate::manufacture_my_defaults::Saved = Default::default();
-            /// The user pulled the Manufacture panels that shared one spot apart: they are left where they
-            /// were put, however small the window. Reset Layout clears it.
-            cam_panels_apart: bool = false;
+            /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
+            /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
+            cam_jobs_folder: String = String::new();
             /// The size the print shown beside Print Callouts was dragged to (its page, points); none:
             /// never dragged.
             cam_print_window: Option<[u32; 2]> = None;
