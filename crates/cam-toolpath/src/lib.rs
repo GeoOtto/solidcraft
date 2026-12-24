@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+mod bite;
 mod blend;
 pub mod bore;
 mod build;
@@ -46,6 +47,7 @@ mod grow;
 pub mod link;
 pub mod offset;
 mod open_floor;
+mod place;
 pub mod pocket;
 pub mod probe;
 pub mod remaining;
@@ -69,7 +71,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock,
-    Strategy, Tool, Toolpath,
+    Strategy, Tool, Toolpath, worked_out_free_feed,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -152,23 +154,64 @@ pub struct Feeds {
     /// Feed for ramps (helical or along the profile).
     pub ramp: f64,
     pub coolant: Coolant,
+    /// Feed for an adaptive's links while the tool is clear of the stock (mm/min): the
+    /// operation's `free_feed`, or worked out from `cutting`.
+    pub link: f64,
+    /// How far inside floor already cut the tool's centre has to be for a link to run at `link`:
+    /// [`FREE_GAP`] off the flutes, and more where the shank or holder is wider than the flutes
+    /// and reaches below the retract height.
+    pub link_gap: f64,
+}
+
+/// The least gap between the tool and the stock a link runs at the free feed with: 0.004 in, off
+/// the stock as it stands and the part's walls (Verify Vera, 2026-12-22).
+pub const FREE_GAP: f64 = 0.1016;
+
+/// [`Feeds::link_gap`] of `tool` at the deepest of `passes`: every part of it below the retract
+/// height, over which the rapids already run, stays [`FREE_GAP`] off.
+fn free_gap(tool: &Tool, passes: &Passes) -> f64 {
+    let reach = passes.retract_height - passes.bottom;
+    let column = fixtures::Column::of(tool);
+    let flutes = column.bands.first().map_or(0.0, |b| b.radius);
+    // A depth that is not a number reads as the whole tool.
+    let widest = column.bands.iter().filter(|b| !(b.low >= reach)).fold(flutes, |w, b| w.max(b.radius));
+    FREE_GAP + (widest - flutes)
 }
 
 impl Feeds {
     /// The operation's feeds, or the tool preset it names.
     pub fn of(op: &Operation, tool: &Tool) -> Result<Feeds, ToolpathError> {
         let feeds = match op.preset {
-            None => {
-                Feeds { spindle_rpm: op.spindle_rpm, cutting: op.cutting_feed, plunge: op.plunge_feed, ramp: op.plunge_feed, coolant: op.coolant }
-            }
+            None => Feeds {
+                spindle_rpm: op.spindle_rpm,
+                cutting: op.cutting_feed,
+                plunge: op.plunge_feed,
+                ramp: op.plunge_feed,
+                coolant: op.coolant,
+                link: 0.0,
+                link_gap: FREE_GAP,
+            },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
-                Feeds { spindle_rpm: p.spindle_rpm, cutting: p.cutting_feed, plunge: p.plunge_feed, ramp: p.ramp_feed, coolant: p.coolant }
+                Feeds {
+                    spindle_rpm: p.spindle_rpm,
+                    cutting: p.cutting_feed,
+                    plunge: p.plunge_feed,
+                    ramp: p.ramp_feed,
+                    coolant: p.coolant,
+                    link: 0.0,
+                    link_gap: FREE_GAP,
+                }
             }
         };
-        for (name, v) in
-            [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
-        {
+        let feeds = Feeds { link: op.free_feed.unwrap_or_else(|| worked_out_free_feed(feeds.cutting)), ..feeds };
+        for (name, v) in [
+            ("spindle speed", feeds.spindle_rpm),
+            ("cutting feed", feeds.cutting),
+            ("plunge feed", feeds.plunge),
+            ("ramp feed", feeds.ramp),
+            ("feed when not cutting", feeds.link),
+        ] {
             if !(v.is_finite() && v > 0.0) {
                 return Err(ToolpathError::Parameter { name, value: v });
             }
@@ -880,6 +923,7 @@ fn made<K: Regions>(
             moves
         }
         Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {
+            let feeds = Feeds { link_gap: free_gap(tool, passes), ..feeds };
             // INTERFACES: the helix diameter is read only with a ramp angle (without one the
             // entry plunges), so only then is it checked.
             if let Some(d) = passes.helix_diameter
@@ -888,10 +932,6 @@ fn made<K: Regions>(
             {
                 return Err(ToolpathError::Parameter { name: "helix diameter (not above the tool diameter)", value: d });
             }
-            // A load past the tool's radius is cut at the radius and said, never refused
-            // (George's go-through rule; P-4142's benchmark, 2026-12-22, as 3D adaptive does).
-            let over = optimal_load.is_finite() && *optimal_load > cutter.radius;
-            let load = if over { cutter.radius } else { *optimal_load };
             // Either way the feed is slowed over any span still over the limit (George, 2026-12-06:
             // "choose either").
             // George 2026-12-16 ("cut like Fusion", his card): passes grown from the entry, not
@@ -900,6 +940,12 @@ fn made<K: Regions>(
                 HeavyBite::SlowFeed => adaptive::FrontStyle::Sharp,
                 HeavyBite::EvenBite => adaptive::FrontStyle::Rounded,
             };
+            // A load past the most the passes can take without leaving stock standing is cut at that
+            // and said, never refused (George's go-through rule; his .600 in on a .75 in tool is it).
+            let most = adaptive::most_load(style) * cutter.radius;
+            let over = optimal_load.is_finite() && *optimal_load > most + geom2::TOL;
+            // (A load typed as exactly the most can come out a rounding past it.)
+            let load = if optimal_load.is_finite() && *optimal_load > most { most } else { *optimal_load };
             // From outside the stock (cam-plan "Plan - 2D adaptive from outside the stock";
             // George, 2026-12-09: "2d as well"): the picks are the part, and what is cleared is
             // the stock round it, past its edge by the run-out, entered straight down in the air
@@ -1031,7 +1077,17 @@ fn made<K: Regions>(
             findings = found;
             if over {
                 let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
-                findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_RADIUS_NOTE, &[*optimal_load, cutter.radius]) });
+                findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_MOST_NOTE, &[*optimal_load, most]) });
+            }
+            let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
+            let ridge = adaptive::floor_ridge(cutter.radius, corner, load);
+            let floor = passes.bottom + passes.axial_stock_to_leave;
+            // With stock left on the floor a finish takes the ridges with it.
+            if ridge > adaptive::FLOOR_RIDGE_LEAST
+                && passes.axial_stock_to_leave < adaptive::FLOOR_RIDGE_LEAST
+                && let Some(cut) = moves.iter().find(|m| !m.kind.is_marker() && m.to[2] <= floor + geom2::TOL)
+            {
+                findings.push(Finding { at: cut.to, kind: FindingKind::note(adaptive::FLOOR_RIDGE_NOTE, &[ridge]) });
             }
             moves
         }
@@ -1644,9 +1700,9 @@ pub const PAST_MODELLED_NOTE: &str = "Cut {} past the modeled chamfer, as set ({
 /// Two chamfer picks closer in height than this (mm) are cut as one level.
 const LEVEL_TOL: f64 = 1e-6;
 
-/// The note on a 2D adaptive whose optimal load is more than its tool's radius: its lengths are
-/// the load asked for and the radius it was cut at.
-pub const LOAD_OVER_RADIUS_NOTE: &str = "The optimal load {} is more than the tool's radius: cut at the radius, {}";
+/// The note on a 2D adaptive whose optimal load is more than its passes take
+/// ([`adaptive::most_load`]): its lengths are the load asked for and the load it was cut at.
+pub const LOAD_OVER_MOST_NOTE: &str = "The optimal load {} is more than this tool can take without leaving stock standing: cut at {}";
 
 /// The Z levels of a multi-depth cut, top down, evenly spaced and none deeper than `stepdown`
 /// apart, ending at `bottom + axial_stock_to_leave`; a `stepdown` of 0 is one level at full depth.

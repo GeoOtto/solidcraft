@@ -1,0 +1,10 @@
+{
+  "en": {
+    "prefs.manufacture.free_feed": "Adaptive feed when not cutting",
+    "prefs.manufacture.free_feed_help": "The feed a new 2D adaptive starts with for its moves between cuts. 0 works it out: three times the cutting feed, up to 200 in/min.",
+    "ui.cam_op_free_feed": "Feed when not cutting",
+    "ui.cam_op_free_feed_unit": "Feed when not cutting ({unit}/min)",
+    "ui.cam_op_tip_free_feed": "The feed of the moves between cuts while the whole tool is clear of the stock. Worked out now: three times the cutting feed, up to 200 in/min, and it follows the cutting feed. Type a number to set your own.",
+    "ui.cam_op_tip_free_feed_typed": "The feed of the moves between cuts while the whole tool is clear of the stock. Typed: it stays at this number when the cutting feed changes. Clear the box to work it out again."
+  }
+}
