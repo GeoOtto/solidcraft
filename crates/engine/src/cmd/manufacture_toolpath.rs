@@ -1314,7 +1314,6 @@ fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Regi
     use solidcraft_math::prelude::*;
     // Keeps the strip off the side's own ends, where the walls meet it.
     const HAIR: f64 = 1e-5;
-    let plane = frame.plane_at(z + OPEN_PROBE)?;
     let mut above: Vec<Region2> = Vec::new();
     let mut seen: Vec<&String> = Vec::new();
     for name in bodies {
@@ -1327,7 +1326,9 @@ fn open_sides(st: &ModelState, bodies: &[String], frame: &Frame, regions: &[Regi
             // A mesh can't be read exactly: every side stays a wall (the loop as before).
             return Ok(Vec::new());
         }
-        above.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+        // Clear of the floor by the body's tolerance too (`section_clearance`).
+        let up = OPEN_PROBE.max(section_clearance(b));
+        above.extend(section_clear(frame, b, &[z + up, z + 3.0 * up, z + 10.0 * up])?);
     }
     let mut out = Vec::new();
     for r in regions {
