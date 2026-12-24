@@ -21,7 +21,7 @@ fn names(folder: &Path) -> Vec<String> {
 #[test]
 fn a_different_program_of_the_same_name_goes_to_the_archive_and_the_same_one_changes_nothing() {
     let (root, op) = op_folder("replace");
-    let name = "7501-201.a_OP50-1A.nc".to_string();
+    let name = "1234-501.a_OP50-1A.nc".to_string();
     assert!(file_programs(Some(50), &op, &[(name.clone(), "FIRST")]).unwrap().is_empty());
     // Posted again unchanged: nothing moves.
     assert!(file_programs(Some(50), &op, &[(name.clone(), "FIRST")]).unwrap().is_empty());
@@ -33,7 +33,7 @@ fn a_different_program_of_the_same_name_goes_to_the_archive_and_the_same_one_cha
     assert_eq!(names(&op), vec![name.clone()]);
     assert_eq!(std::fs::read_to_string(op.join(&name)).unwrap(), "SECOND");
     let kept = names(&archive);
-    assert!(kept.len() == 1 && kept[0].starts_with("OP50 7501-201.a_OP50-1A (replaced "), "{kept:?}");
+    assert!(kept.len() == 1 && kept[0].starts_with("OP50 1234-501.a_OP50-1A (replaced "), "{kept:?}");
     assert_eq!(std::fs::read_to_string(archive.join(&kept[0])).unwrap(), "FIRST");
     // Again within the minute: both old ones are kept.
     file_programs(Some(50), &op, &[(name, "THIRD")]).unwrap();

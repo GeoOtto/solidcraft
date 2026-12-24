@@ -1,0 +1,90 @@
+{
+  "ar": {
+    "ui.cam_op_above": "مضبوط فوق {thing}.",
+    "ui.cam_op_above_ignored": "{thing} أعلى ويتم تجاهله هنا.",
+    "ui.cam_op_above_stock_for_now": "مضبوط فوق الخام الأصلي إلى أن تُولَّد المسارات السابقة.",
+    "ui.cam_op_above_stock_left": "مضبوط فوق الخام الذي تتركه المسارات السابقة.",
+    "ui.cam_op_height_below": "أسفل {thing} بمقدار {by}",
+    "ui.cam_op_heights_unread": "الارتفاعات لا تشمل: {names}",
+    "ui.cam_op_stands_fixture": "المثبّت",
+    "ui.cam_op_stands_part": "الجزء",
+    "ui.cam_op_stands_stock": "الخام"
+  },
+  "de": {
+    "ui.cam_op_above": "Liegt über: {thing}.",
+    "ui.cam_op_above_ignored": "{thing} steht höher und wird hier ignoriert.",
+    "ui.cam_op_above_stock_for_now": "Liegt über dem Rohteil, bis die Werkzeugwege davor erzeugt sind.",
+    "ui.cam_op_above_stock_left": "Liegt über dem Material, das die Werkzeugwege davor stehen lassen.",
+    "ui.cam_op_height_below": "{by} zu tief für: {thing}",
+    "ui.cam_op_heights_unread": "Höhen berücksichtigen nicht: {names}",
+    "ui.cam_op_stands_fixture": "Spannmittel",
+    "ui.cam_op_stands_part": "Teil",
+    "ui.cam_op_stands_stock": "Rohteil"
+  },
+  "en": {
+    "ui.cam_op_above": "Set above {thing}.",
+    "ui.cam_op_above_ignored": "{thing} stands higher and is ignored here.",
+    "ui.cam_op_above_stock_for_now": "Set above the raw stock until the toolpaths before it are generated.",
+    "ui.cam_op_above_stock_left": "Set above the stock the toolpaths before it leave.",
+    "ui.cam_op_height_below": "{by} below {thing}",
+    "ui.cam_op_heights_unread": "Heights leave out: {names}",
+    "ui.cam_op_stands_fixture": "the fixture",
+    "ui.cam_op_stands_part": "the part",
+    "ui.cam_op_stands_stock": "the stock"
+  },
+  "he": {
+    "ui.cam_op_above": "נקבע מעל {thing}.",
+    "ui.cam_op_above_ignored": "{thing} גבוה יותר, וכאן מתעלמים ממנו.",
+    "ui.cam_op_above_stock_for_now": "נקבע מעל חומר הגלם המקורי עד שייווצרו המסלולים שלפניו.",
+    "ui.cam_op_above_stock_left": "נקבע מעל החומר שהמסלולים שלפניו משאירים.",
+    "ui.cam_op_height_below": "{by} מתחת ל{thing}",
+    "ui.cam_op_heights_unread": "הגבהים אינם כוללים: {names}",
+    "ui.cam_op_stands_fixture": "המתקן",
+    "ui.cam_op_stands_part": "החלק",
+    "ui.cam_op_stands_stock": "חומר הגלם"
+  },
+  "ja": {
+    "ui.cam_op_above": "{thing}より上に設定されています。",
+    "ui.cam_op_above_ignored": "{thing}のほうが高く、ここでは無視されます。",
+    "ui.cam_op_above_stock_for_now": "前のツールパスが生成されるまでは、元の素材より上に設定されます。",
+    "ui.cam_op_above_stock_left": "前のツールパスが残す素材より上に設定されています。",
+    "ui.cam_op_height_below": "{thing}より {by} 低い",
+    "ui.cam_op_heights_unread": "高さに含まれないもの: {names}",
+    "ui.cam_op_stands_fixture": "治具",
+    "ui.cam_op_stands_part": "部品",
+    "ui.cam_op_stands_stock": "素材"
+  },
+  "ko": {
+    "ui.cam_op_above": "{thing} 위로 설정됩니다.",
+    "ui.cam_op_above_ignored": "{thing}이(가) 더 높지만 여기서는 무시됩니다.",
+    "ui.cam_op_above_stock_for_now": "앞의 공구 경로가 생성될 때까지 원래 소재 위로 설정됩니다.",
+    "ui.cam_op_above_stock_left": "앞의 공구 경로가 남긴 소재 위로 설정됩니다.",
+    "ui.cam_op_height_below": "{thing}보다 {by} 낮음",
+    "ui.cam_op_heights_unread": "높이에 포함되지 않음: {names}",
+    "ui.cam_op_stands_fixture": "고정구",
+    "ui.cam_op_stands_part": "부품",
+    "ui.cam_op_stands_stock": "소재"
+  },
+  "vi": {
+    "ui.cam_op_above": "Đặt phía trên {thing}.",
+    "ui.cam_op_above_ignored": "{thing} cao hơn và được bỏ qua ở đây.",
+    "ui.cam_op_above_stock_for_now": "Đặt phía trên phôi ban đầu cho đến khi các đường chạy dao trước được tạo.",
+    "ui.cam_op_above_stock_left": "Đặt phía trên phần phôi mà các đường chạy dao trước để lại.",
+    "ui.cam_op_height_below": "Thấp hơn {thing} {by}",
+    "ui.cam_op_heights_unread": "Chiều cao chưa tính: {names}",
+    "ui.cam_op_stands_fixture": "đồ gá",
+    "ui.cam_op_stands_part": "chi tiết",
+    "ui.cam_op_stands_stock": "phôi"
+  },
+  "zh": {
+    "ui.cam_op_above": "设在{thing}上方。",
+    "ui.cam_op_above_ignored": "{thing}更高，此处已忽略。",
+    "ui.cam_op_above_stock_for_now": "在前面的刀路生成之前，设在原始毛坯上方。",
+    "ui.cam_op_above_stock_left": "设在前面刀路留下的毛坯上方。",
+    "ui.cam_op_height_below": "比{thing}低 {by}",
+    "ui.cam_op_heights_unread": "高度未计入：{names}",
+    "ui.cam_op_stands_fixture": "夹具",
+    "ui.cam_op_stands_part": "零件",
+    "ui.cam_op_stands_stock": "毛坯"
+  }
+}
