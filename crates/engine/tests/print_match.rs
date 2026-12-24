@@ -1204,8 +1204,8 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
             serde_json::from_value(json!({"sub": sub, "at": [x, 20.0, top], "out": [0.0, 0.0, 1.0], "faces": faces})).unwrap()
         };
         let places = vec![places(15.0, 1, 20.0), places(45.0, 2, 12.0)];
-        let doc = std::sync::Arc::make_mut(&mut s.doc);
-        doc.manufacture.prints[0].rows.iter_mut().find(|r| r.number == two).unwrap().places = places;
+        let manufacture = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        manufacture.prints[0].rows.iter_mut().find(|r| r.number == two).unwrap().places = places;
     }
     assert_eq!(far(&mut s), json!([{"sub": 1, "at": [15.0, 20.0, 0.0]}, {"sub": 2, "at": [45.0, 20.0, 0.0]}]));
 
