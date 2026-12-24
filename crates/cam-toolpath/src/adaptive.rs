@@ -5039,6 +5039,30 @@ fn cut_worked<K: Regions>(
                         // a lift.
                         lead_in(&mut path)?;
                         path.segs_at_slowed(segs, z, slowed);
+                    } else if down
+                        && let Some(floor) = floor_beside(kernel, before, arcs_in, q, BESIDE_STEPOVERS * ae)?
+                        && let far = reach(path.pos(), floor, z)
+                        && stay_down_within(
+                            kernel,
+                            &mut path,
+                            before,
+                            None,
+                            floor,
+                            z,
+                            passes,
+                            &link_feeds,
+                            far,
+                            front.links.is_some(),
+                            Some(split),
+                        )?
+                    {
+                        // Back over cut floor alone, and across into the pass beside its start. A route
+                        // straight to the start goes slantwise through the pass's own stock where the
+                        // floor runs along it, and was lifted over: 16 ways back 3 in long on a round
+                        // blank (Bill, 2026-12-24).
+                        crate::pocket::link_to(kernel, &mut path, split, q, z)?;
+                        lead_in(&mut path)?;
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if !chain.closed {
                         // Down at the pass's own start: cut from there, its run along the wall too. No
                         // link let the tool into a pass turned round, whose start stands in stock: it

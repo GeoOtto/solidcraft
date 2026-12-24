@@ -1709,7 +1709,7 @@ fn a_clamp_on_a_ledge_between_two_levels_is_kept_off() {
 #[test]
 fn finer_steps_do_not_go_under_a_clamp() {
     let i = 25.4;
-    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-2.0 * i, -2.0 * i, -0.5 * i), Vec3::new(2.0 * i, 2.0 * i, 0.4 * i)));
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-2.0 * i, -2.0 * i, -0.5 * i), Vec3::new(2.0 * i, 2.0 * i, 0.2 * i)));
     let part = Part3d::read(&[floor.record()], &Frame::IDENTITY).unwrap();
     let clamp = Jaws(vec![([1.0 * i, -0.3 * i, 0.8 * i], [2.0 * i, 0.3 * i, 1.2 * i])]);
     let stock = BoxStock { half: 2.0 * i, top: 2.0 * i };
@@ -1719,7 +1719,7 @@ fn finer_steps_do_not_go_under_a_clamp() {
     let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
     let s = Rough3d {
         top: 2.0 * i,
-        bottom: 0.4 * i,
+        bottom: 0.2 * i,
         stepdown: 0.2 * i,
         ae: 0.08 * i,
         tolerance: 0.004 * i,
@@ -2791,6 +2791,38 @@ fn a_round_blank_gets_one_last_pass_a_wall_and_none_out_in_the_air() {
     let tiny = cuts.iter().filter(|l| **l < 0.05 * i).count();
     assert!(over.iter().filter(|g| **g < 0.05 * i).count() == 1, "one pass within half a load of the wall: {over:?}");
     assert_eq!(tiny, 0, "bits of a cut out in the air: {cuts:.2?}");
+}
+
+/// The passes along the sides of a square boss in a round blank run one way: back to the next one the
+/// tool stays down over the floor it has cut, not lifted over (Bill's round blank, 2026-12-24: 16
+/// lifts, 66 in of rapid for 51 in of cutting).
+#[test]
+fn between_the_passes_along_a_side_of_a_round_blank_the_tool_stays_down() {
+    let (i, blank, boss) = (25.4, 2.6 * 25.4, 2.1 * 25.4);
+    let body = ok(solidcraft_kernel::box_solid(Vec3::new(-boss, -boss, 0.0), Vec3::new(boss, boss, 0.5 * i)));
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(0.5 * i);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let stock = RoundCornered { half: [blank; 2], corner: blank - 1e-6, top: 0.5 * i, cell: 0.264 };
+    let s = Rough3d {
+        top: 0.5 * i,
+        bottom: 0.0,
+        stepdown: 0.5 * i,
+        ae: 0.1 * i,
+        tolerance: 0.002 * i,
+        ramp_angle: None,
+        retract_height: 0.7 * i,
+        clearance_height: 1.1 * i,
+        style: FrontStyle::Sharp,
+        ..settings()
+    };
+    let past = blank + cutter.radius + s.tolerance;
+    let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+    let got =
+        rough_outside(&K, &part, &stack, cutter, &[sides(past, past)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+    // Up from a side's last pass for the next side, and up at the end.
+    let lifts = got.moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] > w[0].to[2] + 1.0).count();
+    assert!(lifts <= 5, "{lifts} lifts");
 }
 
 /// How far a holder (`lift` over the tip, `radius`) reaches into stock still standing, the worst
