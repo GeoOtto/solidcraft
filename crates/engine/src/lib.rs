@@ -2448,7 +2448,10 @@ pub fn thickness_far(min: f64, max: Option<f64>) -> f64 {
 /// in its place.
 pub fn waits_for_rebuild(id: &str) -> bool {
     !(id.starts_with("view.")
-        || matches!(id, "doc.info" | "document.inspect" | "document.revision" | "engine.commands" | "file.new" | "doc.open" | "doc.recover"))
+        || matches!(
+            id,
+            "doc.info" | "document.inspect" | "document.revision" | "engine.commands" | "file.new" | "doc.open" | "cam.job.open" | "doc.recover"
+        ))
 }
 
 pub const PROVISIONAL_REFUSAL: &str = "this design is still being rebuilt by this version of SolidCraft: it shows the model saved in its file, view only (no edits, picks, measurements or exports), until the rebuild is done";

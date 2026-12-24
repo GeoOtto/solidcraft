@@ -2589,7 +2589,7 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow(
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 10.0).abs() < 1e-9)),
         face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x < -0.99 && (point.x - 30.0).abs() < 1e-9)),
     ];
-    let op = probe_op(&mut s, "pocket_x", walls);
+    let op = probe_op(&mut s, "pocket_x", walls.clone());
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
     assert!(
@@ -2602,6 +2602,31 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow(
         ),
         "{findings:?}"
     );
+    // A 2 mm ball's tip goes 1 + 1 + 1 = 3 down. A size check (George, 2026-12-22) rides the
+    // cycle to the post.
+    let mut small = probe_tool("P2");
+    small["diameter"] = json!(2.0);
+    small["corner_radius"] = json!(1.0);
+    small["number"] = json!(25);
+    small["length_offset"] = json!(25);
+    small["diameter_offset"] = json!(25);
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    let made = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P2", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "pocket_x", "target": walls,
+                        "update": {"set": "check_size", "tolerance": 0.127}},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    );
+    let op = made["operation"].as_str().unwrap().to_string();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(g["generated"][0]["findings"], json!([]));
+    let moves = moves_of(&mut s, &op);
+    let update = moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Probe { update, .. } => Some(update.clone()),
+        _ => None,
+    });
+    assert_eq!(update, Some(solidcraft_doc::manufacture::model::ProbeUpdate::CheckSize { tolerance: 0.127 }));
 }
 
 /// An angle probe that is not the first operation its setup runs carries a red finding naming
