@@ -94,8 +94,8 @@ pub struct ManufactureWindow {
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
     /// Whether `form` was opened since it was last drawn: it then starts at its top.
     opened: bool,
-    /// How many operations the last Generate's Stop left unmade.
-    pub(crate) stopped: usize,
+    /// The operations the last Generate's Stop left unmade.
+    pub(crate) stopped: Vec<String>,
     /// The design and its revision when Stop was last pressed on a toolpath being made: nothing is
     /// made by itself until the design changes or a Generate is asked for (a toolpath started
     /// again 26 s after George's Stop, 2026-12-23).
@@ -196,7 +196,7 @@ pub fn open(app: &mut SolveApp) {
         sweep: None,
         generating: None,
         opened: false,
-        stopped: 0,
+        stopped: Vec::new(),
         stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
@@ -914,7 +914,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
-            w.stopped = if pressed { stopped.len() } else { 0 };
+            w.stopped = if pressed { stopped.clone() } else { Vec::new() };
             // The toolpath a saved form was making: its own now, before a Generate waiting for it
             // is run. Whatever else the save made out of date is looked for next, unless this was
             // stopped: then nothing starts again until the next change.
@@ -925,7 +925,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
                 }
             }
         } else {
-            w.stopped = stopped.len();
+            w.stopped = stopped;
             w.error = result.err();
         }
     }
@@ -1302,7 +1302,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         if w.generating.is_some() {
             return;
         }
-        w.stopped = 0;
+        w.stopped.clear();
         w.stop_held = None;
         match crate::manufacture_generate::start(app, ctx, params.clone(), picked_id(w).as_deref()) {
             crate::manufacture_generate::Started::Working(job) => {
@@ -1434,6 +1434,11 @@ fn waiting_text(app: &SolveApp, w: &ManufactureWindow, program: &Value, op: &str
     }
 }
 
+/// How many of the operations a Stop left unmade are still in the design's `program`.
+pub(crate) fn left_unmade(stopped: &[String], program: &Value) -> usize {
+    stopped.iter().filter(|id| operations(program).any(|(_, o)| o["id"] == id.as_str())).count()
+}
+
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
 /// or how many the last Stop left; then how long the `picked` operation's toolpath took.
 fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow, picked: Option<&str>) {
@@ -1458,8 +1463,8 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
                 ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
             }
         });
-    } else if w.stopped > 0 {
-        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    } else if let count @ 1.. = left_unmade(&w.stopped, program) {
+        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &count.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
     }
     if crate::manufacture_stopping::any() {
         if let Some(s) = crate::manufacture_stopping::still() {

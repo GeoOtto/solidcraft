@@ -460,7 +460,7 @@ fn stop_ends_a_deaf_generate_and_the_one_behind_it_within_a_second() {
         h.frame();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(h.app.manufacture.as_ref().unwrap().stopped, 1);
+    assert_eq!(h.app.manufacture.as_ref().unwrap().stopped, [id.clone()]);
     h.frames_at_rest(4.0 * PAUSE_S, 0.05);
     // Nor when a fixture's file or folder is found changed: live updates look again from nothing.
     h.app.manufacture.as_mut().unwrap().live_saved = Saved::default();
@@ -722,4 +722,12 @@ fn a_form_opened_on_a_finished_toolpath_and_left_alone_asks_for_the_same_one() {
     assert_eq!((rest(&after), &read(&after)["stepdown"]), (json!(false), &json!(6.35)));
     let new = crate::manufacture_operation_form::StrategyChoice::Adaptive3d;
     assert!(OperationForm::new(&doc, &program, &doc.manufacture.setups[0].id, new).rough_rest);
+}
+
+/// "Stopped: 1 not generated yet" stayed after that toolpath was deleted.
+#[test]
+fn what_a_stop_left_unmade_is_counted_while_it_is_in_the_design() {
+    let program = json!({"setups": [{"operations": [{"id": "op-1"}, {"id": "op-2"}]}, {"operations": [{"id": "op-3"}]}]});
+    let count = |ids: &[&str]| crate::manufacture_window::left_unmade(&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(), &program);
+    assert_eq!((count(&["op-1", "op-3"]), count(&["op-1", "op-9"]), count(&["op-9"]), count(&[])), (2, 1, 0, 0));
 }
