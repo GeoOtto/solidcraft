@@ -17,6 +17,7 @@ const FEEDS: Feeds = Feeds {
     plunge: 200.0,
     ramp: 200.0,
     coolant: Coolant::Flood,
+    feed_plane: None,
     link: 0.0,
     link_gap: solidcraft_cam_toolpath::FREE_GAP,
 };

@@ -134,6 +134,10 @@ pub struct Geometry {
     /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
     /// them).
     pub bores: Vec<bore::BoreHole>,
+    /// The highest material standing over the round holes to bore, read over each whole hole from
+    /// the stock left before this operation (the engine fills it). `None`: not read, and the whole
+    /// stock's top counts instead.
+    pub bore_material_top: Option<f64>,
     /// Loops of walls to bore round that are not one round hole (a slot, any closed pocket
     /// outline; George 2026-12-16 "ramp around it like Bore's helix"): each the area inside the
     /// walls, metal outside, in the frame's XY plane (the engine fills them from picked walls).
@@ -175,6 +179,10 @@ pub struct Feeds {
     /// Feed for ramps (helical or along the profile).
     pub ramp: f64,
     pub coolant: Coolant,
+    /// Where a descent stops rapiding and goes on at the plunge feed (Z, the operation's frame):
+    /// [`feed_plane`]. `None`, or at or above the retract height, feeds down from the retract
+    /// height.
+    pub feed_plane: Option<f64>,
     /// Feed for an adaptive's links while the tool is clear of the stock (mm/min): the
     /// operation's `free_feed`, or worked out from `cutting`.
     pub link: f64,
@@ -182,6 +190,18 @@ pub struct Feeds {
     /// [`FREE_GAP`] off the flutes, and more where the shank or holder is wider than the flutes
     /// and reaches below the retract height.
     pub link_gap: f64,
+}
+
+/// The feed height when an operation sets none (mm above the top): 0.2 in.
+pub const DEFAULT_FEED_HEIGHT: f64 = 5.08;
+
+/// The Z a descent rapids down to before it feeds (INTERFACES, `Passes.feed_height`): the feed
+/// height above the higher of the operation's top and the highest material, `material_top`.
+/// `None` when the material's top is not known (stock given as a body with no in-process stock):
+/// the descent then feeds from the retract height, as before.
+pub fn feed_plane(passes: &Passes, material_top: Option<f64>) -> Option<f64> {
+    let top = passes.top.max(material_top?);
+    Some(top + passes.feed_height.unwrap_or(DEFAULT_FEED_HEIGHT))
 }
 
 /// The least gap between the tool and the stock a link runs at the free feed with: 0.004 in, off
@@ -209,6 +229,7 @@ impl Feeds {
                 plunge: op.plunge_feed,
                 ramp: op.plunge_feed,
                 coolant: op.coolant,
+                feed_plane: None,
                 link: 0.0,
                 link_gap: FREE_GAP,
             },
@@ -220,6 +241,7 @@ impl Feeds {
                     plunge: p.plunge_feed,
                     ramp: p.ramp_feed,
                     coolant: p.coolant,
+                    feed_plane: None,
                     link: 0.0,
                     link_gap: FREE_GAP,
                 }
@@ -785,17 +807,27 @@ fn made<K: Regions>(
         held = Some(within);
     }
     let strategy = held.as_ref().unwrap_or(strategy);
-    // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
+    let mut feeds = Feeds::of(op, tool)?;
+    // The feed height: descents rapid to it, then feed (INTERFACES, `Passes.feed_height`).
     if let Strategy::Face { passes }
     | Strategy::Contour2d { passes, .. }
     | Strategy::Slot { passes, .. }
     | Strategy::Pocket2d { passes, .. }
-    | Strategy::Adaptive2d { passes, .. } = strategy
-        && passes.feed_height.is_some()
+    | Strategy::Adaptive2d { passes, .. }
+    | Strategy::Bore { passes, .. } = strategy
     {
-        return Err(ToolpathError::Unsupported("a set feed height (until the strategies are built for it)"));
+        if let Some(h) = passes.feed_height
+            && !(h.is_finite() && h >= 0.0)
+        {
+            return Err(ToolpathError::Parameter { name: "feed height", value: h });
+        }
+        // Carried stock (Vera, #184): the Conservative stock's highest point, which is at or
+        // above its top under the tool anywhere; a stock with nothing known feeds from retract.
+        // A bore's tool comes down inside its own hole, so only what stands over the holes counts:
+        // one down in a counterbore already cut feeds from just over its own top.
+        let over_holes = geometry.bore_material_top.filter(|_| matches!(strategy, Strategy::Bore { internal: true, .. }));
+        feeds.feed_plane = feed_plane(passes, over_holes.or_else(|| stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok()));
     }
-    let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
     // Whether the strategy placed cutter compensation leads for a compensation at the control;

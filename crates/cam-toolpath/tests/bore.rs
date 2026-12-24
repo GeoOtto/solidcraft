@@ -7,7 +7,7 @@ use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, T
 use solidcraft_cam_toolpath::bore::{
     BoreComp, BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
 };
-use solidcraft_cam_toolpath::bore_cone::{Cone, DEFAULT_CUSP, SPIRAL_TOLERANCE, cusp_pitch};
+use solidcraft_cam_toolpath::bore_cone::{Cone, DEFAULT_CUSP, SPIRAL_TOLERANCE, cusp_pitch, swept_radius};
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
 const FEEDS: Feeds = Feeds {
@@ -16,6 +16,7 @@ const FEEDS: Feeds = Feeds {
     plunge: 150.0,
     ramp: 250.0,
     coolant: Coolant::Flood,
+    feed_plane: None,
     link: 0.0,
     link_gap: solidcraft_cam_toolpath::FREE_GAP,
 };
@@ -1204,4 +1205,17 @@ fn a_cones_stock_is_left_square_and_hostile_cones_never_panic() {
             }
         }
     }
+}
+
+#[test]
+fn a_ball_sweeps_past_the_edge_of_the_countersink_it_touches() {
+    const IN: f64 = 25.4;
+    // .42 in across at the top, 45 degrees.
+    let c = Cone { top_diameter: 0.42 * IN, bottom_diameter: 0.26 * IN, top: 0.0, bottom: -0.08 * IN, reach: None };
+    let past = |corner: f64| (0.21 + corner * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) * IN;
+    assert!((swept_radius(&c, &ball(0.25 * IN)) - past(0.125)).abs() < 1e-9);
+    // A bull nose sticks out by its corner only; a square end mill touches no cone.
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.03 * IN, ..mill(0.25 * IN) };
+    assert!((swept_radius(&c, &bull) - past(0.03)).abs() < 1e-9);
+    assert_eq!(swept_radius(&c, &mill(0.25 * IN)), 0.21 * IN);
 }
