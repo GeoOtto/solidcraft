@@ -1131,13 +1131,13 @@ fn measure_now(app: &mut SolveApp, card: &mut Card) {
             let size = v["model_mm"].as_f64().unwrap_or_default();
             let size = if v["what"] == "angle" { format!("{size:.2}\u{00B0}") } else { format_length(size, &unit, PLACES) };
             let number = number.to_string();
-            let outside = v["status"] == "outside";
-            let text = if outside {
+            // The row says it in red; it is a result, not something that went wrong.
+            let text = if v["status"] == "outside" {
                 tr!("ui.print_rows.measured_outside", number = &number, size = &size)
             } else {
                 tr!("ui.print_rows.measured", number = &number, size = &size)
             };
-            app.set_localized_status(text.to_string(), outside);
+            app.set_localized_status(text.to_string(), false);
         }
         Err(e) => {
             measuring.faces.clear();

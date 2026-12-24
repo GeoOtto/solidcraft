@@ -350,7 +350,8 @@ fn filters(ui: &mut egui::Ui, card: &mut Card, rows: &[&Value]) {
     let width_of = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.form_ink).size().x;
     let dot = t.space_8;
     let need: f32 = labels.iter().map(|l| width_of(ui, l) + dot + t.space_24).sum();
-    ui.horizontal(|ui| {
+    let line = egui::vec2(ui.available_width(), t.control_height);
+    ui.allocate_ui_with_layout(line, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.add(egui::Label::new(egui::RichText::new(tr!("ui.print_rows.show")).size(t.font_small).color(t.form_dim)));
         let paint = |painter: &egui::Painter, rect: egui::Rect, index: usize, ink: egui::Color32| {
             let Some((filter, label)) = shown.get(index) else { return };
@@ -365,7 +366,7 @@ fn filters(ui: &mut egui::Ui, card: &mut Card, rows: &[&Value]) {
         };
         let look = ui_kit::Segments { targets: &targets, small: true, compact: true, proportional: true, glyphs: Some(&paint), ..Default::default() };
         let width = need.min(ui.available_width());
-        if ui.allocate_ui(egui::vec2(width, ui_kit::row_height()), |ui| ui_kit::segmented(ui, &mut selected, &labels, look)).inner
+        if ui.allocate_ui(egui::vec2(width, t.control_height - t.space_4), |ui| ui_kit::segmented(ui, &mut selected, &labels, look)).inner
             && let Some((filter, _)) = shown.get(selected)
         {
             card.filter = *filter;

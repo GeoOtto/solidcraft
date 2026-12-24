@@ -553,6 +553,7 @@ fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first
     assert!((check.right() - accepted.left()).abs() < 0.5 && (accepted.right() - all.left()).abs() < 0.5, "{check:?} {accepted:?} {all:?}");
     let words = h.widget("Show:").expect("the words are drawn");
     assert!(words[0] < f64::from(check.left()), "left of the strip, not under it: {words:?} {check:?}");
+    assert!((words[1] - f64::from(check.center().y)).abs() < 2.0, "level with the strip: {words:?} {check:?}");
     let button = |pressed| {
         let pos = accepted.center();
         egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
