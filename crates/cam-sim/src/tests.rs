@@ -4960,6 +4960,77 @@ fn a_hit_in_a_faced_plate_is_sure_and_one_in_stock_an_operation_took_is_not() {
     assert!(near(sure[0].1[0].depth, 0.775, 1e-6), "{sure:?}");
 }
 
+/// A slot along Y in the plate at X `x` with a 10 flat, then back along it `rub` into its wall.
+fn slot_and_back(x: f64, rub: f64) -> Toolpath {
+    named(
+        "slot",
+        vec![
+            rapid([x, -10.0, 5.0]),
+            rapid([x, -10.0, -5.0]),
+            line([x, 50.0, -5.0]),
+            rapid([x, 50.0, 5.0]),
+            rapid([x + rub, 50.0, 5.0]),
+            rapid([x + rub, 50.0, -5.0]),
+            rapid([x + rub, -10.0, -5.0]),
+        ],
+    )
+}
+
+/// As [`sure_in_a_plate`], with [`crate::sure_hits_closer`].
+fn closer_in(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<(String, Vec<SimEvent>)> {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
+    let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
+    crate::sure_hits_closer(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+}
+
+#[test]
+fn a_rub_between_two_rows_of_cells_is_sure_looked_at_closer() {
+    // Verify Vera (2026-12-24): a real .030 in rub must be red whatever the check's cells are.
+    let tool = flat(10.0);
+    let round = || SetupStockKind::Cylinder { center: [50.0, 20.0, 0.0], radius: 45.0, z_min: -10.0, z_max: 0.0 };
+    let (mut missed, tries) = (0, 12);
+    for k in 0..tries {
+        let x = 40.0 + 0.17 * f64::from(k);
+        for stock in [plate(), round()] {
+            let ops = [(slot_and_back(x, 0.762), tool.clone())];
+            missed += usize::from(sure_in_a_plate(stock.clone(), 2.0, &ops).is_empty());
+            let seen = closer_in(stock.clone(), 2.0, &ops);
+            let e = seen.first().and_then(|(_, events)| events.iter().find(|e| e.move_index == 6)).unwrap_or_else(|| panic!("slot at {x}: {seen:?}"));
+            assert!(matches!(e.kind, EventKind::RapidIntoStock { part: ToolPart::Flutes }) && near(e.depth, 4.975, 1e-6), "{e:?}");
+            // Without the rub, or .02 mm of one, nothing is.
+            for rub in [0.0, 0.02] {
+                let clear = closer_in(stock.clone(), 2.0, &[(slot_and_back(x, rub), tool.clone())]);
+                // The way down at the start is in the round stock.
+                assert!(clear.iter().all(|(_, events)| events.iter().all(|e| e.move_index == 1)), "slot at {x}, {rub}: {clear:?}");
+            }
+        }
+    }
+    assert!(missed > 0, "the wide cells never missed it: this shows nothing");
+}
+
+#[test]
+fn a_closer_look_keeps_to_where_the_moves_pass() {
+    // A plate 40 in square with small moves at two far corners: still the finest cells, and what
+    // the first operation took in one of them is known to the second.
+    let big = SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [1016.0, 1016.0, 0.0], tenon: None };
+    let tool = flat(10.0);
+    let into = |x: f64, y: f64, z: f64, kind: fn([f64; 3]) -> Move| vec![rapid([x, y, 5.0]), kind([x, y, z]), rapid([x, y, 5.0])];
+    let cut = named("cut", into(20.0, 20.0, -5.0, line));
+    let mut moves = into(20.0, 20.0, -5.0, rapid);
+    moves.extend(into(1000.0, 1000.0, -5.0, rapid));
+    let again = named("again", moves);
+    let found = closer_in(big.clone(), 2.0, &[(cut, tool.clone()), (again, tool.clone())]);
+    assert!(found.len() == 1 && found[0].0 == "again", "{found:?}");
+    let hit: Vec<usize> = found[0].1.iter().map(|e| e.move_index).collect();
+    assert_eq!(hit, vec![4, 5], "{found:?}");
+    // Every corner of the plate at once is too much for the finest cells, and still looked at.
+    let around = named("around", vec![rapid([5.0, 5.0, -1.0]), rapid([1011.0, 1011.0, -1.0]), rapid([5.0, 1011.0, -1.0])]);
+    assert!(!closer_in(big, 2.0, &[(around, tool)]).is_empty());
+    // A cell already as small is not looked at again.
+    assert!(closer_in(plate(), 0.18, &[(slot_and_back(40.0, 0.762), flat(10.0))]).is_empty());
+}
+
 #[test]
 fn nothing_is_sure_past_a_tilted_operation_or_on_another_setups_stock() {
     let tool = flat(10.0);
