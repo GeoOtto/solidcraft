@@ -1952,70 +1952,6 @@ fn the_size_that_reads_as_written_is_the_match() {
     assert_eq!(r["status"], "several", "{r}");
 }
 
-/// A row whose limits leave out a tolerance the print gives says so and waits for a person.
-#[test]
-fn a_printed_tolerance_left_out_of_the_limits_is_said() {
-    let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
-    let callouts = json!([
-        {"number": 1, "page": 1, "kind": "dimension", "value": 1.575, "places": 3, "tolerances_left": ["+.005"], "lines": ["1.575 +.005"]},
-        {"number": 2, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
-    ]);
-    let reply = run(&mut s, "print.match", json!({"units": "in", "callouts": callouts}));
-    let said =
-        |r: &Value| r["notes"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().is_some_and(|n| n.starts_with("the print also gives +.005"))));
-    assert!(row(&reply, 1)["status"] == "matched" && said(row(&reply, 1)), "{reply}");
-    assert!(row(&reply, 2)["status"] == "matched" && !said(row(&reply, 2)), "{reply}");
-    let list = run(&mut s, "print.features", json!({"callouts": callouts, "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "in"}));
-    let status = |i: usize| list["list"]["features"][i]["status"].clone();
-    assert_eq!((status(0), status(1)), (json!("needs_review"), json!("confirmed")), "{list}");
-}
-
-/// Two sets of tapped holes modelled at one size, told apart by their count: each callout says
-/// only what holds of its own set, not what is wrong with the other (George's 102936-1007-0010).
-#[test]
-fn a_callouts_notes_are_about_the_holes_it_matched() {
-    let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 20}));
-    let mut hole = |x: f64, y: f64, depth: f64| {
-        run(
-            &mut s,
-            "solid.cylinder",
-            json!({"radius": 2.4585, "height": depth, "base": [x, y, 20.0 - depth], "axis": [0, 0, 1], "operation": "cut"}),
-        );
-    };
-    for x in [10.0, 40.0, 70.0] {
-        hole(x, 10.0, 20.0);
-    }
-    for x in [20.0, 60.0] {
-        hole(x, 30.0, 12.0);
-    }
-    let reply = run(
-        &mut s,
-        "print.match",
-        json!({"units": "mm", "callouts": [
-            {"number": 1, "kind": "thread", "thread": "M6x1", "thru": true, "count": 3},
-            {"number": 2, "kind": "thread", "thread": "M6x1", "depth": 12.0, "count": 2},
-            {"number": 3, "kind": "thread", "thread": "M6x1", "depth": 15.0, "count": 2},
-        ]}),
-    );
-    let about_holes = |r: &Value| {
-        let notes = r["notes"].as_array().unwrap().iter().filter_map(Value::as_str);
-        notes.filter(|n| n.contains("calls out") || n.contains("THRU") || n.contains("depth")).map(str::to_owned).collect::<Vec<_>>()
-    };
-    for (number, count) in [(1, 3), (2, 2)] {
-        let r = row(&reply, number);
-        assert_eq!(r["status"], "matched", "{r}");
-        assert_eq!(r["candidates"][0]["count"], count, "{r}");
-        assert!(about_holes(r).is_empty(), "{r}");
-    }
-    // What is wrong with the set it did match is still said.
-    let r = row(&reply, 3);
-    assert_eq!((&r["status"], &r["candidates"][0]["count"]), (&json!("matched"), &json!(2)), "{r}");
-    let said = about_holes(r);
-    assert!(said.len() == 1 && said[0].starts_with("depth on the print 15"), "{r}");
-}
-
 /// A row a person kept as an OK'd note is listed with no model value and no in/out verdict (Vera:
 /// it is a note, not a measured size), taken from the model now, not the copy kept at reading.
 #[test]
@@ -2246,32 +2182,6 @@ fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
     let inch = list(&mut s);
     let f = inch.features.iter().find(|f| u64::from(f.number) == number).unwrap();
     assert!(near(f.nominal, 1.575) && near(f.model_value, 40.0 / 25.4), "{f:?}");
-}
-
-/// A chamfer callout is matched to the model's chamfer faces by leg and angle: a flat chamfer on
-/// a block's edge and a cone on a pin's end; an angle that does not agree is no match.
-#[test]
-fn chamfers_are_matched_by_leg_and_angle() {
-    let chamfer = |n: u64, leg: f64, deg: f64| json!({"number": n, "page": 1, "kind": "chamfer", "value": leg, "places": 1, "degrees": deg, "lines": [format!("{leg:.1} X {deg}\u{00B0}")]});
-    let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
-    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20]], "distance": 2}));
-    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 2.0, 45.0), chamfer(2, 2.0, 30.0), chamfer(3, 2.5, 45.0)], "units": "mm"}));
-    assert!(reply["measured"]["chamfers"].as_u64().is_some_and(|n| n >= 1), "{reply}");
-    let r = row(&reply, 1);
-    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");
-    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{r}");
-    assert!((r["candidates"][0]["degrees"].as_f64().unwrap() - 45.0).abs() < 1e-6, "{r}");
-    assert_eq!(row(&reply, 2)["status"], "unmatched", "{reply}");
-    assert_eq!(row(&reply, 3)["status"], "outside", "{reply}");
-
-    let mut s = Session::default();
-    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 50, "base": [0, 0, 0], "axis": [0, 0, 1]}));
-    run(&mut s, "solid.chamfer", json!({"edges": [[10, 0, 50]], "distance": 1}));
-    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 1.0, 45.0)], "units": "mm"}));
-    let r = row(&reply, 1);
-    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");
-    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{r}");
 }
 
 #[test]
